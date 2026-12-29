@@ -86,14 +86,6 @@ impl Kin {
     pub fn all() -> impl Iterator<Item = Kin> {
         (0..KNOWN.len()).map(Kin)
     }
-    /// The one a program from outside comes as: always the same, and never the
-    /// one that works for the person.
-    pub fn guest(client: zephium_core::product::ResourceId) -> Kin {
-        let mine = chosen().who();
-        let others: Vec<_> = Self::all().filter(|kin| kin.who() != mine).collect();
-        let n = client.bytes().iter().fold(0, |n, b| n + usize::from(*b));
-        others[n % others.len()]
-    }
     pub fn named(id: &str) -> Option<Kin> {
         Self::all().find(|kin| kin.id() == id)
     }

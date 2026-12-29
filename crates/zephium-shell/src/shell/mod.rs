@@ -1396,8 +1396,21 @@ impl Shell {
             .iter()
             .filter_map(|card| Some((card.origin.parent()?, card.id)));
         let kept = canvas.connections.iter().copied();
-        let runs = |id: CardId| canvas.card(id).is_none_or(|card| self.is_run_card(card));
-        let mut pairs: Vec<_> = kept.chain(opened).filter(|p| p.0 != p.1).collect();
+        // What a coding agent does is a thing like the others.
+        let works = |id: &CardId| {
+            let card = self.run_cards().get(id);
+            card.is_some_and(|c| matches!(c.kind, CardKind::AgentSession(_)))
+        };
+        let runs = |id: CardId| {
+            let card = canvas.card(id);
+            !works(&id) && card.is_none_or(|card| self.is_run_card(card))
+        };
+        let given = self.given_lines();
+        let mut pairs: Vec<_> = kept
+            .chain(opened)
+            .chain(given)
+            .filter(|p| p.0 != p.1)
+            .collect();
         pairs.sort_unstable();
         pairs.dedup();
         pairs.retain(|(from, to)| !runs(*from) && !runs(*to));

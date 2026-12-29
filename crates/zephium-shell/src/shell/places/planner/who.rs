@@ -400,9 +400,15 @@ impl Shell {
             _ if asked.is_some() => buttons.push(Some(back)),
             At::Asks => buttons.extend([show("Answer", true), Some(back)]),
             At::Ready => {
-                let done = press("who-done", "It’s done", true)
+                // What it changed is not in the folder before they say so.
+                let apart = run.and_then(|run| self.waits_apart(run, cx));
+                let bring = apart.map(|card| {
+                    press("who-bring", "Bring it in", true)
+                        .on_press(act(cx, move |s, _, cx| s.bring_in(card, cx)))
+                });
+                let done = press("who-done", "It’s done", bring.is_none())
                     .on_press(act(cx, move |s, _, cx| s.tick_task(id, false, cx)));
-                buttons.extend([Some(done), show("Look at it", false)]);
+                buttons.extend([bring, Some(done), show("Look at it", false)]);
             }
             At::Failed | At::Stopped => buttons.extend([
                 Some(press("who-again", "Try again", true).on_press(again)),

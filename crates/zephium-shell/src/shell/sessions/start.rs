@@ -18,16 +18,27 @@ pub(in crate::shell) enum Given {
         sign: Sign,
     },
     File(PathBuf),
+    /// One thing on a page that was pointed at.
+    Spot {
+        page: CardId,
+        title: SharedString,
+        label: SharedString,
+        /// The same for who it goes to.
+        words: SharedString,
+    },
 }
 
 /// All that it takes to start one.
 pub(super) struct Starting {
-    pub place: agent::Place,
+    /// None where nobody chose: apart from what lies there, if anything does.
+    pub place: Option<agent::Place>,
     pub provider: agent::Provider,
     pub folder: PathBuf,
     pub launch: agent::Launch,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// How much it may do, where that is not as it was set last.
+    pub mode: Option<agent::ModeId>,
     pub words: String,
     pub given: Vec<Given>,
     /// The one this goes on from, and what was said in it.
@@ -38,9 +49,43 @@ pub(super) struct Starting {
 /// One that is about to be started, while its first words are typed.
 #[derive(Clone)]
 pub(in crate::shell) struct New {
-    pub place: agent::Place,
+    pub place: Option<agent::Place>,
     pub provider: agent::Provider,
     pub folder: Option<PathBuf>,
+    /// It begins in a new folder that is made for it.
+    pub fresh: bool,
+}
+
+/// The repository a page is about, as "owner/name".
+fn repository(url: &str) -> Option<String> {
+    const HOSTS: &[&str] = &["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
+    let url = url::Url::parse(url).ok()?;
+    if !HOSTS.contains(&url.host_str()?) {
+        return None;
+    }
+    let mut parts = url.path_segments()?.filter(|p| !p.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    Some(format!("{owner}/{name}").to_lowercase())
+}
+
+/// Whether a folder holds this repository: by what it says itself, or by its
+/// name where it says nothing.
+fn keeps(folder: &std::path::Path, repository: &str) -> bool {
+    use std::io::Read as _;
+    let mut says = String::new();
+    let told = std::fs::File::open(folder.join(".git/config"))
+        .and_then(|f| f.take(64 << 10).read_to_string(&mut says));
+    let says = says.to_lowercase();
+    if told.is_ok() && says.contains("url =") {
+        let ends = |c: Option<char>| c.is_none_or(|c| c == '.' || c.is_whitespace());
+        return says.match_indices(repository).any(|(at, found)| {
+            says[..at].ends_with(['/', ':']) && ends(says[at + found.len()..].chars().next())
+        });
+    }
+    let name = folder.file_name().and_then(|n| n.to_str());
+    let theirs = repository.rsplit('/').next();
+    name.zip(theirs)
+        .is_some_and(|(name, theirs)| name.eq_ignore_ascii_case(theirs))
 }
 
 impl Shell {
@@ -60,7 +105,7 @@ impl Shell {
         }));
     }
 
-    /// Opens the field for a new one, with the folder that was last used.
+    /// Opens the field for a new one, with what is chosen on the canvas.
     pub(in crate::shell) fn begin_session(
         &mut self,
         provider: agent::Provider,
@@ -71,26 +116,87 @@ impl Shell {
             self.end_begin(window, cx);
             return;
         }
-        let of = |live: &super::live::Live| live.folder.clone();
-        let mine = |live: &&super::live::Live| live.provider == provider;
-        let folder = self.working.folder.clone().or_else(|| {
-            let live = &self.working.live;
-            live.values()
-                .filter(mine)
-                .find_map(of)
-                .or_else(|| live.values().find_map(of))
-        });
         let given = self.chosen_things(cx);
+        self.begin_with(provider, given, String::new(), window, cx);
+    }
+
+    /// The same with what goes along, and with words that were said already.
+    pub(in crate::shell) fn begin_with(
+        &mut self,
+        provider: agent::Provider,
+        given: Vec<Given>,
+        words: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (folder, fresh) = self.folder_for(&provider, &given);
+        self.stop_pointing(window, cx);
         self.keep_draft(cx);
         self.working.chosen = None;
         self.working.new = Some(New {
             provider,
             folder,
-            place: agent::Place::Folder,
+            place: None,
+            fresh,
         });
+        self.working.unsent = Some((words, given));
         self.open_words(window, cx);
-        if let Some(field) = &mut self.working.field {
-            field.given = given;
+        cx.notify();
+    }
+
+    /// The folder a new one belongs to, and whether it begins in a new one:
+    /// the folder of the repository its pages are about, or the one somebody
+    /// worked in last here.
+    fn folder_for(&self, provider: &agent::Provider, given: &[Given]) -> (Option<PathBuf>, bool) {
+        let live = self.working.live.values();
+        let mut here: Vec<_> = live
+            .filter_map(|l| Some((l.provider == *provider, l.key.run.bytes(), l.home.clone()?)))
+            .collect();
+        here.sort_by_key(|(same, run, _)| std::cmp::Reverse((*same, *run)));
+        let of: Vec<_> = given
+            .iter()
+            .filter_map(|g| match g {
+                Given::Card { card, .. } => repository(self.store.address(*card)?),
+                _ => None,
+            })
+            .collect();
+        if of.is_empty() {
+            let last = here.into_iter().next().map(|(.., folder)| folder);
+            let fresh = last.is_none();
+            return (last, fresh);
+        }
+        let mut known = here
+            .iter()
+            .map(|(.., folder)| folder)
+            .chain(&self.working.folder)
+            .chain(&self.working.folders);
+        let theirs = known.find(|folder| of.iter().any(|of| keeps(folder, of)));
+        (theirs.cloned(), false)
+    }
+
+    /// The folders that can be chosen without looking for them.
+    pub(super) fn folders(&self) -> Vec<PathBuf> {
+        /// More than these are looked for.
+        const FEW: usize = 6;
+        let new = self.working.new.as_ref();
+        let live = self.working.live.values();
+        let mut all: Vec<PathBuf> = new
+            .and_then(|n| n.folder.clone())
+            .into_iter()
+            .chain(live.filter_map(|l| l.home.clone()))
+            .chain(self.working.folder.clone())
+            .chain(self.working.folders.iter().cloned())
+            .collect();
+        let mut seen = HashSet::new();
+        all.retain(|f| seen.insert(f.clone()));
+        all.truncate(FEW);
+        all
+    }
+
+    pub(super) fn works_for(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(new) = &mut self.working.new {
+            new.fresh = folder.is_none();
+            new.folder = folder;
         }
         cx.notify();
     }
@@ -110,15 +216,20 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else {
+                let _ = this.update(cx, |s, _| s.working.unsent = None);
                 return;
             };
             let Some(folder) = paths.pop() else { return };
             let _ = this.update(cx, |s, cx| {
                 s.working.folder = Some(folder.clone());
-                if let Some(new) = &mut s.working.new {
-                    new.folder = Some(folder);
+                s.works_for(Some(folder), cx);
+                // It was sent already and only wanted to know where.
+                if s.working.new.is_some()
+                    && let Some((words, given)) = s.working.unsent.take()
+                {
+                    s.start_said(words, given, false, cx);
+                    s.working.sent = true;
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -135,6 +246,10 @@ impl Shell {
         let Some(new) = self.working.new.clone() else {
             return;
         };
+        if new.folder.is_none() && new.fresh {
+            self.start_fresh(words, given, cx);
+            return;
+        }
         let Some(folder) = new.folder else {
             self.working.unsent = Some((words, given));
             self.pick_folder(cx);
@@ -144,7 +259,7 @@ impl Shell {
         self.working.new = None;
         let first = self
             .works_in(&folder, cx)
-            .filter(|_| !beside && new.place == agent::Place::Folder);
+            .filter(|_| !beside && new.place == Some(agent::Place::Folder));
         let start = Starting {
             place: new.place,
             provider: new.provider,
@@ -152,6 +267,7 @@ impl Shell {
             launch: agent::Launch::New { prompt: None },
             model: None,
             effort: None,
+            mode: None,
             words,
             given,
             instead: None,
@@ -163,6 +279,36 @@ impl Shell {
         }
     }
 
+    /// Something new begins in a folder of its own.
+    fn start_fresh(&mut self, words: String, given: Vec<Given>, cx: &mut Context<Self>) {
+        let Some(outside) = self.connected.outside.clone() else {
+            return;
+        };
+        let named = match words.trim().is_empty() {
+            true => super::given::title(&words, &given, |_| false).0,
+            false => words.clone(),
+        };
+        self.working.starting = true;
+        cx.spawn(async move |this, cx| {
+            let made = outside.new_folder(&named).await;
+            let _ = this.update(cx, |s, cx| {
+                s.working.starting = false;
+                match made {
+                    Ok(folder) => {
+                        s.works_for(Some(folder), cx);
+                        s.start_said(words, given, true, cx);
+                    }
+                    Err(_) => {
+                        s.working.unsent = Some((words, given));
+                        s.working.again = true;
+                        s.notice("No new folder could be made. Choose one instead.", cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Lets another one look over what this one did, in the same folder.
     pub(super) fn second_look(
         &mut self,
@@ -170,9 +316,11 @@ impl Shell {
         by: agent::Provider,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.working.live.get(&card).and_then(|l| l.folder.clone()) else {
+        let live = self.working.live.get(&card);
+        let Some((folder, place)) = live.and_then(|l| Some((l.folder.clone()?, l.place))) else {
             return;
         };
+        let apart = place == agent::Place::OwnCopy;
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card) else { return };
         let files = work.files();
@@ -187,12 +335,14 @@ impl Shell {
         let at = at.map(|r| Point::new(r.origin.x, r.end().y + 96.));
         self.launch_session(
             Starting {
-                place: agent::Place::Folder,
+                place: Some(agent::Place::Folder),
                 provider: by,
                 folder,
                 launch: agent::Launch::New { prompt: None },
                 model: None,
                 effort: None,
+                // It looks into the copy of another one, which stays as it is.
+                mode: apart.then(|| agent::ModeId("read_only".into())),
                 words,
                 given: vec![],
                 instead: None,
@@ -200,5 +350,35 @@ impl Shell {
             },
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_leads_to_the_folder_of_its_repository() {
+        let issue = "https://github.com/Sindresorhus/slugify/issues/80";
+        let of = repository(issue).unwrap_or_default();
+        assert_eq!(of, "sindresorhus/slugify");
+        for other in ["https://github.com/pricing", "https://example.com/a/b"] {
+            assert_eq!(repository(other), None);
+        }
+        let Ok(dir) = tempfile::tempdir() else { return };
+        let folder = |name: &str, remote: Option<&str>| {
+            let folder = dir.path().join(name);
+            let _ = std::fs::create_dir_all(folder.join(".git"));
+            if let Some(remote) = remote {
+                let says = format!("[remote \"origin\"]\n\turl = {remote}\n");
+                let _ = std::fs::write(folder.join(".git/config"), says);
+            }
+            folder
+        };
+        assert!(keeps(&folder("slugify", None), &of));
+        let mine = "git@github.com:sindresorhus/slugify.git";
+        assert!(keeps(&folder("slugs", Some(mine)), &of));
+        let more = "https://github.com/sindresorhus/slugify-cli";
+        assert!(!keeps(&folder("slugify", Some(more)), &of));
     }
 }

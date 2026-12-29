@@ -1,6 +1,9 @@
 use super::*;
-use answer::{Now, RunIntent};
-use flow::FlowIntent;
+use zephium_core::product::{Assignment, Doer, PlanStep, PlannerEdit};
+use zephium_host::cards::runs::Effect;
+
+/// What the person gives to the program that came in, in a real errand.
+const GIVEN: &str = "Find which contractions slugify still cuts in two";
 
 /// Another program works here through the real command line. The supervisor
 /// types its commands. This side is the person: it answers, looks and stops.
@@ -46,6 +49,9 @@ impl<H: Capture> Check<'_, H> {
         )?;
         let (mut joined, mut asked, mut pressed, mut worked, mut stopped) =
             (false, false, false, false, false);
+        let (mut given, mut answered, mut over) = (live.is_none(), false, false);
+        let mut began = None;
+        let mut moments = [(1, "1"), (10, "10"), (60, "60")].into_iter().peekable();
         let start = Instant::now();
         while !self.out.join("outside-done").exists() {
             ensure!(
@@ -66,37 +72,24 @@ impl<H: Capture> Check<'_, H> {
                 joined = true;
                 self.update(|s, _, cx| s.choose_access(id, true, true, cx))?;
             }
-            let stop = self.update(|s, _, _| s.flow.stop.as_ref().map(|q| q.kind))?;
-            // The page is to change before they answer.
-            let held = stop.is_some() && self.out.join("outside-hold").exists();
-            if held {
-                std::fs::write(self.out.join("outside-asked"), "")?;
-            }
-            if let Some(kind) = stop.filter(|_| !held) {
-                let first = if kind == flow::Consequence::LetRead {
-                    !std::mem::replace(&mut asked, true)
-                } else {
-                    !std::mem::replace(&mut pressed, true)
+            if !given && let Some(program) = self.update(|s, _, _| s.programs().next())? {
+                given = true;
+                let step = PlanStep {
+                    due: None,
+                    title: GIVEN.into(),
+                    assignment: Assignment {
+                        doer: Doer::Offered(program.0),
+                        review: true,
+                        start_ms: None,
+                        without: vec![],
+                    },
+                    after: vec![],
                 };
-                if first {
-                    let name = if kind == flow::Consequence::LetRead {
-                        "outside-3-site"
-                    } else {
-                        "outside-4-press"
-                    };
-                    self.picture(name, None).await?;
-                }
-                self.update(|s, _, cx| s.flow_intent(FlowIntent::AllowOnce(s.flow_serial()), cx))?;
-            }
-            // A page as the person sees it is read only where they see it.
-            let wanted = self.update(|s, _, _| match s.running.as_ref().map(|r| &r.view.now) {
-                Some(Now::NeedsPage(id)) if s.place == Place::Canvas => Some(*id),
-                _ => None,
-            })?;
-            if let Some(id) = wanted {
-                self.picture("outside-3-open", None).await?;
-                self.run_button(|_| RunIntent::Open(id))?;
-                self.pause(500).await;
+                let edit = PlannerEdit::Accept(vec![step]);
+                self.update(|s, _, cx| s.commit_plan(edit, cx))?;
+                self.pause(1500).await;
+                self.picture("outside-1-given", None).await?;
+                std::fs::write(self.out.join("outside-given"), "")?;
             }
             // It works in a workspace of its own. The person goes and looks.
             self.update(|s, w, cx| {
@@ -106,28 +99,74 @@ impl<H: Capture> Check<'_, H> {
                     s.switch_workspace(key.workspace, w, cx);
                 }
             })?;
-            let busy = self.update(|s, _, _| {
-                s.connected.agent.live
-                    && s.cards()
-                        .iter()
+            // The one that came in, whether it asks something, and what.
+            let visit = self.update(|s, _, cx| {
+                let layer = s.session_layer.read(cx);
+                let work = layer.works.iter().find(|w| w.visitor)?;
+                let run = s
+                    .store
+                    .state
+                    .runs
+                    .entries
+                    .get(&s.working.run_of(work.card)?);
+                let effect = run.and_then(|r| r.permission.as_ref()).map(|q| q.effect);
+                let asks = work.request().is_some() && !work.answered;
+                Some((work.card, asks, effect, work.works()))
+            })?;
+            if let Some((card, asks, effect, works)) = visit {
+                let since = began.get_or_insert_with(Instant::now).elapsed();
+                if live.is_some()
+                    && let Some((_, name)) =
+                        moments.next_if(|(at, _)| since >= Duration::from_secs(*at))
+                {
+                    self.picture(&format!("outside-2-second-{name}"), None)
+                        .await?;
+                }
+                // The page is to change before they answer.
+                let held = asks && self.out.join("outside-hold").exists();
+                if held {
+                    std::fs::write(self.out.join("outside-asked"), "")?;
+                }
+                if asks && !held {
+                    let (seen, name) = match effect {
+                        Some(Effect::Enter) => (&mut asked, "outside-3-site"),
+                        Some(_) => (&mut pressed, "outside-4-press"),
+                        None => (&mut answered, "outside-3-question"),
+                    };
+                    if !std::mem::replace(seen, true) {
+                        self.picture(name, None).await?;
+                    }
+                    self.update(|s, _, cx| s.answer_session(card, 0, cx))?;
+                }
+                if live.is_some()
+                    && !works
+                    && !asks
+                    && !over
+                    && self.out.join("outside-left").exists()
+                {
+                    over = true;
+                    self.pause(1000).await;
+                    self.picture("outside-5-end", None).await?;
+                    std::fs::write(self.out.join("outside-seen"), "")?;
+                }
+                let pages = self.update(|s, _, _| {
+                    let pages = s.cards().iter();
+                    pages
                         .filter(|c| matches!(c.kind, CardKind::Page(_)))
                         .count()
-                        > 2
-            })?;
-            if busy && !worked {
-                worked = true;
-                self.picture("outside-2-works", None).await?;
-            }
-            // The supervisor wants to be stopped now, as a person would do it.
-            if !stopped && self.out.join("outside-stop").exists() {
-                stopped = true;
-                self.picture("outside-5-canvas", None).await?;
-                self.run_button(RunIntent::Stop)?;
-                ensure!(
-                    self.wait("outside work stopped", |s| !s.connected.agent.live)
-                        .await?
-                );
-                std::fs::write(self.out.join("outside-stopped"), "")?;
+                })?;
+                if works && pages > 2 && !std::mem::replace(&mut worked, pages > 2) {
+                    self.picture("outside-2-works", None).await?;
+                }
+                // The supervisor wants to be stopped now, as a person would do it.
+                if !stopped && works && self.out.join("outside-stop").exists() {
+                    stopped = true;
+                    self.picture("outside-5-canvas", None).await?;
+                    self.update(|s, _, cx| s.halt_session(card, cx))?;
+                    let runs = |s: &Shell| s.store.state.runs.entries.values().any(|r| r.live);
+                    ensure!(self.wait("outside work stopped", |s| !runs(s)).await?);
+                    std::fs::write(self.out.join("outside-stopped"), "")?;
+                }
             }
             self.pause(100).await;
         }

@@ -35,7 +35,9 @@ impl Shell {
         let mut changed = Vec::new();
         let mut refresh = Vec::new();
         let mut changed_notes = Vec::new();
-        let mut shapes = old.is_none_or(|o| !Arc::ptr_eq(&o.groups, &view.groups));
+        let mut shapes = old.is_none_or(|o| {
+            !Arc::ptr_eq(&o.groups, &view.groups) || o.connections != view.connections
+        });
         let switched = old.is_some_and(|o| o.scope != view.scope);
         let hidden = std::mem::replace(&mut self.unlaid, unlaid);
         let mut board = self.board.borrow_mut();
@@ -184,6 +186,7 @@ impl Shell {
         } else {
             self.canvas.update(cx, |_, cx| cx.notify())
         }
+        self.tell_beside(cx);
         self.open_without_way(window, cx);
         for note in changed_notes {
             self.canvas_note_changed(note, window, cx)

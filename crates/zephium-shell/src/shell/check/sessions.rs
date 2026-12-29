@@ -188,7 +188,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.leave_out(p::Along::Steps, true, cx))?;
         self.pause(300).await;
         self.picture("sessions-23-without", None).await?;
-        self.update(|s, _, cx| s.give_offered(false, cx))?;
+        self.update(|s, _, cx| s.give_offered(cx))?;
         self.sees("the agent has what was given", 20, |s, cx| {
             let layer = s.session_layer.read(cx);
             let mut told = layer.works.iter().filter_map(|w| Some(w.asked()?.0));

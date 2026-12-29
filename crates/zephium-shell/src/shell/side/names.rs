@@ -109,7 +109,7 @@ impl Shell {
 
     pub(in crate::shell) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         if let Some((Renaming::Item(id), input, _)) = &self.side.renaming
-            && self.working.live.contains_key(id)
+            && self.working.knows(*id)
         {
             let (id, name) = (*id, input.read(cx).value().trim().to_string());
             self.side.renaming = None;

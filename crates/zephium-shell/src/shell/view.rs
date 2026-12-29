@@ -791,6 +791,26 @@ impl Shell {
             });
             with.push(both.sign(Sign::Split));
         }
+        // Everything that can go along goes, or it is not offered.
+        if many > 0 && selected.iter().all(|id| !self.given_card(*id).is_empty()) {
+            for (i, to) in self.working.installed.iter().take(3).enumerate() {
+                let (maker, who) = super::sessions::known(to);
+                let to = to.clone();
+                let press = self.on_shell(cx, move |s, w, cx| {
+                    let handed = super::sessions::Handed {
+                        to: to.clone(),
+                        words: String::new(),
+                        this: true,
+                    };
+                    s.give_over(handed, w, cx)
+                });
+                with.push(
+                    zephium_ui::parts::MenuItem::new(("give", i), format!("Give to {who}"))
+                        .lead(zephium_ui::maker::MakerMark::new(maker).size(size::icon_s()))
+                        .on_press(press),
+                );
+            }
+        }
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {
                 let selection: Vec<_> = this.canvas_selection(cx);

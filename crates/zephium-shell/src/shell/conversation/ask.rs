@@ -41,8 +41,8 @@ struct Begins {
     name: SharedString,
     line: SharedString,
     asks: Vec<&'static str>,
-    /// The page an agent could be put to work on.
-    works: Option<CardId>,
+    /// Who could be put to work on it.
+    works: Option<zephium_host::cards::outside::protocol::Provider>,
 }
 
 #[derive(Default)]
@@ -188,6 +188,12 @@ impl Shell {
         }
         if words.len() > runs::MOST_WORDS {
             return self.notice(crate::shell::connect::agent::TOO_LONG, cx);
+        }
+        if let Some(handed) = self.hands_on(&words) {
+            if typed {
+                self.sent_here(w, cx);
+            }
+            return self.give_over(handed, w, cx);
         }
         if self.works_elsewhere(cx) {
             return;
@@ -888,13 +894,14 @@ impl Shell {
                 false => page_tools::questions(kind),
             };
             // What cannot be started here is not offered.
-            let works = kind == Some(PageKind::Repository) && !self.working.installed.is_empty();
-            let most = if works { 1 } else { asks.len() };
+            let works = self.working.installed.first().cloned();
+            let works = works.filter(|_| kind == Some(PageKind::Repository));
+            let most = if works.is_some() { 1 } else { asks.len() };
             return (!asks.is_empty()).then(|| Begins {
                 name: name.into(),
                 line: site.into(),
                 asks: asks[..most].to_vec(),
-                works: works.then_some(page),
+                works,
             });
         }
         let chosen = self.chosen_along(cx);
@@ -945,19 +952,6 @@ impl Shell {
         })
     }
 
-    /// Leaves for the canvas, where an agent that works on files is begun
-    /// with this page at hand. Nothing starts before they say what to do.
-    fn work_on(&mut self, page: CardId, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(provider) = self.working.installed.first().cloned() else {
-            return;
-        };
-        let given = self.given_card(page);
-        self.show_aside(false, cx);
-        self.go_back(w, cx);
-        self.begin_session(provider, w, cx);
-        self.give(given, cx);
-    }
-
     /// How a conversation begins: who is here, what they have before them,
     /// and what one could say, at the side where one's own words stand.
     fn beginning(&self, begins: Begins, cx: &mut Context<Self>) -> AnyElement {
@@ -971,10 +965,18 @@ impl Shell {
                 .into_any_element()
         });
         let mut asks: Vec<_> = asks.collect();
-        if let Some(page) = begins.works {
+        if let Some(to) = begins.works {
+            let (_, who) = crate::shell::sessions::known(&to);
             asks.push(
-                Unsaid::new("talk-work", "Start an agent on it")
-                    .on_press(self.on_shell(cx, move |s, w, cx| s.work_on(page, w, cx)))
+                Unsaid::new("talk-work", format!("Give it to {who}"))
+                    .on_press(self.on_shell(cx, move |s, w, cx| {
+                        let handed = crate::shell::sessions::Handed {
+                            to: to.clone(),
+                            words: String::new(),
+                            this: true,
+                        };
+                        s.give_over(handed, w, cx)
+                    }))
                     .into_any_element(),
             );
         }

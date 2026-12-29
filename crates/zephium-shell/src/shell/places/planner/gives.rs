@@ -75,7 +75,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::shell) fn give_offered(&mut self, waits: bool, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn give_offered(&mut self, cx: &mut Context<Self>) {
         let Some(giving) = self.places.planner.giving.take() else {
             return;
         };
@@ -84,19 +84,7 @@ impl Shell {
         if self.steps_before(id).is_empty() && !without.contains(&p::Along::Before) {
             without.push(p::Along::Before);
         }
-        let first = match &giving.doer {
-            p::Doer::Coding { folder, .. } if waits => self.works_in(folder, cx),
-            _ => None,
-        };
-        match first {
-            Some((card, ..)) => {
-                self.keep_opened(cx);
-                let open = self.places.planner.editor.as_ref();
-                let title = open.map(|e| e.title.read(cx).value()).unwrap_or_default();
-                self.hold_task(card, (id, title), giving.doer, without, cx)
-            }
-            None => self.give_parts(id, giving.doer, without, cx),
-        }
+        self.give_parts(id, giving.doer, without, cx);
     }
 
     /// The steps of its plan that came before it, by their names.
@@ -210,7 +198,7 @@ impl Shell {
             // Whoever reads that a page goes along would think of all of it.
             let more = match site.is_empty() {
                 true => SharedString::default(),
-                false => format!("Its name and that it is on {site}, not what it says").into(),
+                false => format!("What anyone can read there, on {site}").into(),
             };
             rows.push(row(Some(p::Along::Card(*card)), Sign::Page, title, more));
         }
@@ -234,16 +222,6 @@ impl Shell {
                 "What came out of the steps before it".into(),
             ));
         }
-        let first = self.works_in(folder, cx);
-        let meets = first.map(|(_, other, title)| {
-            div()
-                .step(text::label())
-                .text_color(look.ink.secondary)
-                .child(format!(
-                    "{other} is at work in this folder, on “{title}”. Two at once can write over \
-                     each other."
-                ))
-        });
         let brings = giving.brings.then(|| {
             div()
                 .step(text::label())
@@ -253,23 +231,10 @@ impl Shell {
                      off."
                 ))
         });
-        let go = |key, name: &'static str, main, waits| {
-            Button::new(key, name)
-                .kind(if main {
-                    ButtonKind::Main
-                } else {
-                    ButtonKind::Usual
-                })
-                .size(ButtonSize::Small)
-                .on_press(act(cx, move |s, _, cx| s.give_offered(waits, cx)))
-        };
-        let ways = match meets.is_some() {
-            true => vec![
-                go("gives-after", "Start after it", true, true),
-                go("gives-beside", "Start anyway", false, false),
-            ],
-            false => vec![go("gives-start", "Start", true, false)],
-        };
+        let go = Button::new("gives-start", "Start")
+            .kind(ButtonKind::Main)
+            .size(ButtonSize::Small)
+            .on_press(act(cx, |s, _, cx| s.give_offered(cx)));
         let not = Button::new("gives-not", "Not now")
             .kind(ButtonKind::Bare)
             .size(ButtonSize::Small)
@@ -295,14 +260,13 @@ impl Shell {
                 )
                 .children(rows)
                 .children(brings)
-                .children(meets)
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(space::s8())
                         .pt(space::s4())
-                        .children(ways)
+                        .child(go)
                         .child(not),
                 )
                 .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))

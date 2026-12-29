@@ -16,6 +16,7 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+mod coders;
 mod devices;
 mod documents;
 mod evening;
@@ -111,6 +112,9 @@ const SCENES: &[(&str, Play)] = &[
     ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),
+    ("coders-bug", coders::bug),
+    ("coders-film", coders::film),
+    ("coders-guest", coders::guest),
     ("added", extensions::places),
 ];
 

@@ -48,7 +48,7 @@ impl RenderOnce for Mark {
             .child(
                 div()
                     .when(calm, |el| el.opacity(0.55))
-                    .child(MakerMark::new(self.maker).size(side * Self::PART)),
+                    .child(MakerMark::new(self.maker).bare().size(side * Self::PART)),
             )
             .lit(side / 2., edge);
         let dot = side * Self::DOT;
