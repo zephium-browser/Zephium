@@ -12,6 +12,7 @@ mod arc;
 mod chromium;
 mod firefox;
 mod icons;
+pub mod launcher;
 mod mozlz4;
 mod safari;
 mod snapshot;

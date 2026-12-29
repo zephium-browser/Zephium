@@ -58,6 +58,10 @@ pub(crate) trait Desk: Sized + 'static {
     /// After trouble with something else than keeping it.
     fn try_again(&mut self, w: &mut Window, cx: &mut Context<Self>);
     fn say(&mut self, words: &'static str, cx: &mut Context<Self>);
+    /// The room above the first line, where what is scrolled away still passes.
+    fn room_above(&self) -> gpui::Pixels {
+        gpui::Pixels::ZERO
+    }
     /// How much room to press on there is below the last line.
     fn room_below(&self) -> gpui::Pixels {
         zephium_ui::tokens::size::menu_wide()
@@ -174,9 +178,19 @@ pub(super) struct Document {
     pub(super) images: std::collections::BTreeMap<usize, Picture>,
 }
 impl Document {
+    /// More lines than this fill any piece they are shown in.
+    const SHORT: usize = 60;
+
     pub(super) fn new(record: NoteRecord) -> Self {
         let body = Rope::from_str(&record.markdown);
         let list = ListState::new(body.lines_len(), ListAlignment::Top, Default::default());
+        // How high a short one is has to be known where it has only the room
+        // that it needs.
+        let list = if body.lines_len() <= Self::SHORT {
+            list.measure_all()
+        } else {
+            list
+        };
         Self {
             prose: Default::default(),
             fences: record
@@ -437,6 +451,7 @@ impl Note {
         if from < d.body.len() || from < words.len() {
             d.put(from..d.body.len(), &words[from..]);
             d.dirty = false;
+            d.list.remeasure();
         }
     }
 

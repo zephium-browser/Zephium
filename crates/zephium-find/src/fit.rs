@@ -169,12 +169,16 @@ pub fn sure(typed: &str, name: &str) -> Sure {
     least
 }
 
+/// A slip is only read as one in words of so many letters.
+const SLIPS: usize = 5;
+
 /// Whether a word typed in haste is the beginning of a name: one letter
-/// wrong, missing, too many, or two the wrong way round.
+/// wrong, missing, too many, or two the wrong way round. In a short word any
+/// slip is another word: "rust" is not "rest".
 pub fn nearly(typed: &str, name: &str) -> bool {
     let typed: Vec<char> = typed.chars().collect();
     let name: Vec<char> = name.chars().take(typed.len() + 1).collect();
-    if typed.len() < 4 || typed.first() != name.first() {
+    if typed.len() < SLIPS || typed.first() != name.first() {
         return false;
     }
     let same = typed.iter().zip(&name).take_while(|(a, b)| a == b).count();
@@ -204,7 +208,9 @@ mod tests {
         assert!(name("xq", "safari").is_none());
         assert!(nearly("safrai", "safari"));
         assert!(nearly("calender", "calendar"));
-        assert!(nearly("musc", "music"));
+        assert!(nearly("musci", "music"));
+        assert!(!nearly("musc", "music"));
+        assert!(!nearly("rust", "restore page"));
         assert!(!nearly("saturn", "safari"));
     }
 

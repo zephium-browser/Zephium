@@ -394,21 +394,37 @@ fn in_windows(keys: &str, keymap: &[KeymapEntry]) -> Option<Has> {
     })
 }
 
-/// Gives this the keys, if nothing else has them and they can be had.
-/// `keymap` is what the windows of Zephium listen to.
-pub(crate) fn try_give(own: OwnKey, keymap: &[KeymapEntry], cx: &mut App) -> Result<(), No> {
+/// Whether nothing else here has these keys, or that they are its own already.
+fn free(own: &OwnKey, keymap: &[KeymapEntry], cx: &App) -> Result<bool, No> {
     if let Some(why) = never(&own.keys) {
         return Err(No::Never(why));
     }
     match opens(&own.keys, cx) {
         Some(had) if had.of != own.of => return Err(No::Has(Has::Own(had.name))),
-        Some(_) => return Ok(()),
+        Some(_) => return Ok(true),
         None => {}
     }
-    if let Some(has) = in_windows(&own.keys, keymap) {
-        return Err(No::Has(has));
+    match in_windows(&own.keys, keymap) {
+        Some(has) => Err(No::Has(has)),
+        None => Ok(false),
     }
-    if give(own, cx) {
+}
+
+/// Whether [`try_give`] would give it these keys. They are asked for and let
+/// go of again.
+pub(crate) fn may_give(own: &OwnKey, keymap: &[KeymapEntry], cx: &App) -> Result<(), No> {
+    if free(own, keymap, cx)? {
+        return Ok(());
+    }
+    let taken = keys(cx).zip(read(&own.keys));
+    let taken = taken.and_then(|(all, keys)| (all.take)(&keys));
+    taken.map(drop).ok_or(No::Refused)
+}
+
+/// Gives this the keys, if nothing else has them and they can be had.
+/// `keymap` is what the windows of Zephium listen to.
+pub(crate) fn try_give(own: OwnKey, keymap: &[KeymapEntry], cx: &mut App) -> Result<(), No> {
+    if free(&own, keymap, cx)? || give(own, cx) {
         Ok(())
     } else {
         Err(No::Refused)

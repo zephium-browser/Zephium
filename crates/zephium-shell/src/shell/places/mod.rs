@@ -73,6 +73,7 @@ pub(super) mod settings;
 mod settings_owned;
 mod start;
 mod start_field;
+mod start_launcher;
 mod start_mark;
 mod system;
 mod tasks;

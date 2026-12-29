@@ -101,7 +101,8 @@ pub(crate) fn lies(key: &str) -> Option<u16> {
     PLACES.iter().find(|p| p.0 == key).map(Place::here)
 }
 
-pub(crate) fn name(lies: u16) -> Option<&'static str> {
+/// What the key is called that lies here on this system's keyboards.
+pub fn name(lies: u16) -> Option<&'static str> {
     PLACES.iter().find(|p| p.here() == lies).map(|p| p.0)
 }
 

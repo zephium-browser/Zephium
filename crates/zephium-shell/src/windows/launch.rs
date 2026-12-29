@@ -618,13 +618,12 @@ impl Around for Launch {
         }
     }
 
-    fn worked_out(&self, words: String, value: String) {
+    fn was_exchanged(&self, words: String) {
         if self.private() {
             return;
         }
         if let Some(core) = self.core() {
-            let ask = MemoryAsk::WorkedOut { words, value };
-            let _ = core.profile().memory.ask(ask);
+            let _ = core.profile().memory.ask(MemoryAsk::Exchanged(words));
         }
     }
 

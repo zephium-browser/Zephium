@@ -10,8 +10,8 @@ pub mod formula;
 pub mod hours;
 mod instant;
 pub use instant::{
-    answer_at, currency_query, instant, is_sum, money, neighbours, write_figures_as, InstantAnswer,
-    Quick, Rates,
+    answer_at, currency_query, instant, money, neighbours, write_figures_as, InstantAnswer, Quick,
+    Rates,
 };
 mod catalog;
 mod person;

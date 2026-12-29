@@ -39,6 +39,8 @@ pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
+/// What another launcher exported.
+pub use zephium_import::launcher as exported;
 pub mod clipboard;
 pub mod credentials;
 pub mod downloads;

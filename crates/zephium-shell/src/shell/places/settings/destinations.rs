@@ -1,7 +1,11 @@
 use super::*;
 use zephium_core::search::{valid_shortcut_template, SearchShortcut, ShortcutRegistry};
 
-fn custom(name: &str, keywords: &str, template: &str) -> Option<SearchShortcut> {
+pub(in crate::shell::places) fn custom(
+    name: &str,
+    keywords: &str,
+    template: &str,
+) -> Option<SearchShortcut> {
     let keywords: Vec<String> = keywords
         .split_whitespace()
         .take(9)
