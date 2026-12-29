@@ -787,7 +787,6 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
         blocker_features,
         &[
             "default",
-            "measure",
             "qa-test-hosts",
             "runtime",
             "runtime-exact",
@@ -795,9 +794,8 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
         ],
         "zephium-blocker feature table",
     )?;
-    // The Windows measurement build must not enable any other feature.
-    // The shipping graphs below exclude measurement and QA instrumentation.
-    require_string_array(blocker_features, "measure", &[])?;
+    // Protection QA builds only; the desktop feature graphs below prove no
+    // release build resolves it.
     require_string_array(blocker_features, "qa-test-hosts", &[])?;
     require_string_array(
         blocker_features,
