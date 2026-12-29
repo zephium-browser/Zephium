@@ -33,8 +33,8 @@ pub enum Voice {
     Listening(gpui::Entity<Spoken>),
     Finishing,
     Live(gpui::Entity<Spoken>, bool),
-    /// Why, and the system setting that helps.
-    Disconnected(&'static str, &'static str),
+    /// Why, the system setting that helps, and how to go on.
+    Disconnected(&'static str, &'static str, &'static str),
     Issue(zephium_host::voice::Fault),
     /// What was heard of the person so far, and how loud they are.
     Hears(SharedString, [f32; 5]),

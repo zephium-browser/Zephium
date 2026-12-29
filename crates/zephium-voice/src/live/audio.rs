@@ -92,6 +92,21 @@ impl Audio for SystemAudio {
 /// The most samples that wait to be heard: a minute. Speech is made faster than
 /// it is spoken.
 pub(super) const LONGEST: usize = 24000 * 60;
+/// Says without words that something was done: two soft notes up. One low note
+/// when it couldn't be.
+pub(super) fn sign(well: bool) -> Vec<u8> {
+    let notes: &[f32] = if well { &[587.33, 880.] } else { &[311.13] };
+    let long = 24000 * 11 / 100;
+    let note = |pitch: f32| {
+        (0..long).flat_map(move |i| {
+            let at = i as f32 / long as f32;
+            let swell = (at * 12.).min(1.) * (1. - at).powi(2);
+            let wave = (i as f32 / 24000. * pitch * std::f32::consts::TAU).sin();
+            ((wave * swell * 0.09 * 32767.) as i16).to_le_bytes()
+        })
+    };
+    notes.iter().flat_map(|&pitch| note(pitch)).collect()
+}
 /// A single device epoch. Capture and render are mono, 24 kHz. A stopped
 /// port never becomes active again, including after unmute.
 pub struct Link {
@@ -264,6 +279,15 @@ impl Device {
     pub fn level(&self) -> f32 {
         let output = self.link.as_ref().and_then(|l| l.output.lock().ok());
         output.map_or(0., |mut o| o.level())
+    }
+    /// How loud what it says is at this moment.
+    pub fn said(&self) -> f32 {
+        let output = self.link.as_ref().and_then(|l| l.output.lock().ok());
+        output.map_or(0., |o| {
+            let now = o.peaks.iter().rev();
+            now.take_while(|(at, _)| at.elapsed() < Duration::from_millis(75))
+                .fold(0., |m, (_, peak)| m.max(*peak))
+        })
     }
     pub fn interrupt(&self) -> Cut {
         let Some(mut out) = self.link.as_ref().and_then(|l| l.output.lock().ok()) else {

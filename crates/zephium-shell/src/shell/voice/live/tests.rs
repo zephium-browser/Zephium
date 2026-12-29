@@ -50,6 +50,13 @@ pub(in crate::shell) fn moments() -> Vec<Moment> {
                 caption(true, "Add a task for tomorrow. Send the invoice to Maya."),
             ],
         ),
+        (
+            "04-long",
+            vec![caption(
+                true,
+                "Look for a quiet place near the river where eight of us can have dinner on Friday, and then write a note with the three you like best.",
+            )],
+        ),
         ("05-thinking", vec![Event::Thinking]),
         (
             "06-speaking",
@@ -59,6 +66,7 @@ pub(in crate::shell) fn moments() -> Vec<Moment> {
                     false,
                     "The task is on tomorrow’s list, and I put the note beside your search.",
                 ),
+                Event::Sounding([0.3, 0.6, 0.9, 0.5, 0.7]),
             ],
         ),
         (
@@ -67,7 +75,7 @@ pub(in crate::shell) fn moments() -> Vec<Moment> {
         ),
         ("08-muted", vec![Event::Waiting, Event::Muted]),
         ("09-again", vec![Event::Connecting(true)]),
-        ("10-low", vec![limits(120, true), Event::Waiting, loud()]),
+        ("10-low", vec![limits(55, true), Event::Waiting, loud()]),
         ("11-ending", vec![limits(20, true), loud()]),
         ("12-limit", vec![Event::Ended(Failure::Limit)]),
         ("13-lost", vec![Event::Ended(Failure::Network)]),
@@ -76,6 +84,7 @@ pub(in crate::shell) fn moments() -> Vec<Moment> {
             "15-refused",
             vec![Event::Ended(Failure::Device(Fault::MicrophoneDenied))],
         ),
+        ("16-quiet", vec![Event::Ended(Failure::Quiet)]),
     ]
 }
 
@@ -168,6 +177,56 @@ fn a_cut_off_answer_says_so_until_the_words_are_known() -> anyhow::Result<()> {
             s.voice.live.as_mut().unwrap().asks = Asks::No;
             s.voice_blur(cx);
             assert!(s.voice.live.is_none());
+        })
+    })
+}
+
+#[test]
+fn a_forgotten_microphone_stops_but_not_beside_an_agent_at_work() -> anyhow::Result<()> {
+    bench::run(|b| {
+        let _events = unanswered(b)?;
+        b.update(|s, w, cx| {
+            let tick = || Event::Limits {
+                seconds: 900,
+                micros: 900_000,
+                low: false,
+            };
+            let long_ago = |s: &mut Shell| {
+                s.voice.live.as_mut().unwrap().heard = Instant::now() - QUIET;
+            };
+            assert!(!s.live_open());
+            s.live_event(Event::Waiting, w, cx);
+            assert!(s.live_open());
+            long_ago(s);
+            s.live_event(Event::Sounding([0.5; 5]), w, cx);
+            s.live_event(tick(), w, cx);
+            assert!(s.voice.live.is_some());
+            let scope = s.store.scope().0;
+            Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).runs)
+                .active
+                .push(zephium_host::cards::runs::Key {
+                    profile: scope.profile,
+                    space: scope.space,
+                    workspace: scope.workspace.unwrap(),
+                    run: zephium_core::product::ResourceId::generate(),
+                });
+            long_ago(s);
+            s.live_event(tick(), w, cx);
+            assert!(s.voice.live.is_some());
+            Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).runs)
+                .active
+                .clear();
+            long_ago(s);
+            s.live_event(tick(), w, cx);
+            assert!(s.voice.live.is_none());
+            assert!(matches!(
+                s.island.voice,
+                Some(Voice::Disconnected(
+                    "It was quiet, so I stopped listening.",
+                    "",
+                    "Go on"
+                ))
+            ));
         })
     })
 }
