@@ -31,8 +31,15 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
+    GetCursorPos, GetForegroundWindow, GetMessageTime, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
 };
+
+/// Queue time of the last message retrieved on this thread, in wrapping milliseconds.
+/// Read during key dispatch, before translation posts a separate character message.
+pub fn message_time() -> u32 {
+    // SAFETY: this reads the calling thread's message state and takes no pointers.
+    unsafe { GetMessageTime() as u32 }
+}
 
 pub use apps::read;
 pub use board::{

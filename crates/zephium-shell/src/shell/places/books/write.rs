@@ -271,6 +271,7 @@ pub(crate) trait Writes: Desk {
         d.linking = None;
         d.growing = false;
         d.group = None;
+        d.pressed = note::TypingTime::Untimed;
         d.list.scroll_to_reveal_item(row);
         let sub = cx.subscribe_in(&input, w, |s, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change) {
@@ -343,6 +344,10 @@ pub(crate) trait Writes: Desk {
         let typed = added.chars().next_back();
         let with = Words::formed(added, form);
         d.writing.words.replace(range.clone(), with);
+        #[cfg(target_os = "macos")]
+        if cx.is_test() {
+            d.pressed = note::TypingTime::Edit(cx.background_executor().now());
+        }
         if !d.store(true) {
             self.paragraph(row, range.start, w, cx);
             return self.say("This note is too long", cx);
@@ -425,6 +430,11 @@ pub(crate) trait Writes: Desk {
                 }
             }
         } else if typed.is_whitespace() && line.words.settle_address(caret) {
+            #[cfg(windows)]
+            {
+                // Turning an address into a link belongs to the same key.
+                d.pressed = d.group.unwrap_or_default();
+            }
             d.store(true);
         }
     }
@@ -1292,6 +1302,13 @@ pub(crate) trait Writes: Desk {
 
     /// A key the field would keep to itself. False leaves it to the field.
     fn go(&mut self, go: Go, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Bound deletion actions run before key capture.
+        #[cfg(windows)]
+        if matches!(go, Go::Back | Go::Forward)
+            && let Some(d) = self.doc_mut()
+        {
+            d.pressed = note::TypingTime::key(cx);
+        }
         let caret = self.caret(cx);
         let marked = self.marked(cx);
         let Some(field) = self.field() else {

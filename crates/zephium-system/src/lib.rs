@@ -28,11 +28,11 @@ use self::windows as system;
 #[cfg(target_os = "macos")]
 use mac as system;
 
-#[cfg(target_os = "windows")]
-pub use system::round;
 pub use system::Front;
 #[cfg(target_os = "macos")]
 pub use system::SpaceKey;
+#[cfg(target_os = "windows")]
+pub use system::{message_time, round};
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
 /// covers what is below, already multiplied.
