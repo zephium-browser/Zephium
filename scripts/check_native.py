@@ -473,7 +473,7 @@ def ready(binary, env, world):
                     return False
                 if what == "resident-page":
                     if not any(row.lower().endswith(" msedgewebview2.exe")
-                               for row in quit_windows.children(app.pid)):
+                               for row in quit_windows.children(app.pid).splitlines()):
                         return False
                 else:
                     deadline = time.monotonic() + 10
