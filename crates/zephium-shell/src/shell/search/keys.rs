@@ -145,6 +145,24 @@ impl SearchLayer {
         })
     }
 
+    /// The same pages by name and site, in the same order.
+    pub(in crate::shell) fn spoken_names(&self) -> Vec<(String, String)> {
+        let Some((_, layout)) = &self.laid.open else {
+            return vec![];
+        };
+        let pages = self.sheet().into_iter().flat_map(|sheet| &sheet.pages);
+        pages
+            .take(layout.pages.len())
+            .map(|p| {
+                let site = p.url.host_str().unwrap_or_default();
+                (
+                    p.title.to_string(),
+                    site.trim_start_matches("www.").to_owned(),
+                )
+            })
+            .collect()
+    }
+
     pub(in crate::shell) fn spoken_result(
         &mut self,
         number: usize,

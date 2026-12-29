@@ -33,7 +33,8 @@ pub enum Voice {
     Listening(gpui::Entity<Spoken>),
     Finishing,
     Live(gpui::Entity<Spoken>, bool),
-    Disconnected(&'static str),
+    /// Why, and the system setting that helps.
+    Disconnected(&'static str, &'static str),
     Issue(zephium_host::voice::Fault),
     /// What was heard of the person so far, and how loud they are.
     Hears(SharedString, [f32; 5]),
@@ -191,16 +192,21 @@ impl Shell {
         let over_page = self.place != Place::Canvas;
         if let Some(voice) = self.island.voice.clone() {
             let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
-            let limits = self.live_limits().map(|(seconds, micros, low)| {
-                let amount = micros as f64 / 1e6;
+            // Nothing counts down before them. It is said once it matters.
+            let ends = self.live_limits().and_then(|(seconds, _, low)| {
+                if seconds <= 30 {
+                    Some("Voice ends in less than half a minute")
+                } else {
+                    low.then_some("Voice is close to its limit")
+                }
+            });
+            let limits = ends.map(|words| {
                 div()
-                    .step(text::body())
-                    .text_color(cx.look().ink.primary)
-                    .child(if low {
-                        format!("Near the voice limit · up to {seconds}s or ${amount:.2}")
-                    } else {
-                        format!("Up to {seconds}s or ${amount:.2} left")
-                    })
+                    .px(space::s12())
+                    .pt(space::s6())
+                    .step(text::small())
+                    .text_color(cx.look().ink.secondary)
+                    .child(words)
             });
             let row = self.voice_part(voice, wide, cx);
             return (

@@ -64,25 +64,26 @@ pub enum Status {
     NeedsPermission,
     Stopped,
     Waiting,
+    Idle,
 }
 
 fn declaration() -> serde_json::Value {
     let tools = [
-        (Action::Find, "Reveal a card. Text is @number from the current view, exact name, this, left or right."),
+        (Action::Find, "Show where a card is, without moving it. Text is @number from the current view, exact name, this, left or right."),
         (Action::Close, "Close one open page card. Text as for find."),
         (Action::Answer, "Answer the displayed question. Text is the exact words the person spoke. Never infer consent."),
-        (Action::Save, "Only when explicitly asked to keep our talk. Text is note or tasks; for tasks add one title per newline."),
+        (Action::Save, "Keep this whole conversation, only when they ask for the conversation itself. Text is the word note, or tasks and one title per newline."),
         (Action::Assign, "Schedule work. Text is three lines: me, Zephium or named coding agent; local YYYY-MM-DD HH:MM or now; task title."),
         (Action::Search, "Show a search on the canvas. Text is the query including weather, time, movie or product as applicable."),
         (Action::Open, "Go to a site. Text is the public hostname or a card reference as for find."),
-        (Action::Result, "Open a visible search result. Text is its one-based number as digits."),
+        (Action::Result, "Open a visible search result. Text is its number from results in the screen data, as digits."),
         (Action::Read, "Ask about the front page or selection. Text is the question, optionally prefixed with @number and newline."),
-        (Action::Note, "Make a note. Text is the note."),
-        (Action::Task, "Add a task. Text is the title including any due date."),
-        (Action::Arrange, "Place this card next to another. Text is the other card reference as for find, or these two to arrange the selected pair."),
+        (Action::Note, "Write a new note, whatever it says. Text is what it says."),
+        (Action::Task, "Add a task. Text is its title in their words without the day. If they said a day, a second line has it in English: today, tomorrow, friday or YYYY-MM-DD, then at HH:MM."),
+        (Action::Arrange, "Move a card. Text is two lines: the card as for find, then left, right, up or down if they name a direction, otherwise the card to put it next to. Or only these two."),
         (Action::Agent, "Start the main agent for research, decisions or work. Text is the request."),
         (Action::Coding, "Start a specifically named coding agent. Text is its name, a newline and the task."),
-        (Action::Status, "Check progress. Text is empty for the current run or the name of its agent.")
+        (Action::Status, "Check one agent. Text is empty for the current run or the name of its agent.")
     ];
     let tools = tools.map(|(name, description)| json!({"name":name, "description":description}));
     json!({"type":"open", "tools":tools})
@@ -103,7 +104,10 @@ pub enum Event {
         complete: bool,
     },
     Waiting,
-    Connecting,
+    /// The system asks the person for the microphone. Nothing is connected yet.
+    Asking,
+    /// True when a connection was lost and is tried again.
+    Connecting(bool),
     Hearing,
     Listening([f32; 5]),
     Thinking,
@@ -118,17 +122,27 @@ pub struct Call {
     pub text: String,
     generation: u64,
     current: Arc<AtomicU64>,
-    id: String,
-    reply: mpsc::Sender<(u64, String, Status)>,
+    id: Option<String>,
+    reply: mpsc::Sender<(String, Status)>,
 }
 impl Call {
     pub fn current(&self) -> bool {
         self.current.load(Ordering::Acquire) == self.generation
     }
-    pub fn finish(self, status: Status) {
-        if self.current() {
-            let _ = self.reply.try_send((self.generation, self.id, status));
+    pub fn finish(mut self, status: Status) {
+        self.settle(status)
+    }
+    fn settle(&mut self, status: Status) {
+        if let Some(id) = self.id.take() {
+            let _ = self.reply.try_send((id, status));
         }
+    }
+}
+/// The service waits for every call. One nobody acted on was stopped, and a
+/// call it has given up itself no longer counts there.
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.settle(Status::Stopped)
     }
 }
 /// Opens the connection to the service the way the rest of the app reaches it.
@@ -192,7 +206,7 @@ pub struct Session {
     control: Arc<Control>,
     muted: watch::Sender<bool>,
     current: Arc<AtomicU64>,
-    announce: mpsc::Sender<(u64, String)>,
+    announce: mpsc::Sender<String>,
     _worker: tokio::task::JoinHandle<()>,
     #[cfg(target_os = "macos")]
     _observers: Option<audio::Observers>,
@@ -205,12 +219,11 @@ impl Drop for Session {
     }
 }
 impl Session {
-    /// Read a short answer without making it part of the command history.
+    /// Read a short answer without making it part of the command history. It
+    /// waits until nobody speaks.
     pub fn announce(&self, text: String) {
         if !self.control.stopped() && !*self.muted.borrow() && text.len() <= 2048 {
-            let _ = self
-                .announce
-                .try_send((self.current.load(Ordering::Acquire), text));
+            let _ = self.announce.try_send(text);
         }
     }
     pub fn mute(&self, on: bool) {
@@ -269,10 +282,13 @@ impl Session {
             current: current.clone(),
         };
         let worker = tokio::spawn(async move {
-            let end = match timeout(Duration::from_secs(20), service).await {
-                Ok(Ok(service)) => driver.run(service).await,
-                Ok(Err(reason)) => reason,
-                Err(_) => Failure::Network,
+            let end = match driver.allow().await {
+                Err(reason) => reason,
+                Ok(()) => match timeout(Duration::from_secs(20), service).await {
+                    Ok(Ok(service)) => driver.run(service).await,
+                    Ok(Err(reason)) => reason,
+                    Err(_) => Failure::Network,
+                },
             };
             driver.current.fetch_add(1, Ordering::AcqRel);
             let _ = driver.events.send(Event::Ended(end)).await;
@@ -295,7 +311,7 @@ impl Session {
 struct Driver {
     views: mpsc::Receiver<(u64, String)>,
     audio: Arc<dyn Audio>,
-    answers: mpsc::Receiver<(u64, String)>,
+    answers: mpsc::Receiver<String>,
     control: Arc<Control>,
     events: mpsc::Sender<Event>,
     mute: watch::Receiver<bool>,
@@ -328,6 +344,11 @@ enum Incoming {
         text: String,
     },
 }
+/// About nine seconds in all, enough to change from one network to another.
+const RETRIES: u32 = 5;
+/// How long a sound here may stand as speech before the service hears it too.
+const UNCONFIRMED: Duration = Duration::from_millis(1200);
+
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 async fn send(ws: &mut Socket, message: Message) -> Result<(), Failure> {
@@ -339,24 +360,54 @@ async fn send(ws: &mut Socket, message: Message) -> Result<(), Failure> {
 fn wire(value: serde_json::Value) -> Message {
     Message::text(value.to_string())
 }
+#[derive(Default)]
+struct Held {
+    call: Option<(Action, String, String)>,
+    sound: Vec<u8>,
+    cut: audio::Cut,
+}
 impl Driver {
     fn emit(&self, event: Event) -> Result<(), Failure> {
         self.events.try_send(event).map_err(|_| Failure::Stopped)
     }
+    /// The permission comes before the connection: a session has a limited
+    /// time, and a person reads the system's question in their own.
+    async fn allow(&mut self) -> Result<(), Failure> {
+        if !self.audio.undecided() {
+            return Ok(());
+        }
+        self.emit(Event::Asking)?;
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let audio = self.audio.clone();
+        std::thread::Builder::new()
+            .name("live-permission".into())
+            .spawn(move || {
+                let _ = answer.send(audio.allow());
+            })
+            .map_err(|_| Failure::Device(Fault::NoMicrophone))?;
+        let allowed = answered.await.map_err(|_| Failure::Stopped)?;
+        if self.control.stopped() {
+            return Err(Failure::Stopped);
+        }
+        allowed.map_err(Failure::Device)
+    }
     async fn run(&mut self, session: Service) -> Failure {
-        for attempt in 0..=2 {
+        let mut attempt = 0;
+        let mut again = false;
+        while attempt <= RETRIES {
             if self.control.stopped() {
                 return Failure::Stopped;
             }
-            if self.emit(Event::Connecting).is_err() {
+            if self.emit(Event::Connecting(again)).is_err() {
                 return Failure::Stopped;
             }
             if attempt > 0 {
-                sleep(Duration::from_millis(300 * attempt)).await;
+                sleep(Duration::from_millis(150 << attempt)).await;
                 if self.control.stopped() {
                     return Failure::Stopped;
                 }
             }
+            let began = Instant::now();
             let error = self
                 .connect(&session)
                 .await
@@ -366,8 +417,29 @@ impl Driver {
             if error != Failure::Network {
                 return error;
             }
+            if began.elapsed() > Duration::from_secs(10) {
+                attempt = 0;
+            }
+            again = true;
+            attempt += 1;
         }
         Failure::Network
+    }
+    fn call(
+        &self,
+        action: Action,
+        text: String,
+        id: String,
+        reply: &mpsc::Sender<(String, Status)>,
+    ) -> Result<(), Failure> {
+        self.emit(Event::Call(Call {
+            action,
+            text,
+            id: Some(id),
+            generation: self.current.load(Ordering::Acquire),
+            current: self.current.clone(),
+            reply: reply.clone(),
+        }))
     }
     async fn connect(&mut self, session: &Service) -> Result<(), Failure> {
         let mut request = session
@@ -428,7 +500,10 @@ impl Driver {
         let (reply, mut results) = mpsc::channel(4);
         let mut device = Device::new(self.control.clone());
         let mut speech = audio::Speech::default();
+        let mut gate = audio::Gate::default();
         let mut local = None;
+        // What came while a sound here was not yet known to be speech.
+        let mut held = Held::default();
         let mut remote = false;
         let mut ready = false;
         let mut muted = false;
@@ -447,18 +522,18 @@ impl Driver {
             enum Next {
                 Tick,
                 Mute,
-                Result(u64, String, Status),
+                Result(String, Status),
                 Frame(Result<audio::Frame, Fault>),
                 Wire(Message),
-                Answer(u64, String),
+                Answer(String),
                 View(u64, String),
             }
             let next = tokio::select! {
                 Some((epoch,view)) = self.views.recv(), if ready && !muted => Next::View(epoch,view),
                 _ = tick.tick() => Next::Tick,
                 _ = self.mute.changed(), if ready => Next::Mute,
-                Some((generation,id,status)) = results.recv() => Next::Result(generation,id,status),
-                Some((generation,text)) = self.answers.recv(), if ready && !muted && listening && !speaking => Next::Answer(generation,text),
+                Some((id,status)) = results.recv() => Next::Result(id,status),
+                Some(text) = self.answers.recv(), if ready && !muted && listening && !speaking && !remote && local.is_none() => Next::Answer(text),
                 Some(frame) = device.input.recv(), if ready && !muted => Next::Frame(frame),
                 msg = ws.next() => Next::Wire(msg.ok_or(Failure::Network)?.map_err(|_|Failure::Network)?),
             };
@@ -471,10 +546,8 @@ impl Driver {
                         send(ws, wire(json!({"type":"view","text":view}))).await?;
                     }
                 }
-                Next::Answer(generation, text) => {
-                    if generation == self.current.load(Ordering::Acquire) {
-                        send(ws, wire(json!({"type":"announce", "text":text}))).await?;
-                    }
+                Next::Answer(text) => {
+                    send(ws, wire(json!({"type":"announce", "text":text}))).await?;
                 }
                 Next::Tick => {
                     if renewed.elapsed() > Duration::from_secs(if ready { 20 } else { 12 }) {
@@ -485,6 +558,10 @@ impl Driver {
                         last = Instant::now();
                     }
                     if ready && !muted {
+                        if device.follow(self.audio.clone())? {
+                            speech = audio::Speech::default();
+                            gate = audio::Gate::default();
+                        }
                         device.check()?;
                         if speaking && listening && device.empty() {
                             speaking = false;
@@ -497,9 +574,12 @@ impl Driver {
                     muted = *self.mute.borrow_and_update();
                     self.current.fetch_add(1, Ordering::AcqRel);
                     speech = audio::Speech::default();
+                    gate = audio::Gate::default();
                     local = None;
+                    held = Held::default();
                     remote = false;
                     device.stop();
+                    while self.answers.try_recv().is_ok() {}
                     send(ws, wire(json!({"type":"mute", "on":muted}))).await?;
                     if muted {
                         self.emit(Event::Muted)?
@@ -509,20 +589,23 @@ impl Driver {
                         speaking = false;
                     }
                 }
-                Next::Result(generation, id, status) => {
-                    if generation == self.current.load(Ordering::Acquire) {
-                        send(ws, wire(json!({"type":"result", "id":id, "status":status}))).await?;
-                    }
+                Next::Result(id, status) => {
+                    send(ws, wire(json!({"type":"result", "id":id, "status":status}))).await?;
                 }
                 Next::Frame(frame) => {
                     let samples = frame.map_err(Failure::Device)?;
                     if *self.mute.borrow() || self.control.stopped() {
                         continue;
                     }
-                    match speech.observe(samples.peak) {
+                    let over = gate.over(speaking && !device.empty());
+                    let level = device.level();
+                    let edge = speech.observe(samples.peak, over.then_some(level));
+                    gate.learn(samples.peak, speech.room(), level, edge);
+                    match edge {
                         Some(true) if local.is_none() && !remote => {
                             self.current.fetch_add(1, Ordering::AcqRel);
-                            local = Some((device.interrupt(), Instant::now()));
+                            held.cut = device.interrupt();
+                            local = Some((held.cut.ms(), Instant::now()));
                             if speaking {
                                 self.emit(Event::Interrupted)?;
                             }
@@ -538,19 +621,34 @@ impl Driver {
                         Some(true) => listening = true,
                         _ => {}
                     }
-                    if local.is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(2))
-                        && !speech.talking()
+                    if local.is_some_and(|(_, at)| at.elapsed() > UNCONFIRMED) && !speech.talking()
                     {
+                        // A cough or a door. What it held up goes on.
                         local = None;
-                        listening = true;
-                        self.emit(Event::Waiting)?;
+                        let Held { call, sound, cut } = std::mem::take(&mut held);
+                        listening = sound.is_empty() && cut.is_empty();
+                        speaking = !listening;
+                        if speaking {
+                            device.resume(cut);
+                            device.enqueue(&sound)?;
+                            self.emit(Event::Speaking)?;
+                        } else if call.is_none() {
+                            self.emit(Event::Waiting)?;
+                        }
+                        if let Some((action, text, id)) = call {
+                            self.call(action, text, id, &reply)?;
+                        }
                     }
                     if device.meter_due() && listening && !speaking {
                         levels.rotate_left(1);
                         levels[4] = samples.peak;
                         let _ = self.events.try_send(Event::Listening(levels));
                     }
-                    send(ws, Message::binary(samples.bytes)).await?;
+                    // The service takes a tenth of a second at a time.
+                    let heard = gate.pass(samples.bytes, over, speech.talking());
+                    for part in heard.chunks(4800) {
+                        send(ws, Message::binary(part.to_vec())).await?;
+                    }
                 }
                 Next::Wire(message) => match message {
                     Message::Close(frame) => {
@@ -564,7 +662,12 @@ impl Driver {
                         })
                     }
                     Message::Binary(bytes) if ready => {
-                        if !muted && local.is_none() {
+                        if !muted && local.is_some() {
+                            held.sound.extend_from_slice(&bytes);
+                            if held.sound.len() > audio::LONGEST * 2 {
+                                return Err(Failure::Protocol);
+                            }
+                        } else if !muted {
                             device.enqueue(&bytes)?;
                             if !speaking {
                                 speaking = true;
@@ -621,6 +724,7 @@ impl Driver {
                             Incoming::Renewed => renewed = Instant::now(),
                             Incoming::Interrupt => {
                                 remote = true;
+                                held = Held::default();
                                 let ms = if let Some((ms, _)) = local.take() {
                                     ms
                                 } else {
@@ -633,7 +737,7 @@ impl Driver {
                                     }
                                     speaking = false;
                                     listening = true;
-                                    device.interrupt()
+                                    device.interrupt().ms()
                                 };
                                 send(ws, wire(json!({"type":"played", "ms":ms}))).await?;
                             }
@@ -653,15 +757,13 @@ impl Driver {
                                 {
                                     return Err(Failure::Protocol);
                                 }
-                                if local.is_none() && !muted && !*self.mute.borrow() {
-                                    self.emit(Event::Call(Call {
-                                        action: name,
-                                        text,
-                                        id,
-                                        generation: self.current.load(Ordering::Acquire),
-                                        current: self.current.clone(),
-                                        reply: reply.clone(),
-                                    }))?;
+                                if muted || *self.mute.borrow() {
+                                    continue;
+                                }
+                                if local.is_some() {
+                                    held.call = Some((name, text, id));
+                                } else {
+                                    self.call(name, text, id, &reply)?;
                                 }
                             }
                             Incoming::Done => {
@@ -718,7 +820,9 @@ mod tests {
             socket.next().await.unwrap().unwrap();
             socket.send(wire(json!({"type":"ready"}))).await.unwrap();
             let first = opened.recv().await.unwrap();
-            assert!(first.capture(&[3000; 480]));
+            for _ in 0..3 {
+                assert!(first.capture(&[3000; 480]));
+            }
             while !matches!(events.recv().await.unwrap(), Event::Hearing) {}
             session.mute(true);
             while !matches!(events.recv().await.unwrap(), Event::Muted) {}

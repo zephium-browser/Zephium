@@ -119,7 +119,7 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
     asked_for(bench, name, time, false).map(|(card, _)| card)
 }
 
-type Looks = Vec<(url::Url, gpui::RenderImage)>;
+pub(in crate::shell) type Looks = Vec<(url::Url, gpui::RenderImage)>;
 
 /// The pictures of a search.
 fn looks(name: &str, subject: &Subject) -> Looks {
@@ -201,7 +201,7 @@ fn asked_for(
 }
 
 /// Shows what was found as an answer of its own.
-pub(super) fn show(
+pub(in crate::shell) fn show(
     bench: &mut Bench,
     name: &str,
     found: Subject,

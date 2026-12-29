@@ -40,13 +40,20 @@ impl Shell {
                         .on_press(self.on_shell(cx, move |s, _, _| s.mute_live(!muted))),
                 )
                 .child(close),
-            Voice::Disconnected(why) => base
+            Voice::Disconnected(why, setting) => base
                 .child(label(why))
-                .child(
+                .child(if setting.is_empty() {
                     Button::new("live-retry", "Try again")
                         .size(ButtonSize::Small)
-                        .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
-                )
+                        .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx)))
+                } else {
+                    Button::new("live-settings", "Settings")
+                        .size(ButtonSize::Small)
+                        .on_press(self.on_shell(cx, move |s, _, cx| {
+                            s.cancel_voice(cx);
+                            cx.open_url(setting)
+                        }))
+                })
                 .child(close),
             Voice::Listening(line) => base
                 .child(div().min_w_0().flex_1().child(line))
