@@ -66,6 +66,19 @@ fn admit_native_url_refusal(
     true
 }
 
+fn refuse_initial_navigation(permit: &EventPermit, sink: &super::Sink, id: ItemId) {
+    // The terminal event retires this generation. Give the page its load
+    // failure first, as for a refusal before the first navigation commits.
+    permit.emit(
+        sink,
+        EngineEvent::NativeNavigationRefused {
+            id,
+            embedded: false,
+        },
+    );
+    permit.emit(sink, EngineEvent::ViewCreationFailed { id });
+}
+
 pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
@@ -899,7 +912,7 @@ impl EngineHost {
             true
         };
         if !public_target(url) {
-            event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+            refuse_initial_navigation(&event_permit, &self.sink, id.get());
             return None;
         }
         #[cfg(target_os = "macos")]

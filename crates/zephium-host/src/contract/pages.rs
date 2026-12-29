@@ -634,6 +634,13 @@ impl MainThread {
             }
         }
         if self.canvas.scope == canvas.scope {
+            // A stopped preview has no resident view for the partition check
+            // below. Its refusal must not prevent a committed visit.
+            self.stopped.retain(|id, _| {
+                !self.canvas.bindings.anonymous.contains(id)
+                    || canvas.bindings.anonymous.contains(id)
+                    || !canvas.bindings.pages.contains(id)
+            });
             let removed: Vec<_> = self
                 .canvas
                 .bindings

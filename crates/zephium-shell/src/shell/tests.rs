@@ -2003,6 +2003,53 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
     })
 }
 
+#[test]
+fn a_saved_citation_cannot_visit_a_different_document_on_the_old_card() -> anyhow::Result<()> {
+    use super::conversation::dialogue::{Came, TalkIntent};
+
+    run(|b| {
+        let (source, front) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(front, w, cx);
+            let run = m::ResourceId::from(1_u128);
+            let mut view = an_answer(1);
+            view.sources.push(answer::Source {
+                card: Some(source),
+                site: "a.example".into(),
+                icon: None,
+                title: "Timetable".into(),
+                url: Some("https://a.example/timetable".into()),
+                live: false,
+                entered: false,
+                picture: None,
+            });
+            let came = Came {
+                view: Some(view.into()),
+                ..Came::default()
+            };
+            s.dialogue.update(cx, |d, _| {
+                d.pretend(run, "Which train?".into(), (Some(source), None), came)
+            });
+            let state = Arc::make_mut(&mut s.store.state);
+            let canvas = Arc::make_mut(&mut state.canvas);
+            Arc::make_mut(&mut canvas.bindings).anonymous.insert(source);
+            let pages = Arc::make_mut(&mut state.pages);
+            let old = Arc::make_mut(pages.cards.entry(source).or_default());
+            old.url = "https://a.example/later".into();
+            old.gone = true;
+            old.failed = true;
+            s.talk_intent(&TalkIntent::Cite(run, 1, true), w, cx);
+            assert_eq!(s.open_page_id(), Some(front));
+            assert!(s
+                .waiting_edits
+                .borrow()
+                .iter()
+                .all(|edit| edit.asked.visiting() != Some(source)));
+            assert!(s.notices.message.is_some());
+        })
+    })
+}
+
 /// An answer of a few paragraphs.
 fn an_answer(paragraphs: u16) -> answer::AnswerView {
     use answer::{AnswerView, Block, Part};

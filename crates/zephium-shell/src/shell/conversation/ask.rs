@@ -833,13 +833,15 @@ impl Shell {
         let page = self.open_page_id()?;
         let talk = self.front.talk.as_ref()?;
         let tools = &self.front.tools;
-        let stopped = self.page_state(page).is_some_and(|p| p.failed || p.gone);
+        let state = self.page_state(page);
         let about = tools.about.as_ref();
         if self.store.link.private {
             Some("Agents are off in private windows. You can still find text on this page.")
         } else if !self.store.state.canvas.bindings.cards.contains_key(&page) {
             Some("This app has no workspace card. Open the page in a workspace to ask about it.")
-        } else if stopped {
+        } else if state.is_some_and(|p| p.failed) {
+            Some("This page couldn’t be opened. Check the address or reload it to ask a question.")
+        } else if state.is_some_and(|p| p.gone) {
             Some("This page stopped. Copy its link or reload it to ask a question.")
         } else if self.companion.left_out.contains(&page) {
             None
@@ -853,7 +855,7 @@ impl Shell {
                     false => "No readable text here. Paste a passage to ask about it.",
                 },
             )
-        } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
+        } else if tools.epoch == 0 && state.is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if about.is_none() {
             talk.reads_long().then_some("Reading the page…")
@@ -1168,16 +1170,19 @@ impl Shell {
         let Some((card, url, quote)) = found else {
             return;
         };
-        let page = self.open_page_id();
-        if Some(card) == page {
-            let current =
-                crate::shell::page::talk::same_page(self.page_address(card).as_deref(), &url);
-            if !current {
-                if goes {
-                    self.notice("This passage belongs to the previous page.", cx);
-                }
-                return;
+        let here = Some(card) == self.open_page_id();
+        // The address field can open a different card when the source has
+        // stopped. Check the source before a click turns a preview into a visit.
+        let visiting = goes && self.store.state.canvas.bindings.pages.contains(&card);
+        if (here || visiting)
+            && !crate::shell::page::talk::same_page(self.page_address(card).as_deref(), &url)
+        {
+            if goes {
+                self.notice("This passage belongs to the previous page.", cx);
             }
+            return;
+        }
+        if here {
             let epoch = self.front.tools.epoch;
             self.ask_page(
                 PageAsk::Passage {
