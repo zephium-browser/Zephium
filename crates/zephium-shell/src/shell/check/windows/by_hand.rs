@@ -568,6 +568,14 @@ impl Walk<'_> {
         if what == "give" {
             return self.at(window).update(|s, _, cx| s.give_offered(cx));
         }
+        // As from the coding agents in the bar.
+        if what == "begin" {
+            return self.at(window).update(|s, w, cx| {
+                let first = s.working.installed.first().cloned();
+                s.begin_session(first.context("no coding agent")?, w, cx);
+                Ok(())
+            })?;
+        }
         self.at(window).update(|s, w, cx| {
             let layer = s.session_layer.read(cx);
             let card = s.working.chosen.or(layer.works.last().map(|w| w.card));

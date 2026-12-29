@@ -37,6 +37,31 @@ fn only_a_page_shown_from_a_folder_counts_as_one() {
     }
 }
 
+#[test]
+fn a_page_of_this_computer_can_be_given_as_well() {
+    for (title, url, name) in [
+        (
+            "The issue",
+            "https://a.example/issue?token=1",
+            "The issue (a.example)",
+        ),
+        (
+            "Shop",
+            "http://localhost:5173/cart?user=1",
+            "Shop (localhost:5173)",
+        ),
+        (
+            "Plan",
+            "http://me:secret@intranet.example:81/",
+            "Plan (intranet.example)",
+        ),
+        ("", "http://127.0.0.1:8080/", "127.0.0.1:8080"),
+        ("Drawing", "about:blank", "Drawing"),
+    ] {
+        assert_eq!(page_name(title, url), name);
+    }
+}
+
 #[tokio::test]
 async fn it_works_apart_wherever_something_lies() {
     let dir = tempfile::tempdir().unwrap();

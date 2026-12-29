@@ -192,6 +192,11 @@ pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
     )?;
     picture(shots, issue, "issue")?;
     picture(shots, source, "source")?;
+    // Who gets it is one press on the coding agents in the bar.
+    super::bar::click(shots, gpui::point(gpui::px(940.), gpui::px(855.)))?;
+    shots.rest()?;
+    shots.take("menu")?;
+    super::tools::press(shots, super::tools::keys("escape", 1))?;
     let given = [issue, source, how];
     let card = session_on(shots, "Fix this", &given, 736, 0)?;
     for (at, name) in [(1, "1"), (10, "10"), (60, "60"), (100, "end")] {

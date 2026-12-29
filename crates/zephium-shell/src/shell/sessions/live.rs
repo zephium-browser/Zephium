@@ -737,6 +737,7 @@ impl Shell {
             };
             let (review, changes) = review.unzip();
             let unread = Self::read_along(&outside, scope, &mut selected, &pages).await;
+            let _ = this.update(cx, |s, _| s.as_they_lie(&mut selected));
             let sent = outside
                 .message(
                     key,
@@ -962,6 +963,17 @@ impl Shell {
         );
     }
 
+    /// Reading takes a moment, and a thing may have moved or been named anew
+    /// meanwhile. It is still what was given.
+    fn as_they_lie(&self, selected: &mut [Selected]) {
+        let cards = &self.store.state.canvas.bindings.cards;
+        for one in selected {
+            if let Some(changed) = cards.get(&one.card) {
+                one.changed = *changed;
+            }
+        }
+    }
+
     /// The things of the canvas and the files that go along with some words.
     fn goes_along(&mut self, given: &[Given]) -> (Vec<Selected>, Vec<Attachment>) {
         let cards = &self.store.state.canvas.bindings.cards;
@@ -1096,6 +1108,7 @@ impl Shell {
                 let _ = outside.act(key, Action::Finish).await;
             }
             let unread = Self::read_along(&outside, scope, &mut selected, &pages).await;
+            let _ = this.update(cx, |s, _| s.as_they_lie(&mut selected));
             let _ = this.update(cx, |s, cx| {
                 let told = |w: &mut Work| {
                     w.reads = 0;

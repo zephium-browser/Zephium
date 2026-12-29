@@ -154,6 +154,10 @@ pub(in crate::shell) fn way(work: &Work) -> Option<(&'static str, SessionIntent)
     }
 }
 
+fn only_named(title: &str) -> String {
+    format!("It knows only the name of “{title}”")
+}
+
 impl SessionLayer {
     /// How it is read now.
     fn reading(&self, card: CardId) -> Reading {
@@ -365,7 +369,15 @@ impl SessionLayer {
         let waits = work.request().is_some();
         let over = !work.works() && !waits && !files.is_empty();
         let narrow = work.beside;
+        // A page it could not read is told of while it can still help.
+        let blind = work.unread.iter().find(|u| !u.reads);
+        let blind = blind.filter(|_| work.works() && !waits);
         let answers: Vec<_> = match narrow || width > zephium_ui::tokens::size::menu_wide() {
+            true if blind.is_some() => {
+                let lets = blind.map(|one| self.lets_read(work.card, one.page, cx));
+                let lets = lets.map(|l| l.draw(0, &look, Scale(0.86)).into_any_element());
+                lets.into_iter().collect()
+            }
             true if over => {
                 let way = self.way(work, cx).into_iter();
                 way.map(|w| w.draw(0, &look, Scale(0.86)).into_any_element())
@@ -395,7 +407,10 @@ impl SessionLayer {
                 false => several(&files),
             },
             now: match exact.is_empty() {
-                true => work.came().unwrap_or_else(|| work.now()),
+                true => match blind {
+                    Some(one) => only_named(&one.title).into(),
+                    None => work.came().unwrap_or_else(|| work.now()),
+                },
                 false => "Wants to run this".into(),
             },
             exact,
@@ -403,9 +418,10 @@ impl SessionLayer {
             checked: over.then(|| self.checks(work, &look)),
             changes: changes.filter(|_| !waits),
             // What it wants has to be read. Any other keeps off its neighbour.
-            width: match waits && !narrow {
-                true => width.max(zephium_ui::tokens::size::menu_choices()),
-                false => width.max(zephium_ui::tokens::size::control_l() * 3.),
+            width: match (waits, narrow) {
+                (_, true) => width.max(zephium_ui::tokens::size::control_l() * 2.),
+                (true, _) => width.max(zephium_ui::tokens::size::menu_choices()),
+                _ => width.max(zephium_ui::tokens::size::control_l() * 3.),
             },
             narrow,
             answers,
@@ -529,6 +545,16 @@ impl SessionLayer {
         )
     }
 
+    fn lets_read(&self, card: CardId, page: CardId, cx: &mut Context<Self>) -> Answered {
+        Answered {
+            name: "Let it read this page".into(),
+            note: SharedString::default(),
+            main: false,
+            key: None,
+            press: Some(self.tells(move || SessionIntent::LetRead(card, page), cx)),
+        }
+    }
+
     /// Pages it knows by name only, each with the press that lets it read.
     fn unread(&self, work: &Work, s: Scale, cx: &mut Context<Self>) -> Option<AnyElement> {
         /// More are too many to be asked about one by one.
@@ -539,16 +565,10 @@ impl SessionLayer {
             let page = one.page;
             let words = match one.reads {
                 true => format!("Reading “{}”", one.title),
-                false => format!("It knows only the name of “{}”", one.title),
+                false => only_named(&one.title),
             };
             let lets = (!one.reads).then(|| {
-                let answer = Answered {
-                    name: "Let it read this page".into(),
-                    note: SharedString::default(),
-                    main: false,
-                    key: None,
-                    press: Some(self.tells(move || SessionIntent::LetRead(card, page), cx)),
-                };
+                let answer = self.lets_read(card, page, cx);
                 answer.draw(i, &look, Scale(s.0 * 0.875))
             });
             div()

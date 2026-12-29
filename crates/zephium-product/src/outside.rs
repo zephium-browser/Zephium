@@ -37,6 +37,30 @@ pub struct Selected {
     /// What a page says, where that may go along with its name.
     pub words: Option<Arc<str>>,
 }
+/// What a page is called, and where it is. Of one on this computer the port
+/// tells which it is.
+fn page_name(title: &str, url: &str) -> String {
+    if let Some(page) = WorkContextTabV1::from_page(title, url) {
+        return format!("{} ({})", page.title, page.host);
+    }
+    let title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let (title, _) = zephium_core::work::context::truncate(&title, MAX_CONTEXT_TAB_TITLE_BYTES);
+    let url = url::Url::parse(url).ok();
+    let url = url.filter(|u| u.scheme() == "http" && u.host_str().is_some());
+    let at = url.map(|u| {
+        let host = u.host_str().unwrap_or_default();
+        let port = u
+            .port()
+            .filter(|_| zephium_core::navigation::is_loopback(&u));
+        port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+    });
+    match (title.trim(), at) {
+        ("", at) => at.unwrap_or_else(|| "A page".into()),
+        (title, Some(at)) => format!("{title} ({at})"),
+        (title, None) => title.to_owned(),
+    }
+}
+
 /// So much of what one page says goes along, and of all of them together.
 pub const PAGE_WORDS: usize = 32 << 10;
 const PAGES_WORDS: usize = 96 << 10;
@@ -396,11 +420,10 @@ impl Worker<'_> {
                     let View::Page { url, title, .. } = self.read(scope, Query::Page(*id))? else {
                         return Err(Error::Missing);
                     };
-                    let page = WorkContextTabV1::from_page(&title, &url).ok_or(Error::Invalid)?;
                     let words = s.words.as_deref().unwrap_or_default();
                     let room = PAGE_WORDS.min(pages_left);
                     let (words, cut) = zephium_core::work::context::truncate(words, room);
-                    let name = format!("{} ({})", page.title, page.host);
+                    let name = page_name(&title, &url);
                     if words.trim().is_empty() || !safe(&words, PAGE_WORDS) {
                         format!("{name}. Only its name could be given.")
                     } else {
