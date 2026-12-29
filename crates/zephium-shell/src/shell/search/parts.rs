@@ -5,7 +5,7 @@ use super::place::{Below, Beside};
 use super::*;
 use url::Url;
 use zephium_host::cards::runs::regional;
-use zephium_search::{answers::Meet, Clip, Jump, Page};
+use zephium_search::{answers::Meet, Brought, Clip, Jump, Page};
 use zephium_ui::parts::found::{
     ClipCard, ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf,
     Short, Still, Told, Versus, VersusRow, Way, Whose,
@@ -549,6 +549,22 @@ impl SearchLayer {
         }
     }
 
+    pub(super) fn added_row(it: &Brought, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
+        let priced = it.page.price.is_some();
+        let fact = |(i, fact): (usize, &String)| match i {
+            0 if priced => regional(fact).into(),
+            _ => fact.clone().into(),
+        };
+        ClipRow {
+            title: it.page.title.clone().into(),
+            by: it.facts.iter().enumerate().map(fact).collect(),
+            picture,
+            wide: 0.,
+            shelf,
+            scale,
+        }
+    }
+
     pub(super) fn short(
         sheet: &Sheet,
         kind: Beside,
@@ -562,7 +578,9 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => return None,
+            Beside::Added(_) | Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => {
+                return None
+            }
         };
         Some(Short {
             words: words.into(),

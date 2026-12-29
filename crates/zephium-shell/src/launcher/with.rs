@@ -34,7 +34,7 @@ pub(super) struct With {
     asks: Option<Asks>,
     /// What led here.
     was: Option<Was>,
-    /// The files with one name, when it is about one of them.
+    /// All files that fit the words, when it is about one of them.
     over: Option<Box<With>>,
 }
 
@@ -68,36 +68,31 @@ impl Launcher {
             | What::NewNote(_)
             | What::Run(_)
             | What::Again(_)
+            | What::Ask(_)
             | What::Do(_)
             | What::Search { .. } => false,
             _ => true,
         }
     }
 
-    /// The name, when the list is about all files with one.
-    pub(super) fn files_of(&self) -> Option<&str> {
-        match &self.with.as_ref()?.of.what {
-            What::Files(name) => Some(name),
-            _ => None,
-        }
+    /// The list is about the files that fit the words before.
+    pub(super) fn is_among_files(&self) -> bool {
+        let with = self.with.as_ref();
+        with.is_some_and(|with| with.of.what == What::Files)
     }
 
-    /// The words that led to what is chosen. Those that tell files with one
-    /// name apart are not for finding one.
+    /// The words that led to what is chosen. Those that tell files apart are
+    /// not for finding one.
     pub(super) fn led_by(&self) -> &str {
         let was = self.with.as_ref().and_then(|with| with.was.as_ref());
-        let was = was.filter(|_| self.files_of().is_some());
+        let was = was.filter(|_| self.is_among_files());
         was.map_or(&self.typed, |was| &was.typed).trim()
     }
 
     /// The list is about the chosen thing now.
-    pub(super) fn about(&mut self, mut of: Found, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.files_of().map(str::to_owned);
-        if self.with.is_some() && name.is_none() || !self.has_more(&of) {
+    pub(super) fn about(&mut self, of: Found, window: &mut Window, cx: &mut Context<Self>) {
+        if self.with.is_some() && !self.is_among_files() || !self.has_more(&of) {
             return;
-        }
-        if let Some(name) = name {
-            of.detail = std::mem::replace(&mut of.name, name);
         }
         let was = Some(self.was());
         self.with = Some(With {
@@ -164,7 +159,7 @@ impl Launcher {
             (Some(Asks::Task), _) => "What is to be done",
             (Some(Asks::Word), _) => "Your own short word for it",
             (_, What::Note(_)) => "Type to add, or choose",
-            (_, What::Files(_)) => "Type a folder it is in, or choose",
+            (_, What::Files) => "Type more of its name or a folder, or choose",
             (_, What::Workspace(_)) => "Type to find something in it, or choose",
             (_, What::Task(_)) => "Type a day, or choose",
             (_, What::Command(id) | What::Turn(id, _))
@@ -197,8 +192,8 @@ impl Launcher {
         }
         self.rows = rows;
         self.under = under;
-        self.under_of = None;
-        self.phrases.clear();
+        self.late.clear();
+        self.meaning = None;
         self.web = None;
         let now = |row: &Found| matches!(row.what, What::Do(Doing::Choose(_, true)));
         self.at = At::Row(self.rows.iter().position(now).unwrap_or_default());
@@ -208,8 +203,8 @@ impl Launcher {
     }
 
     pub(super) fn all(&self, of: &Found, words: &str, cx: &App) -> Vec<Found> {
-        if let What::Files(name) = &of.what {
-            return self.files.of(name, words);
+        if of.what == What::Files {
+            return self.files.of(self.led_by(), words);
         }
         if let What::Command(id) | What::Turn(id, _) = of.what {
             let choices = commands::choices(id, &self.here);
@@ -278,6 +273,7 @@ impl Launcher {
             What::App(_) if self.is_open(what) => "Switch",
             What::Card(..) | What::Workspace(_) => "Go there",
             What::Search { .. } => "Search",
+            What::Ask(_) => "Ask",
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",
@@ -303,7 +299,7 @@ impl Launcher {
             },
             What::Do(_) => "",
             What::Copied(_) => "Paste",
-            What::Files(_) => "Show",
+            What::Files => "Show",
             _ => "Open",
         }
     }

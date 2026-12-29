@@ -12,10 +12,12 @@ use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_core::work::model::WorkModelProvider;
 use zephium_host::settings::account::{self, Model, Reply, Request};
 use zephium_host::settings::provider::{Edit, OWN};
-use zephium_ui::maker::Maker;
+use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::field::models as kit;
 use zephium_ui::parts::field::models::Shelf;
+use zephium_ui::parts::field::piece::Choice as Side;
 use zephium_ui::parts::{Button, ButtonKind};
+use zephium_ui::tokens::size;
 
 use crate::shell::places::settings::Group;
 use crate::shell::Shell;
@@ -203,7 +205,7 @@ impl Shell {
     }
 
     /// What the field says about who answers.
-    pub(in crate::shell) fn model_button(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn model_choice(&self, small: bool, cx: &Context<Self>) -> AnyElement {
         let id = self.preference(P::AnswerModel);
         let (mark, name, thinking) = if id == OWN {
             (Maker::Own, "Your own".to_owned(), None)
@@ -219,10 +221,12 @@ impl Shell {
             let name = id.rsplit('/').next().unwrap_or(&id);
             (Maker::Zephium, plan(name), None)
         };
-        kit::ModelButton::new(mark, name)
-            .thinking(thinking)
+        Side::new("choose-model", "Who answers", name)
+            .lead(MakerMark::new(mark).size(size::icon_s()))
+            .detail(thinking)
+            .short(small)
             .open(self.field.models.open)
-            .on_press(self.on_shell(cx, |this, window, cx| {
+            .on_open(self.on_shell(cx, |this, window, cx| {
                 if this.field.models.open {
                     this.close_models(window, cx)
                 } else {

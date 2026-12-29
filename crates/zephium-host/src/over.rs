@@ -212,6 +212,12 @@ impl Over {
             .await
     }
 
+    /// What came of this run was read.
+    pub async fn read(&self, scope: Scope, run: ResourceId) -> bool {
+        self.edit(scope, CanvasEdit::Intent(Intent::Reviewed(run)))
+            .await
+    }
+
     pub async fn change_task(&self, scope: Scope, task: ResourceId, change: TaskChange) -> bool {
         self.edit(
             scope,

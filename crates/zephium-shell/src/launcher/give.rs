@@ -2,15 +2,12 @@
 //! and the launcher stays where it is.
 
 use gpui::{
-    div, AnyElement, Context, IntoElement as _, Keystroke, Modifiers, ParentElement as _,
-    SharedString, Styled as _, Window,
+    div, AnyElement, Context, IntoElement as _, Keystroke, Modifiers, SharedString, Window,
 };
 use zephium_find::{Found, What};
 use zephium_host::own_keys::OwnKey;
-use zephium_ui::parts::launcher::{foot, Deed as Do, KeyCaps};
-use zephium_ui::parts::Typed as _;
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text, ActiveLook as _};
+use zephium_ui::parts::launcher::{Do, Face, Stage};
+use zephium_ui::parts::ButtonKind;
 
 use super::{Change, Has, Hearing, Launcher, No, REFUSED};
 use crate::shell::places::keyboard::{caps, pressed_everywhere};
@@ -178,82 +175,42 @@ impl Launcher {
     }
 
     pub(super) fn give_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
         let Some(gives) = &self.gives else {
             return div().into_any_element();
         };
-        let clash = gives.no.is_some();
-        let shown = caps(&gives.held, &gives.own.keys);
-        let title = match &gives.no {
-            Some(no) => told(no, &gives.own),
-            None => format!("Press the shortcut for {}", gives.own.name).into(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .justify_center()
-            .gap(space::s24())
-            .px(space::s24())
-            .child(KeyCaps::new(shown).quiet(clash))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space::s6())
-                    .child(
-                        div()
-                            .step(text::title())
-                            .text_color(look.ink.primary)
-                            .one_line()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .step(text::body())
-                            .text_color(look.ink.tertiary)
-                            .child(match &gives.no {
-                                Some(No::Has(_)) => "Move it here, or press another one.",
-                                Some(_) => "Nothing was changed.",
-                                None => {
-                                    "Other apps won’t get this shortcut while Zephium is running."
-                                }
-                            }),
-                    ),
-            )
-            .pb(space::s24())
-            .into_any_element()
-    }
-
-    pub(super) fn give_deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let leave = Do {
-            id: "do-leave",
-            name: "Cancel".into(),
-            sign: Sign::Back,
-            keys: "Esc".into(),
-            press: self.press(cx, |this, _, cx| {
+        let has = matches!(gives.no, Some(No::Has(_)));
+        let mut does = Vec::with_capacity(2);
+        if has {
+            does.push(Do {
+                kind: ButtonKind::Main,
+                ..self.deed_for("do-move", "Move it here", "↩", cx, Self::move_key)
+            });
+        }
+        does.push(
+            self.deed_for("do-leave", "Cancel", "Esc", cx, |this, _, cx| {
                 this.gives = None;
                 cx.notify();
             }),
+        );
+        let stage = Stage {
+            face: Some(Face::Keys {
+                keys: caps(&gives.held, &gives.own.keys),
+                quiet: gives.no.is_some(),
+            }),
+            title: match &gives.no {
+                Some(no) => told(no, &gives.own),
+                None => format!("Press the shortcut for {}", gives.own.name).into(),
+            },
+            lines: vec![match &gives.no {
+                Some(No::Has(_)) => "Move it here, or press another one.",
+                Some(_) => "Nothing was changed.",
+                None => "Other apps won’t get this shortcut while Zephium is running.",
+            }
+            .into()],
+            does,
+            ..Stage::default()
         };
-        let mut left = vec![leave.into_any_element()];
-        let has = |gives: &Gives| matches!(gives.no, Some(No::Has(_)));
-        if self.gives.as_ref().is_some_and(has) {
-            left.push(
-                Do {
-                    id: "do-move",
-                    name: "Move it here".into(),
-                    sign: Sign::Tick,
-                    keys: "↩".into(),
-                    press: self.press(cx, Self::move_key),
-                }
-                .into_any_element(),
-            );
-        }
-        foot(left, None, cx)
+        self.page(stage, div().into_any_element())
     }
 }
 

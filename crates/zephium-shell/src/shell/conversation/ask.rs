@@ -659,7 +659,7 @@ impl Shell {
         Some((lead, title))
     }
 
-    fn along(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn talk_along(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut ids: Vec<CardId> = self.page_along().into_iter().collect();
         ids.extend(self.chosen_along(cx));
         let each = ids.into_iter().filter_map(|id| {
@@ -786,10 +786,10 @@ impl Shell {
         Some(
             Composer {
                 waits: vec![],
-                along: self.along(cx),
+                along: self.talk_along(cx),
                 names,
                 words: written.into_any_element(),
-                tools: vec![self.can_add(cx), self.model_button(cx)],
+                tools: vec![self.can_add(cx), self.model_choice(false, cx)],
                 ends: vec![end.into_any_element()],
                 bare: false,
             }

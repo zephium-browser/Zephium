@@ -23,14 +23,15 @@ struct Walk {
     launch: Rc<Launch>,
 }
 
-/// Files that nobody has: many of one name, as a computer full of projects
-/// has them, more than are read.
+/// Files that nobody has: many of one name, as a computer full of folders has
+/// them, more than are read.
 fn files(words: &str) -> zephium_system::files::Read {
     let file = |n: usize| zephium_system::File {
         path: format!("/walk/project {n}/wiki"),
         name: "wiki".to_owned(),
         folder: true,
         used: Some(n as u32),
+        theirs: true,
     };
     let fits = "wiki".starts_with(words) && !words.is_empty();
     zephium_system::files::Read {
@@ -181,7 +182,7 @@ impl Walk {
         let rows = self.rows(cx);
         println!("LAUNCHER wik: {rows:?}");
         let folders = rows.iter().filter(|r| *r == "wiki").count();
-        ensure!((1..=3).contains(&folders), "{folders} of one name");
+        ensure!(folders == 1, "{folders} of one name");
         self.press("w", COMMAND, cx)?;
         self.gone(cx).await
     }

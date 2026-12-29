@@ -78,7 +78,7 @@ colours! {
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
         rest, hover, pressed, on,
-        paper, groove, slab, slab_hover, slab_off, slab_on,
+        paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
     /// The main button: the strongest thing in its place, in ink.
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
@@ -195,6 +195,8 @@ pub struct Edges {
     pub sheet: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
+    /// The field, which has to stand off the canvas it hangs in.
+    pub field: EdgeStrength,
     pub hover_gain: f32,
     pub panel_gain: f32,
     pub window_gain: f32,
@@ -216,6 +218,7 @@ pub struct Casts {
     pub slab: [Cast; 1],
     pub control: [Cast; 2],
     pub card: [Cast; 2],
+    pub field: [Cast; 2],
     pub overlay: [Cast; 2],
 }
 
@@ -265,6 +268,7 @@ pub struct Look {
     pub raised: Raised,
     pub shadow: Casts,
     pub sidebar_cover: f32,
+    pub launcher_cover: f32,
     pub buttons: Buttons,
     pub sidebar_pieces: Pieces,
     pub chosen_row: Pieces,
@@ -308,6 +312,7 @@ impl Look {
     /// The same look where the system has no blurred desktop to offer.
     pub fn solid(mut self) -> Self {
         self.sidebar_cover = 1.;
+        self.launcher_cover = 1.;
         self
     }
 
@@ -385,6 +390,7 @@ impl Look {
             Depth::Slab => &self.shadow.slab,
             Depth::Control => &self.shadow.control,
             Depth::Card => &self.shadow.card,
+            Depth::Field => &self.shadow.field,
             Depth::Overlay => &self.shadow.overlay,
         };
         let shadows = casts.iter().map(|cast| BoxShadow {
@@ -406,6 +412,8 @@ pub enum Depth {
     Slab,
     Control,
     Card,
+    /// The field at rest.
+    Field,
     Overlay,
 }
 
@@ -496,6 +504,17 @@ impl Number for Duration {
         } else {
             Err("a time has to be at least 1")
         }
+    }
+}
+
+impl<T: Number> Number for (T, T, T) {
+    type Written = (T::Written, T::Written, T::Written);
+    fn read(written: Self::Written) -> Result<Self, &'static str> {
+        Ok((
+            T::read(written.0)?,
+            T::read(written.1)?,
+            T::read(written.2)?,
+        ))
     }
 }
 
@@ -640,6 +659,10 @@ numbers! {
         large: Step,
         display: Step,
         lead: Step,
+        typed: Step,
+        called: Step,
+        about: Step,
+        figure: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -660,6 +683,9 @@ numbers! {
         card: Pixels,
         well: Pixels,
         window: Pixels,
+        launcher: Pixels,
+        launcher_row: Pixels,
+        field_turn: Pixels,
     } + {
         pub fn inner(outer: Pixels, inset: Pixels) -> Pixels {
             (outer - inset).max(gpui::px(2.))
@@ -682,6 +708,7 @@ numbers! {
         table_row: Pixels,
         menu_row: Pixels,
         menu_tall: Pixels,
+        menu_about: Pixels,
         menu_pad: Pixels,
         menu_slop: Pixels,
     named_room: Pixels,
@@ -734,18 +761,29 @@ numbers! {
         place: Pixels,
         ask: Pixels,
         face: Pixels,
-        field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
+        field_narrow: Pixels,
+        field_piece: (Pixels, Pixels),
+        field_alone: Pixels,
+        field_sources: Pixels,
         glance: Pixels,
         launcher: Pixels,
-        launcher_high: Pixels,
         launcher_line: Pixels,
-        launcher_app: Pixels,
+        launcher_gap: Pixels,
+        launcher_piece: Pixels,
+        launcher_air: (Pixels, Pixels, Pixels),
+        launcher_edge: Pixels,
+        launcher_words: Pixels,
+        launcher_face: (Pixels, Pixels),
+        launcher_beside: Pixels,
+        launcher_row: Pixels,
+        launcher_lead: Pixels,
+        launcher_icon: Pixels,
         launcher_mark: Pixels,
+        launcher_app: Pixels,
+        launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
-        launcher_picture: (Pixels, Pixels),
-        launcher_list: Pixels,
         thinking: Pixels,
         grid: Pixels,
         drag: Pixels,

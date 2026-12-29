@@ -50,7 +50,7 @@ pub(super) fn translated(t: &Translation) -> Said {
     }
 }
 
-fn row(id: String, url: Url, title: String) -> Page {
+pub(super) fn row(id: String, url: Url, title: String) -> Page {
     Page {
         id,
         at: Some(url.clone()),

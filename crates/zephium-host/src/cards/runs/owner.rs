@@ -135,6 +135,14 @@ fn replaced<T>(now: &Option<Arc<T>>, before: &Option<Arc<T>>) -> bool {
     now.as_ref().map(Arc::as_ptr) != before.as_ref().map(Arc::as_ptr)
 }
 impl RunsView {
+    /// Whether an agent goes on by itself, waiting for nobody.
+    pub fn at_work(&self) -> bool {
+        self.active.iter().any(|key| {
+            let asks = |r: &Arc<RunView>| r.permission.is_some();
+            !self.waiting.iter().any(|(k, _)| k == key)
+                && !self.entries.get(&key.run).is_some_and(asks)
+        })
+    }
     /// Whether a run came or went, or anything differs from `before` but the
     /// words still streaming in. The order of the runs says nothing.
     pub fn differs_besides_words(&self, before: &Self) -> bool {

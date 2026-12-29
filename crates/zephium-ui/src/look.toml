@@ -12,6 +12,8 @@
 [dark]
 # Leave the system material clear. Solid and high contrast looks cover it.
 sidebar_cover = 0.0
+# The launcher lies over anything, so words on it never depend on what that is.
+launcher_cover = 0.93
 # How buttons and chips look: "lit" is a raised piece with a lit edge, "quiet"
 # is one soft tone.
 buttons = "lit"
@@ -94,6 +96,9 @@ groove = "white 0.1"
 # The piece that slides in a groove.
 slab = "grey 62"
 slab_hover = "grey 72"
+# The same on the window's material, whose brightness is not ours.
+slab_bare = "white 0.15"
+slab_bare_hover = "white 0.19"
 # The same in a switch, whose groove turns from empty to ink.
 slab_off = "grey 196"
 slab_on = "grey 26"
@@ -128,6 +133,8 @@ raised = { near = 0.27, far = 0.2, base = 0 }
 sheet = { near = 0.13, far = 0.03, base = 0 }
 level = { near = 0.15, far = 0.15, base = 0.045 }
 sunken = { near = 0.05, far = 0.2, base = 0 }
+# The field hangs in the canvas and has to stand off it.
+field = { near = 0.27, far = 0.2, base = 0 }
 # What the pointer adds.
 hover_gain = 1.55
 # A panel's edge against a control's: long edges need less.
@@ -141,6 +148,8 @@ slab = [{ y = 1, blur = 2, spread = 0, dark = 0.34 }]
 control = [{ y = 1, blur = 2, spread = 0, dark = 0.3 }, { y = 3, blur = 6, spread = -2, dark = 0.2 }]
 # A card on the canvas.
 card = [{ y = 2, blur = 6, spread = 0, dark = 0.28 }, { y = 10, blur = 24, spread = -4, dark = 0.3 }]
+# The field at rest: its edge says enough.
+field = [{ y = 0, blur = 0, spread = 0, dark = 0 }, { y = 0, blur = 0, spread = 0, dark = 0 }]
 # A menu, the open field, a card in the hand.
 overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, spread = -10, dark = 0.5 }]
 
@@ -148,6 +157,7 @@ overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, sp
 # at full white, and the far edge falls into shade.
 [light]
 sidebar_cover = 0.0
+launcher_cover = 0.95
 buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"
@@ -197,6 +207,8 @@ paper = "white 1"
 groove = "black 0.15"
 slab = "grey 255"
 slab_hover = "grey 255"
+slab_bare = "grey 255"
+slab_bare_hover = "grey 255"
 slab_off = "grey 255"
 slab_on = "grey 255"
 
@@ -227,6 +239,7 @@ raised = { near = 1, far = 0.07, base = 0.03 }
 sheet = { near = 0.7, far = 0.11, base = 0 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
+field = { near = 1, far = 0.12, base = 0.06 }
 hover_gain = 1.35
 panel_gain = 0.75
 window_gain = 0.8
@@ -235,6 +248,8 @@ window_gain = 0.8
 slab = [{ y = 0.5, blur = 2, spread = 0, dark = 0.2 }]
 control = [{ y = 0.5, blur = 1.5, spread = 0, dark = 0.13 }, { y = 2, blur = 6, spread = -1, dark = 0.09 }]
 card = [{ y = 1, blur = 2, spread = 0, dark = 0.05 }, { y = 8, blur = 22, spread = -6, dark = 0.1 }]
+# The field at rest: light on light, its edge alone would be lost.
+field = [{ y = 1, blur = 3, spread = 0, dark = 0.06 }, { y = 6, blur = 18, spread = -4, dark = 0.1 }]
 overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, spread = -12, dark = 0.17 }]
 
 # The colours people tell their profiles apart by, the same in both looks, and
@@ -290,6 +305,12 @@ large = { size = 26, line = 32, weight = 500 }
 display = { size = 38, line = 44, weight = 600 }
 # And the sentence under them.
 lead = { size = 17, line = 26, weight = 400 }
+# In the launcher: what is typed, what a thing is called, the lines about it,
+# and an answer that is a number.
+typed = { size = 19, line = 28, weight = 400 }
+called = { size = 24, line = 30, weight = 600 }
+about = { size = 14, line = 20, weight = 400 }
+figure = { size = 52, line = 64, weight = 500 }
 # The typeface, which comes with the app. It has the weights 400, 500 and 600.
 family = "Geist"
 
@@ -321,6 +342,11 @@ card = 14
 well = 10
 # The window and the field.
 window = 18
+# The piece below the launcher's line, and a chosen row in it.
+launcher = 30
+launcher_row = 13
+# Where the piece beneath the line leaves it.
+field_turn = 12
 
 # Sizes of things that are pressed, and of the icons in them.
 [size]
@@ -345,6 +371,8 @@ row = 30
 table_row = 44
 menu_row = 30
 menu_tall = 34
+# A line that says more about itself under its name.
+menu_about = 46
 # Between a menu's edge and its rows.
 menu_pad = 5
 # How far the pointer goes from where a menu came out under it before letting
@@ -425,24 +453,43 @@ place = 760
 ask = 420
 # A person's picture where it is chosen.
 face = 64
-field_closed = 440
+# The field's line, wide and high, how wide it is while there is little room
+# for what stands on it, and the piece that comes out beneath it: usually, and
+# where there is only one thing on it.
 field_open = 640
 field_bar = 40
+field_narrow = 440
+field_piece = [560, 42]
+field_alone = 200
+# The menu of what can be added to a search.
+field_sources = 372
 # How high the picture of a place is among those under the field.
 glance = 82
-# The launcher over other apps: all of it, and the line one types in.
-launcher = 768
-launcher_high = 484
-launcher_line = 58
-# Something large where one thing is shown, and the mark in the line.
-launcher_app = 44
-launcher_mark = 26
+# The launcher over other apps: how wide both its pieces are, the line one
+# types in, the air below it, and the piece that shows what the words lead to.
+launcher = 720
+launcher_line = 60
+launcher_gap = 10
+launcher_piece = 416
+# The room around them for the shadow they cast: at the sides, above, below.
+launcher_air = [32, 24, 48]
+# The two edges everything in it stands on: pictures and signs, then words.
+launcher_edge = 18
+launcher_words = 54
+# The face of a thing, and the line from there to what it is called.
+launcher_face = [333, 208]
+launcher_beside = 24
+# A row of what else the words lead to, and what it begins with.
+launcher_row = 34
+launcher_lead = 20
+# An app's icon on its face, a site's mark, and an app where all of them are.
+launcher_icon = 112
+launcher_mark = 84
+launcher_app = 56
+# A day of the week a task can be on.
+launcher_day = [54, 60]
 # A key that is being given to something.
 launcher_key = 52
-# The picture of the chosen page, in the room a short list leaves.
-launcher_picture = [256, 160]
-# The list of what was copied. The chosen thing has the rest.
-launcher_list = 288
 # The dots that say how hard a model thinks.
 thinking = 38
 grid = 24

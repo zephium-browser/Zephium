@@ -23,12 +23,13 @@ mod extensions;
 mod field;
 mod first;
 mod library;
-mod search;
+pub(super) mod search;
 mod sessions;
 mod settings;
 mod side;
 mod talk;
 mod tools;
+mod voice;
 mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
@@ -67,6 +68,8 @@ const SCENES: &[(&str, Play)] = &[
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("source-added", field::added),
+    ("asking-film", field::film),
     ("talk", talk::scenes),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
@@ -104,6 +107,7 @@ const SCENES: &[(&str, Play)] = &[
     ("blank", blank::scenes),
     ("side", side::scenes),
     ("asked", side::asked),
+    ("voice", voice::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),

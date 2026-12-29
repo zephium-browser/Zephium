@@ -3589,3 +3589,127 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+/// What the service offers is chosen by its word or in its menu, for one
+/// search, and never where it can't be paid for.
+#[test]
+fn a_source_of_the_service_is_added_to_one_search() -> anyhow::Result<()> {
+    use zephium_search::{Depth, Extra, Offers};
+    let offers = |left: &str| {
+        let told = format!(
+            r#"{{"credit_units":"1000","credits_remaining":"{left}","sources":[
+            {{"id":"products","parts":["product"],"units":"15000"}}]}}"#
+        );
+        Offers::read(told.as_bytes()).ok()
+    };
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.draw_searches(true);
+            s.new_field(w, cx);
+            // Before it has answered nothing is offered, and a word is a word.
+            s.field.offers = None;
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.type_in_field("papers ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field.text(cx), "");
+            // Backspace takes it back and gives the word.
+            assert!(s.give_back(w, cx));
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field.text(cx), "products");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            assert_eq!(s.price().as_deref(), Some("Up to 15 credits"));
+            assert_eq!(s.field_depth(), Depth::With(Extra::Products));
+            // An address costs nothing, and neither does the agent here.
+            s.type_in_field("https://example.org/", w, cx);
+            assert_eq!(s.price(), None);
+            s.type_in_field("quiet headphones", w, cx);
+            // With too little left it stays, says so, and the search is free.
+            s.field.offers = offers("8000");
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field_depth(), Depth::Engine);
+            assert!(s.price().is_none() && s.short_of().is_some());
+            // A site is not searched by it.
+            s.field.offers = offers("412000");
+            s.turn_site(Some("youtube".into()), w, cx);
+            assert_eq!(s.extra(), None);
+            s.turn_site(None, w, cx);
+            assert_eq!(s.extra(), None);
+            // It holds for one search.
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            s.accept_field(w, cx);
+            s.new_field(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.store.link.private = true;
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field_depth(), Depth::Engine);
+        })
+    })
+}
+
+/// Tab turns between searching and the agent, and the words stay in hand.
+#[test]
+fn tab_turns_the_field_to_the_agent_and_back() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        let (first, _) = pages(b)?;
+        for page in [false, true] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.type_in_field("who wrote this", w, cx);
+            })?;
+            for asks in [true, false] {
+                b.settle(|_| true, |_| true)?;
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx)
+                })?;
+                b.update(|s, w, cx| {
+                    assert_eq!(s.field.agent, Some(asks), "over a page: {page}");
+                    assert!(s.field.focused(w, cx));
+                    assert_eq!(s.field.text(cx), "who wrote this");
+                })?;
+            }
+            b.update(|s, w, cx| s.field.close(w, cx))?;
+        }
+        Ok(())
+    })
+}
+
+/// Turned to the agent over a page, the words go along and the page comes
+/// with them; one press leaves it out, and turning back is the page again.
+#[test]
+fn a_question_over_a_page_takes_the_page_along() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            s.type_in_field("who wrote this", w, cx);
+            s.turn_agent(true, w, cx);
+            assert_eq!(s.field.target, field::Target::New);
+            assert_eq!(s.field.text(cx), "who wrote this");
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_along(first, w, cx);
+            assert!(s.comes_along().is_empty());
+            s.turn_along(first, w, cx);
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_agent(false, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            assert_eq!(s.field.text(cx), "who wrote this");
+        })
+    })
+}

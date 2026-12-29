@@ -15,7 +15,8 @@ use gpui_component::input::InputState;
 
 use super::{flyouts, menu_at, Body, Flyout, Opens};
 use crate::maker::Maker;
-use crate::parts::field::models::{Model, ModelButton, Models, Presses, Shelf};
+use crate::parts::field::models::{Model, Models, Presses, Shelf};
+use crate::parts::field::piece::Choice;
 use crate::parts::{Button, ButtonSize, KeyHint, Menu, MenuItem, TabRow, Typed as _};
 use crate::sign::Sign;
 use crate::tokens::{motion, size, space, text};
@@ -844,9 +845,9 @@ struct Choosing {
 impl Render for Choosing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
-        let button = ModelButton::new(Maker::Zephium, "Automatic")
+        let button = Choice::new("model", "Model", "Automatic")
             .open(self.open)
-            .on_press(move |_, cx| {
+            .on_open(move |_, cx| {
                 shell.update(cx, |this, cx| {
                     this.open = !this.open;
                     cx.notify();

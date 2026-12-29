@@ -1383,9 +1383,10 @@ impl MainThread {
         }
     }
 
-    /// Whether a dialog the site put over the page may be what a picture of it
-    /// shows. Only a page that was read and has nothing over it is clear.
-    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    /// How far down a page is that has nothing over it. A dialog the site put
+    /// there may be what a picture shows, and so may anything on a page that
+    /// couldn't be read: then there is no answer.
+    pub fn clear_at(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<Option<i32>>> {
         let page = self.resident(id).filter(|p| p.shown)?;
         let (send, reply) = tokio::sync::oneshot::channel();
         self.engine.read_page_frame(
@@ -1398,7 +1399,7 @@ impl MainThread {
                 timing: TabPreviewTiming::BeforeLayout,
             },
             Box::new(move |read| {
-                let _ = send.send(read.veiled || read.scroll.is_none());
+                let _ = send.send(read.scroll.filter(|_| !read.veiled));
             }),
         );
         Some(reply)

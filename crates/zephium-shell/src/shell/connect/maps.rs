@@ -166,6 +166,10 @@ impl Shell {
     ) {
         let reader = self.pages.borrow().search_pictures();
         self.search.update(cx, |l, _| l.set_reader(reader));
+        let added = asked.as_ref().and_then(|asked| match asked.depth {
+            zephium_search::Depth::With(extra) => Some(extra),
+            _ => None,
+        });
         self.connected.map.task = Some(cx.spawn(async move |this, cx| {
             let mut last = None;
             let result = loop {
@@ -206,6 +210,11 @@ impl Shell {
                 }
             };
             let _ = this.update(cx, |this, cx| {
+                if let Some(extra) = added
+                    && last.is_some_and(|subject| subject.lacks(extra))
+                {
+                    this.extra_failed(extra, cx);
+                }
                 let problem = result.err();
                 use zephium_search::{Error, Wall};
                 let needs_page = matches!(

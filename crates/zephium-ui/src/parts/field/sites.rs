@@ -1,18 +1,15 @@
-//! Sites a search can go straight to: a strip of their marks, and the chosen
-//! one standing before the words.
+//! Sites by their marks, and what stands before the words when they are for
+//! something in particular.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::material::focus_ring;
-use crate::parts::slip::Ground;
-use crate::parts::{Changed, Handler, Held, Place, Slip, Tooltip, Touch, Typed};
+use crate::parts::{Handler, Held, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Look};
 
@@ -54,91 +51,6 @@ pub fn initial(name: &str, side: Pixels, look: &Look) -> Div {
         .child(crate::parts::marks::first_letter(name))
 }
 
-/// Where a search can go, one press each. A quiet slip lies under the chosen
-/// one.
-#[derive(IntoElement)]
-pub struct Sites {
-    sites: Vec<Site>,
-    chosen: Option<usize>,
-    press: Changed<usize>,
-}
-
-impl Sites {
-    pub fn new(
-        sites: Vec<Site>,
-        chosen: Option<usize>,
-        press: impl Fn(usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            sites,
-            chosen,
-            press: Rc::new(press),
-        }
-    }
-}
-
-impl RenderOnce for Sites {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let place = Place::default();
-        let side = size::control_m();
-        let seats: Vec<_> = self
-            .sites
-            .into_iter()
-            .enumerate()
-            .map(|(i, site)| {
-                let touch = Touch::new(&("site", i).into(), Held::default(), window, cx).part();
-                let here = self.chosen == Some(i);
-                let warm = touch.warm(window, cx);
-                let tip = Tooltip::new(format!("Search {}", site.name));
-                let press = self.press.clone();
-                // At rest they step back behind the words.
-                let quiet = if here { 1. } else { 0.72 + warm.heat * 0.28 };
-                let el = div()
-                    .id(("site", i))
-                    .role(Role::Button)
-                    .aria_label(format!("Search {}", site.name))
-                    .aria_selected(here)
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(side)
-                    .rounded(radius::groove())
-                    .bg(warm.tone(
-                        gpui::transparent_black(),
-                        look.fill.quiet_hover,
-                        look.fill.quiet_pressed,
-                    ))
-                    .when(here, |el| el.child(place.here(i as u128)))
-                    .child(
-                        div()
-                            .relative()
-                            .opacity(quiet)
-                            .child(site.draw(size::mark(), &look)),
-                    )
-                    .when(touch.shows_focus(window), |el| {
-                        el.child(focus_ring(radius::groove(), &look))
-                    })
-                    .tooltip(move |_, cx| tip.clone().view(cx));
-                touch.wire(el, Some(Rc::new(move |window, cx| press(i, window, cx))))
-            })
-            .collect();
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(Slip::new("sites", &place, radius::groove()).ground(Ground::Window)),
-            )
-            .children(seats)
-    }
-}
-
 /// The site the words go to, before them on the line. A press sends them
 /// everywhere again.
 #[derive(IntoElement)]
@@ -167,7 +79,7 @@ impl RenderOnce for Token {
         let el = div()
             .id("site-token")
             .role(Role::Button)
-            .aria_label(format!("Searching {}. Search everywhere", self.name))
+            .aria_label(format!("{}. Take it away", self.name))
             .flex()
             .flex_none()
             .items_center()

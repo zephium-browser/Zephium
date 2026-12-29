@@ -171,7 +171,7 @@ impl Shell {
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let list = Mark::default();
-        let few = usize::from(bounds.size.width >= size::field_closed()) + 1;
+        let few = usize::from(bounds.size.width >= size::field_narrow()) + 1;
         let mut icons = Vec::new();
         let mut anchors = vec![(None, list.clone())];
         let pinned = added.installed.iter().filter(|e| e.enabled && e.pinned);
