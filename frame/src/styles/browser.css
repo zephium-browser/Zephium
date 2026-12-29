@@ -360,7 +360,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 0 8px;
+  padding: 0 var(--settings-nav-inset);
 }
 /* Headed like a tool: its name, and the way out, in the lights' row. */
 .settings-panel-header {
@@ -369,6 +369,7 @@
   gap: 8px;
   min-height: var(--titlebar-height);
   margin-block: 4px 6px;
+  margin-inline: var(--settings-nav-inset);
   padding-inline: 4px 0;
 }
 .settings-panel-header[data-lights] {
@@ -903,6 +904,7 @@
    column's material with the page's corners, grown out of the rail it was
    opened from. Transforms and opacity only. */
 .sidebar-sheet {
+  flex-direction: column;
   animation: sidebar-sheet-in var(--motion-page) var(--ease-emphasized) backwards;
 }
 .sidebar-tool-panel {

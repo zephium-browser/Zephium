@@ -14,7 +14,7 @@
   import { newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
-  import { loadClearSiteData, loadSettings } from "$features/settings";
+  import { loadClearSiteData, loadSettings, SettingsSidebar } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
@@ -38,7 +38,13 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import { untrack, type Component, type Snippet } from "svelte";
   import { clearRequest } from "$domain/site-data";
-  import { BlockerShield, HidingBar, hideElements, toggleSiteProtection } from "$features/blocker";
+  import { hiding } from "$domain/blocker";
+  import {
+    BlockerShield,
+    HidingSession,
+    hideElements,
+    toggleSiteProtection,
+  } from "$features/blocker";
 
   import { onDestroy, onMount, tick } from "svelte";
   import Button from "$shared/ui/Button";
@@ -49,7 +55,6 @@
   import { loadToolSlot } from "$features/tools";
   import * as toolHost from "$session/tools.svelte";
   import * as notices from "$session/notice.svelte";
-  import { SettingsNavigation } from "$features/settings";
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
@@ -235,6 +240,17 @@
     releaseSplit?.();
   });
   let inWork = $derived(browserPage.currentPage() === "work");
+  // The page can change before the picker replies and its bar mounts.
+  const pickerTab = $derived(tabs.activeId());
+  const pickerUrl = $derived(tabs.activeTab()?.url);
+  $effect(() => {
+    void pickerTab;
+    void pickerUrl;
+    return hiding.finish;
+  });
+  $effect(() => {
+    if (browserPage.currentPage() === "settings") untrack(hiding.finish);
+  });
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(
     toolHost.activeTool() !== null || browserPage.currentPage() === "settings",
@@ -536,7 +552,7 @@
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 
-            <HidingBar />
+            {#if hiding.isActive()}<HidingSession />{/if}
             {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
                 <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
                 <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
@@ -629,7 +645,7 @@
                 {m.essential_move_failed()}
               </p>{/if}
           {/snippet}
-        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
+        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsSidebar
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
         loader={loadToolSlot}
         loadingLabel={m.surface_loading()}

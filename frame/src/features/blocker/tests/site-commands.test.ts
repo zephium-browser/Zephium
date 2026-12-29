@@ -4,14 +4,24 @@ const native = vi.hoisted(() => ({
   status: vi.fn(),
   isActive: vi.fn(),
   start: vi.fn(),
+  finish: vi.fn(),
+  show: vi.fn(),
   expand: vi.fn(),
 }));
 
 vi.mock("$domain/blocker", () => ({
   blocker: { status: native.status },
   blockerSites: {},
-  hiding: { isActive: native.isActive, start: native.start },
+  hiding: {
+    isActive: native.isActive,
+    start: native.start,
+    finish: native.finish,
+    episode: () => native.start.mock.calls.length + native.finish.mock.calls.length,
+  },
 }));
+vi.mock("$shared/i18n/messages", () => ({ panel_load_failed: () => "Could not load view" }));
+vi.mock("$session/notice.svelte", () => ({ show: native.show }));
+const fail = () => Promise.reject(new Error("chunk unavailable"));
 vi.mock("$session/sidebar-mode.svelte", () => ({ expandBriefly: native.expand }));
 
 const context = { profile: "profile", tab: "tab", site: "example.com", revision: "1" };
@@ -100,3 +110,69 @@ it("does nothing without a page", async () => {
   expect(native.expand).not.toHaveBeenCalled();
   expect(native.start).not.toHaveBeenCalled();
 });
+
+it("ends hiding and reports a failed bar import", async () => {
+  const { hideElements, loadForHiding } = await load();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  expect(await loadForHiding(fail)).toBeNull();
+  expect(native.finish).toHaveBeenCalledOnce();
+  expect(native.show).toHaveBeenCalledWith("Could not load view");
+});
+
+it("does not end a newer episode when the old bar fails to load", async () => {
+  const { hideElements, loadForHiding } = await load();
+  await hideElements();
+  const pending = loadForHiding(fail);
+  native.start.mock.calls[0]![1]();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  expect(await pending).toBeNull();
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.show).not.toHaveBeenCalled();
+});
+
+it("ignores a late success and cleanup belonging to a replaced picker", async () => {
+  const { hideElements, finishOnLeave, loadForHiding } = await load();
+  await hideElements();
+  const finish = finishOnLeave();
+  const pending = loadForHiding(async () => ({ default: "old" }));
+  native.start.mock.calls[0]![1]();
+  await hideElements();
+  native.isActive.mockReturnValue(true);
+  finish();
+  expect(await pending).toBeNull();
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.show).not.toHaveBeenCalled();
+});
+
+it.each(["success", "failure"])(
+  "ignores a late bar %s and cleanup across two ProtectionMenu sessions",
+  async (outcome) => {
+    const { finishOnLeave, loadForHiding } = await load();
+    // ProtectionMenu calls hiding.start directly, without holding the column.
+    await native.start(context);
+    native.isActive.mockReturnValue(true);
+    const leave = finishOnLeave();
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = loadForHiding(async () => {
+      await ready;
+      if (outcome === "failure") throw new Error("chunk unavailable");
+      return { default: "old" };
+    });
+
+    native.finish();
+    await native.start({ ...context, tab: "next" });
+    expect(native.expand).not.toHaveBeenCalled();
+    leave();
+    expect(native.finish).toHaveBeenCalledOnce();
+    release();
+    expect(await pending).toBeNull();
+    expect(native.finish).toHaveBeenCalledOnce();
+    expect(native.show).not.toHaveBeenCalled();
+    expect(await loadForHiding(async () => ({ default: "current" }))).toBe("current");
+  },
+);

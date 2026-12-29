@@ -476,6 +476,7 @@
      margin inside the first only makes the column look inset twice. */
   --sidebar-inset: 0px;
   --sidebar-row-gap: 4px;
+  --settings-nav-inset: 8px;
 
   /* Antialiased text on a dark ground renders a step lighter than its
      nominal weight, so the column's rows carry medium and the current one

@@ -18,6 +18,8 @@ let ended: (() => void) | null = null;
 
 export const isActive = () => active;
 export const isSaving = () => saving;
+/** Identifies one start, including the time spent waiting for its reply. */
+export const episode = () => lifetime;
 
 /** Hides saved since hiding started, oldest first. */
 export const added = () =>

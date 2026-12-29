@@ -64,6 +64,7 @@
         )
       : null;
     if (target && !row) return;
+    const opening = focusedRevision === -1;
     focusedRevision = revision;
     content
       .querySelectorAll<HTMLElement>("[data-highlighted]")
@@ -81,6 +82,8 @@
       row.focus({ preventScroll: true });
     } else if (!state.query()) {
       content.scrollTop = 0;
+      // The sidebar can be ready before the page. Leave the user in its search field.
+      if (opening && document.activeElement?.closest(".settings-sidebar-search")) return;
       content.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     }
   }
