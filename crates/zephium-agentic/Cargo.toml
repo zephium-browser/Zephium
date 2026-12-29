@@ -12,7 +12,6 @@ default = []
 provider-transport = [
     "dep:futures-util",
     "dep:reqwest",
-    "dep:rig-core",
     "dep:tokio",
     "dep:zeroize",
     "dep:security-framework",
@@ -43,7 +42,6 @@ crc32fast.workspace = true
 psl = "=2.1.220"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"], optional = true }
 reqwest = { version = "=0.13.4", default-features = false, features = ["http2", "rustls", "stream", "system-proxy"], optional = true }
-rig-core = { version = "=0.42.0", default-features = false, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "=0.10.9"
@@ -67,5 +65,7 @@ zephium-credentials = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+# Tests poll a future once by hand.
+futures-util = { version = "=0.3.34", default-features = false, features = ["async-await-macro"] }
 # Parses saved results pages into the page script's wire in tests only.
 dom_query = { version = "=0.28.0", default-features = false }
