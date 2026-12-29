@@ -240,8 +240,15 @@
     releaseSplit?.();
   });
   let inWork = $derived(browserPage.currentPage() === "work");
+  // The page can change before the picker replies and its bar mounts.
+  const pickerTab = $derived(tabs.activeId());
+  const pickerUrl = $derived(tabs.activeTab()?.url);
   $effect(() => {
-    // A pending picker has no mounted HidingSession to clean it up yet.
+    void pickerTab;
+    void pickerUrl;
+    return hiding.finish;
+  });
+  $effect(() => {
     if (browserPage.currentPage() === "settings") untrack(hiding.finish);
   });
   // Settings stands beside the rail the way a tool panel does.

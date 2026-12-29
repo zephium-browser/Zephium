@@ -11,6 +11,10 @@ import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import Shell from "../Shell.svelte";
 
+// The projection keeps the last revision when its listeners are disposed.
+let sequence = 0;
+const nextRevision = () => revision(++sequence);
+
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   picker: vi.fn<typeof import("$shared/ipc/bindings").commands.blockerPicker>(),
@@ -36,6 +40,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 afterEach(() => {
   hiding.finish();
+  native.picker.mockReset();
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
@@ -55,7 +60,7 @@ test("activating either Essentials list clears the sidebar selection before nati
     kind: { type: "tab", tab_id: tab.id },
   }));
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(40),
+    projection_revision: nextRevision(),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -98,7 +103,7 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   await tabs.init();
   const tab = tabFixture();
   const items = {
-    projection_revision: revision(41),
+    projection_revision: nextRevision(),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -118,8 +123,12 @@ test("Settings takes the whole column and returns to the same web tab", async ()
     .getByRole("searchbox", { name: "Search settings" });
   await search.click();
   await expect.element(search).toHaveFocus();
+  const header = screen.container.querySelector(".settings-panel-header")!;
+  expect(search.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    header.getBoundingClientRect().bottom,
+  );
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
-  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(42) });
+  emitNativeEvent("browserReturn", { ...items, projection_revision: nextRevision() });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
   const tabRows = () => screen.container.querySelectorAll(`[data-zephium-tab-id="${tab.id}"]`);
@@ -131,34 +140,81 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   );
 });
 
-test("Settings cancels a picker whose start reply is still pending", async () => {
-  await surface.init();
-  await tabs.init();
-  const screen = await render(Shell);
-  const site = {
-    profile: "profile",
-    tab: "tab",
-    site: "example.com",
-    revision: "0000000000000001",
-  };
-  let answer!: (result: Awaited<ReturnType<typeof native.picker>>) => void;
-  native.picker.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-  native.picker.mockResolvedValueOnce({ status: "ok", data: null });
-  const pending = hiding.start(site);
-  emitNativeEvent("uiCommand", "browser.settings");
-  expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
-  answer({ status: "ok", data: { active: true, session: "late", selection: null } });
-  expect(await pending).toBe(false);
-  expect(hiding.isActive()).toBe(false);
-  expect(native.picker).toHaveBeenLastCalledWith(site, { kind: "stop", session: "late" });
-});
+test.each(["Settings", "switching tabs", "navigation"])(
+  "%s cancels a picker whose start reply is still pending",
+  async (change) => {
+    await surface.init();
+    await tabs.init();
+    const tab = tabFixture({
+      id: "tab",
+      url: "https://example.com/",
+      projection_revision: nextRevision(),
+    });
+    const other = tabFixture({ id: "second" });
+    const items = {
+      projection_revision: nextRevision(),
+      profile: null,
+      spaces: [],
+      active_space_id: null,
+      nodes: [],
+      tabs: [tab, other],
+      active: tab.id,
+      split_group: null,
+    };
+    emitNativeEvent("itemsChanged", items);
+    const screen = await render(Shell);
+    const site = {
+      profile: "profile",
+      tab: "tab",
+      site: "example.com",
+      revision: "0000000000000001",
+    };
+    let answer!: (result: Awaited<ReturnType<typeof native.picker>>) => void;
+    native.picker.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    native.picker.mockResolvedValueOnce({ status: "ok", data: null });
+    const pending = hiding.start(site);
+    const episode = hiding.episode();
+    const renamed = { ...tab, title: "New title", projection_revision: nextRevision() };
+    emitNativeEvent("itemsChanged", {
+      ...items,
+      projection_revision: nextRevision(),
+      tabs: [renamed, other],
+    });
+    flushSync();
+    expect(tabs.activeTab()?.title).toBe("New title");
+    expect(hiding.episode()).toBe(episode);
+    if (change === "Settings") {
+      emitNativeEvent("uiCommand", "browser.settings");
+      expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
+    } else {
+      const active = change === "switching tabs" ? other.id : tab.id;
+      const next =
+        change === "navigation"
+          ? { ...renamed, url: "https://example.com/new", projection_revision: nextRevision() }
+          : renamed;
+      emitNativeEvent("itemsChanged", {
+        ...items,
+        projection_revision: nextRevision(),
+        tabs: [next, other],
+        active,
+      });
+      flushSync();
+      expect(tabs.activeId()).toBe(active);
+      if (change === "navigation") expect(tabs.activeTab()?.url).toBe(next.url);
+    }
+    answer({ status: "ok", data: { active: true, session: "late", selection: null } });
+    expect(await pending).toBe(false);
+    expect(hiding.isActive()).toBe(false);
+    expect(native.picker).toHaveBeenLastCalledWith(site, { kind: "stop", session: "late" });
+  },
+);
 
 test("Work keeps the column as the rail of tabs, and a tab chosen there opens over the canvas", async () => {
   await surface.init();
   await tabs.init();
   const tab = tabFixture();
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(43),
+    projection_revision: nextRevision(),
     profile: { id: "profile", name: "Personal", kind: "default" },
     spaces: [spaceFixture("space", "Home")],
     active_space_id: "space",
@@ -206,7 +262,7 @@ test("leaving Work or Settings gives back the column the window had", async () =
   await tabs.init();
   const tab = tabFixture();
   const items = {
-    projection_revision: revision(44),
+    projection_revision: nextRevision(),
     profile: { id: "profile", name: "Personal", kind: "default" as const },
     spaces: [spaceFixture("space", "Home")],
     active_space_id: "space",
@@ -241,7 +297,7 @@ test("leaving Work or Settings gives back the column the window had", async () =
     .getByRole("searchbox", { name: "Search settings" });
   await search.click();
   await expect.element(search).toHaveFocus();
-  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(45) });
+  emitNativeEvent("browserReturn", { ...items, projection_revision: nextRevision() });
   await expect.poll(shown).toEqual(browse);
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
 });
@@ -253,7 +309,7 @@ test("the new tab settings button opens General after another section was select
   handleNativeSection("settings.section.newtab");
   const tab = tabFixture({ id: "new-tab", url: null });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(50),
+    projection_revision: nextRevision(),
     profile: null,
     spaces: [],
     active_space_id: null,
