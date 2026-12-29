@@ -113,9 +113,11 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
   // Settings is the column's only content: no tab rail beside it.
   expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).toBeNull();
-  await expect
-    .poll(() => screen.container.querySelector(".settings-sidebar-navigation"))
-    .not.toBeNull();
+  const search = screen
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("searchbox", { name: "Search settings" });
+  await search.click();
+  await expect.element(search).toHaveFocus();
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(42) });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
@@ -234,9 +236,11 @@ test("leaving Work or Settings gives back the column the window had", async () =
   }
 
   emitNativeEvent("uiCommand", "browser.settings");
-  await expect
-    .poll(() => screen.container.querySelector(".settings-sidebar-navigation"))
-    .not.toBeNull();
+  const search = screen
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("searchbox", { name: "Search settings" });
+  await search.click();
+  await expect.element(search).toHaveFocus();
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(45) });
   await expect.poll(shown).toEqual(browse);
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();

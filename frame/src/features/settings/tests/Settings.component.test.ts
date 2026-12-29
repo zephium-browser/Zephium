@@ -1,9 +1,10 @@
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import * as m from "$shared/i18n/messages";
 import * as settings from "../lib/settings-state.svelte";
 import Settings from "../components/Settings.svelte";
+import SettingsNavigation from "../components/SettingsNavigation.svelte";
 
 const native = vi.hoisted(() => ({
   runCommand: vi.fn(async () => ({ accepted: true, operation_id: null })),
@@ -41,4 +42,20 @@ test("search results open Extensions or select their settings destination", asyn
 
   await screen.unmount();
   settings.setQuery("");
+});
+
+test("opening Settings focuses the current section", async () => {
+  const panel = await render(Settings);
+  await tick();
+  expect(panel.getByRole("heading", { name: "General", level: 1 }).element()).toHaveFocus();
+});
+
+test("a late section leaves focus in the sidebar search", async () => {
+  const sidebar = await render(SettingsNavigation);
+  const search = sidebar.getByRole("searchbox", { name: "Search settings" });
+  await search.click();
+  const panel = await render(Settings);
+  await tick();
+  expect(panel.getByRole("heading", { name: "General", level: 1 }).element()).toBeVisible();
+  expect(search.element()).toHaveFocus();
 });

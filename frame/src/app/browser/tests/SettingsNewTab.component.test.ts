@@ -39,9 +39,11 @@ test("a new tab opened from Settings over a page shows the new tab", async () =>
   });
   const screen = await render(Shell);
   emitNativeEvent("uiCommand", "browser.settings");
-  await expect
-    .poll(() => screen.container.querySelector(".settings-sidebar-navigation"))
-    .not.toBeNull();
+  const search = screen
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("searchbox", { name: "Search settings" });
+  await search.click();
+  await expect.element(search).toHaveFocus();
   // Native restores Browse from its snapshot, then opens the tab.
   emitNativeEvent("browserReturn", {
     ...base,
