@@ -531,7 +531,7 @@ impl Edit<'_> {
     /// Somebody else finished it, and their work is still there.
     pub(super) fn made_for(&self, task: ResourceId) -> Result<bool> {
         let sql = "SELECT 1 FROM assignments WHERE task=?1 AND run IS NOT NULL AND state='done'";
-        contains(self.db, sql, &task)
+        contains(self.db, sql, task)
     }
 
     pub(super) fn check_assignment(&self, t: &Task) -> Result<()> {

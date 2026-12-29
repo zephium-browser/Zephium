@@ -1118,7 +1118,7 @@ impl Shell {
         let again = super::New {
             place,
             mode: chosen.clone(),
-            ..super::New::new(provider.clone(), Some(folder.clone()), false)
+            ..super::New::begin(provider.clone(), Some(folder.clone()), false)
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1293,7 +1293,7 @@ impl Shell {
         self.working.new = Some(super::New {
             place: start.place,
             mode: start.mode,
-            ..super::New::new(start.provider, Some(start.folder), false)
+            ..super::New::begin(start.provider, Some(start.folder), false)
         });
         self.look_begins(cx);
         self.working.unsent = Some((start.words, start.given));

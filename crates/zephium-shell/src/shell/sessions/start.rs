@@ -63,7 +63,7 @@ pub(in crate::shell) struct New {
 }
 
 impl New {
-    pub fn new(provider: agent::Provider, folder: Option<PathBuf>, fresh: bool) -> Self {
+    pub fn begin(provider: agent::Provider, folder: Option<PathBuf>, fresh: bool) -> Self {
         Self {
             place: None,
             provider,
@@ -166,7 +166,7 @@ impl Shell {
         self.stop_pointing(window, cx);
         self.keep_draft(cx);
         self.working.chosen = None;
-        self.working.new = Some(New::new(provider, folder, fresh));
+        self.working.new = Some(New::begin(provider, folder, fresh));
         self.look_begins(cx);
         self.working.unsent = Some((words, given));
         self.open_words(window, cx);
