@@ -230,7 +230,7 @@ impl Shell {
             .iter()
             .map(|c| c.bounds.rect())
             .chain(layer.places(card))
-            .chain(self.day_rect())
+            .chain(self.day_room())
             .collect();
         let free = |at: &Point| {
             let here = Rect::new(at.x - 32., at.y - 32., WIDE + 64., HIGH + 64.);

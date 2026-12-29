@@ -274,6 +274,11 @@ impl Shell {
                 let y = near.iter().map(|r| r.origin.y).sum::<f32>() / many;
                 (at.origin, Point::new(x, y), 1.)
             }
+            // Where the first card of a day goes.
+            None if self.is_today() && self.cards().is_empty() => {
+                let at = Point::new(0., 0.);
+                (at, at, 0.5)
+            }
             None => {
                 let at = Point::new(middle.x - wide / 2., middle.y - high / 2.);
                 (at, at, 0.5)
@@ -284,7 +289,7 @@ impl Shell {
             .iter()
             .map(|c| c.bounds.rect())
             .chain(others.iter().copied())
-            .chain(self.day_rect())
+            .chain(self.day_room())
             .collect();
         let mut ways: Vec<(f32, Point)> = (-6..=6)
             .flat_map(|x| (-6..=6).map(move |y| (x as f32 * step, y as f32 * step)))
@@ -299,7 +304,9 @@ impl Shell {
             !taken.iter().any(|t| t.overlaps(here))
         };
         let below = || {
-            let foot = taken.iter().map(|t| t.end().y).fold(0., f32::max);
+            let room = self.day_room();
+            let cards = taken.iter().filter(|t| Some(**t) != room);
+            let foot = cards.map(|t| t.end().y).fold(0., f32::max);
             Point::new(first.x, foot + BESIDE)
         };
         ways.iter().map(|w| w.1).find(free).unwrap_or_else(below)
@@ -452,10 +459,13 @@ impl Shell {
         let (mut files, mut ran) = (false, false);
         for event in events {
             match &**event {
-                SessionEvent::Item(item) if item.status == agent::ItemStatus::Done => {
-                    files |= matches!(item.body, agent::ItemBody::FileChange { .. });
+                SessionEvent::Item(item) if item.status != agent::ItemStatus::Running => {
+                    let done = item.status == agent::ItemStatus::Done;
+                    files |= done && matches!(item.body, agent::ItemBody::FileChange { .. });
+                    // One that failed may have written before it did.
                     ran |= matches!(item.body, agent::ItemBody::Command { .. });
                 }
+                SessionEvent::TurnEnded { .. } => ran = true,
                 _ => {}
             }
         }

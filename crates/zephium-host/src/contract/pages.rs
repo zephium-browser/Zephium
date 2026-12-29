@@ -1833,8 +1833,13 @@ impl Window {
         let made = !self.private && url.is_some_and(|url| zephium_product::outside::made_here(url));
         let (item, nav) = (made || self.may_quote(id)).then(|| self.on_screen(main, id))??;
         let (send, recv) = tokio::sync::oneshot::channel();
+        let engine = main.engine.clone();
         main.engine
             .page_pick(item, nav.into_raw(), still, move |picked| {
+                // What was picked stands in the field: no mark stays on the page.
+                if let Ok(picked) = &picked {
+                    engine.page_pick_clear(item, picked.pick);
+                }
                 let _ = send.send(picked.ok().map(|p| Pointed {
                     label: p.label,
                     text: p.text,

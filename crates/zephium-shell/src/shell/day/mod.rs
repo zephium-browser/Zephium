@@ -143,6 +143,14 @@ impl Shell {
         Some(Rect::new(at.x, at.y, plan.size.x, plan.size.y))
     }
 
+    /// What is kept free for the day on its canvas: it comes with the first
+    /// thing there is to say, and grows downwards.
+    pub(super) fn day_room(&self) -> Option<Rect> {
+        const DOWN: f32 = 6000.;
+        let at = self.is_today().then(|| self.day_corner())?;
+        Some(Rect::new(at.x, at.y, self.day_width(), DOWN))
+    }
+
     /// The view that shows the day from its first line, at its own size.
     pub(super) fn day_view(&self) -> Option<Camera> {
         let sheet = self.day_rect()?;

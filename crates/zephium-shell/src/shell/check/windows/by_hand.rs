@@ -337,6 +337,11 @@ impl Walk<'_> {
                 let (name, seconds) = rest.split_once(' ').context("how long")?;
                 self.follow(here, name, seconds.parse()?).await?;
             }
+            // The same, with a yes to what stays in its folder.
+            "through" => {
+                let (name, seconds) = rest.split_once(' ').context("how long")?;
+                self.through(here, name, seconds.parse()?).await?;
+            }
             "session" => self.presses(here, rest)?,
             "photo" => self.at(here).stand_for(rest).await?,
             "stands" => self.stands(here)?,
@@ -479,6 +484,39 @@ impl Walk<'_> {
             }
             self.pause(100).await;
         }
+    }
+
+    /// Follows it to its end and says yes each time it asks to change a file
+    /// or to run something harmless. Anything else is left to be looked at.
+    async fn through(&mut self, window: usize, name: &str, seconds: u64) -> Result<()> {
+        use zephium_host::cards::outside::protocol::RequestKind as Asks;
+        const NEVER: [&str; 9] = [
+            "curl", "wget", "rm ", "sudo", "install", "npx", "open ", "kill", "~",
+        ];
+        let start = Instant::now();
+        for n in 1.. {
+            let left = seconds.saturating_sub(start.elapsed().as_secs());
+            self.follow(window, &format!("{name}-{n}"), left).await?;
+            let harmless = self.at(window).update(|s, _, cx| {
+                let layer = s.session_layer.read(cx);
+                let work = s.working.chosen.and_then(|c| layer.work(c))?;
+                let asks = work.request().filter(|_| !work.answered)?;
+                println!("SEEN {name} asks {:?}", asks.kind);
+                match &asks.kind {
+                    Asks::Edit { .. } => Some(true),
+                    Asks::Command { command, .. } => {
+                        Some(!NEVER.iter().any(|word| command.contains(word)))
+                    }
+                    _ => Some(false),
+                }
+            })?;
+            match harmless {
+                Some(true) if left > 0 => self.presses(window, "yes")?,
+                _ => return Ok(()),
+            }
+            self.pause(300).await;
+        }
+        Ok(())
     }
 
     /// A task about everything that lies here, on its way to a coding agent.
