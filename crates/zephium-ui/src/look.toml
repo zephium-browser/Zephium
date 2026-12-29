@@ -110,6 +110,8 @@ pressed = "grey 204"
 tile = "white 0.045"
 tile_hover = "white 0.085"
 tile_pressed = "black 0.28"
+# The app that is in front.
+tile_on = "white 0.085"
 # The chosen row, while chosen_row is.
 slip = "white 0.075"
 
@@ -209,6 +211,7 @@ pressed = "grey 18"
 tile = "grey 253"
 tile_hover = "white 1"
 tile_pressed = "black 0.07"
+tile_on = "grey 232"
 slip = "white 0.92"
 
 [light.status]

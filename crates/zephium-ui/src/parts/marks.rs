@@ -633,8 +633,9 @@ impl RenderOnce for AppTile {
         let raised = look.sidebar_pieces == Pieces::Raised;
         let (fill, piece) = (&look.fill, &look.raised);
         let (away, open, over, down) = if raised {
-            let warm = piece.tile_hover;
-            (piece.tile, warm, warm, piece.tile_pressed)
+            let (on, over) = (piece.tile_on, piece.tile_hover);
+            let over = if self.open { on } else { over };
+            (piece.tile, on, over, piece.tile_pressed)
         } else {
             let (over, down) = (fill.quiet_hover, fill.quiet_pressed);
             (fill.quiet, fill.quiet_on, over, down)
@@ -658,7 +659,7 @@ impl RenderOnce for AppTile {
             .h(self.height)
             .rounded(self.corner)
             .bg(tone)
-            .when(raised && !warm.down, |el| {
+            .when(raised && !warm.down && !self.open, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
             })
             .when_some(edge, |el, edge| el.lit(self.corner, edge))

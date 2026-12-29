@@ -66,7 +66,7 @@ pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
-pub use tell::TellRow;
+pub use tell::{Reply, TellRow};
 pub use text_field::{SearchField, TextField};
 pub use todo::{Stand, StandButton, StandMark, Weight};
 

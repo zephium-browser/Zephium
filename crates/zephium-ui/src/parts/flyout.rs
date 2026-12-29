@@ -231,7 +231,11 @@ impl Flyout {
             self.side.set(None);
             window.focus(&self.focus, cx);
         } else if let Some(before) = self.before.take() {
-            window.focus(&before, cx);
+            // Who took the keyboard since then keeps it.
+            let taken = window.focused(cx).is_some() && !self.focus.contains_focused(window, cx);
+            if !taken {
+                window.focus(&before, cx);
+            }
         }
     }
 

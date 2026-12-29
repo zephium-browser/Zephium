@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    div, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, Animation, AnimationExt as _, AnyElement, Bounds, Context, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
 };
 use zephium_core::ids::ProfileId;
 use zephium_core::product::{Due, TaskChange as Change};
@@ -22,10 +23,11 @@ use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
 use super::needs::{Act, Need};
 use super::{act, words, Panel, TaskState};
-use crate::model::ResourceId;
+use crate::model::{CardId, ResourceId};
 use crate::shell::creature;
 use crate::shell::downloads::{DownloadIntent, Got};
-use crate::shell::Shell;
+use crate::shell::tools::Tool;
+use crate::shell::{work, Place, Shell};
 
 /// Downloads that ended and were not looked at since, for every window of a
 /// profile.
@@ -45,6 +47,11 @@ pub(in crate::shell) struct Bell {
     pub(in crate::shell) flyout: gpui::Entity<Flyout>,
     scroll: gpui::ScrollHandle,
     out: bool,
+    /// Where the person was when it came out.
+    stood: Option<Stood>,
+    list: Rc<Cell<Bounds<Pixels>>>,
+    /// The name of each group under the first, with the first line of it.
+    starts: [Rc<Cell<Bounds<Pixels>>>; 2],
     /// It was called from elsewhere and opens with the next frame.
     asked: bool,
     _turns: gpui::Subscription,
@@ -59,9 +66,38 @@ impl Bell {
             flyout,
             scroll: Default::default(),
             out: false,
+            stood: None,
+            list: Default::default(),
+            starts: Default::default(),
             asked: false,
         }
     }
+
+    /// How high it stands. Where the list is longer, no group ends it with
+    /// its bare name.
+    fn high(&self, room: Pixels) -> Pixels {
+        let most = room.min(size::notices_high());
+        let top = self.list.get().top();
+        for start in &self.starts {
+            let start = start.get();
+            let (from, to) = (start.top() - top, start.bottom() - top + space::s8());
+            if start.size.height > Pixels::ZERO && from < most && most < to {
+                return if to <= room { to } else { from };
+            }
+        }
+        most
+    }
+}
+
+/// Where the person is. The bell lies over that, and leaves with it.
+#[derive(PartialEq)]
+struct Stood {
+    scope: zephium_core::product::Scope,
+    card: Option<CardId>,
+    panel: Option<Panel>,
+    tool: Tool,
+    task: Option<ResourceId>,
+    field: bool,
 }
 
 /// The lines as they stood last. What was dealt with leaves a gap that closes,
@@ -151,6 +187,12 @@ pub(in crate::shell) fn moment(ms: i64, today: zephium_core::tasks::Date) -> Opt
     let t = t.to_zoned(jiff::tz::TimeZone::system());
     let time = words::clock(t.hour() as u16 * 60 + t.minute() as u16);
     Some(when(words::local_date(&t)?, &time, today))
+}
+
+fn located(at: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| ())
+        .absolute()
+        .inset_0()
 }
 
 fn measured(high: Rc<Cell<Pixels>>) -> impl IntoElement {
@@ -446,7 +488,16 @@ impl Shell {
         } else {
             None
         };
+        let asks = need.asked.and_then(|run| {
+            let mut given = self.work.given.iter();
+            given.find(|item| item.run == Some(run))
+        });
+        let asks = asks.map(|item| {
+            let doer = self.doer_face(&self.doer(&item.assignment.doer, item.task));
+            work::mark(&doer, work::At::Asks, size::icon_m(), &look)
+        });
         let lead = match need.by {
+            _ if asks.is_some() => gpui::div().children(asks).into_any_element(),
             None if icon.is_some() => gpui::div()
                 .size(size::icon_m())
                 .children(icon.map(|image| gpui::img(image).size(size::icon_m())))
@@ -474,6 +525,7 @@ impl Shell {
             } else {
                 need.means
             })
+            .over(need.over)
             .about(need.about)
             .shown(shown);
         for (name, value) in need.facts {
@@ -482,8 +534,11 @@ impl Shell {
         if let Some(steps) = need.plan.and_then(|id| self.render_plan(id, cx)) {
             row = row.holds(steps);
         }
-        if let Some(asked) = need.asked.and_then(|run| self.program_card(run, cx)) {
-            row = row.holds(asked);
+        if let Some(asks) = need.asked.and_then(|run| self.program_asks(run, cx)) {
+            row = asks.answers.into_iter().fold(row, TellRow::answer);
+            if let Some(own) = asks.own {
+                row = row.own(own);
+            }
         }
         if let Some(opens) = need.opens {
             row = row.on_press(press(opens));
@@ -560,6 +615,11 @@ impl Shell {
         gpui::App::notify(cx, self.side.layer.entity_id());
     }
 
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn bell_out(&self) -> bool {
+        self.tools.bell.out
+    }
+
     /// Goes from the bell to what one of its lines is about.
     fn leave_bell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tools.bell.flyout.update(cx, |flyout, cx| {
@@ -568,12 +628,42 @@ impl Shell {
         });
     }
 
+    fn stood(&self) -> Stood {
+        Stood {
+            scope: self.store.scope().0,
+            card: match self.place {
+                Place::Closing(_) => None,
+                place => place.card(),
+            },
+            panel: self.places.open,
+            tool: self.tools.tool,
+            task: self.places.planner.task_opened(),
+            field: self.field.open,
+        }
+    }
+
+    /// Whatever took the person elsewhere, the bell doesn't stay behind.
+    pub(in crate::shell) fn follow_bell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.stood();
+        let Some(stood) = &mut self.tools.bell.stood else {
+            return;
+        };
+        // The field gives way to the bell as it comes.
+        stood.field &= now.field;
+        if *stood != now {
+            self.tools.bell.stood = None;
+            cx.defer_in(window, |s, window, cx| s.leave_bell(window, cx));
+        }
+    }
+
     /// The bell was opened or closed.
     fn bell_turned(&mut self, cx: &mut Context<Self>) {
         let out = self.tools.bell.flyout.read(cx).is_open();
         if std::mem::replace(&mut self.tools.bell.out, out) != out {
             // What left while nobody looked leaves no gap.
             self.places.lines = Lines::default();
+            self.tools.bell.stood = out.then(|| self.stood());
+            self.tools.bell.list.take();
             if out {
                 self.quiet_bell(cx);
             }
@@ -587,15 +677,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Size<Pixels>, AnyElement) {
+        self.follow_bell(window, cx);
         if std::mem::take(&mut self.tools.bell.asked) {
             self.tools.bell.flyout.update(cx, |flyout, cx| {
                 flyout.open(window, cx);
                 cx.notify();
             });
+            // Nobody is told of what turns while the window is drawn.
+            cx.defer_in(window, |s, _, cx| s.bell_turned(cx));
         }
         let room = window.viewport_size().height - space::s8() * 2.;
-        let most = gpui::size(size::notices(), room.min(size::notices_high()));
-        let content = if self.tools.bell.flyout.read(cx).is_out() {
+        let out = self.tools.bell.flyout.read(cx).is_out();
+        if out && self.tools.bell.list.get().size.height == Pixels::ZERO {
+            // It is measured as it comes.
+            window.request_animation_frame();
+        }
+        let most = gpui::size(size::notices(), self.tools.bell.high(room));
+        let content = if out {
             self.render_bell(most.width, window, cx)
         } else {
             div().into_any_element()
@@ -619,7 +717,16 @@ impl Shell {
             self.places.lines.follow(&all);
         }
         let lines = &self.places.lines;
-        let mut list = div().flex().flex_col().p(space::s8());
+        let bell = &self.tools.bell;
+        bell.starts
+            .iter()
+            .for_each(|start| start.set(Default::default()));
+        let mut list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .p(space::s8())
+            .child(located(bell.list.clone()));
         if waits.is_empty() && news.is_empty() {
             list = list.child(div().pb(space::s16()).child(self.all_quiet(cx)));
         }
@@ -645,7 +752,7 @@ impl Shell {
                 .items_end()
                 .child(div().flex_1().child(GroupHead::new(key, name, count)))
                 .children(clear.map(|clear| div().pb(space::s2()).child(clear)));
-            list = list.child(head).children(rows.into_iter().flat_map(|need| {
+            let mut rows = rows.into_iter().flat_map(|need| {
                 let high = lines.high(&need.key);
                 let gaps = lines.gaps_after(Some(&need.key));
                 let row = div()
@@ -655,7 +762,18 @@ impl Shell {
                     .child(measured(high))
                     .into_any_element();
                 std::iter::once(row).chain(gaps)
-            }));
+            });
+            let start = div()
+                .relative()
+                .flex_none()
+                .child(head)
+                .children(rows.next());
+            let start = if key == "bell-news" {
+                start.child(located(bell.starts[0].clone()))
+            } else {
+                start
+            };
+            list = list.child(start).children(rows);
         }
         let watched = self.connected.watch.rows.len();
         if watched > 0 {
@@ -665,13 +783,19 @@ impl Shell {
             let guess = high.get().max(place::row());
             let body = div().relative().child(body).child(measured(high));
             list = list
-                .child(GroupHead::new("bell-watching", "Watching", watched).folds(
-                    open,
-                    act(cx, |s, _, cx| {
-                        s.places.watching = !s.places.watching;
-                        cx.notify();
-                    }),
-                ))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(GroupHead::new("bell-watching", "Watching", watched).folds(
+                            open,
+                            act(cx, |s, _, cx| {
+                                s.places.watching = !s.places.watching;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(located(bell.starts[1].clone())),
+                )
                 .child(Fold::new(
                     "bell-watches",
                     open,
@@ -724,5 +848,70 @@ impl Shell {
                     this.bring(Panel::Tasks, cx)
                 })),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::bench;
+
+    /// Whether it is out once everything has been drawn and has come to rest.
+    fn out(b: &mut bench::Bench) -> anyhow::Result<bool> {
+        for _ in 0..3 {
+            b.everything()?;
+            b.settle(|_| true, |_| true)?;
+        }
+        Ok(b.read(|s| s.tools.bell.out))
+    }
+
+    #[test]
+    fn the_bell_leaves_with_the_place_it_lay_over() -> anyhow::Result<()> {
+        bench::run(|b| {
+            let went: [fn(&mut Shell, &mut Window, &mut Context<Shell>); 4] = [
+                |s, _, cx| s.show_panel(Some(Panel::Tasks), cx),
+                |s, w, cx| s.show_tool(Tool::Notes, w, cx),
+                |s, _, cx| s.show_panel(None, cx),
+                |s, w, cx| s.show_tool(Tool::Home, w, cx),
+            ];
+            for goes in went {
+                b.update(|s, _, cx| s.show_bell(cx))?;
+                assert!(out(b)?, "it came and stayed");
+                // What only changes in the same place leaves it alone.
+                b.update(|_, _, cx| cx.notify())?;
+                assert!(out(b)?);
+                b.update(goes)?;
+                assert!(!out(b)?, "it left with the place");
+            }
+            b.update(|s, _, cx| s.show_bell(cx))?;
+            assert!(out(b)?);
+            b.update(|s, w, cx| s.new_field(w, cx))?;
+            assert!(!out(b)?);
+            assert!(
+                b.update(|s, w, cx| s.field.focused(w, cx))?,
+                "the field keeps the keyboard"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn no_group_ends_a_long_list_with_its_bare_name() -> anyhow::Result<()> {
+        bench::run(|b| {
+            b.update(|s, _, _| {
+                let bell = &s.tools.bell;
+                let at = |top: Pixels, high: Pixels| {
+                    Bounds::new(gpui::point(Pixels::ZERO, top), gpui::size(high, high))
+                };
+                let most = size::notices_high();
+                bell.list.set(at(space::s32(), most * 2.));
+                assert_eq!(bell.high(most * 2.), most);
+                let from = most - space::s16();
+                bell.starts[0].set(at(space::s32() + from, space::s32() * 2.));
+                let whole = from + space::s32() * 2. + space::s8();
+                assert_eq!(bell.high(most * 2.), whole, "with its first line");
+                assert_eq!(bell.high(most), from, "or not at all");
+            })
+        })
     }
 }

@@ -242,6 +242,8 @@ impl<H: Capture> Check<'_, H> {
             })?;
             self.wait("task opened", |s| s.places.task_open()).await?;
             self.pause(700).await;
+            let away = self.update(|s, _, _| !s.bell_out())?;
+            record("the bell left with the place", away);
             self.picture("evening-7-asked", None).await?;
             self.update(|s, _, cx| {
                 let choice = crate::shell::sessions::Pick::Choice(1);

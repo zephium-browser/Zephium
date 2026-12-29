@@ -212,6 +212,10 @@ impl Planner {
         self.editor.is_some()
     }
 
+    pub(super) fn task_opened(&self) -> Option<ResourceId> {
+        self.editor.as_ref().map(|e| e.task.id)
+    }
+
     pub(super) fn read(&mut self, text: &str, today: Date) -> Written {
         if self.command.is_some() {
             return words::parse(text, today, week_start(), None);

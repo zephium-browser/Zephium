@@ -554,6 +554,7 @@ impl Render for Shell {
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
         self.follow_layers(window, cx);
+        self.follow_bell(window, cx);
         self.tell_extensions();
         let access = self
             .access_sheet(window, cx)

@@ -641,7 +641,7 @@ pub(super) fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui
     (0..times).filter_map(move |_| gpui::Keystroke::parse(key).ok())
 }
 
-fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
+pub(super) fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
     let keys = lines.chars().map(|c| match c {
         '\n' => gpui::Keystroke {
             key: "enter".into(),
