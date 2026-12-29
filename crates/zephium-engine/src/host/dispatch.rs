@@ -2129,7 +2129,10 @@ mod tests {
                 let classes = &mut host.profile_persistence_classes;
                 assert!(!bind_profile_persistence_class(classes, wrong));
                 assert!(bind_profile_persistence_class(classes, target));
-                assert!(!bind_profile_persistence_class(classes, Persistent(private)));
+                assert!(!bind_profile_persistence_class(
+                    classes,
+                    Persistent(private)
+                ));
                 assert!(bind_profile_persistence_class(classes, Ephemeral(private)));
             }
         }));
