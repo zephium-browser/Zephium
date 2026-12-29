@@ -1,6 +1,6 @@
 //! A made-up person's things, for pictures and measurements. Nothing of the
-//! one who works on this computer is read: apps are those that come with the
-//! system, everything else is written here.
+//! one who works on this computer is read. Apps are system apps on the Mac
+//! and empty program files in a temporary folder on Windows.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -297,6 +297,8 @@ impl Things {
 }
 
 pub struct Made {
+    #[cfg(windows)]
+    programs: tempfile::TempDir,
     mind: RefCell<Arc<Mind>>,
     kept: Arc<std::sync::Mutex<Things>>,
     works: Vec<Work>,
@@ -380,6 +382,8 @@ impl Made {
         for (id, name) in &rooms {
             named.push(Thing::new(What::Workspace(*id), name.clone(), 20.));
         }
+        #[cfg(windows)]
+        let programs = tempfile::tempdir().unwrap();
         let mut habits = Habits::default();
         if !bare {
             for (words, value) in [
@@ -393,11 +397,15 @@ impl Made {
                 habits.worked_out(words, value);
             }
             let now = Moment::now();
-            for (n, app) in ["Mail", "Calendar", "Notes", "Music", "Messages"]
-                .iter()
-                .enumerate()
-            {
-                let key = made_app(app);
+            #[cfg(windows)]
+            let apps = {
+                let program = programs.path().join("Paper Boat.exe");
+                std::fs::write(&program, "").unwrap();
+                [program.to_str().unwrap().to_owned()]
+            };
+            #[cfg(not(windows))]
+            let apps = ["Mail", "Calendar", "Notes", "Music", "Messages"].map(made_app);
+            for (n, key) in apps.iter().enumerate() {
                 for _ in 0..(12 - n) {
                     habits.learn("", &format!("app:{key}"), now);
                 }
@@ -411,6 +419,8 @@ impl Made {
         let engine = SearchEngine::default();
         let shortcuts = ShortcutRegistry::default();
         Self {
+            #[cfg(windows)]
+            programs,
             works: if bare { Vec::new() } else { works() },
             told: RefCell::default(),
             mind: RefCell::new(Arc::new(Mind {
@@ -594,6 +604,7 @@ impl Made {
 }
 
 /// How the system names an app that comes with it.
+#[cfg(not(windows))]
 fn made_app(name: &str) -> String {
     static APPS: std::sync::OnceLock<Vec<zephium_system::App>> = std::sync::OnceLock::new();
     let apps = APPS.get_or_init(|| {
@@ -603,6 +614,12 @@ fn made_app(name: &str) -> String {
     });
     let app = apps.iter().find(|a| a.name == name);
     app.map_or_else(String::new, |a| a.id.clone())
+}
+
+/// A source for the made-up clipboard, independent of installed programs.
+#[cfg(windows)]
+fn made_app(name: &str) -> String {
+    name.to_owned()
 }
 
 impl Around for Made {
@@ -1045,7 +1062,11 @@ fn made_files(words: &str) -> zephium_system::files::Read {
         .iter()
         .filter(|f| fits(f.0))
         .map(|(path, folder, used)| zephium_system::File {
-            path: format!("{home}/{path}"),
+            path: if cfg!(windows) {
+                format!(r"C:\Users\maya\{}", path.replace('/', r"\"))
+            } else {
+                format!("{home}/{path}")
+            },
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             folder: *folder,
             used: Some(*used),
@@ -1054,11 +1075,16 @@ fn made_files(words: &str) -> zephium_system::files::Read {
     zephium_system::files::Read { files, all: true }
 }
 
-/// A computer with only what every computer of this kind has.
-pub fn computer() -> Computer {
-    Computer::new(
-        Apps::within(vec!["/System/Applications".into()]),
-        || vec![made_app("Preview"), made_app("Mail"), made_app("Music")],
-        Arc::new(made_files),
-    )
+impl Made {
+    pub fn computer(&self) -> Computer {
+        #[cfg(windows)]
+        let apps = Apps::within(vec![self.programs.path().to_owned()]);
+        #[cfg(not(windows))]
+        let apps = Apps::within(vec!["/System/Applications".into()]);
+        #[cfg(windows)]
+        let running = Vec::new;
+        #[cfg(not(windows))]
+        let running = || vec![made_app("Preview"), made_app("Mail"), made_app("Music")];
+        Computer::new(apps, running, Arc::new(made_files))
+    }
 }
