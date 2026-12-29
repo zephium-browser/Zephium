@@ -883,9 +883,15 @@ impl EngineHost {
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let local_pdf = event_permit.document.is_some();
+        // What lies in a folder is shown there and goes nowhere else.
+        let local: Option<Rc<str>> = crate::Local::of(url).map(Into::into);
+        let is_local = local.is_some();
         let public_target = move |target: &str| {
             if local_pdf {
                 return crate::document::observed(target);
+            }
+            if let Some(local) = &local {
+                return target == "about:blank" || target.starts_with(&**local);
             }
             #[cfg(feature = "agentic-browser")]
             if public_card {
@@ -1546,6 +1552,7 @@ impl EngineHost {
         let voice_check = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice");
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
+        let may_show = public_target.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1581,7 +1588,7 @@ impl EngineHost {
             // policy. Wry currently ignores this setting on WebKit platforms.
             .with_general_autofill_enabled(false)
             .with_navigation_handler(move |target| {
-                if !public_target(&target)
+                if !may_show(&target)
                     || (workflow && !zephium_core::navigation::is_allowed_str(&target))
                 {
                     return false;
@@ -1904,7 +1911,7 @@ impl EngineHost {
                     return wry::NewWindowResponse::Deny;
                 }
 
-                if workflow || public_card {
+                if workflow || public_card || is_local {
                     return wry::NewWindowResponse::Deny;
                 }
                 #[cfg(target_os = "macos")]

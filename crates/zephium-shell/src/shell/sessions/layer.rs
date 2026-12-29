@@ -52,6 +52,11 @@ pub enum SessionIntent {
     Point(String),
     /// Takes back what it changed in its last turn.
     Undo(CardId),
+    /// The person lets it read a page it was given by name.
+    LetRead(CardId, CardId),
+    /// What it changed in its own copy goes into the folder, or out again.
+    Join(CardId),
+    Part(CardId),
     /// Another side of the one that is open in full is looked at.
     Staged,
     /// The page beside it is loaded again, or stops loading.
@@ -75,6 +80,8 @@ struct Held {
     card: CardId,
     from: gpui::Point<gpui::Pixels>,
     at: Point,
+    /// The page at its side goes along.
+    page: Option<(CardId, Rect)>,
     moved: bool,
 }
 
@@ -194,8 +201,33 @@ impl SessionLayer {
     }
 
     pub fn bounds(&self, card: CardId) -> Option<Rect> {
+        self.bounds_as(card, self.work(card).is_some_and(|w| w.beside))
+    }
+
+    fn bounds_as(&self, card: CardId, beside: bool) -> Option<Rect> {
         let at = self.places.get(&card)?;
-        Some(Rect::new(at.x, at.y, WIDE, HIGH))
+        let wide = if beside { super::near::SAID } else { WIDE };
+        Some(Rect::new(at.x, at.y, wide, HIGH))
+    }
+
+    pub(super) fn origin(&self, card: CardId) -> Option<Point> {
+        self.places.get(&card).copied()
+    }
+
+    /// Tells the canvas where lines to the work end: at its head.
+    pub(super) fn tell_ends(&self, cx: &mut Context<Self>) {
+        /// So far from its mark.
+        const OFF: f32 = 12.;
+        let ends = self.works.iter().filter_map(|w| {
+            let at = self.bounds(w.card)?;
+            let high = zephium_ui::parts::session::Head::MARK;
+            let end = Rect::new(at.origin.x - OFF, at.origin.y, at.size.x + OFF, high);
+            Some((super::super::canvas_id(w.card), end))
+        });
+        let ends = ends.collect();
+        if let Some(canvas) = self.canvas.as_ref().and_then(|c| c.upgrade()) {
+            canvas.update(cx, |c, cx| c.others(ends, cx));
+        }
     }
 
     pub fn open(&mut self, card: Option<CardId>, cx: &mut Context<Self>) {
@@ -287,11 +319,17 @@ impl SessionLayer {
                 };
                 if !canvas.read(cx).moves_by_hand() {
                     gpui::Focusable::focus_handle(canvas.read(cx), cx).focus(window, cx);
-                    if let Some(at) = this.places.get(&card) {
+                    if let Some(at) = this.places.get(&card).copied() {
+                        let beside = this.work(card).filter(|w| w.beside);
+                        let page = beside.and_then(|w| w.page).and_then(|page| {
+                            let id = super::super::canvas_id(page);
+                            Some((page, canvas.read(cx).lies(id)?))
+                        });
                         this.held = Some(Held {
                             card,
                             from: e.position,
-                            at: *at,
+                            at,
+                            page,
                             moved: false,
                         });
                         cx.notify();
@@ -317,8 +355,17 @@ impl SessionLayer {
             return;
         }
         held.moved = true;
-        let at = Point::new(held.at.x + x / zoom, held.at.y + y / zoom);
+        let by = Point::new(x / zoom, y / zoom);
+        let at = Point::new(held.at.x + by.x, held.at.y + by.y);
         self.places.insert(held.card, at);
+        let page = held.page;
+        if let Some(((page, was), canvas)) =
+            page.zip(self.canvas.as_ref().and_then(|c| c.upgrade()))
+        {
+            let id = super::super::canvas_id(page);
+            canvas.update(cx, |c, cx| c.carry(id, was.translated(by), cx));
+        }
+        self.tell_ends(cx);
         cx.notify();
     }
 
@@ -429,7 +476,7 @@ impl Render for SessionLayer {
         let mut works = std::mem::take(&mut self.works);
         let mut kids: Vec<AnyElement> = Vec::new();
         for work in &mut works {
-            let Some(world) = self.bounds(work.card) else {
+            let Some(world) = self.bounds_as(work.card, work.beside) else {
                 continue;
             };
             let at = camera.project(world, view);

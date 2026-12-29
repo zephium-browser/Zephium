@@ -374,6 +374,19 @@ impl Surfaces {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
         link.task_selection(&self.main.as_ref()?.borrow(), id)
     }
+    pub fn point_at(
+        &self,
+        link: &Link,
+        id: CardId,
+        still: bool,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<zephium_host::contract::Pointed>>> {
+        link.point_at(&self.main.as_ref()?.borrow(), id, still)
+    }
+    pub fn stop_pointing(&self, link: &Link, id: CardId) {
+        if let Some(main) = &self.main {
+            link.stop_pointing(&main.borrow(), id)
+        }
+    }
     pub fn task_spot(
         &self,
         link: &Link,

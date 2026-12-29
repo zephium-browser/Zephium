@@ -48,7 +48,13 @@ impl WorkspaceControl {
     }
     pub(super) async fn take_offered(&self, at: Place, p: catalog::Take) -> Told<Reply> {
         let task = ResourceId::parse(&p.task).ok_or(Refusal::Invalid)?;
-        self.say(at, move |client| Drive::Take(client, task)).await
+        let reply = self
+            .say(at.clone(), move |client| Drive::Take(client, task))
+            .await?;
+        if let Some(run) = its_run(&reply) {
+            self.tells(&at, run, "Looking at the task", false).await;
+        }
+        Ok(reply)
     }
     pub(super) async fn report_work(&self, at: Place, p: catalog::Report) -> Told<Reply> {
         if !safe(&p.line, 512) || p.line.chars().any(char::is_control) {
@@ -75,27 +81,49 @@ impl WorkspaceControl {
             {
                 return Err(Refusal::Invalid);
             }
-            return self
-                .say(at, move |client| Drive::Question {
+            let line = p.line.clone();
+            let reply = self
+                .say(at.clone(), move |client| Drive::Question {
                     client,
                     run,
                     words: p.line,
                     choices: p.choices,
                 })
-                .await;
+                .await?;
+            // Its work is there to ask from, also after it was quiet.
+            self.returns(&at, run, &line).await;
+            return Ok(reply);
         }
-        self.say(at, move |client| match run {
-            Some(run) => Drive::Say {
-                client,
-                run,
-                state,
-                line: p.line,
-            },
-            None => Drive::Announce(client, p.line),
-        })
-        .await
+        let begun = match run {
+            None => self.visits.untold(&at),
+            _ => None,
+        };
+        let line = p.line.clone();
+        let reply = self
+            .say(at.clone(), move |client| match run {
+                Some(run) => Drive::Say {
+                    client,
+                    run,
+                    state,
+                    line: p.line,
+                },
+                None => Drive::Announce(client, p.line, begun),
+            })
+            .await?;
+        if let Some(run) = run.or_else(|| its_run(&reply)) {
+            match state {
+                WorkState::Review => self.told_end(&at, run, &line, TaskState::Done).await,
+                WorkState::Failed => self.told_end(&at, run, &line, TaskState::Cancelled).await,
+                _ => self.tells(&at, run, &line, begun.is_some()).await,
+            }
+        }
+        Ok(reply)
     }
-    async fn say(&self, at: Place, action: impl FnOnce(ResourceId) -> Drive) -> Told<Reply> {
+    pub(super) async fn say(
+        &self,
+        at: Place,
+        action: impl FnOnce(ResourceId) -> Drive,
+    ) -> Told<Reply> {
         self.may_work(&at)?;
         let scope = at.scope;
         let command = action(ResourceId::parse(&at.caller.client).ok_or(Refusal::Scope)?);
@@ -168,6 +196,12 @@ impl WorkspaceControl {
         })
         .await
     }
+}
+
+/// The run a program was told of.
+fn its_run(reply: &Reply) -> Option<ResourceId> {
+    let run = reply.items.iter().find(|i| i.kind == "run")?;
+    ResourceId::parse(&run.id)
 }
 
 fn open_question() -> Refusal {

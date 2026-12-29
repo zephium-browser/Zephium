@@ -790,12 +790,12 @@ impl Shell {
         };
         let workspace = e.task.context.workspace;
         for card in e.task.context.cards.iter().copied().take(4) {
-            let (title, site, icon) = self.page_words(card);
+            let (title, site, _) = self.page_words(card);
             let Some(workspace) = workspace else { continue };
             about.push(
                 plate(format!("about-{card}").into())
                     .aria_label(format!("{title}, {site}"))
-                    .child(page_mark(icon, &site, size::icon_m(), cx))
+                    .child(self.mark_of(card, size::icon_m(), cx))
                     .child(words(title, site))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fold_task(cx);
@@ -858,12 +858,19 @@ impl Shell {
                 .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
                 .on_open(open(menu))
         };
-        let state = StandMark::new(draw::stand(t.state, false));
+        // Given away it is being done, whoever does it.
+        let stands = match t.state {
+            p::TaskState::Inbox | p::TaskState::Ready if self.work.is_away(id) => {
+                p::TaskState::Running
+            }
+            state => state,
+        };
+        let state = StandMark::new(draw::stand(stands, false));
         let menu = TaskMenu::State(id);
         let mut parts = vec![(
             menu,
             Some(
-                chip(menu, draw::say_state(t.state).into())
+                chip(menu, draw::say_state(stands).into())
                     .picture(state.size(size::icon_s() - space::s2())),
             ),
         )];

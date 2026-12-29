@@ -2,7 +2,10 @@
 use super::*;
 use catalog::{Do, Priority};
 use workspace::{Activity, Event};
-use zephium_core::tasks::{TaskPriority, TaskStep};
+use zephium_core::{
+    notes::NoteCall,
+    tasks::{TaskPriority, TaskStep},
+};
 
 /// Cards of this one workspace, by their short names.
 pub(super) fn cards(w: &Worker, scope: Scope, ids: &[String]) -> Told<Vec<Card>> {
@@ -102,7 +105,9 @@ impl WorkspaceControl {
                 .await;
         }
         let words = line(p.text.lines().next().unwrap_or("A note"), 120);
-        self.change(&at, &words, move |w, session| {
+        let written = std::sync::Arc::new(std::sync::OnceLock::new());
+        let made = written.clone();
+        let put = self.change(&at, &words, move |w, session| {
             let beside = match p.beside {
                 Some(id) => Some(cards(w, scope, &[id])?.remove(0).id),
                 None => None,
@@ -113,15 +118,24 @@ impl WorkspaceControl {
                 .edit(scope, base, note)
                 .and_then(outside::opened)
                 .map_err(refusal)?;
-            w.lay_out(&session, card).map_err(refusal)?;
+            let laid = w.lay_out(&session, card).map_err(refusal)?;
+            if let CardKind::Note(note) = laid.kind {
+                let _ = made.set(note);
+            }
             if let Some(from) = beside {
                 connect(w, scope, from, card)?;
             }
             let name = card_name(w, scope, card)?;
             let said = format!("Put on workspace {} as note {name}.", look::here(w, scope)?);
             Ok((Reply::said(said), vec![Activity::Note(card)]))
-        })
-        .await
+        });
+        let reply = put.await?;
+        // It stands among the notes from now on.
+        if let Some(id) = written.get() {
+            let get = NoteCall::Get { id: id.to_string() };
+            let _ = self.product.book(scope, Book::Call(get)).await;
+        }
+        Ok(reply)
     }
 
     pub(super) async fn arrange(&self, at: Place, p: catalog::Arrange) -> Told<Reply> {
@@ -391,7 +405,10 @@ impl WorkspaceControl {
         let (card, kind, name) = visit.unless_stopped(at.step(Right::Change, save)).await?;
         web.tell(session.run, Event::Card(card, kind));
         visit.step(web.as_ref(), Activity::Answer(card));
-        self.leave(&visit.0, TaskState::Done).await;
+        // One that says how far it is ends its work itself.
+        if self.visits.untold(&at).is_some() {
+            self.leave(&visit.0, TaskState::Done).await;
+        }
         Ok(Reply::said(format!("Put answer {name} on the canvas.")))
     }
 }

@@ -1,0 +1,377 @@
+//! Two pieces of work from beginning to end: a bug from what lies on the
+//! canvas, and a small film that is made while one looks on.
+
+use super::sessions::{look, put, rect, session, session_on, Teller};
+use super::*;
+use crate::model::Open;
+use crate::shell::sessions::Copy;
+use zephium_host::cards::outside::protocol::{
+    self as agent, AttachmentKind as Kind, FileChangeKind as How, ItemStatus,
+};
+
+const ISSUE: &str = "Contractions and possessives followed by punctuation are not collapsed (\"Don't!\" becomes \"don-t\") #80";
+
+const FIX: &str = "\
+@@ -34,7 +34,7 @@ export default function slugify(string, options) {
+ \tstring = decamelize(string);
+
+-\tstring = string.replaceAll(/([a-zA-Z\\d]+)'([ts])(\\s|$)/g, '$1$2$3');
++\tstring = string.replaceAll(/([a-zA-Z\\d]+)'([ts])(?!\\w)/g, '$1$2');
+
+ \treturn separate(string, options);
+";
+
+const TESTS: &str = "\
+@@ -21,4 +21,12 @@ test('contractions', () => {
+ \tassert.equal(slugify('Don\\'t stop'), 'dont-stop');
++\tassert.equal(slugify('Don\\'t!'), 'dont');
++\tassert.equal(slugify('Conway\\'s,'), 'conways');
++\tassert.equal(slugify('it\\'s:'), 'its');
++\tassert.equal(slugify('it\\'s, then'), 'its-then');
+ });
+";
+
+const PAGE: &str = "\
+@@ -0,0 +1,18 @@
++<!doctype html>
++<title>Low tide</title>
++<style>
++  body { background: #0d1b1e; color: #f3ead9 }
++  .sun { animation: sink 6s ease-in-out both }
++</style>
++<div class=\"sun\"></div>
++<h1>Low tide</h1>
+";
+
+fn page(url: &str, title: &str) -> Open {
+    Open::Page {
+        url: url.into(),
+        title: title.into(),
+    }
+}
+
+/// An empty workspace with a name of its own.
+fn begin(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
+    shots
+        .bench
+        .update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+    let old = shots.bench.read(Shell::workspace);
+    let name = name.to_owned();
+    shots.bench.update(|s, _, _| {
+        s.then(
+            crate::model::Ask::Edit(crate::model::Intent::CreateWorkspace(name)),
+            Shell::switched,
+        )
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.workspace() != old && s.waiting_edits.borrow().is_empty(),
+    )?;
+    shots.bench.update(|s, _, _| {
+        s.working.installed = vec![agent::Provider::Claude, agent::Provider::Codex];
+    })
+}
+
+/// Pages have no engine here, so each shows a picture of itself.
+fn picture(shots: &mut Shots, card: CardId, name: &str) -> anyhow::Result<()> {
+    let dir = PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+    let name = name.to_owned();
+    shots.bench.update(|s, _, cx| {
+        let bytes = std::fs::read(dir.join(format!("{name}.png"))).ok();
+        if let Some(picture) = bytes.and_then(|b| media::decode(&b, 1280)) {
+            let mut board = s.board.borrow_mut();
+            board.media.set_picture(card, picture.into(), cx);
+            board.loading.extend([card]);
+            board.reveals.clear();
+        }
+    })
+}
+
+fn note(shots: &mut Shots, words: &str, at: Bounds) -> anyhow::Result<CardId> {
+    let before: Vec<CardId> = shots
+        .bench
+        .read(|s| s.cards().iter().map(|c| c.id).collect());
+    let words = words.to_owned();
+    shots.bench.update(|s, _, _| s.new_note(words))?;
+    let new = |s: &Shell| s.cards().iter().map(|c| c.id).find(|c| !before.contains(c));
+    shots.bench.settle(|_| true, |s| new(s).is_some())?;
+    let id = shots.bench.read(new);
+    let id = id.ok_or_else(|| anyhow::anyhow!("no note"))?;
+    shots
+        .bench
+        .update(|s, _, _| s.enqueue(crate::model::Ask::Place(vec![(id, at)])))?;
+    shots
+        .bench
+        .settle(|_| true, |s| s.card(id).is_some_and(|c| c.bounds == at))?;
+    Ok(id)
+}
+
+/// Tells the piece of work as far as `told` goes, and draws it from `camera`.
+fn tell(
+    shots: &mut Shots,
+    told: Teller,
+    page: Option<CardId>,
+    camera: Camera,
+    step: &str,
+) -> anyhow::Result<()> {
+    let card = told.work.card;
+    shots.bench.update(|s, w, cx| {
+        s.session_layer.update(cx, |l, cx| {
+            l.hold_still(0.7);
+            l.remove(card, cx);
+            let mut work = told.work;
+            work.page = page;
+            l.add(work, cx);
+        });
+        s.place_sessions(cx);
+        s.tell_sessions(cx);
+        s.quiet(cx);
+        s.choose_session(Some(card), w, cx);
+    })?;
+    look(shots, camera)?;
+    shots.take(step)
+}
+
+/// The bug as it is told by second `at`.
+fn mend(card: CardId, at: u32) -> Teller {
+    let provider = agent::Provider::Codex;
+    let title = format!("Fix: {ISSUE}");
+    let mut t = Teller::within(card, provider, &title, "GPT-6.3", "slugs");
+    t.work.copy = Copy::Apart;
+    t.work.reads = if at < 10 { 2 } else { 0 };
+    t.asks(
+        "Fix this.",
+        &[
+            (ISSUE, Kind::Page),
+            ("slugify/index.js at main", Kind::Page),
+            ("How to see it", Kind::Selection),
+        ],
+    );
+    if at < 10 {
+        return t;
+    }
+    t.reads(&["/x/index.js", "/x/test.js", "/x/package.json"])
+        .says("The pattern wants a space or the end after the apostrophe. I’ll add the four cases from the report first, so that they fail.")
+        .changes(&[("test.js", How::Update, TESTS)]);
+    if at < 60 {
+        t.runs(ItemStatus::Running, "npm test", "", 0);
+        return t;
+    }
+    t.runs(ItemStatus::Done, "npm test", "", 1_400)
+        .changes(&[("index.js", How::Update, FIX)]);
+    if at < 100 {
+        t.runs(ItemStatus::Running, "npm test", "", 0);
+        return t;
+    }
+    t.runs(ItemStatus::Done, "npm test", "", 1_300)
+        .says("The rule that joins “don’t” only looked for a space or the end after it, so “Don’t!” was cut in two. Now it only asks that no letter follows.")
+        .ends();
+    t
+}
+
+pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
+    begin(shots, "Slugs")?;
+    let base = "https://github.com/sindresorhus/slugify";
+    let issue = put(
+        shots,
+        page(&format!("{base}/issues/80"), ISSUE),
+        rect(0, 0, 640, 480),
+    )?;
+    let source = put(
+        shots,
+        page(
+            &format!("{base}/blob/main/index.js"),
+            "slugify/index.js at main",
+        ),
+        rect(0, 544, 640, 400),
+    )?;
+    let how = note(
+        shots,
+        "How to see it\n\nslugify(\"Don't!\") gives don-t\nIt should give dont\nThe same with it's: and Conway's,",
+        rect(-364, 0, 300, 220),
+    )?;
+    picture(shots, issue, "issue")?;
+    picture(shots, source, "source")?;
+    // Who gets it is one press on the coding agents in the bar.
+    super::bar::press(shots, "agents")?;
+    shots.rest()?;
+    shots.take("menu")?;
+    super::tools::press(shots, super::tools::keys("escape", 1))?;
+    let given = [issue, source, how];
+    let card = session_on(shots, "Fix this", &given, 736, 0)?;
+    for (at, name) in [(1, "1"), (10, "10"), (60, "60"), (100, "end")] {
+        let whole = Camera::new(Point::new(590., 560.), 0.56);
+        tell(shots, mend(card, at), None, whole, &format!("{name}-all"))?;
+        let near = Camera::new(Point::new(1020., 330.), 1.);
+        tell(shots, mend(card, at), None, near, &format!("{name}-near"))?;
+    }
+    Ok(())
+}
+
+/// The film as it is told by second `at`.
+fn sink(card: CardId, at: u32) -> Teller {
+    let provider = agent::Provider::Codex;
+    let words = "A six second opening for a film called Low tide. The sun sinks into the sea, then the title. One page, nothing to install.";
+    let mut t = Teller::within(
+        card,
+        provider,
+        "Opening for Low tide",
+        "GPT-6.3",
+        "low-tide",
+    );
+    t.asks(words, &[]);
+    if at < 10 {
+        return t;
+    }
+    t.says("The title comes first, so that there is something to see. Then the sun and the water.")
+        .changes(&[("index.html", How::Add, PAGE)]);
+    if at < 60 {
+        t.writes("Now the sun, and the light it leaves on the water.");
+        return t;
+    }
+    t.changes(&[("index.html", How::Update, FIX)]);
+    if at < 100 {
+        t.writes("The title still comes too early. It waits until the sun is half gone.");
+        return t;
+    }
+    t.changes(&[("index.html", How::Update, TESTS)])
+        .says("The sun sinks for four seconds and leaves its light on the water. The title rises out of it in the last two.")
+        .ends();
+    t
+}
+
+pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
+    begin(shots, "Low tide")?;
+    let card = session(shots, "Opening for Low tide", 0, 0)?;
+    let camera = Camera::new(Point::new(530., 330.), 1.);
+    tell(shots, sink(card, 1), None, camera, "1")?;
+    let made = put(
+        shots,
+        page("http://127.0.0.1:4173/index.html", "Low tide"),
+        rect(408, 0, 672, 420),
+    )?;
+    for (at, name, looks) in [
+        (10, "10", "tide-1"),
+        (60, "60", "tide-2"),
+        (100, "end", "tide-3"),
+    ] {
+        picture(shots, made, looks)?;
+        tell(shots, sink(card, at), Some(made), camera, name)?;
+    }
+    // It asks before the next change, in the column beside its page.
+    let mut asks = sink(card, 100);
+    asks.asks("“Sun”: Let it sink slower.", &[])
+        .says("I’ll let the sun take longer, and keep the title after it.");
+    let change = agent::RequestKind::Edit {
+        files: vec!["/Users/ada/low-tide/index.html".into()],
+        diff: Some(format!("{FIX}\n{PAGE}")),
+        reason: None,
+    };
+    let answers = [
+        ("Allow once", agent::OptionKind::AllowOnce),
+        ("Decline", agent::OptionKind::Deny),
+    ];
+    asks.wants(change, &answers);
+    tell(shots, asks, Some(made), camera, "asks")?;
+    Ok(())
+}
+
+/// A program that runs in its own window comes in with a task.
+pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::product::TaskState;
+    use zephium_host::cards::outside::{TaskQuestion, Visited};
+    use zephium_host::cards::runs::{Activity, Line, RunView};
+    begin(shots, "Slugs")?;
+    let base = "https://github.com/sindresorhus/slugify";
+    let card = session(shots, "Which contractions slugify still cuts in two", 0, 0)?;
+    let run = shots
+        .bench
+        .read(|s| match s.run_cards().get(&card).map(|c| &c.kind) {
+            Some(zephium_core::product::CardKind::AgentSession(run)) => Some(*run),
+            _ => None,
+        });
+    let run = run.ok_or_else(|| anyhow::anyhow!("no run"))?;
+    let scope = shots.bench.read(|s| s.store.scope().0);
+    let key = zephium_host::cards::outside::Session { scope, card, run };
+    let title = "Which contractions slugify still cuts in two";
+    let told = Visited {
+        key,
+        who: "Pi".into(),
+        title: title.into(),
+        told: vec![],
+        archived: false,
+    };
+    let at = shots.bench.read(|s| s.run_key(run));
+    let at = at.ok_or_else(|| anyhow::anyhow!("no workspace"))?;
+    let row = |live: bool| {
+        let mut row = RunView::new(at, title.into());
+        (row.live, row.by) = (live, Some("Pi".into()));
+        row
+    };
+    let line = |after: usize, words: &str| Line {
+        after,
+        yours: false,
+        words: words.into(),
+    };
+    let show = |shots: &mut Shots, row: RunView, asked, camera, name: &str| {
+        let told = told.clone();
+        shots.bench.update(|s, _, cx| {
+            s.session_layer.update(cx, |l, _| l.hold_still(0.7));
+            s.pretend_visit(told, row, asked, cx);
+            s.quiet(cx);
+        })?;
+        look(shots, camera)?;
+        shots.take(name)
+    };
+    let near = Camera::new(Point::new(560., 330.), 0.92);
+    let all = Camera::new(Point::new(704., 330.), 0.56);
+    let mut first = row(true);
+    first.told = vec![line(0, "Looking at the task")];
+    show(shots, first.clone(), None, near, "1")?;
+    let issue = put(
+        shots,
+        page(&format!("{base}/issues/80"), ISSUE),
+        rect(408, 0, 480, 360),
+    )?;
+    let source = put(
+        shots,
+        page(
+            &format!("{base}/blob/main/index.js"),
+            "slugify/index.js at main",
+        ),
+        rect(928, 0, 480, 360),
+    )?;
+    picture(shots, issue, "issue")?;
+    picture(shots, source, "source")?;
+    first.activity = vec![Activity::Read(issue, 1)];
+    first.told.push(line(
+        0,
+        "Reading the report first, then the rule it is about.",
+    ));
+    first.reading = Some(source);
+    show(shots, first.clone(), None, near, "10")?;
+    first.reading = None;
+    first.activity.push(Activity::Read(source, 2));
+    let asked = TaskQuestion {
+        id: run,
+        run,
+        client: run,
+        workspace: at.workspace,
+        words: "Should numbers such as 90’s be joined too?".into(),
+        choices: vec!["Yes, join them".into(), "No, only words".into()],
+        answered: false,
+    };
+    show(shots, first.clone(), Some(asked.clone()), near, "60")?;
+    show(shots, first.clone(), Some(asked), all, "60-all")?;
+    first.live = false;
+    first.state = TaskState::Done;
+    first.told.push(line(2, "The rule asks for a space or the end after the apostrophe, so “Don’t!” is cut in two. It should only ask that no letter follows. The note beside the report has the line to change."));
+    let left = note(
+        shots,
+        "Contractions before punctuation\n\nThe rule asks for a space or the end after the apostrophe, so Don't! is cut in two.\n\nIt should only ask that no letter follows.",
+        rect(408, 400, 300, 220),
+    )?;
+    first.activity.push(Activity::Note(left));
+    show(shots, first.clone(), None, near, "end")?;
+    show(shots, first, None, all, "end-all")
+}

@@ -90,6 +90,37 @@ impl Walk<'_> {
             )
         })?;
         println!("SEEN stands {said}");
+        self.lies(window)
+    }
+
+    /// Where everything on the canvas lies, and from where it is seen.
+    fn lies(&mut self, window: usize) -> Result<()> {
+        let said = self.at(window).update(|s, _, cx| {
+            let canvas = s.canvas.read(cx);
+            let view = |c: zephium_canvas::model::Camera| {
+                (c.center.x.round(), c.center.y.round(), c.zoom())
+            };
+            let rect = |r: zephium_canvas::model::Rect| {
+                [r.origin.x, r.origin.y, r.size.x, r.size.y].map(f32::round)
+            };
+            let layer = s.session_layer.read(cx);
+            format!(
+                "view {:?} on its way to {:?}, free {:?}, cards {:?}, work {:?}",
+                view(canvas.camera()),
+                view(canvas.heading()),
+                rect(s.area().free),
+                s.cards()
+                    .iter()
+                    .map(|c| rect(c.bounds.rect()))
+                    .collect::<Vec<_>>(),
+                layer
+                    .works
+                    .iter()
+                    .filter_map(|w| layer.bounds(w.card).map(rect))
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        println!("SEEN lies {said}");
         Ok(())
     }
 
@@ -283,6 +314,36 @@ impl Walk<'_> {
             "loads" => self.loads(here, number()? as u64).await?,
             "expect" => self.expects(here, rest).await?,
             "wait" => self.pause(number()? as u64).await,
+            "picture" => self.at(here).picture(rest, None).await?,
+            "note" => {
+                let words = rest.replace("\\n", "\n");
+                self.at(here).update(|s, _, _| s.new_note(words))?;
+            }
+            // The system asks for a folder in a window of its own.
+            "folder" => {
+                let folder = rest.into();
+                self.at(here).update(|s, _, cx| {
+                    let new = s.working.new.as_mut();
+                    new.context("nothing begins")?.folder = Some(folder);
+                    cx.notify();
+                    anyhow::Ok(())
+                })??;
+            }
+            "offer" => {
+                let (who, rest) = rest.split_once(' ').context("to whom")?;
+                let (folder, title) = rest.split_once(' ').context("which task")?;
+                self.offers(here, who, folder.into(), title).await?;
+            }
+            "follow" => {
+                let (name, seconds) = rest.split_once(' ').context("how long")?;
+                self.follow(here, name, seconds.parse()?).await?;
+            }
+            // The same, with a yes to what stays in its folder.
+            "through" => {
+                let (name, seconds) = rest.split_once(' ').context("how long")?;
+                self.through(here, name, seconds.parse()?).await?;
+            }
+            "session" => self.presses(here, rest)?,
             "photo" => self.at(here).stand_for(rest).await?,
             "stands" => self.stands(here)?,
             // A press on the first page card, at shares of its width and
@@ -376,6 +437,171 @@ impl Walk<'_> {
             _ => anyhow::bail!("unknown step"),
         }
         Ok(())
+    }
+
+    /// Looks on while the agent that was started last works, until it is over
+    /// or asks something.
+    async fn follow(&mut self, window: usize, name: &str, seconds: u64) -> Result<()> {
+        let start = Instant::now();
+        let mut moments = [1, 10, 30, 60].into_iter().chain((2..).map(|n| n * 60));
+        let mut next = moments.next();
+        let mut said = 0;
+        loop {
+            let since = start.elapsed().as_secs();
+            self.at(window).host()?.borrow_mut().hold_active();
+            let (state, over) = self.at(window).update(|s, _, cx| {
+                let layer = s.session_layer.read(cx);
+                let chosen = s.working.chosen.and_then(|c| layer.work(c));
+                let work = chosen.or(layer.works.last());
+                work.map_or(("none".into(), false), |w| {
+                    let asks = w.request().is_some() && !w.answered;
+                    (
+                        format!(
+                            "{:?}, {} files, page {}",
+                            w.state,
+                            w.files().len(),
+                            w.page.is_some()
+                        ),
+                        asks || (w.ended.is_some() && !w.works()),
+                    )
+                })
+            })?;
+            if over || since >= seconds {
+                println!("SEEN {name} after {since} s: {state}");
+                self.pause(1500).await;
+                return self.at(window).picture(&format!("{name}-end"), None).await;
+            }
+            if next.is_some_and(|at| since >= at) {
+                let at = next.take().unwrap_or_default();
+                next = moments.next();
+                self.at(window)
+                    .picture(&format!("{name}-{at}"), None)
+                    .await?;
+                self.lies(window)?;
+            }
+            if since / 20 != said {
+                said = since / 20;
+                println!("SEEN {name} at {since} s: {state}");
+            }
+            self.pause(100).await;
+        }
+    }
+
+    /// Follows it to its end and says yes each time it asks to change a file
+    /// or to run something harmless. Anything else is left to be looked at.
+    async fn through(&mut self, window: usize, name: &str, seconds: u64) -> Result<()> {
+        use zephium_host::cards::outside::protocol::RequestKind as Asks;
+        const NEVER: [&str; 9] = [
+            "curl", "wget", "rm ", "sudo", "install", "npx", "open ", "kill", "~",
+        ];
+        let start = Instant::now();
+        for n in 1.. {
+            let left = seconds.saturating_sub(start.elapsed().as_secs());
+            self.follow(window, &format!("{name}-{n}"), left).await?;
+            let harmless = self.at(window).update(|s, _, cx| {
+                let layer = s.session_layer.read(cx);
+                let work = s.working.chosen.and_then(|c| layer.work(c))?;
+                let asks = work.request().filter(|_| !work.answered)?;
+                println!("SEEN {name} asks {:?}", asks.kind);
+                match &asks.kind {
+                    Asks::Edit { .. } => Some(true),
+                    Asks::Command { command, .. } => {
+                        Some(!NEVER.iter().any(|word| command.contains(word)))
+                    }
+                    _ => Some(false),
+                }
+            })?;
+            match harmless {
+                Some(true) if left > 0 => self.presses(window, "yes")?,
+                _ => return Ok(()),
+            }
+            self.pause(300).await;
+        }
+        Ok(())
+    }
+
+    /// A task about everything that lies here, on its way to a coding agent.
+    async fn offers(
+        &mut self,
+        window: usize,
+        who: &str,
+        folder: std::path::PathBuf,
+        title: &str,
+    ) -> Result<()> {
+        use zephium_core::product as p;
+        let id = p::ResourceId::generate();
+        self.at(window).update(|s, _, cx| {
+            let task = p::Task {
+                plan: Default::default(),
+                id,
+                title: title.into(),
+                notes: String::new(),
+                due: Some(s.today()),
+                due_time: None,
+                deadline: None,
+                repeat: None,
+                project: None,
+                context: p::TaskContext {
+                    owner: p::Owner::Person,
+                    workspace: s.workspace(),
+                    cards: s.cards().iter().map(|c| c.id).collect(),
+                    source: None,
+                    watch: None,
+                },
+                state: p::TaskState::Ready,
+                run: false,
+                review: false,
+            };
+            s.commit_plan(p::PlannerEdit::Add(vec![task], None), cx);
+        })?;
+        self.pause(1200).await;
+        self.at(window).update(|s, w, cx| {
+            let agent = format!("{{\"kind\":\"{who}\"}}");
+            s.offer_task(id, p::Doer::Coding { agent, folder }, w, cx)
+        })?;
+        Ok(())
+    }
+
+    /// What is pressed on the piece of work that is chosen.
+    fn presses(&mut self, window: usize, what: &str) -> Result<()> {
+        use crate::shell::sessions::SessionIntent as I;
+        if what == "give" {
+            return self.at(window).update(|s, _, cx| s.give_offered(cx));
+        }
+        // As from the coding agents in the bar.
+        if what == "begin" {
+            return self.at(window).update(|s, w, cx| {
+                let first = s.working.installed.first().cloned();
+                s.begin_session(first.context("no coding agent")?, w, cx);
+                Ok(())
+            })?;
+        }
+        self.at(window).update(|s, w, cx| {
+            let layer = s.session_layer.read(cx);
+            let card = s.working.chosen.or(layer.works.last().map(|w| w.card));
+            let card = card.context("no piece of work")?;
+            match what {
+                "yes" => s.answer_session(card, 0, cx),
+                "point" => {
+                    let page = s.points_at(cx).context("no page to point at")?;
+                    s.pick_spot(page, w, cx);
+                }
+                "bring" => s.session_intent(&I::Join(card), w, cx),
+                "read" => {
+                    let work = s.session_layer.read(cx).work(card);
+                    let page = work.and_then(|w| w.unread.first()).map(|one| one.page);
+                    let page = page.context("nothing it could not read")?;
+                    s.session_intent(&I::LetRead(card, page), w, cx)
+                }
+                "show" => {
+                    let run = s.working.run_of(card).context("no run")?;
+                    s.fold_task(cx);
+                    s.open_work(run, w, cx)
+                }
+                _ => anyhow::bail!("nothing to press"),
+            }
+            Ok(())
+        })?
     }
 
     pub(super) async fn by_hand(&mut self) -> Result<()> {

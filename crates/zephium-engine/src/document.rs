@@ -78,6 +78,39 @@ pub(crate) fn observed(target: &str) -> bool {
     zephium_core::navigation::is_browser_target_str(target)
 }
 
+/// A place on this computer that shows a page from a folder. What is shown
+/// from there never leaves it, wherever the page itself would go.
+pub struct Local(String);
+
+static LOCAL: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl Local {
+    /// `base` ends in a slash and is known to nobody else.
+    pub fn new(base: String) -> Self {
+        local().push(base.clone());
+        Self(base)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// The place `url` belongs to, while it is there.
+    pub fn of(url: &str) -> Option<String> {
+        local().iter().find(|base| url.starts_with(*base)).cloned()
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        local().retain(|base| *base != self.0);
+    }
+}
+
+fn local() -> std::sync::MutexGuard<'static, Vec<String>> {
+    LOCAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl crate::WebviewEngine {
     pub fn open_document(
         &self,
@@ -145,4 +178,20 @@ fn documents_leave_approval_expires_on_another_edit_or_reload() {
     assert!(observer.upgrade().is_none() && next.revision().is_none());
     next.edit();
     assert_ne!(next.revision(), Some(approval));
+}
+
+#[test]
+fn a_place_on_this_computer_is_known_only_while_it_is_there() {
+    let place = Local::new("http://127.0.0.1:4100/key/".into());
+    let page = "http://127.0.0.1:4100/key/index.html";
+    assert_eq!(Local::of(page).as_deref(), Some(place.as_str()));
+    for other in [
+        "http://127.0.0.1:4100/other/",
+        "http://127.0.0.1:41000/key/",
+        "https://example.com/?http://127.0.0.1:4100/key/",
+    ] {
+        assert!(Local::of(other).is_none());
+    }
+    drop(place);
+    assert!(Local::of(page).is_none());
 }

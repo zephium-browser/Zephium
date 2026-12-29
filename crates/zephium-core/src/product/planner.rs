@@ -398,7 +398,8 @@ pub enum Drive {
     Failed(ResourceId, String),
     Report(ResourceId, WorkState, String),
     Take(ResourceId, ResourceId),
-    Announce(ResourceId, String),
+    /// Who, what it is at, and the run it is at it in, where it has begun.
+    Announce(ResourceId, String, Option<ResourceId>),
     Say {
         client: ResourceId,
         run: ResourceId,

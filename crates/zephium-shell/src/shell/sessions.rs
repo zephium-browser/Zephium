@@ -1,27 +1,36 @@
 //! Coding agents that work in this workspace: what each does, what it asks,
 //! what it changed and what it serves.
 
+mod apart;
 mod asks;
 #[cfg(test)]
 mod cost;
 pub(super) mod diff;
 mod field;
 mod files;
+mod given;
+mod hand;
 pub(super) mod layer;
 mod live;
+mod made;
 mod menu;
 pub(super) mod model;
 mod near;
+mod point;
 mod programs;
 mod start;
 mod turns;
+mod visits;
 mod whole;
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub(super) use asks::Pick;
+pub(super) use hand::Handed;
 pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
-pub(super) use model::{known, Work};
+#[cfg(test)]
+pub(super) use model::Copy;
+pub(super) use model::{known, maker_of, Work};
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -50,12 +59,19 @@ struct Come {
     before: CardId,
     /// The person is still at it, and has not gone elsewhere meanwhile.
     follows: bool,
+    given: Vec<Given>,
 }
 
 /// What the window knows of the coding agents of its workspace.
 #[derive(Default)]
 pub(super) struct Working {
     pub(super) live: HashMap<CardId, live::Live>,
+    /// The programs that came in by themselves.
+    pub(super) visits: HashMap<CardId, visits::Visit>,
+    /// Those of them that were put away.
+    left: Vec<menu::Earlier>,
+    /// They just let one of those read a page. It is read from the screen.
+    let_read: bool,
     /// The one that is spoken to.
     pub(super) chosen: Option<CardId>,
     /// The one that is about to be started.
@@ -64,17 +80,24 @@ pub(super) struct Working {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) check_modes: usize,
     drafts: HashMap<CardId, (String, Vec<Given>)>,
+    pointing: Option<point::Pointing>,
+    /// What pages say that the person just let an agent read.
+    read: HashMap<CardId, std::sync::Arc<str>>,
     /// Words that did not reach the one they were for.
     returned: Option<CardId>,
     unsent: Option<(String, Vec<Given>)>,
     /// What was said before one went on, until it is there.
-    before: HashMap<CardId, Vec<protocol::Item>>,
+    before: HashMap<CardId, live::Before>,
     come: Option<Come>,
     /// The ones on this computer.
     pub(super) installed: Vec<protocol::Provider>,
     /// How each stands in the sidebar.
     pub(super) rows: HashMap<CardId, Told>,
     folder: Option<std::path::PathBuf>,
+    /// Others that somebody worked in, the last one first.
+    folders: Vec<std::path::PathBuf>,
+    /// What stands in the field was sent from elsewhere.
+    sent: bool,
     /// What connected programs ask about their work.
     pub(super) programs: programs::Programs,
     /// Those that wait until another is done in their folder.
@@ -93,6 +116,8 @@ pub(super) struct Working {
     starting: bool,
     again: bool,
     finding: Option<Task<()>>,
+    /// Hears of the copies that are made and changed.
+    copies: Option<Task<()>>,
     reading: Option<Task<()>>,
 }
 
@@ -190,13 +215,26 @@ impl Shell {
             SessionIntent::Moved(card, at) => {
                 if let Some(known) = self.run_cards().get(card) {
                     let mut bounds = known.bounds;
+                    let was = (bounds.x, bounds.y);
                     (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
-                    self.enqueue(crate::model::Ask::Place(vec![(*card, bounds)]));
+                    let mut moves = vec![(*card, bounds)];
+                    // The page at its side came along.
+                    let work = self.session_layer.read(cx).work(*card);
+                    let page = work.filter(|w| w.beside).and_then(|w| w.page);
+                    if let Some(mut page) = page.and_then(|p| Some((p, self.card(p)?.bounds))) {
+                        page.1.x += bounds.x - was.0;
+                        page.1.y += bounds.y - was.1;
+                        moves.push(page);
+                    }
+                    self.enqueue(crate::model::Ask::Place(moves));
                 }
             }
             SessionIntent::Over(card, by) => self.second_look(*card, by.clone(), cx),
             SessionIntent::Point(at) => self.point_words(at, window, cx),
             SessionIntent::Undo(card) => self.undo_turn(*card, cx),
+            SessionIntent::LetRead(card, page) => self.let_read(*card, *page, cx),
+            SessionIntent::Join(card) => self.bring_in(*card, cx),
+            SessionIntent::Part(card) => self.take_out(*card, cx),
             SessionIntent::Staged => {
                 self.canvas.update(cx, |_, cx| cx.notify());
                 cx.notify();

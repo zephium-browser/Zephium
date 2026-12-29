@@ -461,3 +461,31 @@ impl Failure {
         }
     }
 }
+
+/// A link says its words and not where it leads.
+pub fn unlinked(line: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some((before, words, after)) = rest.split_once('[').and_then(|(before, on)| {
+        let (words, on) = on.split_once("](")?;
+        Some((before, words, on.split_once(')')?.1))
+    }) {
+        out.extend([before, words]);
+        rest = after;
+    }
+    out + rest
+}
+
+/// What an agent says first of what came of its work.
+pub fn first_words(markdown: &str) -> Option<String> {
+    let line = markdown.lines().find(|line| !line.trim().is_empty())?;
+    let line = unlinked(line).replace(['*', '`'], "");
+    let first = line.trim_start_matches(['#', '-', ' ']).trim_end();
+    (!first.is_empty()).then(|| first.chars().take(240).collect())
+}
+
+#[test]
+fn what_came_of_it_is_said_without_its_signs_and_addresses() {
+    let said = "\n## **Fixed** in [index.js](/tmp/a/index.js:12)\n\nMore of it.";
+    assert_eq!(first_words(said).as_deref(), Some("Fixed in index.js"));
+    assert_eq!(first_words(" \n"), None);
+}

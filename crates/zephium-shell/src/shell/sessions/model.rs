@@ -7,7 +7,7 @@ use zephium_host::cards::outside::protocol::{
 };
 use zephium_host::cards::outside::Feed;
 use zephium_ui::maker::Maker;
-use zephium_ui::parts::session::{Changed, Counts};
+use zephium_ui::parts::session::{Changed, Counts, DiffKind, DiffLine};
 use zephium_ui::parts::{RunState, Turning};
 
 use super::asks::Asking;
@@ -26,10 +26,37 @@ pub(in crate::shell) fn known(provider: &agent::Provider) -> (Maker, SharedStrin
     }
 }
 
+/// The mark of a program by the name it gave: that of who makes it where it is
+/// known, and else its first letter.
+pub(in crate::shell) fn maker_of(name: &str) -> Maker {
+    let low = name.to_lowercase();
+    let is = |all: &[&str]| all.iter().any(|w| low.contains(w));
+    match () {
+        _ if is(&["claude"]) => Maker::Anthropic,
+        _ if is(&["codex", "chatgpt", "openai"]) => Maker::OpenAi,
+        _ if is(&["gemini"]) => Maker::Google,
+        _ => {
+            let letter = name.chars().find(|c| c.is_alphanumeric());
+            letter.map_or(Maker::Own, |c| {
+                Maker::Letter(c.to_uppercase().next().unwrap_or(c))
+            })
+        }
+    }
+}
+
 pub(super) fn capital(name: &str) -> SharedString {
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect::<String>().into()
+}
+
+/// A page that shows itself to the person alone.
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) struct Unread {
+    pub page: CardId,
+    pub title: SharedString,
+    /// They let it be read, and it is.
+    pub reads: bool,
 }
 
 pub(in crate::shell) struct Work {
@@ -70,11 +97,20 @@ pub(in crate::shell) struct Work {
     pub undone: Vec<TurnId>,
     /// Its folder has a set-up of its own for this program. It stays off.
     pub brings: bool,
+    pub copy: Copy,
+    /// So many pages it was given are being read right now.
+    pub reads: usize,
+    /// Pages of which only the name could be given.
+    pub unread: Vec<Unread>,
     /// What was said before this one went on.
     pub older: Vec<Item>,
     /// Where it serves a page, and the card that page is on.
     pub serves: Option<u16>,
     pub page: Option<CardId>,
+    /// That page lies at its right, and takes the place of what it did there.
+    pub beside: bool,
+    /// It works in its own window and came in by itself.
+    pub visitor: bool,
     pub began: Option<Instant>,
     pub used: Option<(u64, u64)>,
     /// Since when each thing it is at now goes on.
@@ -83,6 +119,33 @@ pub(in crate::shell) struct Work {
     said: HashMap<agent::ItemId, Telling>,
     /// Counts up with everything that is told.
     pub count: u64,
+}
+
+/// Where the changes of one stand that works in a copy of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum Copy {
+    /// It works in the folder itself.
+    #[default]
+    None,
+    Making,
+    /// What it changed is only in the copy.
+    Apart,
+    Joining,
+    /// It is in the folder.
+    In,
+    /// Why it did not get there.
+    Held(SharedString),
+}
+
+/// What it found when it looked over its own changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Checked {
+    /// Nothing that everybody knows as a check ran since the last change.
+    Not,
+    Passed(&'static str),
+    Failed(&'static str),
+    /// How it ended was not told.
+    Ran(&'static str),
 }
 
 /// A file as the whole piece of work changed it.
@@ -104,6 +167,59 @@ impl File {
         let folder = &self.path[..self.path.len() - name];
         folder.trim_end_matches(['/', '\\']).to_owned().into()
     }
+    /// It is looked at and not read.
+    pub fn shows(&self) -> bool {
+        let end = self.language().to_lowercase();
+        matches!(end.as_str(), "html" | "htm" | "svg" | "css")
+    }
+    /// It says how something works, and is not a test of it nor made from it.
+    fn matters(&self) -> bool {
+        let path = self.path.to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        !["test", "spec", "fixture", "snap"]
+            .iter()
+            .any(|t| path.contains(t))
+            && ![".lock", ".md", ".txt", ".min.js", ".map"]
+                .iter()
+                .any(|e| name.ends_with(e))
+            && !matches!(
+                name,
+                "package-lock.json" | "pnpm-lock.yaml" | "package.json"
+            )
+    }
+    /// The stretch of it that says most of what is different, in at most so
+    /// many lines.
+    fn stretch(&self, most: usize) -> Vec<DiffLine> {
+        let changed = |l: &DiffLine| matches!(l.kind, DiffKind::Added | DiffKind::Removed);
+        let lines = super::diff::read(&self.diff);
+        let mut best: &[DiffLine] = &[];
+        for part in lines.split(|l| l.kind == DiffKind::Gap) {
+            let runs = part.split(|l| !changed(l)).filter(|r| !r.is_empty());
+            for run in runs {
+                // What was put in the place of something says the most.
+                let worth = |r: &[DiffLine]| {
+                    let both = [DiffKind::Added, DiffKind::Removed];
+                    let both = both.iter().all(|k| r.iter().any(|l| l.kind == *k));
+                    (both, r.len())
+                };
+                if worth(run) > worth(best) {
+                    best = run;
+                }
+            }
+        }
+        let mut best: Vec<_> = best.iter().take(most).cloned().collect();
+        // How deep it lies in the file says nothing on its own.
+        let deep = |l: &DiffLine| l.words.len() - l.words.trim_start_matches(' ').len();
+        let written = best.iter().filter(|l| !l.words.trim().is_empty());
+        let deep = written.map(deep).min().unwrap_or_default();
+        for line in &mut best {
+            line.words = line.words.get(deep..).unwrap_or_default().to_owned().into();
+            for mark in &mut line.marked {
+                *mark = mark.start.saturating_sub(deep)..mark.end.saturating_sub(deep);
+            }
+        }
+        best
+    }
     pub fn language(&self) -> SharedString {
         let name = self.name();
         let end = name.rsplit_once('.').map(|(_, end)| end.to_owned());
@@ -117,6 +233,18 @@ pub(in crate::shell) fn said(item: &Item) -> String {
     let command = match &item.body {
         ItemBody::Command { command, .. } => command,
         ItemBody::Tool { name, .. } if name == "AskUserQuestion" => return "Asked you".into(),
+        ItemBody::Tool {
+            server: Some(server),
+            name,
+            input,
+            ..
+        } if server == super::visits::HERE => {
+            return match (name.as_str(), item.status == ItemStatus::Running) {
+                ("webfetch", true) => format!("Reading {input}"),
+                ("webfetch", false) => format!("Read {input}"),
+                _ => name.clone(),
+            }
+        }
         _ => return words,
     };
     if item.status != ItemStatus::Declined && looks(command) {
@@ -222,6 +350,50 @@ fn errand(name: &str) -> Option<[&'static str; 3]> {
     })
 }
 
+/// How a look over what was made came out: well, not well, or untold.
+type Check = [&'static str; 3];
+const TESTED: Check = [
+    "The tests passed",
+    "The tests did not pass",
+    "It ran the tests",
+];
+const BUILT: Check = ["It builds", "It could not be built", "It was built"];
+const LOOKED_OVER: Check = [
+    "The check found nothing",
+    "The check found something",
+    "It checked the code",
+];
+
+/// One command that everybody knows as a look over what was made.
+fn check(command: &str) -> Option<&'static Check> {
+    Some(match errand(&plain_name(command)?)?[0] {
+        "Running the tests" => &TESTED,
+        "Building it" => &BUILT,
+        _ => &LOOKED_OVER,
+    })
+}
+
+/// Whether how a line of commands ended is how its check did. In a pipe, or
+/// where something comes after it, only the last of them tells.
+fn tells(command: &str) -> bool {
+    let command = commands::inner(command).unwrap_or_else(|| command.to_owned());
+    let mut quote = None;
+    let bare: String = command
+        .chars()
+        .filter(|c| {
+            match (quote, c) {
+                (Some(q), c) if q == *c => quote = None,
+                (None, '\'' | '"') => quote = Some(*c),
+                (None, _) => return true,
+                _ => {}
+            }
+            false
+        })
+        .collect();
+    let bare = bare.trim_end_matches([';', '\n', ' ']);
+    !bare.contains(['|', ';', '\n']) && !bare.ends_with('&')
+}
+
 /// The first words of a command, for as long as they are plain ones. A
 /// value, an address or a setting may be private. Where it does several
 /// things, that is said as well.
@@ -261,7 +433,7 @@ fn saying(markdown: &str) -> Option<String> {
     let paragraphs = markdown.rsplit("\n\n").map(str::trim);
     let plain = |p: &&str| p.starts_with(char::is_alphabetic);
     let said = paragraphs.filter(plain).find_map(|p| {
-        let line = &unlinked(p.lines().next()?);
+        let line = &agent::unlinked(p.lines().next()?);
         let ends = line
             .match_indices(['.', '!', '?', ':'])
             .map(|(at, _)| at + 1);
@@ -270,19 +442,6 @@ fn saying(markdown: &str) -> Option<String> {
     })?;
     let said = said.trim_end_matches(['.', ':']).replace(['*', '`'], "");
     Some(said.chars().take(96).collect())
-}
-
-/// A link says its words and not where it leads.
-fn unlinked(line: &str) -> String {
-    let (mut out, mut rest) = (String::new(), line);
-    while let Some((before, words, after)) = rest.split_once('[').and_then(|(before, on)| {
-        let (words, on) = on.split_once("](")?;
-        Some((before, words, on.split_once(')')?.1))
-    }) {
-        out.extend([before, words]);
-        rest = after;
-    }
-    out + rest
 }
 
 /// A row of the talk, by the place of what it shows among all that was told.
@@ -375,10 +534,15 @@ impl Work {
             undoes: false,
             undone: vec![],
             brings: false,
+            copy: Copy::None,
+            reads: 0,
+            unread: vec![],
             sending: None,
             older: vec![],
             serves: None,
             page: None,
+            beside: false,
+            visitor: false,
             began: None,
             used: None,
             since: HashMap::new(),
@@ -659,7 +823,7 @@ impl Work {
         // The answers it names may stand below its question.
         let mut lines = markdown.trim().lines().rev().map(str::trim);
         let last = lines.find(|l| !l.is_empty() && !l.starts_with("- "))?;
-        let line = unlinked(last);
+        let line = agent::unlinked(last);
         let line = line.strip_suffix('?')?;
         let begins = [". ", "! ", "? ", ": "]
             .iter()
@@ -720,6 +884,9 @@ impl Work {
         use agent::Failure as F;
         let who = &self.who;
         let did = |i: &agent::Item| !matches!(i.body, ItemBody::User { .. });
+        if self.visitor {
+            return "It stopped before this was done".into();
+        }
         match failure {
             F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
             F::UsageLimit {
@@ -762,9 +929,17 @@ impl Work {
     /// is spoken to.
     pub fn about(&self, spoken: bool) -> SharedString {
         match (self.model.is_empty() || spoken, self.folder.is_empty()) {
-            (true, _) => self.folder.clone(),
+            (true, _) => self.place(),
             (_, true) => self.model.clone(),
-            _ => format!("{}  ·  {}", self.folder, self.model).into(),
+            _ => format!("{}  ·  {}", self.place(), self.model).into(),
+        }
+    }
+
+    /// The folder it works for, and that it does so apart from it.
+    fn place(&self) -> SharedString {
+        match self.copy {
+            Copy::None => self.folder.clone(),
+            _ => format!("{}, in its own copy", self.folder).into(),
         }
     }
 
@@ -792,6 +967,25 @@ impl Work {
             } => Some((text.as_str(), attachments.as_slice())),
             _ => None,
         })
+    }
+
+    /// Nothing but what it was given to begin with was said to it yet.
+    pub fn first_turn(&self) -> bool {
+        let user = |i: &&Item| matches!(i.body, ItemBody::User { .. });
+        self.items.iter().filter(user).count() < 2
+    }
+
+    /// What came of it in one sentence, once it changed something.
+    pub fn came(&self) -> Option<SharedString> {
+        let over = !self.works() && self.request().is_none() && self.failure().is_none();
+        let ended = matches!(self.ended, None | Some(agent::TurnOutcome::Completed));
+        if !over || !ended || (self.files().is_empty() && !self.visitor) {
+            return None;
+        }
+        let ItemBody::Agent { markdown } = &self.said()?.body else {
+            return None;
+        };
+        agent::first_words(markdown).map(Into::into)
     }
 
     /// What it said last in this turn.
@@ -935,6 +1129,50 @@ impl Work {
         asked.is_some_and(|r| r.item.as_ref() == Some(&item.id))
     }
 
+    /// What it found when it last looked over what it changed.
+    pub(super) fn checked(&self) -> Checked {
+        let since = |i: &&Item| !matches!(i.body, ItemBody::FileChange { .. });
+        let mut known: Vec<&Check> = vec![];
+        let mut found = Checked::Not;
+        for item in self.items.iter().rev().take_while(since) {
+            let ItemBody::Command {
+                command, exit_code, ..
+            } = &item.body
+            else {
+                continue;
+            };
+            let Some(check) = check(command).filter(|c| !known.contains(c)) else {
+                continue;
+            };
+            let failed = item.status == ItemStatus::Failed || exit_code.is_some_and(|n| n != 0);
+            let over = item.status == ItemStatus::Done;
+            if failed {
+                return Checked::Failed(check[1]);
+            }
+            if over {
+                known.push(check);
+                // The tests say more than that it can be built.
+                if found == Checked::Not || check == &TESTED {
+                    found = match tells(command) {
+                        true => Checked::Passed(check[0]),
+                        false => Checked::Ran(check[2]),
+                    };
+                }
+            }
+        }
+        found
+    }
+
+    /// The lines that say most of what it changed, and which file they are of.
+    pub(super) fn gist(&self, files: &[File], most: usize) -> Option<(usize, Vec<DiffLine>)> {
+        let size = |f: &File| f.counts.added + f.counts.removed;
+        let matters = files.iter().enumerate();
+        let matters = matters.filter(|(_, f)| f.matters() && f.how == Changed::Different);
+        let (at, file) = matters.max_by_key(|(_, f)| size(f))?;
+        let lines = file.stretch(most);
+        (!lines.is_empty()).then_some((at, lines))
+    }
+
     /// The files it changed in all of its turns, each once, the newest last.
     pub fn files(&self) -> Vec<File> {
         let mut files: Vec<File> = Vec::new();
@@ -1038,6 +1276,63 @@ mod tests {
             Some("Running the tests")
         );
         assert_eq!(errand("npm test and more"), None);
+    }
+
+    #[test]
+    fn what_was_checked_is_told_only_where_it_is_known() {
+        use ItemStatus::{Done, Failed};
+        let edit = ItemBody::FileChange { files: vec![] };
+        let run = |command: &str| ItemBody::Command {
+            command: command.into(),
+            cwd: String::new(),
+            exit_code: None,
+            duration_ms: None,
+            output_tail: String::new(),
+        };
+        let found = |all: Vec<(ItemBody, ItemStatus)>| {
+            let mut work = Work::new(CardId::from(1), &agent::Provider::Codex, "a", "b");
+            work.items = all
+                .into_iter()
+                .enumerate()
+                .map(|(n, (body, status))| Item {
+                    id: agent::ItemId(n.to_string()),
+                    turn: TurnId("1".into()),
+                    seq: n as u64,
+                    rev: 0,
+                    status,
+                    body,
+                })
+                .collect();
+            work.checked()
+        };
+        let passed = Checked::Passed("The tests passed");
+        let bad = Checked::Failed("The tests did not pass");
+        let before = (run("npm test"), Done);
+        assert_eq!(
+            found(vec![before.clone(), (edit.clone(), Done)]),
+            Checked::Not
+        );
+        assert_eq!(found(vec![(edit.clone(), Done), before.clone()]), passed);
+        // The one before the last run does not count any more.
+        assert_eq!(
+            found(vec![(run("npm test"), Failed), before.clone()]),
+            passed
+        );
+        assert_eq!(found(vec![before.clone(), (run("npm test"), Failed)]), bad);
+        assert_eq!(
+            found(vec![
+                (run("npm test"), Failed),
+                (run("npm run build"), Done)
+            ]),
+            bad
+        );
+        assert_eq!(found(vec![before, (run("npm run build"), Done)]), passed);
+        // Whoever counts the lines at the end always does well.
+        assert_eq!(
+            found(vec![(run("npm test 2>&1 | tail -20"), Done)]),
+            Checked::Ran("It ran the tests")
+        );
+        assert_eq!(found(vec![(run("cat a.test.js"), Done)]), Checked::Not);
     }
 
     #[test]

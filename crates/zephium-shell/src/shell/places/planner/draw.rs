@@ -236,6 +236,24 @@ impl Shell {
     }
 
     /// The name, the site and the picture of a page a task is about.
+    /// What kind of thing a task is about.
+    pub(super) fn sign_of(&self, card: p::CardId) -> Sign {
+        let card = self.card(card);
+        card.map_or(Sign::Page, |c| crate::shell::field::card_sign(&c.kind))
+    }
+
+    /// The mark of its site where it is a page, and of what it is otherwise.
+    pub(super) fn mark_of(&self, card: p::CardId, side: Pixels, cx: &App) -> AnyElement {
+        let (_, site, picture) = self.page_words(card);
+        match self.sign_of(card) {
+            Sign::Page => page_mark(picture, &site, side, cx),
+            sign => Glyph::new(sign)
+                .size(side)
+                .color(cx.look().ink.tertiary)
+                .into_any_element(),
+        }
+    }
+
     pub(super) fn page_words(
         &self,
         card: p::CardId,
@@ -917,8 +935,8 @@ impl Shell {
             });
         }
         let page = t.page.map(|card| {
-            let (_, site, picture) = self.page_words(card);
-            let mark = page_mark(picture, &site, size::ring_m(), cx);
+            let (_, site, _) = self.page_words(card);
+            let mark = self.mark_of(card, size::ring_m(), cx);
             div()
                 .flex()
                 .flex_none()

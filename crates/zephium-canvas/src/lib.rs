@@ -57,6 +57,8 @@ pub struct Scene {
     pub cards: SpatialIndex,
     pub connections: Vec<(Id, Id)>,
     pub shapes: Vec<Shape>,
+    /// What else lies here and is drawn by others. Lines may lead to it.
+    pub others: Vec<(Id, Rect)>,
 }
 
 impl From<&model::Layout> for Scene {
@@ -72,6 +74,7 @@ impl From<&model::Layout> for Scene {
             cards,
             connections,
             shapes: Vec::new(),
+            others: Vec::new(),
         }
     }
 }
@@ -482,6 +485,30 @@ impl Canvas {
         }
         self.scene.shapes = shapes;
         self.scene.connections = connections;
+        cx.notify();
+    }
+    /// What leads from one thing to another.
+    pub fn lines(&mut self, lines: Vec<(Id, Id)>, cx: &mut Context<Self>) {
+        if self.scene.connections != lines {
+            self.scene.connections = lines;
+            cx.notify();
+        }
+    }
+    /// Where the things lie that others draw here.
+    pub fn others(&mut self, others: Vec<(Id, Rect)>, cx: &mut Context<Self>) {
+        if self.scene.others != others {
+            self.scene.others = others;
+            cx.notify();
+        }
+    }
+    /// Where a card lies.
+    pub fn lies(&self, id: Id) -> Option<Rect> {
+        self.scene.cards.rect(id)
+    }
+    /// A card goes along with something that is moved by hand.
+    pub fn carry(&mut self, id: Id, to: Rect, cx: &mut Context<Self>) {
+        self.moves.remove(&id);
+        self.scene.cards.set(id, to);
         cx.notify();
     }
     pub fn refresh_view(&mut self, id: Id, cx: &mut Context<Self>) {

@@ -22,6 +22,7 @@ mod tests;
 mod visit;
 mod work;
 use names::{pick, short};
+pub use pages::{written, written_out};
 use workspace::Key;
 
 type Told<T> = Result<T, Refusal>;

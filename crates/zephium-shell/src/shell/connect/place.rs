@@ -648,6 +648,8 @@ impl Shell {
             }
             self.connected.place.review = review.then_some(id);
             return self.view_agent(id, w, cx);
+        } else if self.working.card_of(id).is_some() || self.works_outside(id) {
+            self.view_agent(id, w, cx)
         } else if let p::Owner::Workflow(flow) = t.context.owner {
             if self.connected.workflow.busy() {
                 return self.frame_board(cx);

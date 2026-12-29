@@ -84,7 +84,7 @@ impl Sessions {
         scope: Scope,
         spec: &mut agent::StartSpec,
         guarded: bool,
-    ) -> Result<Session, Error> {
+    ) -> Result<(Session, Option<ResourceId>), Error> {
         let agent::Launch::Continue(native) = &spec.launch else {
             return Err(Error::Invalid);
         };
@@ -97,26 +97,53 @@ impl Sessions {
                     .records
                     .sessions
                     .values()
-                    .find(|r| {
+                    .filter(|r| {
                         let c = &r.conversation;
                         r.client.is_none()
                             && r.session.scope == scope
                             && r.provider == provider
                             && c.native.as_ref() == Some(&native)
-                            && c.copy.as_ref().is_some_and(|copy| copy.folder == folder)
+                            && match &c.copy {
+                                Some(copy) => copy.folder == folder,
+                                None => {
+                                    c.place == agent::Place::OwnCopy
+                                        && c.folder.as_ref() == Some(&folder)
+                                }
+                            }
                     })
+                    .max_by_key(|r| r.session.run.bytes())
                     .ok_or(Error::Missing)?;
                 let c = &record.conversation;
                 Ok((
                     record.session,
-                    c.copy_id.ok_or(Error::Missing)?,
-                    c.folder.clone().ok_or(Error::Missing)?,
+                    c.copy_id.unwrap_or(record.session.run),
+                    c.copy
+                        .is_some()
+                        .then(|| c.folder.clone().ok_or(Error::Missing))
+                        .transpose()?,
                 ))
             })
             .await?;
         if self.id(previous).is_ok() {
             return Err(Error::Conflict);
         }
+        // Nothing had been changed in it, so it was put away with the agent.
+        // One in the same place takes its room: what was said belongs there.
+        let Some(original) = original else {
+            let shelf = self.product.shelf.clone().ok_or(Error::Missing)?;
+            let aside = ResourceId::generate();
+            let names = [id.to_string(), aside.to_string()];
+            let (kept, back) = (shelf.clone(), names.clone());
+            let set = files(move || kept.set_aside(&names[0], &names[1])).await;
+            let set = set.map_err(|_| Error::Unavailable)?;
+            if let Err(error) = self.make_copy(previous, id, spec, guarded).await {
+                if set {
+                    let _ = files(move || shelf.set_aside(&back[1], &back[0])).await;
+                }
+                return Err(error);
+            }
+            return Ok((previous, set.then_some(aside)));
+        };
         let shelf = self.product.shelf.clone().ok_or(Error::Missing)?;
         let (work, original, protected) = tokio::task::spawn_blocking(move || {
             let original = admission::folder(&original)?;
@@ -133,12 +160,22 @@ impl Sessions {
         if agent::reads_little(&spec.provider) && !guarded && spec.mode.0 == "ask" {
             spec.mode = agent::ModeId("edits".into());
         }
-        Ok(previous)
+        Ok((previous, None))
     }
 
     pub(super) async fn prepare_copy(
         &self,
         key: Session,
+        spec: &mut agent::StartSpec,
+        guarded: bool,
+    ) -> Result<(), Error> {
+        self.make_copy(key, key.run, spec, guarded).await
+    }
+
+    async fn make_copy(
+        &self,
+        key: Session,
+        run: ResourceId,
         spec: &mut agent::StartSpec,
         guarded: bool,
     ) -> Result<(), Error> {
@@ -149,7 +186,7 @@ impl Sessions {
         *events.making.lock().map_err(|_| Error::Unavailable)? = Some((key, cancel.clone()));
         events.emit(key, CopyState::Making { done: 0 });
         let made = files(move || {
-            let id = key.run.to_string();
+            let id = run.to_string();
             let mut last = 0;
             let made = shelf.make(&id, &folder, |done| {
                 if done >= last + 256 {
@@ -175,7 +212,7 @@ impl Sessions {
             .on_worker(move |w| {
                 w.session(key)?;
                 let record = w.records.sessions.get_mut(&key.run).ok_or(Error::Missing)?;
-                record.conversation.copy_id = Some(key.run);
+                record.conversation.copy_id = Some(run);
                 record.conversation.copy = Some(SessionCopy {
                     folder: work,
                     made,

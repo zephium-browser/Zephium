@@ -93,14 +93,21 @@ pub(crate) fn replacement(old: &str, new: &str) -> String {
         old.lines().count(),
         new.lines().count()
     );
-    for (prefix, body) in [('-', old), ('+', new)] {
-        for line in body.lines() {
-            out.push(prefix);
-            out.push_str(&cap(line, TEXT));
-            out.push('\n');
-            if out.len() >= TEXT {
-                return cap(&out, TEXT);
-            }
+    // What stays the same around a change is no change.
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(100))
+        .diff_lines(old, new);
+    for change in diff.iter_all_changes() {
+        out.push(match change.tag() {
+            similar::ChangeTag::Equal => ' ',
+            similar::ChangeTag::Delete => '-',
+            similar::ChangeTag::Insert => '+',
+        });
+        let line = change.value();
+        out.push_str(&cap(line.strip_suffix('\n').unwrap_or(line), TEXT));
+        out.push('\n');
+        if out.len() >= TEXT {
+            return cap(&out, TEXT);
         }
     }
     out

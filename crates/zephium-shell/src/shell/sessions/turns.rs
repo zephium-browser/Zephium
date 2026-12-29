@@ -3,8 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use zephium_core::product::{Along, Doer, ResourceId};
-
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
@@ -16,13 +14,7 @@ use super::*;
 pub(super) struct Held {
     after: CardId,
     folder: PathBuf,
-    begins: Begins,
-}
-
-enum Begins {
-    Session(Box<Starting>),
-    /// A task that is given away then.
-    Task(ResourceId, SharedString, Doer, Vec<Along>),
+    begins: Box<Starting>,
 }
 
 /// The same, as it stands below the one it waits for.
@@ -65,6 +57,10 @@ impl Shell {
         let folder = real.of(folder);
         let mut works = layer.works.iter();
         works.find_map(|work| {
+            // One in a copy of its own is in nobody's way.
+            if work.copy != super::model::Copy::None {
+                return None;
+            }
             let live = self.working.live.get(&work.card);
             let there = work.root.as_deref();
             let there = there.or_else(|| live.and_then(|l| l.folder.as_deref()))?;
@@ -81,55 +77,20 @@ impl Shell {
         self.working.held.push(Held {
             after,
             folder: start.folder.clone(),
-            begins: Begins::Session(Box::new(start)),
+            begins: Box::new(start),
         });
         self.tell_held(cx);
-    }
-
-    /// The same for a task that goes to an agent.
-    pub(in crate::shell) fn hold_task(
-        &mut self,
-        after: CardId,
-        (task, title): (ResourceId, SharedString),
-        doer: Doer,
-        without: Vec<Along>,
-        cx: &mut Context<Self>,
-    ) {
-        let Doer::Coding { folder, .. } = &doer else {
-            return;
-        };
-        self.working.held.push(Held {
-            after,
-            folder: folder.clone(),
-            begins: Begins::Task(task, title, doer, without),
-        });
-        self.notice("It starts as soon as the other one is done.", cx);
-        self.tell_held(cx);
-    }
-
-    fn begin_held(&mut self, held: Held, cx: &mut Context<Self>) {
-        match held.begins {
-            Begins::Session(start) => self.launch_session(*start, cx),
-            Begins::Task(task, _, doer, without) => self.give_parts(task, doer, without, cx),
-        }
-    }
-
-    fn next_one(&self, held: &Held) -> Option<Next> {
-        Some(match &held.begins {
-            Begins::Session(start) => Next {
-                provider: start.provider.clone(),
-                words: start.words.clone().into(),
-            },
-            Begins::Task(_, title, doer, _) => Next {
-                provider: zephium_host::cards::outside::handed::agent(doer)?,
-                words: title.clone(),
-            },
-        })
     }
 
     fn tell_held(&mut self, cx: &mut Context<Self>) {
         let held = self.working.held.iter();
-        let held = held.filter_map(|h| Some((h.after, self.next_one(h)?)));
+        let held = held.map(|h| {
+            let next = Next {
+                provider: h.begins.provider.clone(),
+                words: h.begins.words.clone().into(),
+            };
+            (h.after, next)
+        });
         let held: Vec<_> = held.collect();
         self.session_layer.update(cx, |l, cx| {
             for work in &mut l.works {
@@ -160,7 +121,7 @@ impl Shell {
         if let Some(held) = self.take_held(card, n, cx)
             && begins
         {
-            self.begin_held(held, cx);
+            self.launch_session(*held.begins, cx);
         }
     }
 
@@ -173,12 +134,7 @@ impl Shell {
             };
             let held = self.working.held.remove(at);
             self.tell_held(cx);
-            let task = matches!(held.begins, Begins::Task(..));
-            self.begin_held(held, cx);
-            // It is at work a moment later, and only then in the way.
-            if task {
-                return;
-            }
+            self.launch_session(*held.begins, cx);
         }
     }
 

@@ -147,19 +147,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.working.chosen == card && self.working.new.is_none() {
+        // One that is over in its own window hears nothing more.
+        let hears = card.filter(|c| !self.visit_over(*c));
+        let same = self.session_layer.read(cx).chosen == card;
+        if self.working.chosen == hears && same && self.working.new.is_none() {
             return;
         }
+        self.stop_pointing(window, cx);
         self.keep_draft(cx);
         self.working.new = None;
-        self.working.chosen = card;
+        self.working.chosen = hears;
         self.session_layer.update(cx, |l, cx| {
             l.choose(card, cx);
             if let Some(card) = card {
                 l.change(card, |w| w.seen = true, cx);
             }
         });
-        if card.is_some() {
+        if hears.is_some() {
             self.set_words(window, cx);
         }
         cx.notify();
@@ -171,6 +175,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.stop_pointing(window, cx) {
+            return true;
+        }
         let typing = self.session_typing(window, cx);
         if self.working.new.is_some() {
             self.end_begin(window, cx);
@@ -186,7 +193,7 @@ impl Shell {
             self.close_whole(window, cx);
             return true;
         }
-        if self.working.chosen.is_some() {
+        if self.session_layer.read(cx).chosen.is_some() {
             self.choose_session(None, window, cx);
             return true;
         }
@@ -196,7 +203,7 @@ impl Shell {
     /// Whether there is something of one for Escape to leave.
     pub(in crate::shell) fn session_open(&self, window: &Window, cx: &gpui::App) -> bool {
         self.working.new.is_some()
-            || self.working.chosen.is_some()
+            || self.session_layer.read(cx).chosen.is_some()
             || self.session_layer.read(cx).whole.is_some()
             || self.session_typing(window, cx)
     }
@@ -318,9 +325,12 @@ impl Shell {
             Some(field) => field.given.clone(),
             None => return,
         };
-        if words.is_empty() && given.is_empty() {
+        let spot = |g: &Given| matches!(g, Given::Spot { .. });
+        if words.is_empty() && given.iter().all(spot) {
             return;
         }
+        self.stop_pointing(window, cx);
+        let words = super::point::about(&words, &given);
         let chosen = self.working.chosen;
         if self.working.new.is_none()
             && let Some(card) = chosen
@@ -419,6 +429,9 @@ impl Shell {
             self.working.again = false;
             self.set_words(window, cx);
         }
+        if std::mem::take(&mut self.working.sent) {
+            self.set_words(window, cx);
+        }
         let hint = self.session_hint(cx);
         let look = cx.look();
         let field = self.working.field.as_ref()?;
@@ -455,16 +468,23 @@ impl Shell {
         let steers = work.is_some_and(|w| w.can.steer);
         let queued: Vec<_> = work.map(|w| w.queued.clone()).unwrap_or_default();
         let given = field.given.clone();
+        // What it began with it has already.
+        let has = self.given_lines();
+        let has = |g: &Given| match (g, self.working.chosen) {
+            (Given::Card { card, .. }, Some(to)) => has.contains(&(*card, to)),
+            _ => false,
+        };
         let offers: Vec<_> = self
             .chosen_things(cx)
             .into_iter()
-            .filter(|g| !given.contains(g))
+            .filter(|g| !given.contains(g) && !has(g))
             .collect();
 
         let chips = given.iter().enumerate().map(|(i, g)| {
             let sign = match g {
                 Given::Card { sign, .. } => *sign,
                 Given::File(_) => Sign::File,
+                Given::Spot { .. } => Sign::Pointer,
             };
             Along::new(("given", i), Lead::Sign(sign), &g.title())
                 .on_leave(self.on_shell(cx, move |s, _, cx| {
@@ -478,6 +498,23 @@ impl Shell {
                 .into_any_element()
         });
         let mut along: Vec<AnyElement> = chips.collect();
+        // The page says how, while it is pointed at.
+        let pointing = self.working.pointing.is_some();
+        if let Some(page) = self.points_at(cx) {
+            along.push(
+                Button::new("point", "Point at the page")
+                    .sign(Sign::Pointer)
+                    .size(ButtonSize::Small)
+                    .kind(ButtonKind::Bare)
+                    .on(pointing)
+                    .on_press(self.on_shell(cx, move |s, w, cx| {
+                        if !s.stop_pointing(w, cx) {
+                            s.pick_spot(page, w, cx)
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         if let [first, rest @ ..] = offers.as_slice() {
             let name = match rest.len() {
                 0 => format!("Add “{}”", clip(&first.title())),
@@ -537,7 +574,7 @@ impl Shell {
         let send = self.on_shell(cx, |s, w, cx| s.say_words(false, w, cx));
         let beside = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
         let meets = new
-            .filter(|n| n.place == agent::Place::Folder)
+            .filter(|n| n.place == Some(agent::Place::Folder))
             .and_then(|new| self.meets_line(new, cx));
         let later = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
         let files = self.on_shell(cx, |s, _, cx| s.pick_files(cx));
@@ -696,20 +733,48 @@ impl Shell {
         .detach();
     }
 
+    /// Where it works. One thing to look at: the folder, and whether what lies
+    /// there is kept apart from what it does.
     fn folder_choice(&self, new: New, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = new
-            .folder
-            .as_ref()
-            .and_then(|f| f.file_name())
-            .map(|f| f.to_string_lossy().into_owned());
-        let press = self.on_shell(cx, |s, _, cx| s.pick_folder(cx));
-        let labels = [
-            ("This folder", agent::Place::Folder),
-            ("Own copy", agent::Place::OwnCopy),
+        let name = |folder: &std::path::Path| {
+            let name = folder.file_name().unwrap_or_default();
+            SharedString::from(name.to_string_lossy().into_owned())
+        };
+        let folders = self.folders().into_iter().map(|folder| {
+            let on = !new.fresh && new.folder.as_ref() == Some(&folder);
+            let id = SharedString::from(folder.display().to_string());
+            let item = MenuItem::new(id, name(&folder))
+                .sign(Sign::Folder)
+                .on_press(self.on_shell(cx, move |s, _, cx| s.works_for(Some(folder.clone()), cx)));
+            match on {
+                true => item.ticked(),
+                false => item,
+            }
+        });
+        let folders: Vec<_> = folders.collect();
+        let fresh = MenuItem::new("folder-new", "A new folder")
+            .sign(Sign::Add)
+            .on_press(self.on_shell(cx, |s, _, cx| s.works_for(None, cx)));
+        let others = vec![
+            match new.fresh {
+                true => fresh.ticked(),
+                false => fresh,
+            },
+            MenuItem::new("folder-other", "Choose a folder…")
+                .sign(Sign::Open)
+                .on_press(self.on_shell(cx, |s, _, cx| s.pick_folder(cx))),
         ];
-        let options = labels
-            .into_iter()
-            .map(|(label, place)| {
+        let mut menu = Menu::new("session-place-menu", size::menu_wide());
+        if !folders.is_empty() {
+            menu = menu.group(folders);
+        }
+        menu = menu.group(others);
+        if new.folder.is_some() && !new.fresh {
+            let ways = [
+                ("In a copy of its own", None),
+                ("In the folder itself", Some(agent::Place::Folder)),
+            ];
+            let ways = ways.into_iter().map(|(label, place)| {
                 let item =
                     MenuItem::new(label, label).on_press(self.on_shell(cx, move |s, _, cx| {
                         if let Some(new) = &mut s.working.new {
@@ -717,30 +782,30 @@ impl Shell {
                             cx.notify();
                         }
                     }));
-                if place == new.place {
-                    item.ticked()
-                } else {
-                    item
+                match place == new.place {
+                    true => item.ticked(),
+                    false => item,
                 }
-            })
-            .collect();
-        let notice = if agent::reads_little(&new.provider) {
-            "In its own copy the agent can edit freely unless the folder needs extra protection."
-        } else {
-            "It starts by asking. This program can still reach files outside its copy."
+            });
+            let notice = match agent::reads_little(&new.provider) {
+                true => "What it changes in its copy comes into the folder once you say so.",
+                false => {
+                    "What it changes in its copy comes into the folder once you say so. This \
+                     program can still reach files outside of it."
+                }
+            };
+            menu = menu.group(ways.collect()).says(&[notice], cx);
+        }
+        let label = match &new.folder {
+            Some(folder) if !new.fresh => name(folder),
+            _ if new.fresh => "A new folder".into(),
+            _ => "Choose a folder".into(),
         };
-        let menu = Menu::new("session-place-menu", size::menu_wide())
-            .group(options)
-            .says(&[notice], cx);
-        let label = if new.place == agent::Place::OwnCopy {
-            "Own copy"
-        } else {
-            "This folder"
-        };
-        let place = Opens::new(
+        Opens::new(
             "session-place",
             move |open, key| {
                 MenuButton::new("session-place-button", label)
+                    .sign(Sign::Folder)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
                     .open(open)
@@ -748,17 +813,7 @@ impl Shell {
             },
             Body::Menu(menu),
         )
-        .anchor(Anchor::BottomLeft);
-        div().flex().items_center().child(place).child(
-            Button::new(
-                "session-folder",
-                name.unwrap_or_else(|| "Choose a folder".into()),
-            )
-            .sign(Sign::Folder)
-            .size(ButtonSize::Small)
-            .kind(ButtonKind::Bare)
-            .on_press(press),
-        )
+        .anchor(Anchor::BottomLeft)
     }
 
     /// Model, effort and how much it may do, as quiet as they can be.
@@ -888,6 +943,7 @@ impl Given {
     pub fn title(&self) -> SharedString {
         match self {
             Self::Card { title, .. } => title.clone(),
+            Self::Spot { label, .. } => label.clone(),
             Self::File(path) => path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())

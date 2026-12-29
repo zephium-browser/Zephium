@@ -182,7 +182,13 @@ impl Shell {
         let today = self.today();
         let now = self.minute_now();
         let hour: SharedString = clock(now).into();
-        let needs = self.waits();
+        let mut needs = self.waits();
+        let waits = needs.len();
+        // What stands on this canvas asks there itself.
+        needs.retain(|need| {
+            need.run
+                .is_none_or(|run| self.working.card_of(run).is_none())
+        });
         let since = self.away_since();
         let ms = self.clock_ms();
 
@@ -194,6 +200,8 @@ impl Shell {
             match job.at {
                 // It is among the questions.
                 At::Asks => {}
+                // It stands on this canvas itself.
+                At::Working if self.working.card_of(job.id).is_some() => {}
                 At::Working => running.push(theirs(job, face, ms)),
                 At::Planned => planned.push((job.from, theirs(job, face, ms))),
                 // It was taken back or stopped: nothing to be told about.
@@ -271,7 +279,7 @@ impl Shell {
         let left = self.left_off();
         let about = sentence(
             since.map(work::hour),
-            needs.len(),
+            waits,
             late,
             next.as_ref()
                 .and_then(|t| Some((t.title.as_ref(), t.time.as_deref()?))),

@@ -47,6 +47,37 @@ pub async fn read_page(
     deadline: Instant,
     allows: &(dyn Fn(&Url) -> bool + Sync),
 ) -> Result<(Url, PageWords), PageRefusal> {
+    let body = body(reader, url, Expect::Document, deadline, allows).await?;
+    let address = body.final_url.clone();
+    let words = tokio::task::spawn_blocking(move || words(&body))
+        .await
+        .map_err(|_| PageRefusal::Empty)?;
+    if words.blocks.is_empty() {
+        return Err(PageRefusal::Empty);
+    }
+    Ok((address, words))
+}
+
+/// Reads one file for its words as they are written. The robots rules are kept.
+pub async fn read_text(
+    reader: &PublicReader,
+    url: Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<String, PageRefusal> {
+    let body = body(reader, url, Expect::Text, deadline, allows).await?;
+    let mut text = decoded(&body.bytes, body.charset.as_deref());
+    text.truncate(text.floor_char_boundary(MAX_PAGE_TEXT));
+    Ok(text)
+}
+
+async fn body(
+    reader: &PublicReader,
+    url: Url,
+    expect: Expect,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<PublicBody, PageRefusal> {
     if !allows(&url) {
         return Err(PageRefusal::Read(ReadRefusal::NotPublicHttps));
     }
@@ -69,26 +100,18 @@ pub async fn read_page(
     if !rules.allows(&url) {
         return Err(PageRefusal::Robots);
     }
-    let page = session
+    session
         .read_with_redirect_policy(
             ReadRequest {
                 url: url.clone(),
-                expect: Expect::Document,
+                expect,
                 max_bytes: PAGE_BYTES,
                 deadline,
             },
             &|next| allows(next) && (next.origin() != url.origin() || rules.allows(next)),
         )
-        .await;
-    let body = page.map_err(PageRefusal::Read)?;
-    let address = body.final_url.clone();
-    let words = tokio::task::spawn_blocking(move || words(&body))
         .await
-        .map_err(|_| PageRefusal::Empty)?;
-    if words.blocks.is_empty() {
-        return Err(PageRefusal::Empty);
-    }
-    Ok((address, words))
+        .map_err(PageRefusal::Read)
 }
 
 fn words(body: &PublicBody) -> PageWords {

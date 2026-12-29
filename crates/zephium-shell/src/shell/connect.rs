@@ -124,6 +124,7 @@ impl Shell {
     }
     pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_agent(window, cx);
+        self.tell_visits(cx);
         self.follow_road(cx);
         self.project_workflow(window, cx);
         self.find_sight(cx);

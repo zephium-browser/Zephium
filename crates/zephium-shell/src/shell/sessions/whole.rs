@@ -598,6 +598,7 @@ impl SessionLayer {
                         language: files.get(*i).map(File::language).unwrap_or_default(),
                         lines: line.into_iter().collect(),
                         across,
+                        few: false,
                         scale: Scale(1.),
                     };
                     let row = div()

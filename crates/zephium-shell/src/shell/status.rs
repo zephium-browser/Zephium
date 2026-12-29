@@ -15,10 +15,6 @@ pub(super) enum RunLine {
         id: u64,
         asked: SharedString,
     },
-    Rests {
-        id: u64,
-        what: SharedString,
-    },
     Working {
         id: u64,
         what: SharedString,
@@ -56,7 +52,7 @@ impl RunLine {
             Self::Asking { .. } | Self::NotSetUp { .. } => RunState::Waiting,
             Self::Stopped { .. } => RunState::Stopped,
             Self::Failed { .. } => RunState::Failed,
-            Self::Done { .. } | Self::Rests { .. } => RunState::Done,
+            Self::Done { .. } => RunState::Done,
         }
     }
 
@@ -73,7 +69,6 @@ impl RunLine {
         match self {
             Self::Starting { asked, .. } => asked.clone(),
             Self::Working { what, .. }
-            | Self::Rests { what, .. }
             | Self::Asking { what, .. }
             | Self::Stopped { what, .. }
             | Self::Failed { what, .. }
@@ -106,7 +101,7 @@ impl Shell {
     pub(super) fn run_line(&self) -> Option<RunLine> {
         let r = self.running.as_ref()?;
         let id = r.view.id;
-        let live = matches!(r.view.now, Now::Starting | Now::Working(_) | Now::Rests(_));
+        let live = matches!(r.view.now, Now::Starting | Now::Working(_));
         if live && let Some(stop) = &self.flow.stop {
             return Some(RunLine::Asking {
                 what: if stop.step.is_empty() {
@@ -134,10 +129,6 @@ impl Shell {
                     Some(said) => format!("Taking in “{said}”").into(),
                     None => what.clone(),
                 },
-            },
-            Now::Rests(what) => RunLine::Rests {
-                id,
-                what: what.clone(),
             },
             Now::Stopping => RunLine::Stopping,
             Now::NeedsPage(card) => RunLine::Asking {
