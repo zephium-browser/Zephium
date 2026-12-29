@@ -120,6 +120,10 @@ impl Imported {
         }
     }
 
+    fn bookmark_words(self) -> Option<String> {
+        self.words("Bookmarks", "bookmark", "bookmarks")
+    }
+
     fn words(self, name: &str, one: &str, many_name: &str) -> Option<String> {
         Some(match self {
             Self::Absent => return None,
@@ -206,7 +210,7 @@ impl Bringing {
         {
             return format!("Bookmarks and history could not be confirmed. {a}");
         }
-        let bookmarks = self.bookmarks.words("Bookmarks", "bookmark", "bookmarks");
+        let bookmarks = self.bookmarks.bookmark_words();
         let history = if self.bookmarks == Imported::Waiting {
             None
         } else {
@@ -624,7 +628,10 @@ impl Shell {
         );
     }
 
-    fn bring_file(&mut self, cx: &mut Context<Self>) {
+    fn bring_file(&mut self, sheet: (ResourceId, ProfileId), cx: &mut Context<Self>) {
+        if self.import_sheet() != Some(sheet) {
+            return;
+        }
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -636,27 +643,43 @@ impl Shell {
                 return;
             };
             let Some(path) = paths.pop() else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.browse_then(
-                    Ask::Bookmarks(BookmarkAsk::Html(path)),
-                    |this, done, cx| match done {
-                        Ok(()) => {
-                            let n = this
-                                .everyday
-                                .view
-                                .as_ref()
-                                .and_then(|v| v.bookmarks.value.imported)
-                                .map_or(0, |(n, _)| n);
-                            let words = many(n as usize, "bookmark", "bookmarks");
-                            this.say(Sign::Bookmark, format!("Brought {words}"), None, cx);
-                        }
-                        Err(words) => this.notice(words, cx),
-                    },
-                    cx,
-                );
-            });
+            let _ = this.update(cx, |this, cx| this.bring_chosen_file(sheet, path, cx));
         })
         .detach();
+    }
+
+    fn bring_chosen_file(
+        &mut self,
+        sheet: (ResourceId, ProfileId),
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_sheet() != Some(sheet) {
+            return;
+        }
+        let before = self.store.link.feeds().bookmarks.borrow().revision;
+        self.browse_then(
+            Ask::Bookmarks(BookmarkAsk::Html(path)),
+            move |this, done, cx| {
+                if this.import_sheet() != Some(sheet) {
+                    return;
+                }
+                let Some(view) = &this.everyday.view else {
+                    return;
+                };
+                let list = &view.bookmarks;
+                let result = Imported::settled(done, before, list.revision, list.value.imported);
+                let sign = if matches!(result, Imported::Added(_)) {
+                    Sign::Bookmark
+                } else {
+                    Sign::Warning
+                };
+                if let Some(words) = result.bookmark_words() {
+                    this.say(sign, words, None, cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// One place things come from.
@@ -1143,7 +1166,7 @@ impl Shell {
                         .kind(ButtonKind::Bare)
                         .size(ButtonSize::Small)
                         .sign(Sign::File)
-                        .on_press(act(cx, |this, _, cx| this.bring_file(cx))),
+                        .on_press(act(cx, move |this, _, cx| this.bring_file(sheet, cx))),
                 ),
             )
             .into_any_element()
@@ -1737,6 +1760,46 @@ impl Shell {
         self.everyday.start = Some(Start::new(step, false));
         cx.notify();
     }
+}
+
+#[test]
+fn a_late_bookmarks_file_cannot_follow_a_sheet_or_profile_change() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let export = |name: &str| -> std::io::Result<std::path::PathBuf> {
+        let path = dir.path().join(format!("{name}.html"));
+        std::fs::write(
+            &path,
+            format!(r#"<DL><DT><A HREF="https://{name}.example/">Field notes</A></DL>"#),
+        )?;
+        Ok(path)
+    };
+    let old = export("previous")?;
+    let other = export("other")?;
+    let selected = export("selected")?;
+    crate::shell::bench::run(|b| {
+        b.update(|s, _, cx| {
+            s.everyday.start = Some(Start::new(Step::Bring, true));
+            let earlier = s.import_sheet().unwrap();
+            s.everyday.start = Some(Start::new(Step::Bring, true));
+            let here = s.import_sheet().unwrap();
+            s.bring_chosen_file(earlier, old, cx);
+            s.bring_chosen_file((here.0, ProfileId::generate()), other, cx);
+            s.bring_chosen_file(here, selected, cx);
+            s.browse(
+                Ask::Bookmarks(BookmarkAsk::Search("Field notes".into())),
+                cx,
+            );
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.store.link.latest().bookmarks.value.query == "Field notes",
+        )?;
+        let view = b.read(|s| s.store.link.latest());
+        let rows = &view.bookmarks.value.rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url.as_deref(), Some("https://selected.example/"));
+        Ok(())
+    })
 }
 
 #[test]
