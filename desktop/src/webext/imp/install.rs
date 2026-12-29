@@ -331,7 +331,7 @@ pub(super) fn stage(
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(dir.with_extension("src"));
+        let _ = std::fs::remove_dir_all(folder_snapshot_dir(&dir));
     }
     result
 }
@@ -357,11 +357,10 @@ fn unpack(source: Source, dir: &Path) -> Result<(ExtensionId, Original), String>
                 .map_err(|_| "That file can't be read.")?;
             if path.is_dir() {
                 archive::copy_dir(&path, dir, &limits).map_err(unsafe_package)?;
-                // Freeze the reviewed source before compatibility preparation.
-                // Confirmation must never reread a developer's changing folder.
-                let snapshot = dir.with_extension("src");
+                let id = unsigned_id(dir, &path)?;
+                let snapshot = folder_snapshot_dir(dir);
                 archive::copy_dir(dir, &snapshot, &limits).map_err(unsafe_package)?;
-                return Ok((unsigned_id(dir, &path)?, Original::Folder(snapshot)));
+                return Ok((id, Original::Folder(snapshot)));
             }
             let bytes = read_package(&path)?;
             if bytes.starts_with(b"Cr24") {
@@ -389,24 +388,53 @@ fn read_package(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|_| "That file can't be read.".into())
 }
 
+/// The frozen snapshot of an unpacked folder sits beside the staged copy,
+/// never inside it: a sibling means copying the staged tree (which will be
+/// prepared in place) cannot recurse into its own snapshot, and cleaning
+/// the snapshot up cannot fail to find it. `Path::with_extension` would
+/// rewrite the staging folder's own extension (review ids are ULIDs with
+/// none to replace), pointing at the staged folder itself.
+fn folder_snapshot_dir(dir: &Path) -> PathBuf {
+    let mut snapshot = dir.as_os_str().to_owned();
+    snapshot.push(".src");
+    PathBuf::from(snapshot)
+}
+
 fn unsigned_id(dir: &Path, source: &Path) -> Result<ExtensionId, String> {
-    use base64::Engine as _;
     let manifest = Manifest::load(dir)
         .map_err(|error| format!("The extension's manifest is invalid ({error})."))?;
-    let key = manifest
-        .raw()
-        .get("key")
-        .and_then(|key| key.as_str())
-        .and_then(|key| {
-            base64::engine::general_purpose::STANDARD
-                .decode(key.trim())
-                .ok()
-        });
-    Ok(match key {
-        Some(key) => ExtensionId::from_public_key(&key),
-        None if cfg!(target_os = "windows") => return Err("On Windows, use a signed CRX or an unpacked extension with a manifest key. A stable native identity is required.".into()),
-        None => ExtensionId::from_source_path(&source.to_string_lossy()),
-    })
+    if let Some(id) = manifest_key_id(&manifest) {
+        return Ok(id);
+    }
+    if !cfg!(target_os = "windows") {
+        return Ok(ExtensionId::from_source_path(&source.to_string_lossy()));
+    }
+    // Windows loads real extensions through WebView2, which needs one stable
+    // identity per unpacked package. Chrome derives that identity from the
+    // source path, but the packaged copy Zephium keeps has a staging path
+    // that changes on every install, so a path-derived id would churn (and
+    // WebView2 would treat every reinstall as a new extension). Mint one
+    // throwaway keypair here, stamp only its public half into *our copy* of
+    // the manifest (the developer's folder is never touched, and no private
+    // key is stored anywhere), and freeze that copy as the reinstall
+    // original. Rebuilds then read the stamped key back and keep the same
+    // id. An unpacked local extension signs nothing with this key; it only
+    // names the package, exactly as a developer-supplied `key` does.
+    let (public_key, _private_key) = crx::generate_developer_key()
+        .map_err(|_| "A stable identity for this extension could not be created.")?;
+    super::platform::record_signed_key(dir, &public_key)?;
+    Ok(ExtensionId::from_public_key(&public_key))
+}
+
+/// The identity a manifest `key` names, when the manifest carries a usable
+/// one. Chrome treats `key` as the base64 of the developer public key.
+pub(super) fn manifest_key_id(manifest: &Manifest) -> Option<ExtensionId> {
+    use base64::Engine as _;
+    let key = manifest.raw().get("key")?.as_str()?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(key.trim())
+        .ok()?;
+    (!decoded.is_empty()).then(|| ExtensionId::from_public_key(&decoded))
 }
 
 pub(in crate::webext) fn confirm(
@@ -1103,6 +1131,75 @@ mod tests {
                 .exists());
             assert_eq!(entry.install, registry.extensions[0].install);
         }
+    }
+
+    #[test]
+    fn an_unpacked_folder_without_a_key_loads_on_windows_with_a_stamped_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("developer");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(
+            source.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Fixture","version":"1.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(source.join("worker.js"), "original source").unwrap();
+        let staged = stage(
+            root.path(),
+            Source::File(source.clone()),
+            ProfileId::generate(),
+            &[],
+        )
+        .unwrap();
+        let frozen = match &staged.pending.original {
+            Original::Folder(path) => path.clone(),
+            _ => panic!("folder source required"),
+        };
+        // The staged copy and its frozen snapshot are siblings, and the
+        // snapshot is not the staged folder itself.
+        assert_ne!(staged.pending.staged, frozen);
+        assert_eq!(
+            frozen
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(".src"),
+            true
+        );
+        // The developer's own folder gains no key; only Zephium's copy does.
+        let developer_manifest = std::fs::read_to_string(source.join("manifest.json")).unwrap();
+        assert!(!developer_manifest.contains("\"key\""));
+        for dir in [&staged.pending.staged, &frozen] {
+            let manifest = Manifest::load(dir).unwrap();
+            let id = manifest_key_id(&manifest).expect("staged copy must carry the stamped key");
+            assert_eq!(id.as_str(), staged.review.id.as_str());
+        }
+        discard(&staged.pending);
+    }
+
+    #[test]
+    fn a_folder_with_a_manifest_key_keeps_that_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("developer");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(
+            source.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Fixture","version":"1.0","key":"Zml4dHVyZQ=="}"#,
+        )
+        .unwrap();
+        std::fs::write(source.join("worker.js"), "original source").unwrap();
+        let staged = stage(
+            root.path(),
+            Source::File(source),
+            ProfileId::generate(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            staged.review.id,
+            ExtensionId::from_public_key(b"fixture").as_str()
+        );
+        discard(&staged.pending);
     }
 
     #[tokio::test]
