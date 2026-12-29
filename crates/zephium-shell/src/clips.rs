@@ -482,6 +482,12 @@ impl Clips {
         })
     }
 
+    /// Texts that are kept to be pasted again and again, each with its name
+    /// and the short word for it. It says how many there are now.
+    pub fn bring(&self, all: Vec<(String, String, String)>, cx: &App) -> Task<Option<usize>> {
+        self.ask(cx, move |history| history.bring(all))
+    }
+
     /// Words Zephium itself was asked to copy.
     pub fn copy(self: &Rc<Self>, words: String, cx: &App) -> Task<bool> {
         let (history, board) = (self.history.clone(), self.board.clone());

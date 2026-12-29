@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 use zephium_core::{bookmarks::*, ids::ProfileId, ports::store::Store};
-pub use zephium_import::{Browser, Essential, Source};
+pub use zephium_import::{Browser, Essential, ImportNode, Source};
 use zephium_import::{ImportError, Locations};
 use zephium_store::SqliteStore;
 
@@ -65,6 +65,11 @@ pub enum BookmarkAsk {
         profile: String,
     },
     Html(PathBuf),
+    /// Pages that were kept in another program, into a folder of its name.
+    Links {
+        folder: String,
+        nodes: Vec<ImportNode>,
+    },
 }
 /// So many pages of a folder are shown on it, for so many folders at once.
 const SHOWN: usize = 4;
@@ -229,6 +234,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                     nodes,
                 })
             }
+            A::Links { folder, nodes } => Some(R::Import { folder, nodes }),
             _ => return Err("Use a shorter name or search and a valid web address."),
         };
         if let Some(edit) = edit {

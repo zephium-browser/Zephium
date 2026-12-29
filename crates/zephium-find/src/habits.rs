@@ -219,6 +219,27 @@ impl Habits {
         }
     }
 
+    /// These are at hand from the first day, in this order, until what the
+    /// person really opens is known better.
+    pub fn at_hand(&mut self, keys: &[String], now: Moment) {
+        const SOME: f32 = 3.;
+        let new = keys
+            .iter()
+            .filter(|key| !key.is_empty() && key.len() <= KEY);
+        for (n, key) in new.enumerate() {
+            if self.uses.len() >= USES || self.uses.iter().any(|u| u.key == *key) {
+                continue;
+            }
+            let count = SOME - n as f32 / USES as f32;
+            self.uses.push(Use {
+                key: key.clone(),
+                count,
+                last: now.hour,
+                parts: [count / PARTS as f32; PARTS],
+            });
+        }
+    }
+
     /// How often this is opened, of late more than long ago.
     pub fn often(&self, key: &str, now: Moment) -> f32 {
         let known = self.uses.iter().find(|u| u.key == key);
@@ -363,6 +384,13 @@ mod tests {
         let sums: Vec<_> = habits.sums().iter().map(|sum| sum.0.as_str()).collect();
         assert_eq!(sums, ["7 + 1", "2 * 3"]);
         assert_eq!(habits.money(), ["USD", "GBP", "EUR"]);
+        // What was at hand elsewhere is so here, in its order, and not before
+        // what is done every day.
+        let hand = ["app:maps", "app:mail", "app:chess"].map(String::from);
+        habits.at_hand(&hand, at(6, 8));
+        let likely = habits.likely(at(6, 8));
+        assert_eq!(likely[0], "app:mail");
+        assert_eq!(likely[1..], ["app:maps", "app:chess"]);
         // A long text is never kept as a word.
         habits.learn(&"secret ".repeat(9), "app:mail", at(7, 1));
         assert!(!String::from_utf8(habits.write())

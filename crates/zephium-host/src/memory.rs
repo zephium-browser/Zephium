@@ -5,7 +5,11 @@
 use crate::{door::Product, owner::Owner};
 use std::{sync::Arc, time::Duration};
 use zephium_core::{bookmarks::*, notes::*, ports::store::Store, product::*};
-use zephium_find::{habits::Moment, pages::Reading, Habits, Named, Thing, What};
+use zephium_find::{
+    habits::{Given, Moment},
+    pages::Reading,
+    Habits, Named, Thing, What,
+};
 use zephium_product::Book;
 use zephium_store::{SqliteStore, VisitSpan};
 
@@ -34,6 +38,12 @@ pub enum MemoryAsk {
         word: String,
         key: String,
         name: String,
+    },
+    /// What they had elsewhere: their own words for things, and what was at
+    /// hand there, first things first.
+    Bring {
+        given: Vec<Given>,
+        at_hand: Vec<String>,
     },
     /// They worked this out, and it came to that. Never sent from a private
     /// window.
@@ -348,6 +358,20 @@ pub(crate) fn new(
                 if private || !known.give(&word, &key, &name) {
                     return Err("This word can’t be kept.");
                 }
+                save = true;
+                old.clone()
+            }
+            MemoryAsk::Bring { given, at_hand } => {
+                let mut next = known.clone();
+                if private
+                    || !given
+                        .iter()
+                        .all(|one| next.give(&one.word, &one.key, &one.name))
+                {
+                    return Err("These words can’t be kept.");
+                }
+                next.at_hand(&at_hand, Moment::now());
+                *known = next;
                 save = true;
                 old.clone()
             }
