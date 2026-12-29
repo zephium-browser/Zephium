@@ -70,6 +70,8 @@ pub struct DecisionView {
     pub effect: Effect,
     pub target: String,
     pub preview: String,
+    /// What it costs, as the page itself says it.
+    pub cost: Option<String>,
     /// What the agent wants it for, in its own words.
     pub why: String,
 }
@@ -77,6 +79,8 @@ pub struct DecisionView {
 pub struct RunView {
     pub key: Key,
     pub words: String,
+    /// What they said to it since, in its order.
+    pub said: Vec<String>,
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
     pub client: Option<ResourceId>,
@@ -626,6 +630,7 @@ impl Book {
                             effect: Effect::Irreversible,
                             target,
                             preview,
+                            cost: None,
                             why: String::new(),
                         }));
                         row.state = TaskState::NeedsYou;
@@ -682,6 +687,7 @@ impl RunView {
         let Self {
             key,
             words,
+            said,
             by,
             client,
             state,
@@ -720,6 +726,7 @@ impl RunView {
             || *rests != before.rests
             || *error != before.error
             || *words != before.words
+            || *said != before.said
             || *by != before.by
             || *client != before.client
             || *reading != before.reading
@@ -777,6 +784,7 @@ impl RunView {
                 .pages
                 .iter()
                 .chain(&self.plan)
+                .chain(&self.said)
                 .chain(&self.read)
                 .map(|s| size_of_val(s) + s.capacity())
                 .sum::<usize>()
@@ -842,6 +850,7 @@ impl RunView {
         Self {
             key,
             words,
+            said: vec![],
             by: None,
             client: None,
             state: TaskState::Running,
@@ -915,9 +924,9 @@ impl RunView {
         });
         if let Some(id) = row.answer {
             let doc = runs.document(id).await?;
-            row.words = doc.request().to_owned();
             row.document = Some(Arc::new(doc));
         }
+        (row.words, row.said) = runs.said(key).await?;
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
@@ -1021,6 +1030,7 @@ impl RunView {
             Update::Agent(Event::Leans(words)) => {
                 self.leans = Some(words).filter(|words| !words.is_empty());
             }
+            Update::Agent(Event::Heard(words)) => self.said.push(words),
             Update::Agent(Event::Asks(words)) => {
                 self.asks = Some(words).filter(|words| !words.is_empty());
             }
@@ -1048,6 +1058,7 @@ impl RunView {
                     card: Some(q.card),
                     target: q.target,
                     preview: q.preview,
+                    cost: q.cost,
                     why: q.why,
                     effect: q.effect,
                 }));

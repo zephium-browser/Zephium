@@ -22,7 +22,14 @@ pub(super) struct Offer {
     passage: Option<PagePassage>,
     effect: Effect,
     preview: String,
+    cost: Option<String>,
     issued: Instant,
+}
+
+/// What a press that pays costs, in the words of the page.
+fn cost(effect: Effect, passages: &[PagePassage]) -> Option<String> {
+    let lines = || passages.iter().filter(|p| safe(&p.text)).map(|p| &*p.text);
+    (effect == Effect::Pay).then(|| w::total(lines()))?
 }
 
 // Values must come verbatim from the person, never from a model or page.
@@ -350,11 +357,13 @@ impl Host {
                 return;
             }
             let token = ResourceId::generate();
+            let cost = cost(effect, &read.passages);
             actions.push(Action {
                 target: origin.clone(),
                 token,
                 effect,
                 preview: preview.clone(),
+                cost: cost.clone(),
             });
             offers.push(Offer {
                 key,
@@ -367,6 +376,7 @@ impl Host {
                 passage: target.and_then(|id| read.passages.iter().find(|p| p.id == id).cloned()),
                 effect,
                 preview,
+                cost,
                 issued: Instant::now(),
             });
         };
@@ -505,6 +515,8 @@ impl Host {
             || consequence != effect
             || now.resolved != plan.resolved
             || plan.resolved.label != o.preview
+            // They said yes to this much.
+            || cost(effect, &fresh.passages) != o.cost
         {
             return Err(Error::Stale);
         }
@@ -1083,6 +1095,7 @@ mod tests {
             token: ResourceId::generate(),
             effect: Effect::Send,
             preview: "Send".into(),
+            cost: None,
         };
         let make = || {
             Mutex::new(vec![Offer {
@@ -1107,6 +1120,7 @@ mod tests {
                 },
                 effect: Effect::Send,
                 preview: action.preview.clone(),
+                cost: None,
                 issued: Instant::now(),
             }])
         };

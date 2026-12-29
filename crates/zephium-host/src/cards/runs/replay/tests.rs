@@ -48,6 +48,7 @@ impl w::Host for Cameras {
                     effect: Effect::Irreversible,
                     target: url,
                     preview: "Compare body".into(),
+                    cost: None,
                 }]
             } else {
                 vec![]
