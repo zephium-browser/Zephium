@@ -50,6 +50,7 @@ const RETURNING: Duration = Duration::from_secs(2);
 
 struct Page {
     pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
+    pdf_press: pdf::Press,
     hwnd: HWND,
     portal: WindowCompositionSurface,
     window: gpui::AsyncWindowContext,
@@ -377,6 +378,7 @@ impl Page {
         let exited = FocusChangedEventHandler::create(Box::new(move |_, _| {
             if let Some(page) = weak.upgrade() {
                 page.keyboard.set(false);
+                page.pdf_press.clear();
                 // Reparenting can complete the old focus loss after the new
                 // window asked for the keyboard, without a WM_SETFOCUS.
                 if unsafe { GetForegroundWindow() == page.hwnd && GetFocus().0.is_null() } {
@@ -560,6 +562,7 @@ impl Page {
     fn visibility(&self, resume: bool) -> Result<()> {
         let visible = self.shown.get() && self.presented.get();
         if !visible {
+            self.pdf_press.clear();
             self.generation.set(self.generation.get().wrapping_add(1));
             self.focus_update.take();
             if self.keyboard.replace(false) && unsafe { GetForegroundWindow() } == self.hwnd {
@@ -706,6 +709,7 @@ impl Host {
             focus_update: RefCell::default(),
             presented: Cell::new(false),
             pdf: Default::default(),
+            pdf_press: Default::default(),
             keyboard: Cell::new(false),
             returning: Cell::new(None),
             generation: Cell::new(0),
@@ -1271,7 +1275,7 @@ impl Page {
                 click_count: 1,
             }),
         ] {
-            ensure!(page.route(&event, focus)?);
+            ensure!(page.route(&event, focus, None)?);
         }
         Ok(())
     }
