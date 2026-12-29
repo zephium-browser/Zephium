@@ -210,7 +210,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             style = ""
             if os.getenv("ZEPHIUM_CHECK_ONLY", "talk") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
-            data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
+            # Bold right before a comma: the reader sets a space between them.
+            told = re.sub(r"(\d+ MP)", r"<b>\1</b>, <i>body</i> only", body)
+            data = (f'<title>{name} body</title><main{style}><p>product: {told}</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
             if self.path == "/a7-iii" and hasattr(self.server, "agent_tick"):
                 data += b"""<script>
