@@ -14,7 +14,7 @@ const NEAR: usize = 10;
 const LINE: usize = 50;
 /// The same of a change: it is said yes to where it stands, so more of it is
 /// shown, also where the words have less room beside a page.
-const CHANGE: usize = 18;
+const CHANGE: usize = 14;
 const SHORT: usize = 34;
 
 /// From how far it is read.
@@ -486,10 +486,15 @@ fn named(offer: &Offer, about: &About) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{layer::SessionIntent, whole::Stage};
     use super::*;
     use zephium_host::cards::outside::protocol::{RequestId, RequestOption};
 
     const HERE: &str = "/Users/ada/site";
+
+    fn card() -> CardId {
+        CardId::from(1u128)
+    }
 
     fn wants(work: &mut Work, command: &str) {
         let option = |native: &str, kind| RequestOption {
@@ -515,6 +520,74 @@ mod tests {
         work.asks(request, Some(Path::new(HERE)));
         let asking = work.asking.as_mut().unwrap();
         asking.since = Instant::now() - Duration::from_secs(9);
+    }
+
+    /// Opens it, does `also`, and says yes. What is open then?
+    fn after_yes(
+        b: &mut crate::shell::bench::Bench,
+        opens: SessionIntent,
+        also: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) -> anyhow::Result<Option<Stage>> {
+        b.update(|s, w, cx| {
+            let mut work = Work::new(card(), &agent::Provider::Codex, "", "");
+            wants(&mut work, "npm test");
+            s.session_layer.update(cx, |l, cx| l.add(work, cx));
+            s.session_intent(&opens, w, cx);
+            also(s, w, cx);
+            s.session_intent(&SessionIntent::Answer(card(), 0), w, cx);
+            let open = s.session_layer.read(cx).whole.as_ref().map(|o| o.stage);
+            s.close_whole(w, cx);
+            open
+        })
+    }
+
+    #[test]
+    fn opened_only_to_answer_it_goes_back() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let look = || SessionIntent::Look(card());
+            assert_eq!(after_yes(b, look(), |_, _, _| ())?, None);
+            // It was opened to be read, or they did something else there.
+            let stays = Some(Stage::Changes);
+            let open = SessionIntent::Open(card());
+            assert_eq!(after_yes(b, open, |_, _, _| ())?, stays);
+            let unfolds = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                s.session_layer.update(cx, |l, _| {
+                    l.whole.as_mut().expect("it is open").unfold(1);
+                });
+            };
+            assert_eq!(after_yes(b, look(), unfolds)?, stays);
+            let writes = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+                s.set_field("And then".into(), w, cx);
+            };
+            assert_eq!(after_yes(b, look(), writes)?, stays);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn the_page_comes_first_also_where_it_comes_later() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            for (opens, comes) in [
+                (SessionIntent::Open(card()), Stage::Page),
+                (SessionIntent::File(card(), 0), Stage::Changes),
+            ] {
+                let stages = b.update(|s, w, cx| {
+                    let work = Work::new(card(), &agent::Provider::Codex, "", "");
+                    s.session_layer.update(cx, |l, cx| l.add(work, cx));
+                    s.session_intent(&opens, w, cx);
+                    let stages = s.session_layer.update(cx, |l, cx| {
+                        let before = l.whole.as_ref().map(|whole| whole.stage);
+                        let page = Some(CardId::from(2u128));
+                        l.change(card(), |w| w.page = page, cx);
+                        (before, l.whole.as_ref().map(|whole| whole.stage))
+                    });
+                    s.close_whole(w, cx);
+                    stages
+                })?;
+                assert_eq!(stages, (Some(Stage::Changes), Some(comes)));
+            }
+            Ok(())
+        })
     }
 
     #[test]
