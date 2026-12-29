@@ -21,8 +21,8 @@ struct Output {
     queue: VecDeque<i16>,
     submitted: usize,
     played: usize,
-    /// When something was last played that a microphone nearby would hear.
-    loud: Option<Instant>,
+    /// The peaks that may still be heard in the room.
+    peaks: VecDeque<(Instant, f32)>,
 }
 /// What was not heard yet when somebody spoke into it.
 #[derive(Default)]
@@ -45,10 +45,22 @@ impl Output {
             *dst = f32::from(sample) / 32768.;
         }
         self.submitted += count;
-        if out[..count].iter().any(|x| x.abs() > 0.05) {
-            self.loud = Some(Instant::now());
+        let peak = out[..count].iter().fold(0_f32, |m, x| m.max(x.abs()));
+        self.level();
+        if count > 0 {
+            self.peaks.push_back((Instant::now(), peak.sqrt()));
         }
         count
+    }
+    fn level(&mut self) -> f32 {
+        while self
+            .peaks
+            .front()
+            .is_some_and(|(at, _)| at.elapsed() > Gate::TAIL)
+        {
+            self.peaks.pop_front();
+        }
+        self.peaks.iter().fold(0., |m, (_, peak)| m.max(*peak))
     }
 }
 
@@ -175,7 +187,7 @@ impl Device {
         }
         let mut output = std::mem::take(&mut *link.output.lock().map_err(|_| Failure::Stopped)?);
         output.submitted = output.played;
-        output.loud = None;
+        output.peaks.clear();
         self.open(audio, output)?;
         Ok(true)
     }
@@ -248,22 +260,22 @@ impl Device {
                 .is_ok_and(|o| o.queue.is_empty() && o.played == o.submitted)
         })
     }
-    pub fn sounding(&self) -> bool {
-        self.link.as_ref().is_some_and(|l| {
-            l.output
-                .lock()
-                .is_ok_and(|o| o.loud.is_some_and(|at| at.elapsed() < Gate::TAIL))
-        })
+    /// How loud Zephium is in the room now.
+    pub fn level(&self) -> f32 {
+        let output = self.link.as_ref().and_then(|l| l.output.lock().ok());
+        output.map_or(0., |mut o| o.level())
     }
     pub fn interrupt(&self) -> Cut {
         let Some(mut out) = self.link.as_ref().and_then(|l| l.output.lock().ok()) else {
             return Cut::default();
         };
         let generation = out.generation + 1;
+        let peaks = std::mem::take(&mut out.peaks);
         let old = std::mem::replace(
             &mut *out,
             Output {
                 generation,
+                peaks,
                 ..Default::default()
             },
         );
@@ -355,10 +367,11 @@ const PAUSE: u8 = 12;
 /// Low latency hints only. The remote turn detector still owns commitment.
 /// Peaks are square-root scaled. Track the room while quiet. A click is shorter
 /// than three frames of 20 ms. While Zephium's own voice comes back into the
-/// microphone it must not count: it takes a voice above that.
+/// microphone it must not count: it takes a voice above what is played, times
+/// the share of it that was seen to come back.
 pub(super) struct Speech {
     floor: f32,
-    echo: f32,
+    share: f32,
     active: bool,
     quiet: u8,
     loud: u8,
@@ -367,8 +380,8 @@ impl Default for Speech {
     fn default() -> Self {
         Self {
             floor: 0.,
-            // Taken as loud until it was heard.
-            echo: 0.19,
+            // Taken as a lot until it was heard. Half of it, unscaled.
+            share: 0.7,
             active: false,
             quiet: 0,
             loud: 0,
@@ -382,20 +395,24 @@ impl Speech {
     pub fn room(&self) -> f32 {
         self.floor
     }
-    pub fn observe(&mut self, peak: f32, over: bool) -> Option<bool> {
+    /// `over` is how loud its own voice is, if that may come back.
+    pub fn observe(&mut self, peak: f32, over: Option<f32>) -> Option<bool> {
         if !self.active {
-            let least = if over {
-                (self.echo * 1.6).clamp(0.18, 0.5)
-            } else {
-                (self.floor * 1.8).clamp(0.13, 0.42)
+            let least = match over {
+                Some(level) => (self.share * level * 1.25).clamp(0.15, 0.9),
+                None => (self.floor * 1.8).clamp(0.13, 0.42),
             };
             if peak < least {
                 self.loud = 0;
-                if over {
-                    let rate = if peak > self.echo { 0.1 } else { 0.01 };
-                    self.echo += (peak - self.echo) * rate;
-                } else {
-                    self.floor += (peak - self.floor) * 0.04;
+                match over {
+                    Some(level) if level > Gate::HEARD => {
+                        let now = peak / level;
+                        // Slowly down: a pause is no better room.
+                        let rate = if now > self.share { 0.5 } else { 0.004 };
+                        self.share += (now - self.share) * rate;
+                    }
+                    Some(_) => {}
+                    None => self.floor += (peak - self.floor) * 0.04,
                 }
                 return None;
             }
@@ -436,12 +453,20 @@ pub(super) struct Gate {
     clean: u32,
     failed: u32,
     spoken: Option<u32>,
+    /// The loudest that is left of its own voice, forgotten slowly.
+    rest: f32,
+    /// Frames since something was louder than that.
+    faint: u32,
+    hush: bool,
 }
 impl Gate {
-    /// How long a room goes on sounding.
-    const TAIL: Duration = Duration::from_millis(300);
+    /// How long its own voice may take to come back, over the air and through
+    /// what the devices keep.
+    const TAIL: Duration = Duration::from_millis(400);
     /// A third of a second.
     const KEPT: usize = 16;
+    /// Loud enough for a microphone nearby.
+    const HEARD: f32 = 0.4;
     /// Half a second of its own voice. More after each time it was wrong.
     const PROOF: u32 = 25;
     /// Under this the service hears no speech. Square-root scaled, as peaks are.
@@ -459,7 +484,8 @@ impl Gate {
         self.until.is_some_and(|until| now < until) && !self.open
     }
     /// Watches what comes back. `edge` is what the speech detector said.
-    pub fn learn(&mut self, peak: f32, room: f32, sounding: bool, edge: Option<bool>) {
+    pub fn learn(&mut self, peak: f32, room: f32, level: f32, edge: Option<bool>) {
+        let sounding = level > Self::HEARD;
         if self.open {
             match edge {
                 Some(true) => self.spoken = sounding.then_some(0),
@@ -473,7 +499,21 @@ impl Gate {
             if let Some(n) = &mut self.spoken {
                 *n += 1;
             }
-        } else if sounding {
+        }
+        // What is left is too faint for the detector here, not for others.
+        let above = peak > self.rest * 1.5;
+        self.faint = match (sounding, above) {
+            (false, _) => Self::KEPT as u32,
+            (_, true) => 0,
+            _ => self.faint + 1,
+        };
+        self.hush = sounding && self.faint >= Self::KEPT as u32;
+        if above && self.open {
+            self.rest *= 1.002;
+        } else if sounding && peak < Self::FAINT {
+            self.rest = peak.max(self.rest * 0.998);
+        }
+        if !self.open && sounding {
             let faint = peak < Self::FAINT.max(room * 1.25);
             self.clean = if faint { self.clean + 1 } else { 0 };
             self.open = self.clean >= Self::PROOF << (2 * self.failed);
@@ -491,7 +531,11 @@ impl Gate {
         }
         if !talking {
             self.before.clear();
-            return frame;
+            return if self.hush {
+                vec![0; frame.len()]
+            } else {
+                frame
+            };
         }
         let mut all: Vec<u8> = self.before.drain(..).flatten().collect();
         all.extend(frame);
@@ -507,23 +551,37 @@ mod tests {
     fn speech_edges_reject_room_noise_and_single_gaps() {
         let mut speech = Speech::default();
         for _ in 0..50 {
-            assert_eq!(speech.observe(0.06, false), None)
+            assert_eq!(speech.observe(0.06, None), None)
         }
         for level in [0.6, 0.6, 0.] {
-            assert_eq!(speech.observe(level, false), None, "a click")
+            assert_eq!(speech.observe(level, None), None, "a click")
         }
-        for level in [0.2, 0.2, 0.2, 0.2] {
-            assert_eq!(speech.observe(level, true), None, "its own voice")
+        for level in [0.4; 20].into_iter().chain([0.15; 300]) {
+            assert_eq!(speech.observe(level, Some(0.6)), None, "its own voice")
         }
         for level in [0.45, 0.45] {
-            assert_eq!(speech.observe(level, true), None)
+            assert_eq!(speech.observe(level, Some(0.6)), None)
         }
-        assert_eq!(speech.observe(0.45, true), Some(true));
+        assert_eq!(speech.observe(0.45, Some(0.6)), Some(true));
         for level in [0., 0., 0.4].into_iter().chain([0.; PAUSE as usize - 1]) {
-            assert_eq!(speech.observe(level, false), None)
+            assert_eq!(speech.observe(level, None), None)
         }
-        assert_eq!(speech.observe(0., false), Some(false));
-        assert_eq!(speech.observe(0., false), None);
+        assert_eq!(speech.observe(0., None), Some(false));
+        assert_eq!(speech.observe(0., None), None);
+    }
+
+    #[test]
+    fn what_is_left_of_its_own_voice_stays_here_but_a_soft_voice_passes() {
+        let mut gate = Gate::default();
+        for _ in 0..Gate::PROOF + 20 {
+            gate.learn(0.05, 0.02, 0.6, None);
+        }
+        assert!(!gate.over(true));
+        assert_eq!(gate.pass(vec![5, 5], false, false), [0, 0]);
+        gate.learn(0.09, 0.02, 0.6, None);
+        assert_eq!(gate.pass(vec![6, 6], false, false), [6, 6]);
+        gate.learn(0.05, 0.02, 0.6, None);
+        assert_eq!(gate.pass(vec![7, 7], false, false), [7, 7], "between words");
     }
 
     #[test]
@@ -542,19 +600,19 @@ mod tests {
         let mut gate = Gate::default();
         let play = |gate: &mut Gate, peak, frames| {
             for _ in 0..frames {
-                gate.learn(peak, 0.05, true, None);
+                gate.learn(peak, 0.05, 0.6, None);
             }
             !gate.over(true)
         };
         assert!(!play(&mut gate, 0.3, 200), "speakers and no canceller");
         assert!(!play(&mut gate, 0.05, Gate::PROOF - 1));
         assert!(play(&mut gate, 0.05, 1), "headphones");
-        gate.learn(0.4, 0.05, true, Some(true));
+        gate.learn(0.4, 0.05, 0.6, Some(true));
         assert!(play(&mut gate, 0.4, Gate::ECHO));
-        gate.learn(0., 0.05, false, Some(false));
+        gate.learn(0., 0.05, 0., Some(false));
         assert!(!gate.over(true), "a person");
-        gate.learn(0.4, 0.05, true, Some(true));
-        gate.learn(0., 0.05, false, Some(false));
+        gate.learn(0.4, 0.05, 0.6, Some(true));
+        gate.learn(0., 0.05, 0., Some(false));
         assert!(gate.over(true), "it stopped as soon as Zephium did");
         assert!(!play(&mut gate, 0.05, Gate::PROOF));
         assert!(play(&mut gate, 0.05, Gate::PROOF * 3));

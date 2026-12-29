@@ -600,8 +600,9 @@ impl Driver {
                         continue;
                     }
                     let over = gate.over(speaking && !device.empty());
-                    let edge = speech.observe(samples.peak, over);
-                    gate.learn(samples.peak, speech.room(), device.sounding(), edge);
+                    let level = device.level();
+                    let edge = speech.observe(samples.peak, over.then_some(level));
+                    gate.learn(samples.peak, speech.room(), level, edge);
                     match edge {
                         Some(true) if local.is_none() && !remote => {
                             self.current.fetch_add(1, Ordering::AcqRel);

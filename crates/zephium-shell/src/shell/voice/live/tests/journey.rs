@@ -2,6 +2,7 @@
 //! server's `scripts/live-voice.ts` makes the files and runs this.
 use super::*;
 use std::collections::VecDeque;
+use std::io::Write;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Mutex,
@@ -66,6 +67,14 @@ impl Audio for Files {
         let mut heard = 0;
         let mut sounding = Instant::now() - Duration::from_secs(1);
         let mut into: Option<Instant> = None;
+        let path = std::env::var("VOICE_RECORD").ok().filter(|p| !p.is_empty());
+        let mut record = path.and_then(|p| {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p);
+            file.ok().map(std::io::BufWriter::new)
+        });
         let mut noise = 1_u32;
         let requests = self.requests.lock().map_err(|_| Fault::DeviceLost)?;
         while port.active() {
@@ -97,6 +106,12 @@ impl Audio for Files {
             }
             let mut output = [0.; FRAME];
             port.render(&mut output);
+            if let Some(file) = &mut record {
+                for (said, heard) in frame.iter().zip(output) {
+                    let both = said.saturating_add((heard * 32767.) as i16);
+                    let _ = file.write_all(&both.to_le_bytes());
+                }
+            }
             played.extend(output);
             played.drain(..FRAME);
             if output.iter().any(|v| v.abs() > 0.001) {
