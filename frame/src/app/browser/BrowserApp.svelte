@@ -2,7 +2,7 @@
   import { installCloseService } from "$shared/lib/close";
   import "$styles/global.css";
   import { onMount, untrack } from "svelte";
-  import { WebExtensionAccessPrompt, WebExtensionReview } from "$features/webext";
+  import { ExtensionPrompt } from "$features/webext";
   import { webext } from "$domain/webext";
   import { PagePermissionPrompt } from "$features/permissions";
   import { updateNotices } from "$features/updates";
@@ -252,14 +252,8 @@
     <Dividers />
   {/if}
 </div>
-{#if webext.review() !== null}
-  <WebExtensionReview review={webext.review()!} />
-{:else if webext.accessRequest() !== null}
-  {#key webext.accessRequest()!.request}
-    <WebExtensionAccessPrompt request={webext.accessRequest()!} />
-  {/key}
+{#if webext.review() !== null || webext.accessRequest() !== null}
+  <ExtensionPrompt review={webext.review()} access={webext.accessRequest()} />
 {:else if pagePermissionSheet !== null}
-  {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
-    <PagePermissionPrompt prompt={pagePermissionSheet} />
-  {/key}
+  <PagePermissionPrompt prompt={pagePermissionSheet} />
 {/if}

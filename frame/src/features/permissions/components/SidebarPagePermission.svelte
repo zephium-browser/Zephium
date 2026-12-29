@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { pagePermissions as permissions } from "$domain/permissions";
   import * as attention from "$session/attention.svelte";
-  import PagePermissionPrompt from "./PagePermissionPrompt.svelte";
+  import PagePermissionPrompt from "./DeferredPagePermission.svelte";
 
   let prompt = $derived(permissions.prompt());
   $effect(() => {
@@ -13,7 +13,5 @@
 </script>
 
 {#if prompt?.in_sidebar}
-  {#key `${prompt.profile_id}:${prompt.item_id}:${prompt.request_id}`}
-    <PagePermissionPrompt {prompt} />
-  {/key}
+  <PagePermissionPrompt {prompt} />
 {/if}
