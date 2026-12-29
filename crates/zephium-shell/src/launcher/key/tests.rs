@@ -111,6 +111,35 @@ fn a_key_opens_one_thing_and_moves_only_when_asked(cx: &mut gpui::TestAppContext
     assert!(saved.lock().unwrap().is_empty());
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn disabling_waits_for_the_latest_table_to_reach_the_writer(cx: &mut gpui::TestAppContext) {
+    use zephium_host::own_keys::LAUNCHER;
+    let (saved, _, _, _press) = table(cx);
+    let stopped = Rc::new(Cell::new(false));
+    let done = stopped.clone();
+    cx.update(|cx| {
+        when_disabled(cx, move |_| done.set(true));
+        assert!(give(own("other", "Mod+Alt+J"), cx));
+        assert!(!saving(cx));
+        take_away("other", cx);
+    });
+    cx.run_until_parked();
+    assert!(!stopped.get());
+    cx.update(|cx| {
+        assert!(give(own(LAUNCHER, "Mod+Alt+L"), cx));
+        take_away(LAUNCHER, cx);
+        assert!(!enabled(cx) && saving(cx));
+        assert!(give(own(LAUNCHER, "Mod+Alt+J"), cx));
+    });
+    cx.run_until_parked();
+    assert!(!stopped.get());
+    assert_eq!(saved.lock().unwrap().len(), 1);
+    cx.update(|cx| take_away(LAUNCHER, cx));
+    cx.run_until_parked();
+    assert!(stopped.get() && saved.lock().unwrap().is_empty());
+}
+
 #[gpui::test]
 fn what_is_needed_everywhere_is_never_given(cx: &mut gpui::TestAppContext) {
     let (_, _, many, _) = table(cx);

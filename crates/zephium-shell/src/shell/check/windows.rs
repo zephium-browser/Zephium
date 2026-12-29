@@ -176,6 +176,8 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
     }
     match part().as_deref() {
         #[cfg(windows)]
+        Some("ready" | "ready-off") => walk.ready(part().as_deref() == Some("ready")).await,
+        #[cfg(windows)]
         Some(which @ ("erase" | "erase-reopen" | "erase-locked")) => {
             walk.erasure(which).await?;
             record("native complete", true);
