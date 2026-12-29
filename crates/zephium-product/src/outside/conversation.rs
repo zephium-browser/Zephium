@@ -231,6 +231,11 @@ pub struct Message {
     /// Where no copy of the folder can be made, it works in the folder itself
     /// and asks before it changes something there.
     pub or_there: bool,
+    /// The person said for this one how much it may do. It is so from the
+    /// first word on, and nothing else takes its place.
+    pub chosen: bool,
+    /// Its folder was made for this start, and nothing was put there.
+    pub made: bool,
     /// The files whose last change the person took back since. No agent finds
     /// that out by itself: it goes on with what it wrote.
     pub undone: Vec<String>,
@@ -618,6 +623,8 @@ impl Sessions {
             undone,
             before,
             or_there: _,
+            chosen: _,
+            made: _,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {

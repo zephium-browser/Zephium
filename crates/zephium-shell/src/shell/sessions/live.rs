@@ -24,6 +24,8 @@ pub(in crate::shell) struct Live {
     pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
+    /// The model it said it began with.
+    pub(super) model: Option<String>,
     /// Where it works, which may be a copy of the folder it works for.
     pub folder: Option<std::path::PathBuf>,
     pub home: Option<std::path::PathBuf>,
@@ -149,6 +151,7 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
+                    model: None,
                     place: told.place,
                     folder: actual,
                     home: told.folder,
@@ -422,10 +425,17 @@ impl Shell {
 
     /// What the program calls it, by which it can go on later.
     fn session_named(&mut self, card: CardId, event: &SessionEvent) {
-        if let (SessionEvent::Started { native, .. }, Some(live)) =
-            (event, self.working.live.get_mut(&card))
+        if let SessionEvent::Started {
+            native,
+            model,
+            capabilities,
+            ..
+        } = event
         {
-            live.native = Some(native.clone());
+            if let Some(live) = self.working.live.get_mut(&card) {
+                live.native = Some(native.clone());
+            }
+            self.working.learn(card, model.as_ref(), Some(capabilities));
         }
     }
 
@@ -748,8 +758,7 @@ impl Shell {
                         queue,
                         review,
                         undone: undone.clone(),
-                        before: vec![],
-                        or_there: false,
+                        ..Default::default()
                     },
                 )
                 .await;
@@ -954,6 +963,7 @@ impl Shell {
                 model: None,
                 effort: None,
                 mode: None,
+                begins: None,
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
@@ -1031,6 +1041,7 @@ impl Shell {
             model,
             effort,
             mode,
+            begins,
             words,
             given,
             instead,
@@ -1043,15 +1054,19 @@ impl Shell {
         self.working.starting = true;
         let set = self.working.set(&provider);
         let (model, effort) = (model.or(set.model), effort.or(set.effort));
+        let plain = model.is_none() && matches!(launch, agent::Launch::New { .. });
         // Every maker names asking first in its own way.
-        let mode = mode.or(set.mode).unwrap_or_else(|| {
+        let mode = mode.or(set.mode);
+        let chosen = mode.clone();
+        let mode = mode.unwrap_or_else(|| {
             let asks = match provider {
                 agent::Provider::Acp { .. } => "default",
                 _ => "ask",
             };
             agent::ModeId(asks.into())
         });
-        let begins = match mode.0.as_str() {
+        let begins = begins.as_ref().unwrap_or(&mode);
+        let begins = match begins.0.as_str() {
             "default" => "ask",
             named => named,
         };
@@ -1097,9 +1112,8 @@ impl Shell {
         let titled = titled.or_else(|| by_given.then_some(title));
         let again = super::New {
             place,
-            provider: provider.clone(),
-            folder: Some(folder.clone()),
-            fresh: false,
+            mode: chosen.clone(),
+            ..super::New::new(provider.clone(), Some(folder.clone()), false)
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1165,6 +1179,7 @@ impl Shell {
                     share_library: false,
                     access: None,
                     or_there,
+                    chosen: chosen.is_some(),
                 };
                 let made = outside.converse_reviewed(launch, files, review).await;
                 let made = made.map_err(|_| {
@@ -1190,6 +1205,7 @@ impl Shell {
                             at,
                             before: here,
                             follows,
+                            plain,
                             given,
                         };
                         s.session_started(key, instead, come, cx);
@@ -1203,6 +1219,7 @@ impl Shell {
                             s.working.chosen = None;
                         }
                         s.working.new = Some(again);
+                        s.look_begins(cx);
                         s.working.unsent = Some((kept, given));
                         s.working.again = true;
                         s.notice(why, cx);
@@ -1270,10 +1287,10 @@ impl Shell {
         }
         self.working.new = Some(super::New {
             place: start.place,
-            provider: start.provider,
-            folder: Some(start.folder),
-            fresh: false,
+            mode: start.mode,
+            ..super::New::new(start.provider, Some(start.folder), false)
         });
+        self.look_begins(cx);
         self.working.unsent = Some((start.words, start.given));
         self.working.again = true;
         self.notice(why, cx);
@@ -1310,6 +1327,10 @@ impl Shell {
                 })
                 .detach();
             }
+        }
+        if come.plain {
+            self.working.plain.insert(key.run);
+            self.working.learn(key.card, None, None);
         }
         self.working.come = Some(come);
         self.read_sessions(cx);

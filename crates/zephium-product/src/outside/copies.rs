@@ -74,6 +74,14 @@ async fn files<T: Send + 'static>(
         .map_err(|_| CopyError::Storage)?
 }
 
+/// Where nothing of the person's can be harmed, one that asks for all beyond
+/// its folder begins without asking inside of it.
+pub(super) fn begin_freely(spec: &mut agent::StartSpec, guarded: bool) {
+    if agent::reads_little(&spec.provider) && !guarded && spec.mode.0 == "ask" {
+        spec.mode = agent::ModeId("edits".into());
+    }
+}
+
 impl Sessions {
     pub fn copy_events(&self) -> CopyEvents {
         self.copies.clone()
@@ -83,7 +91,7 @@ impl Sessions {
         &self,
         scope: Scope,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        (guarded, chosen): (bool, bool),
     ) -> Result<(Session, Option<ResourceId>), Error> {
         let agent::Launch::Continue(native) = &spec.launch else {
             return Err(Error::Invalid);
@@ -136,7 +144,7 @@ impl Sessions {
             let (kept, back) = (shelf.clone(), names.clone());
             let set = files(move || kept.set_aside(&names[0], &names[1])).await;
             let set = set.map_err(|_| Error::Unavailable)?;
-            if let Err(error) = self.make_copy(previous, id, spec, guarded).await {
+            if let Err(error) = self.make_copy(previous, id, spec, (guarded, chosen)).await {
                 if set {
                     let _ = files(move || shelf.set_aside(&back[1], &back[0])).await;
                 }
@@ -157,8 +165,8 @@ impl Sessions {
             return Err(Error::Conflict);
         }
         spec.copy_of = Some(original);
-        if agent::reads_little(&spec.provider) && !guarded && spec.mode.0 == "ask" {
-            spec.mode = agent::ModeId("edits".into());
+        if !chosen {
+            begin_freely(spec, guarded);
         }
         Ok((previous, None))
     }
@@ -167,9 +175,9 @@ impl Sessions {
         &self,
         key: Session,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        how: (bool, bool),
     ) -> Result<(), Error> {
-        self.make_copy(key, key.run, spec, guarded).await
+        self.make_copy(key, key.run, spec, how).await
     }
 
     async fn make_copy(
@@ -177,7 +185,7 @@ impl Sessions {
         key: Session,
         run: ResourceId,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        (guarded, chosen): (bool, bool),
     ) -> Result<(), Error> {
         let shelf = self.product.shelf.clone().ok_or(Error::Invalid)?;
         let folder = spec.folder.clone();
@@ -205,8 +213,8 @@ impl Sessions {
         })?;
         let confined = agent::reads_little(&spec.provider);
         spec.copy_of = Some(std::mem::replace(&mut spec.folder, work.clone()));
-        if confined && !guarded && spec.mode.0 == "ask" {
-            spec.mode = agent::ModeId("edits".into());
+        if !chosen {
+            begin_freely(spec, guarded);
         }
         self.product
             .on_worker(move |w| {

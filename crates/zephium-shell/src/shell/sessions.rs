@@ -59,6 +59,8 @@ struct Come {
     before: CardId,
     /// The person is still at it, and has not gone elsewhere meanwhile.
     follows: bool,
+    /// Nobody chose a model for it.
+    plain: bool,
     given: Vec<Given>,
 }
 
@@ -105,6 +107,10 @@ pub(super) struct Working {
     real: turns::Real,
     /// How the last one of each maker was set, for the next.
     set: Vec<(protocol::Provider, Set)>,
+    /// What each maker's program said of itself when one began.
+    ways: Vec<(protocol::Provider, Ways)>,
+    /// Those that began with the model their program takes by itself.
+    plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
     earlier: Vec<menu::Earlier>,
     /// Those that were put away, or gone on from.
@@ -130,6 +136,14 @@ struct Set {
     mode: Option<protocol::ModeId>,
 }
 
+/// What can be chosen for the next one of a maker, once a program told it.
+#[derive(Clone, Default)]
+struct Ways {
+    can: protocol::Capabilities,
+    /// The model it takes where nobody chose one.
+    model: Option<String>,
+}
+
 /// One of them in the sidebar.
 #[derive(Clone, PartialEq)]
 pub(super) struct Told {
@@ -143,6 +157,38 @@ impl Working {
     fn set(&self, provider: &protocol::Provider) -> Set {
         let known = self.set.iter().find(|(p, _)| p == provider);
         known.map(|(_, set)| set.clone()).unwrap_or_default()
+    }
+
+    fn ways(&self, provider: &protocol::Provider) -> Ways {
+        let known = self.ways.iter().find(|(p, _)| p == provider);
+        known.map(|(_, ways)| ways.clone()).unwrap_or_default()
+    }
+
+    /// One began and said what it can do.
+    fn learn(
+        &mut self,
+        card: CardId,
+        model: Option<&String>,
+        can: Option<&protocol::Capabilities>,
+    ) {
+        let Some(live) = self.live.get_mut(&card) else {
+            return;
+        };
+        if let Some(model) = model {
+            live.model = Some(model.clone());
+        }
+        let provider = live.provider.clone();
+        let own = live
+            .model
+            .clone()
+            .filter(|_| self.plain.contains(&live.key.run));
+        let mut ways = self.ways(&provider);
+        if let Some(can) = can {
+            ways.can = can.clone();
+        }
+        ways.model = own.or(ways.model);
+        self.ways.retain(|(p, _)| *p != provider);
+        self.ways.push((provider, ways));
     }
 
     fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {

@@ -735,6 +735,37 @@ const EMPTY: &str = "The folder you work in is new and empty. There are no files
 
 /// Where it works if nobody chose: apart from everything that lies there, and
 /// in the folder itself where nothing does.
+/// How one would begin, before it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Begins {
+    /// It changes files of its folder without asking.
+    pub freely: bool,
+    /// Whether it may be told to.
+    pub may: bool,
+}
+
+/// The same rules as when it starts. `made` is a folder that was made for it.
+pub async fn begins(
+    provider: agent::Provider,
+    folder: PathBuf,
+    made: bool,
+    copies: bool,
+) -> Begins {
+    let look = move || {
+        let guarded = admission::guarded(&folder);
+        let empty = !admission::holds_work(&folder);
+        Begins {
+            freely: !guarded && agent::reads_little(&provider) && (copies || made && empty),
+            may: !guarded && !matches!(provider, agent::Provider::Acp { .. }),
+        }
+    };
+    let none = Begins {
+        freely: false,
+        may: false,
+    };
+    tokio::task::spawn_blocking(look).await.unwrap_or(none)
+}
+
 pub async fn place_in(folder: PathBuf) -> Place {
     let holds = tokio::task::spawn_blocking(move || admission::holds_work(&folder)).await;
     match holds {
@@ -1126,6 +1157,8 @@ impl Sessions {
             undone: _,
             before,
             or_there,
+            chosen,
+            made,
         } = initial;
         if queue || (review.is_some() && !matches!(spec.launch, agent::Launch::New { .. })) {
             return Err(Error::Invalid);
@@ -1169,7 +1202,12 @@ impl Sessions {
             || (spec.mode.0 != "ask"
                 && !(matches!(spec.provider, agent::Provider::Acp { .. })
                     && spec.mode.0 == "default")
-                && !(interactive && matches!(spec.mode.0.as_str(), "read_only" | "plan")))
+                && !(interactive && matches!(spec.mode.0.as_str(), "read_only" | "plan"))
+                && !(interactive
+                    && chosen
+                    && token.is_none()
+                    && spec.mode.0 == "edits"
+                    && !matches!(spec.provider, agent::Provider::Acp { .. })))
             || matches!(spec.launch, agent::Launch::New { prompt: Some(_) })
             || (!interactive && !matches!(spec.launch, agent::Launch::New { .. }))
         {
@@ -1186,6 +1224,10 @@ impl Sessions {
         .map_err(|_| Error::Unavailable)?
         .map_err(|_| Error::Invalid)?;
         spec.folder = folder;
+        // They may choose it for this one, but not where nobody can.
+        if spec.mode.0 == "edits" && guarded {
+            return Err(Error::Invalid);
+        }
         let mut place = spec.place;
         if place == Place::OwnCopy && or_there && self.product.shelf.is_none() {
             (place, spec.place) = (Place::Folder, Place::Folder);
@@ -1198,7 +1240,10 @@ impl Sessions {
             spec.attachments_dir = PathBuf::new();
             spec.own_setup = false;
             if !matches!(spec.launch, agent::Launch::New { .. }) {
-                previous = Some(self.continuing_copy(scope, &mut spec, guarded).await?);
+                previous = Some(
+                    self.continuing_copy(scope, &mut spec, (guarded, chosen))
+                        .await?,
+                );
             }
         }
         // Another one may look over what is in a copy, and change nothing there.
@@ -1336,7 +1381,7 @@ impl Sessions {
         spec.id = id.clone();
         if place == Place::OwnCopy
             && previous.is_none()
-            && let Err(error) = self.prepare_copy(key, &mut spec, guarded).await
+            && let Err(error) = self.prepare_copy(key, &mut spec, (guarded, chosen)).await
         {
             if !or_there {
                 self.product
@@ -1368,6 +1413,10 @@ impl Sessions {
             if token.is_some() {
                 input.about.insert_str(0, "This task was handed over with all that belongs to it. Nothing else of the workspace can be reached from here. If something is missing, ask the person for it, once.\n\n");
             }
+        }
+        let new = matches!(spec.launch, agent::Launch::New { .. });
+        if made && empty && new && !chosen && place == Place::Folder && token.is_none() {
+            copies::begin_freely(&mut spec, guarded);
         }
         let staging = spec.attachments_dir.clone();
         let mut leases = match attach(
