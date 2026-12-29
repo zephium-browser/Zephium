@@ -64,6 +64,8 @@ fn page_name(title: &str, url: &str) -> String {
 /// So much of what one page says goes along, and of all of them together.
 pub const PAGE_WORDS: usize = 32 << 10;
 const PAGES_WORDS: usize = 96 << 10;
+/// How long an agent waits until it is known whether a command only looks.
+const LOOKS: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultItem {
@@ -1851,8 +1853,9 @@ impl Sessions {
             return false;
         }
         let (asked, folder) = (request.clone(), live.folder.clone());
-        let yes = move || looks::answer(&asked, &folder);
-        let Ok(Some(yes)) = tokio::task::spawn_blocking(yes).await else {
+        let yes = tokio::task::spawn_blocking(move || looks::answer(&asked, &folder));
+        // Nobody waits for a disk that does not answer.
+        let Ok(Ok(Some(yes))) = tokio::time::timeout(LOOKS, yes).await else {
             return false;
         };
         self.host.answer(id, &request.id, yes).is_ok()
