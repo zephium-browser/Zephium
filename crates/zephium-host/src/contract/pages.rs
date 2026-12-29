@@ -1783,7 +1783,15 @@ impl Window {
         main: &MainThread,
         id: CardId,
     ) -> Option<(ItemId, NavigationPresentationId)> {
-        if !self.may_quote(id) || !self.owns(main, id) {
+        self.may_quote(id).then(|| self.on_screen(main, id))?
+    }
+
+    fn on_screen(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<(ItemId, NavigationPresentationId)> {
+        if !self.owns(main, id) {
             return None;
         }
         let page = main.resident(id).filter(|_| !main.core.own(id))?;
@@ -1812,7 +1820,8 @@ impl Window {
         Some(recv)
     }
 
-    /// The person points at one thing on a card's page with their own hand.
+    /// The person points at one thing on a card's page with their own hand,
+    /// also on one an agent made in a folder here, which nobody else sees.
     /// Nothing comes of it once they let it be, or the page is another one.
     pub fn point_at(
         &self,
@@ -1820,7 +1829,9 @@ impl Window {
         id: CardId,
         still: bool,
     ) -> Option<tokio::sync::oneshot::Receiver<Option<Pointed>>> {
-        let (item, nav) = self.quotable(main, id)?;
+        let url = self.issued.canvas.addresses.get(&id);
+        let made = !self.private && url.is_some_and(|url| zephium_product::outside::made_here(url));
+        let (item, nav) = (made || self.may_quote(id)).then(|| self.on_screen(main, id))??;
         let (send, recv) = tokio::sync::oneshot::channel();
         main.engine
             .page_pick(item, nav.into_raw(), still, move |picked| {

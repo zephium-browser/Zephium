@@ -110,11 +110,15 @@ pub(super) fn admits(target: &str) -> bool {
     policy().is_some_and(|policy| !(policy.sensitive)(target))
 }
 
-/// A page that comes from this computer and from nowhere else.
-fn served_here(target: &str) -> bool {
-    url::Url::parse(target).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https") && zephium_core::navigation::is_loopback(&url)
-    })
+/// Whether the person may point at something on it, which a page that comes
+/// from this computer and from nowhere else allows as well.
+fn pickable(target: &str) -> bool {
+    let served_here = |target: &str| {
+        url::Url::parse(target).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https") && zephium_core::navigation::is_loopback(&url)
+        })
+    };
+    admits(target) || enabled() && served_here(target)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -134,7 +138,9 @@ pub(super) fn attempt(slot: &Weak<RefCell<Option<Reader>>>, target: &str) {
     let Some(slot) = slot.upgrade() else {
         return;
     };
-    let admitted = admits(target);
+    // What starts with the page lies still until something is asked of it, and
+    // each of those looks at the address again.
+    let admitted = pickable(target);
     if let Ok(reader) = slot.try_borrow()
         && let Some(reader) = reader.as_ref()
     {
@@ -382,9 +388,7 @@ impl EngineHost {
     /// What the person points at with their own hand, also on a page this
     /// computer serves itself. Nothing else of such a page is read.
     fn picks_from(&self, id: ItemId, epoch: u64) -> Result<String, PageReadFailure> {
-        self.target_where(id, epoch, |url| {
-            admits(url) || enabled() && served_here(url)
-        })
+        self.target_where(id, epoch, pickable)
     }
 
     fn target_where(
