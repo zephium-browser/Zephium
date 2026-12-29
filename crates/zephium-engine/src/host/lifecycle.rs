@@ -286,6 +286,7 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         if let (Some(profile), Some(mut view)) = (profile, removed) {
             // End painting even if a download keeps the controller alive.
+            view.tracks.leave();
             view.results_capture.take();
             let view = if let Some(downloads) = &self.downloads {
                 match downloads.retain_closed_view(view) {

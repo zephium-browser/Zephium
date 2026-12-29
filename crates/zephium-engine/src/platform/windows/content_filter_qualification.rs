@@ -413,13 +413,7 @@ fn native_protection_qualification() {
         if site == "csp" {
             // Exercise the exact fixed production bootstrap in a native CSP
             // document, without introducing a page-to-host bridge.
-            let discard = include_str!("../../host/scripts.rs")
-                .split_once("const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#\"")
-                .unwrap()
-                .1
-                .split_once("\"#;")
-                .unwrap()
-                .0;
+            let discard = crate::host::DISCARD_BOOTSTRAP;
             builder = builder.with_initialization_script_for_main_only(discard, true);
             builder = builder.with_initialization_script_for_main_only(
                 concat!(

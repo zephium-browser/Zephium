@@ -425,8 +425,15 @@ when a picker is later cancelled. WebKit reports native camera and microphone
 state across frames. For screen sharing, a frame script can only flag a
 successful picker to the top document. This page-world hint can be forged
 or missed. These reports can only add uncertainty. They cannot grant
-permission or confirm a requested stop. Unconfirmed stops offer to close the
-resident page. Packaged device-permission, stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
+permission or confirm a requested stop. On Windows a separate host Stop
+call checks the original ready-state getter immediately after stopping each
+tracked live track, including clones. For main-frame camera and microphone
+the original track counts must match the native grants for that view and
+document. A lost reference, a new grant during Stop or an uncertain frame
+prevents confirmation. This checks the tracked objects only. It cannot
+attest hardware state or detect every bypass of the page-world hooks.
+Unconfirmed stops offer to close the resident page. Packaged device-permission,
+stop and iframe-lifetime checks remain required. Extension pages and offscreen documents deny media
 capture. The bundle carries camera and microphone usage descriptions and the matching
 `desktop/Entitlements.plist` entries; those grant no authority by themselves.
 [WebKit requests system validation before its UI-client policy

@@ -15,7 +15,7 @@ use super::ask::measured;
 use super::Shell;
 
 /// Long enough to read twice.
-const STAYS: Duration = Duration::from_secs(8);
+pub(super) const STAYS: Duration = Duration::from_secs(8);
 
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
 const CLEANUP_NOTICE: &str =
@@ -112,7 +112,14 @@ impl Shell {
             static RENDERED: std::sync::Once = std::sync::Once::new();
             RENDERED.call_once(|| println!("PASS cleanup notice rendered"));
         }
-        if unsaved.is_none() && said.is_none() {
+        let interrupted = self.shown_card().and_then(|card| {
+            self.board
+                .borrow()
+                .interruptions
+                .get(&card)
+                .map(|line| (card, line.words))
+        });
+        if unsaved.is_none() && said.is_none() && interrupted.is_none() {
             return None;
         }
         let width = size::ask().min(px(cw) - space::s24());
@@ -140,6 +147,17 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(space::s8())
+            .children(interrupted.map(|(card, words)| {
+                Notice::new("capture-ended", Sign::Wrong, words)
+                    .width(width)
+                    .action(
+                        Button::icon("dismiss-capture", Sign::Close, "Close")
+                            .size(ButtonSize::Small)
+                            .on_press(
+                                self.on_shell(cx, move |s, _, cx| s.dismiss_interruption(card, cx)),
+                            ),
+                    )
+            }))
             .children(unsaved.map(|words| {
                 Notice::new("unsaved", Sign::Warning, words)
                     .tone(Tone::Wait)

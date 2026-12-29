@@ -721,6 +721,13 @@ impl CardPages {
             p.visible = visible;
             if !visible {
                 p.open = false;
+                // A frame may already be waiting before the first entry.
+                #[cfg(windows)]
+                if p.capture_access.is_none()
+                    && let Some(nav) = p.document
+                {
+                    self.engine.capture_surface(p.item, nav, None);
+                }
                 p.admission(self.active, &self.engine);
             }
             p.tools.presented(self.active && visible && p.acknowledged);

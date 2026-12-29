@@ -18,7 +18,8 @@ use super::EngineHost;
 // which vetoes discard. A discarded page reloads when shown again, so only
 // state a reload would lose is protected; ordinary scripted work (network,
 // workers, canvas, history API) is not, and is deliberately left unpatched.
-pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
+pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
+    r#"(function(nativeDeviceQueue){
   'use strict';
   var key = '__zephium_discard_safety_v1__';
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
@@ -286,6 +287,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
     var retained = 0;
     for (var i = 0; i < list.length; i++) {
       var value = apply(weakDeref, list[i], []);
+      if (!value && list === captureTracks && nativeDeviceQueue) lostTrack = true;
       if (!value || terminal(value)) continue;
       list[retained++] = list[i];
       if (visit) visit(value);
@@ -302,7 +304,19 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
     if (list.length >= MAX_TRACKED) { uncertain = true; return; }
     apply(arrayPush, list, [new WeakReference(value)]);
   }
-  function endedTrack(track) { return !liveTrack(track); }
+  function endedTrack(track) {
+    if (!nativeDeviceQueue) return !liveTrack(track);
+    if (callGetter(trackReadyState, track) !== 'ended') return false;
+    // Keep only counts after pruning. The native getter is terminal and
+    // deleting the original makes repeated observations count exactly once.
+    if (apply(removeOriginal, deviceTracks, [track])) {
+      var kind = callGetter(trackKind, track);
+      if (kind === 'video') endedCameras++;
+      else if (kind === 'audio') endedMicrophones++;
+      else lostTrack = true;
+    }
+    return true;
+  }
   function closedContext(context) { return callGetter(contextState, context) === 'closed'; }
   // Track observations are hints, never a permission or proof of a stop.
   // The host waits on one promise. No page can call a native message handler.
@@ -323,6 +337,30 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       (!constraints.audio || usedMicrophone) && (!constraints.video || usedCamera);
   }
   var sources = new WeakMap(), mutedHere = new WeakSet(), notifyTracks, wakeTracks, nextReport;
+  // Only original device tracks can account for native grants. Clones still
+  // have to end, but can never stand in for a missing original.
+  var deviceTracks = nativeDeviceQueue && new WeakSet(), lostTrack = false;
+  var addOriginal = WeakSet.prototype.add, isOriginal = WeakSet.prototype.has;
+  var removeOriginal = WeakSet.prototype.delete, endedCameras = 0, endedMicrophones = 0;
+  var retired;
+  function intactTracks() {
+    return !lostTrack && !uncertain && !frameScreen &&
+      trackProto.clone === wrappedClone && streamProto.clone === wrappedStreamClone &&
+      mediaHooks[0] && mediaHooks[0][0].getUserMedia === mediaHooks[0][2];
+  }
+  function recordRetired() {
+    pruneTracked(captureTracks, endedTrack);
+    if (!captureTracks.length && intactTracks()) {
+      retired = 'retired:' + endedCameras + ':' + endedMicrophones;
+    }
+  }
+  if (nativeDeviceQueue) {
+    // Keep later prototype edits from hiding a clone or substituting a stream.
+    sources = {has:sources.has.bind(sources), get:sources.get.bind(sources), set:sources.set.bind(sources)};
+    var mediaThen = Promise.prototype.then;
+    var inputs = new WeakSet(), interrupted = 0, owns = Object.hasOwn;
+    var settings = globalThis.MediaStreamTrack && MediaStreamTrack.prototype.getSettings;
+  }
   var TrackPromise = Promise, resolveTrack = Promise.resolve.bind(Promise);
   var later = globalThis.setTimeout.bind(globalThis);
   var hasFocus = Document.prototype.hasFocus;
@@ -333,7 +371,9 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       var key = sources.get(track);
       if (key && values[key] !== 1) values[key] = track.enabled && !track.muted ? 1 : 2;
     });
-    return '' + values.camera + values.microphone + (frameScreen ? 3 : values.screen);
+    // A terminal reason belongs to the absent device, never to Stop proof.
+    return '' + (values.camera || (interrupted & 1 ? 4 : 0)) +
+      (values.microphone || (interrupted & 2 ? 4 : 0)) + (frameScreen ? 3 : values.screen);
   }
   function changedTrack() {
     if (!notifyTracks || wakeTracks) return;
@@ -342,11 +382,37 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       if (notifyTracks) notifyTracks();
     }, 80);
   }
+  function trackEnded(event) {
+    // The page can drop its last reference before the delayed watch runs.
+    // Read the native state while the track is still reachable.
+    if (nativeDeviceQueue) {
+      var source = sources.get(this), last = true;
+      pruneTracked(captureTracks, endedTrack, function(other) {
+        if (sources.get(other) === source) last = false;
+      });
+      if (last && event && event.isTrusted && apply(removeOriginal, inputs, [this]) &&
+          callGetter(trackReadyState, this) === 'ended') {
+        interrupted |= source === 'camera' ? 1 : 2;
+      }
+    }
+    changedTrack();
+  }
   function rememberTrack(track, source) {
     if (!source || sources.has(track)) return;
     rememberTracked(captureTracks, track, endedTrack);
     sources.set(track, source);
-    for (var event of ['ended', 'mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
+    if (nativeDeviceQueue && source !== 'screen') {
+      interrupted &= source === 'camera' ? ~1 : ~2;
+      // Only a native input track, never a page-created stream or display.
+      var info;
+      try { info = settings && apply(settings, track, []); } catch (_) {}
+      if (info && owns(info, 'deviceId') && info.deviceId && !owns(info, 'displaySurface') &&
+          callGetter(trackKind, track) === (source === 'camera' ? 'video' : 'audio')) {
+        apply(addOriginal, inputs, [track]);
+      }
+    }
+    apply(originalAdd, track, ['ended', trackEnded]);
+    for (var event of ['mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
     changedTrack();
   }
   if (globalThis.MediaStreamTrack && globalThis.MediaDevices) {
@@ -366,6 +432,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
         }
       }, true]);
       var trackProto = MediaStreamTrack.prototype;
+      var trackKind = nativeDeviceQueue && captureGetter(trackProto, 'kind');
       var enabled = Object.getOwnPropertyDescriptor(trackProto, 'enabled');
       var setEnabled = enabled.set;
       var stopTrack = trackProto.stop;
@@ -379,16 +446,17 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       Object.defineProperty(trackProto, 'enabled', enabled);
       trackProto.stop = disguise(stopTrack, function(track, args) {
         var result = apply(stopTrack, track, args);
-        if (sources.has(track)) changedTrack();
+        if (sources.has(track)) trackEnded();
         return result;
       });
-      trackProto.clone = disguise(cloneTrack, function(track, args) {
+      var wrappedClone = trackProto.clone = disguise(cloneTrack, function(track, args) {
         var copy = apply(cloneTrack, track, args);
         try { rememberTrack(copy, sources.get(track)); } catch (_) { uncertain = true; }
         return copy;
       });
       var cloneStream = MediaStream.prototype.clone;
-      if (cloneStream) MediaStream.prototype.clone = disguise(cloneStream, function(stream, args) {
+      var streamProto = MediaStream.prototype, wrappedStreamClone;
+      if (cloneStream) wrappedStreamClone = streamProto.clone = disguise(cloneStream, function(stream, args) {
         var copy = apply(cloneStream, stream, args);
         try {
           var originals = apply(getTracks, stream, []), copies = apply(getTracks, copy, []);
@@ -398,6 +466,10 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       });
       Object.defineProperty(globalThis, '__zephium_tracks_v1__', {value:function(action, key) {
         if (action === 'open' || action === 'hide') { openForCapture = action === 'open'; wakeMedia(); return; }
+        if (nativeDeviceQueue && action === 'retired') {
+          recordRetired();
+          return intactTracks() ? retired : undefined;
+        }
         if (action === 'watch') {
           var observed = trackState();
           if (observed !== key) return resolveTrack(observed);
@@ -410,34 +482,63 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
           return nextReport;
         }
         if (action === 'stop') {
+          interrupted = 0;
           captureSession = {};
           usedCamera = usedMicrophone = false;
           var cancelled = waitingForFocus;
           waitingForFocus = [];
           for (var i = 0; i < cancelled.length; i++) cancelled[i]();
         }
+        var verify = nativeDeviceQueue && action === 'stop' && key === 'all';
+        var stopped = 0, ended = true;
         pruneTracked(captureTracks, endedTrack, function(track) {
           if (key !== 'all' && sources.get(track) !== key) return;
           if (action === 'stop') apply(stopTrack, track, []);
+          if (verify) {
+            if (callGetter(trackReadyState, track) !== 'ended') ended = false;
+            if (apply(isOriginal, deviceTracks, [track])) {
+              var kind = callGetter(trackKind, track);
+              if (kind === 'video') stopped |= 1;
+              else if (kind === 'audio') stopped |= 2;
+              else ended = false;
+            }
+          }
           if (action === 'mute' && track.enabled) {
             apply(setEnabled, track, [false]); mutedHere.add(track);
           }
           if (action === 'resume' && mutedHere.delete(track)) apply(setEnabled, track, [true]);
         });
-        changedTrack();
+        // Release the old watch before a renewed track can restore the same
+        // digits. Background timers may otherwise skip the intervening zero.
+        if (verify && notifyTracks) notifyTracks();
+        else changedTrack();
+        if (verify && ended && stopped) {
+          pruneTracked(captureTracks, endedTrack);
+          if (!captureTracks.length && intactTracks()) {
+            return 'ended:' + endedCameras + ':' + endedMicrophones + ':' + stopped;
+          }
+        }
       }});
     } catch (_) { uncertain = true; }
   }
-  function observeStream(stream, display) {
+  function observeStream(stream, display, originals) {
     try {
+      var previous = interrupted;
+      // The next Allow and its stream can beat the host's read-back. Record
+      // the last empty boundary before registering any part of the stream.
+      if (originals && !display) recordRetired();
       var tracks = apply(getTracks, stream, []);
       for (var i = 0; i < tracks.length; i++) {
+        var kind = nativeDeviceQueue ? callGetter(trackKind, tracks[i]) : tracks[i].kind;
         if (!display) {
-          if (tracks[i].kind === 'video') usedCamera = true;
-          if (tracks[i].kind === 'audio') usedMicrophone = true;
+          if (originals) apply(addOriginal, originals, [tracks[i]]);
+          if (kind === 'video') usedCamera = true;
+          if (kind === 'audio') usedMicrophone = true;
         }
-        rememberTrack(tracks[i], display ? 'screen' : tracks[i].kind === 'video' ? 'camera' : 'microphone');
+        rememberTrack(tracks[i], display ? 'screen' : kind === 'video' ? 'camera' : 'microphone');
       }
+      // Do not wait for a background timer to retract a pending end.
+      if (previous !== interrupted && notifyTracks) notifyTracks();
     } catch (_) { uncertain = true; }
     return stream;
   }
@@ -451,14 +552,19 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
         function aborted() { return new DOMException('Capture stopped', 'AbortError'); }
         function start() {
           if (session !== captureSession) throw aborted();
-          return resolveTrack(apply(original, self, args)).then(function(stream) {
-            if (session === captureSession) return observeStream(stream, display);
+          var pending = apply(original, self, args);
+          function received(stream) {
+            if (session === captureSession) return observeStream(stream, display, deviceTracks);
             // A picker or a native grant can finish after Stop.
             var tracks = apply(getTracks, stream, []);
             for (var i = 0; i < tracks.length; i++) apply(stopTrack, tracks[i], []);
             throw aborted();
-          });
+          }
+          return nativeDeviceQueue ? apply(mediaThen, pending, [received]) : resolveTrack(pending).then(received);
         }
+        // Only the top document receives open/hide. A frame need never have
+        // keyboard focus. On Windows the native queue owns the entry gate.
+        if (!display && nativeDeviceQueue) return start();
         if (inFront() || (!display && canRepeat(args[0]))) return start();
         if (display) return TrackPromise.reject(new DOMException('Page is not in front', 'NotAllowedError'));
         if (waitingForFocus.length >= 8) return TrackPromise.reject(new DOMException('Too many requests', 'AbortError'));
@@ -669,7 +775,10 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
       value: report, writable: false, configurable: false, enumerable: false
     });
   } catch (_) { uncertain = true; }
-})()"#;
+})("#,
+    cfg!(windows),
+    ")"
+);
 
 #[cfg(any(not(target_os = "windows"), test))]
 pub(super) const DISCARD_SAFETY_QUERY_JS: &str = r#"(function(){
