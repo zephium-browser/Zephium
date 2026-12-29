@@ -4,6 +4,8 @@ import { page, userEvent } from "vitest/browser";
 import type { WebExtensionReview as Review } from "$shared/ipc/bindings";
 import "$styles/global.css";
 import WebExtensionAccessPrompt from "../components/WebExtensionAccessPrompt.svelte";
+import ExtensionPrompt from "../components/ExtensionPrompt.svelte";
+import { loadAccess, loadReview } from "../components/prompts";
 import WebExtensionReview from "../components/WebExtensionReview.svelte";
 
 const copy = vi.hoisted(() => ({ localized: false }));
@@ -22,7 +24,10 @@ vi.mock("$shared/i18n/messages", async (importOriginal) => {
   );
 });
 
+vi.mock("../components/prompts", () => ({ loadAccess: vi.fn(), loadReview: vi.fn() }));
+
 const actions = vi.hoisted(() => ({
+  accessRequest: vi.fn(),
   confirm: vi.fn(async () => {}),
   cancel: vi.fn(),
   answerAccess: vi.fn(async () => {}),
@@ -64,6 +69,15 @@ const review: Review = {
   from_file: false,
 };
 
+const access = {
+  profile_id: "profile",
+  request: "1",
+  extension_id: "extension",
+  warnings: [],
+  permissions: [],
+  patterns: [],
+};
+
 test("approval sends the nonce of the displayed review", async () => {
   render(WebExtensionReview, { review });
   await userEvent.click(page.getByRole("button", { name: "Add", exact: true }));
@@ -100,16 +114,7 @@ test("no limitations adds no section", async () => {
 
 test("failed access answers show an alert with retry and denial still available", async () => {
   actions.accessError.mockReturnValue("Could not save access.");
-  render(WebExtensionAccessPrompt, {
-    request: {
-      profile_id: "profile",
-      request: "1",
-      extension_id: "extension",
-      warnings: [],
-      permissions: [],
-      patterns: [],
-    },
-  });
+  render(WebExtensionAccessPrompt, { request: access });
   await expect.element(page.getByRole("alert")).toHaveTextContent("Could not save access.");
   await expect.element(page.getByRole("button", { name: "Deny", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Allow", exact: true }).click();
@@ -120,16 +125,7 @@ test("failed access answers show an alert with retry and denial still available"
 
 test("access prompt copy and accessible actions come from the catalog", async () => {
   copy.localized = true;
-  render(WebExtensionAccessPrompt, {
-    request: {
-      profile_id: "profile",
-      request: "1",
-      extension_id: "extension",
-      warnings: [],
-      permissions: [],
-      patterns: [],
-    },
-  });
+  render(WebExtensionAccessPrompt, { request: access });
   await expect
     .element(
       page.getByRole("heading", {
@@ -148,4 +144,61 @@ test("access prompt copy and accessible actions come from the catalog", async ()
       .element(page.getByRole("button", { name: `localized webext_access_prompt_${action}` }))
       .toBeEnabled();
   }
+});
+
+test("a failed review can be retried without confirming the extension", async () => {
+  vi.mocked(loadReview)
+    .mockRejectedValueOnce(new Error("load failed"))
+    .mockResolvedValueOnce(await import("../components/WebExtensionReview.svelte"));
+  render(ExtensionPrompt, { review, access });
+  await expect.element(page.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  expect(loadAccess).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(page.getByRole("button", { name: "Try again" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  expect(actions.confirm).not.toHaveBeenCalled();
+  expect(actions.cancel).not.toHaveBeenCalled();
+});
+
+test("Escape cancels the review if the sheet couldn't load", async () => {
+  vi.mocked(loadReview).mockRejectedValueOnce(new Error("load failed"));
+  render(ExtensionPrompt, { review, access: null });
+  await expect.element(page.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  expect(actions.cancel).toHaveBeenCalledExactlyOnceWith(review.review_id);
+  expect(actions.confirm).not.toHaveBeenCalled();
+});
+
+test("a failed access prompt can only deny the displayed request", async () => {
+  vi.mocked(loadAccess).mockRejectedValueOnce(new Error("load failed"));
+  actions.accessRequest.mockReturnValue(access);
+  render(ExtensionPrompt, { review: null, access });
+  const deny = page.getByRole("button", { name: "Deny" });
+  await expect.element(deny).toHaveFocus();
+  await expect.element(page.getByRole("button", { name: "Allow" })).not.toBeInTheDocument();
+  expect(actions.answerAccess).not.toHaveBeenCalled();
+  await deny.click();
+  expect(actions.answerAccess.mock.calls).toEqual([[false]]);
+  actions.accessRequest.mockReturnValue({ ...access, profile_id: "another-profile" });
+  await userEvent.keyboard("{Escape}");
+  actions.accessRequest.mockReturnValue({ ...access, request: "2" });
+  await userEvent.keyboard("{Escape}");
+  expect(actions.answerAccess.mock.calls).toEqual([[false]]);
+});
+
+test("a late review failure leaves the next access prompt alone", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(loadReview).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+  vi.mocked(loadAccess).mockResolvedValueOnce(
+    await import("../components/WebExtensionAccessPrompt.svelte"),
+  );
+  const screen = await render(ExtensionPrompt, { review, access });
+  expect(loadReview).toHaveBeenCalledOnce();
+  await screen.rerender({ review: null, access });
+  fail(new Error("load failed"));
+  await expect.element(page.getByRole("button", { name: "Deny" })).toHaveFocus();
+  await expect.element(page.getByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  expect(actions.answerAccess).not.toHaveBeenCalled();
+  expect(actions.cancel).not.toHaveBeenCalled();
 });

@@ -2,9 +2,9 @@
   import { installCloseService } from "$shared/lib/close";
   import "$styles/global.css";
   import { onMount, untrack } from "svelte";
-  import { loadWebExtensionAccessPrompt, loadWebExtensionReview } from "$features/webext";
+  import { ExtensionPrompt } from "$features/webext";
   import { webext } from "$domain/webext";
-  import { loadPagePermissionPrompt } from "$features/permissions";
+  import { PagePermissionPrompt } from "$features/permissions";
   import { updateNotices } from "$features/updates";
   import * as sidebar from "$session/sidebar-mode.svelte";
   import { Dividers } from "$features/split";
@@ -252,26 +252,8 @@
     <Dividers />
   {/if}
 </div>
-{#if webext.review() !== null}
-  {#await loadWebExtensionReview() then { default: WebExtensionReview }}
-    {#if webext.review() !== null}
-      <WebExtensionReview review={webext.review()!} />
-    {/if}
-  {/await}
-{:else if webext.accessRequest() !== null}
-  {#await loadWebExtensionAccessPrompt() then { default: WebExtensionAccessPrompt }}
-    {#if webext.accessRequest() !== null}
-      {#key webext.accessRequest()!.request}
-        <WebExtensionAccessPrompt request={webext.accessRequest()!} />
-      {/key}
-    {/if}
-  {/await}
+{#if webext.review() !== null || webext.accessRequest() !== null}
+  <ExtensionPrompt review={webext.review()} access={webext.accessRequest()} />
 {:else if pagePermissionSheet !== null}
-  {#await loadPagePermissionPrompt() then { default: PagePermissionPrompt }}
-    {#if pagePermissionSheet !== null}
-      {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
-        <PagePermissionPrompt prompt={pagePermissionSheet} />
-      {/key}
-    {/if}
-  {/await}
+  <PagePermissionPrompt prompt={pagePermissionSheet} />
 {/if}
