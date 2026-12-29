@@ -999,7 +999,7 @@ fn a_note_is_as_high_as_its_words_take() {
     let name = high("A name".into());
     let sentence = high(format!("A name\n\n{}", "word ".repeat(20)));
     assert!(sentence >= name + 4 * 22, "{name} {sentence}");
-    assert_eq!(high("word ".repeat(4000)), name);
+    assert_eq!(high("word ".repeat(4000)), 436);
     assert!(high(format!("A name\n{}", "word\n".repeat(400))) <= 448);
 }
 

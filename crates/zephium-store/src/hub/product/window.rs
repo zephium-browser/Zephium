@@ -1103,17 +1103,15 @@ impl Edit<'_> {
         };
         // As high as its words are, so that they can be read where they lie.
         const ACROSS: usize = 31;
-        const MOST: usize = 14;
-        let mut lines = body.lines().filter(|line| !line.trim().is_empty());
-        let mut height = 56;
-        lines.next();
-        let mut rows = 0;
-        for line in lines.take(MOST) {
-            let long = line.chars().take(ACROSS * MOST).count().div_ceil(ACROSS);
-            rows += long;
-            height += if rows == long || long > 1 { 6 } else { 0 };
-        }
-        height += rows.min(MOST) as u16 * 22;
+        const MOST: usize = 18;
+        let rows = body.trim_end().lines().take(MOST).map(|line| {
+            let long = line.chars().take(ACROSS * MOST).count();
+            long.div_ceil(ACROSS).max(1)
+        });
+        let height = match rows.sum::<usize>().min(MOST) as u16 {
+            0 | 1 => 56,
+            rows => 40 + rows * 22,
+        };
         let node = |kind: &str, content, text| DocumentNode {
             kind: kind.into(),
             content,
