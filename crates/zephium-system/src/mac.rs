@@ -18,8 +18,8 @@ use objc2_app_kit::{
     NSWorkspaceOpenConfiguration,
 };
 use objc2_core_foundation::{
-    CFAbsoluteTimeGetCurrent, CFArray, CFDate, CFRetained, CFString, CFType, CGPoint, CGRect,
-    CGSize,
+    CFAbsoluteTimeGetCurrent, CFArray, CFDate, CFRange, CFRetained, CFString, CFType, CGPoint,
+    CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
@@ -101,6 +101,30 @@ fn app(path: &Path, dated: bool) -> Option<App> {
         used: dated.then(|| used(&path)).flatten(),
         path,
     })
+}
+
+/// What the dictionaries that were chosen in the system's own write of it.
+pub fn meaning(word: &str) -> Option<String> {
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn DCSCopyTextDefinition(
+            dictionary: *const CFType,
+            text: &CFString,
+            range: CFRange,
+        ) -> *mut CFString;
+    }
+    let text = CFString::from_str(word);
+    let range = CFRange {
+        location: 0,
+        length: text.length(),
+    };
+    // SAFETY: Both are alive during the call, no dictionary means those the
+    // person chose, and what it gives is ours.
+    let found = unsafe {
+        let found = DCSCopyTextDefinition(std::ptr::null(), &text, range);
+        CFRetained::from_raw(std::ptr::NonNull::new(found)?)
+    };
+    Some(found.to_string())
 }
 
 fn used(path: &str) -> Option<u32> {

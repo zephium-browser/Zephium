@@ -15,9 +15,6 @@ use std::path::PathBuf;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL, LOCALE_STHOUSAND};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
 };
@@ -279,19 +276,4 @@ impl Before {
 /// Its installer puts it where only a signed one is taken from.
 pub fn signed() -> bool {
     true
-}
-
-/// Gives a window of this program the round corners of the system.
-pub fn round(window: isize) {
-    let corner = DWMWCP_ROUND;
-    // SAFETY: the value lives through the call and has the size it says; an
-    // older Windows refuses it.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            HWND(window as *mut _),
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const _,
-            size_of_val(&corner) as u32,
-        );
-    }
 }

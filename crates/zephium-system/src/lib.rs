@@ -32,7 +32,7 @@ use mac as system;
 #[cfg(target_os = "macos")]
 pub use system::OwnKey;
 #[cfg(target_os = "windows")]
-pub use system::{named_here, round, writes, Ear};
+pub use system::{named_here, writes, Ear};
 pub use system::{Before, Front};
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
@@ -42,6 +42,13 @@ pub struct Picture {
     pub side: u32,
     pub bgra: Vec<u8>,
 }
+
+/// What the system's own dictionary writes of a word. Nothing where the system
+/// has none.
+#[cfg(target_os = "macos")]
+pub const MEANING: Option<fn(&str) -> Option<String>> = Some(system::meaning);
+#[cfg(not(target_os = "macos"))]
+pub const MEANING: Option<fn(&str) -> Option<String>> = None;
 
 /// The icon of an app or a file as the system shows it.
 pub fn icon(path: &str, side: u32) -> Option<Picture> {

@@ -1,4 +1,5 @@
-//! The launcher: one line and one list over any app. What the words lead to
+//! The launcher: one line over any app, and what its words lead to: one thing
+//! large and the others below it. What the words lead to
 //! is worked out in `zephium-find`, what the computer has comes from
 //! `zephium-system`, and what is Zephium's own is done by its owners, or by a
 //! window where only a window can.
@@ -12,7 +13,9 @@ mod give;
 mod hands;
 mod icons;
 mod key;
+mod large;
 mod leaf;
+mod meaning;
 mod notes;
 mod panel;
 #[cfg(test)]
@@ -81,8 +84,11 @@ pub use tasks::summary;
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
 /// And for how long while it stays open.
 const TOLD: std::time::Duration = std::time::Duration::from_millis(2400);
-/// The most that is offered before anything is typed.
-const LIKELY: usize = 5;
+/// Apps offered before anything is typed, and where they have two rows.
+const LIKELY: usize = zephium_ui::parts::launcher::Apps::MANY;
+const MANY_LIKELY: usize = LIKELY * 2;
+/// Habits that are looked through for them.
+const HABITS: usize = 64;
 /// How many files are remembered between two letters.
 const FILES: usize = 160;
 
@@ -109,6 +115,8 @@ pub trait Around {
     /// Asks an agent, and answers with the run it became. Nothing where only
     /// a window can.
     fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>>;
+    /// Its answer was read here to the end, so no window has to show it.
+    fn read(&self, run: ResourceId, cx: &mut App);
     /// How far that run is. Nothing for one that isn't known here.
     fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
     /// No window is open that would show what an agent waits for.
@@ -131,6 +139,8 @@ pub trait Around {
     /// Looks for a kept picture of this page. The answer is `true` when
     /// [`Self::picture`] has one from now on.
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool>;
+    /// It is closed: nothing that is only looked at is held any longer.
+    fn left(&self);
     /// Where the person was in Zephium, the last place first.
     fn places(&self, cx: &App) -> Vec<Found>;
     fn site_icon(&self, site: &str, cx: &App) -> Option<Arc<RenderImage>>;
@@ -141,7 +151,8 @@ pub trait Around {
     fn due(&self, cx: &App) -> Vec<Found>;
     /// An amount in another currency, by today's rates.
     fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>>;
-    /// Phrases the person's own search engine goes on with.
+    /// Phrases the person's own search engine goes on with. The words go there
+    /// for it, so it is only asked while a search is what they lead to.
     fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>>;
     fn learn(&self, typed: &str, key: String);
     /// This came to that. The next time it is there to go on from.
@@ -264,6 +275,8 @@ pub struct Computer {
     /// The apps that run, the one in front first.
     running: fn() -> Vec<String>,
     look: Look,
+    /// What the computer's own dictionary says of a word, if it has one.
+    meaning: Option<fn(&str) -> Option<String>>,
 }
 
 /// Looks for files. Asked away from the interface.
@@ -286,6 +299,7 @@ impl Computer {
             owed: RefCell::default(),
             running,
             look,
+            meaning: None,
         }
     }
 
@@ -335,7 +349,10 @@ impl Default for Computer {
     fn default() -> Self {
         let look = |words: &str| zephium_system::files::find(words, None, FILES);
         let apps = (!cfg!(windows)).then(Apps::default);
-        Self::with_apps(apps, zephium_system::running, Arc::new(look))
+        Self {
+            meaning: zephium_system::MEANING,
+            ..Self::with_apps(apps, zephium_system::running, Arc::new(look))
+        }
     }
 }
 
@@ -345,15 +362,13 @@ enum At {
     Nowhere,
     /// An answer to what waits.
     Answer(usize),
-    /// What was just copied, and then what is likely done with it.
-    Just(usize),
-    /// Work of an agent, or the note one wrote in last.
-    Ongoing(usize),
-    /// One of what is likely wanted now.
-    Likely(usize),
-    /// A task that is due.
-    Due(usize),
+    /// A way to begin, before anything is known.
+    Begin(usize),
     Place(usize),
+    /// One of the apps that are likely wanted now.
+    Likely(usize),
+    /// Something that goes on, waits or comes.
+    Next(usize),
     Row(usize),
 }
 
@@ -383,12 +398,12 @@ pub struct Launcher {
     /// The words before the last letter, while the list goes on from them.
     before: String,
     rows: Vec<Found>,
-    /// Phrases that came for these words, below everything else.
-    phrases: Vec<Found>,
-    /// What stands under very little, before the phrases, and the thing it can
-    /// be done with.
+    /// Below the rows: other figures, then the ways the words can go from
+    /// here, then what else was found.
     under: Vec<Found>,
-    under_of: Option<Found>,
+    /// What came only after the list was there: files, and how the person's
+    /// engine goes on. Nothing moves for it.
+    late: Vec<Found>,
     /// Where the web is searched for the words, if it isn't a row.
     web: Option<String>,
     at: At,
@@ -397,6 +412,8 @@ pub struct Launcher {
     likely: Vec<Found>,
     places: Vec<Found>,
     waits: Vec<Question>,
+    /// The one of them that stands large.
+    wait: usize,
     /// Since when the question is on screen.
     asked: Instant,
     due: Vec<Found>,
@@ -414,13 +431,21 @@ pub struct Launcher {
     /// Something gets a key: the next one that is pressed.
     gives: Option<give::Gives>,
     works: Vec<Work>,
-    /// What goes on, before anything is typed: those, and the note one wrote
-    /// in last.
-    ongoing: Vec<Found>,
+    /// What goes on, waits or comes, before anything is typed.
+    next: Vec<first::Next>,
     /// The person's things were changed here and not read again since.
     stale: bool,
     /// Nothing may move.
     still: bool,
+    /// The key for shortcuts is held, and each thing shows its own.
+    held: bool,
+    holds: Option<Task<()>>,
+    /// What stands large now.
+    looks: Option<What>,
+    /// The creature, while it stands large.
+    who: Option<(crate::shell::creature::State, Arc<RenderImage>)>,
+    /// A word that is looked up in the computer's own dictionary.
+    meaning: Option<meaning::Meaning>,
     /// The person is asked whether Zephium may paste for them.
     pastes: Option<copied::Pastes>,
     /// The part of history that was just cleared, by its command.
@@ -431,8 +456,8 @@ pub struct Launcher {
     /// The words files are being looked for with, and the ones to go on with.
     looks_for: Option<(String, Option<String>)>,
     coming: Option<Task<()>>,
-    /// Runs until the words rest. The chosen page is shown only then, so that
-    /// nobody sees it come and go while they type.
+    /// Runs until the words rest. Pictures and phrases are asked for only then,
+    /// so that nobody sees them come and go while they type.
     rests: Option<Task<()>>,
     /// Looks how something stands that was just asked for.
     settles: Option<Task<()>>,
@@ -463,6 +488,9 @@ impl Launcher {
         let icons = icons::Icons::new(computer.icons.take());
         let (here, this) = (window.window_handle(), cx.weak_entity());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if cfg!(windows) && event.input_preference == gpui::InputPreference::CharacterInput {
+                return;
+            }
             if window.window_handle() == here
                 && this
                     .update(cx, |this, cx| this.key(&event.keystroke, window, cx))
@@ -491,9 +519,8 @@ impl Launcher {
             typed: String::new(),
             before: String::new(),
             rows: Vec::new(),
-            phrases: Vec::new(),
             under: Vec::new(),
-            under_of: None,
+            late: Vec::new(),
             web: None,
             at: At::Nowhere,
             by_keys: true,
@@ -501,6 +528,7 @@ impl Launcher {
             likely: Vec::new(),
             places: Vec::new(),
             waits: Vec::new(),
+            wait: 0,
             asked: cx.background_executor().now(),
             due: Vec::new(),
             computer,
@@ -513,7 +541,12 @@ impl Launcher {
             talk: None,
             gives: None,
             works: Vec::new(),
-            ongoing: Vec::new(),
+            next: Vec::new(),
+            held: false,
+            holds: None,
+            looks: None,
+            who: None,
+            meaning: None,
             stale: false,
             still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
             pastes: None,
@@ -557,11 +590,13 @@ impl Launcher {
     /// that was written in.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.keep_figure();
+        self.answer_was_read(cx);
         self.gives = None;
         self.put_away(self.notes.is_wide(), cx);
         let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
         self.computer.icons.replace(kept);
+        self.around.left();
     }
 
     /// How what can be changed stands.
@@ -684,61 +719,78 @@ impl Launcher {
     fn offer(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         self.under.clear();
-        self.under_of = None;
-        self.phrases.clear();
+        self.late.clear();
         self.before.clear();
         self.web = None;
+        self.meaning = None;
+        self.rests = None;
         self.stop_looking();
+        self.wait = 0;
         self.waits = self.around.waits(cx);
         self.asked = cx.background_executor().now();
         self.due = self.around.due(cx);
         self.places = self.around.places(cx);
-        self.places
-            .truncate(zephium_ui::parts::field::under::Glances::MANY);
-        let shown: HashSet<_> = self.places.iter().filter_map(|p| p.key.clone()).collect();
-        // The app they came from is where they are already.
-        let front = self.running.first().map(|id| format!("app:{id}"));
-        let new = |key: &Option<String>| {
-            *key != front && key.as_ref().is_none_or(|key| !shown.contains(key))
-        };
-        self.see_ongoing(cx);
-        let taken = self.dues_shown() + self.ongoing.len();
-        let many = self.free_rows().saturating_sub(taken);
-        let many = many.min(LIKELY);
-        let mut likely = self.sources(|s| s.likely(many + shown.len() + 1));
-        likely.retain(|one| new(&one.key));
-        if likely.len() < many {
-            // Until habits are known: what runs, then what was used last.
-            let there: HashSet<_> = likely.iter().filter_map(|t| t.key.clone()).collect();
-            let installed = self.computer.installed.borrow().clone();
-            let named = self.computer.named.borrow().clone();
-            let mut used: Vec<_> = installed
-                .iter()
-                .filter(|app| app.used.is_some() && !self.running.contains(&app.id))
-                .collect();
-            used.sort_by_key(|app| app.used);
-            let ids = self.running.iter().skip(1);
-            let more = ids
-                .chain(used.into_iter().map(|app| &app.id))
-                .filter_map(|id| {
-                    let key = format!("app:{id}");
-                    let thing = named.at(&key).filter(|_| !there.contains(&key))?;
-                    Some(Found::from(thing))
-                });
-            likely.extend(more.take(many));
-        }
-        likely.truncate(many);
-        self.likely = likely;
+        self.places.truncate(first::PLACES);
+        self.see_next(cx);
+        self.likely = self.likely_apps();
         self.knew = !self.likely.is_empty();
         // Never on an answer: a yes is only given by who went to it.
-        self.at = if !self.likely.is_empty() {
-            At::Likely(0)
-        } else if !self.places.is_empty() {
+        self.at = if !self.waits.is_empty() {
+            At::Nowhere
+        } else if self.is_first_day() {
+            At::Begin(0)
+        } else if self.places.len() == 1 {
             At::Place(0)
+        } else if !self.likely.is_empty() {
+            At::Likely(0)
         } else {
             At::Nowhere
         };
         self.by_keys = true;
+    }
+
+    /// The apps of this hour, and until habits are known what runs, what was
+    /// used last, and then all there are.
+    fn likely_apps(&self) -> Vec<Found> {
+        if !self.waits.is_empty() {
+            return Vec::new();
+        }
+        let many = if self.is_at_rest() || !self.next.is_empty() {
+            LIKELY
+        } else {
+            MANY_LIKELY
+        };
+        // The app they came from is where they are already.
+        let front = self.running.first().map(|id| format!("app:{id}"));
+        let is_app = |key: &Option<String>| {
+            key.as_ref().is_some_and(|key| key.starts_with("app:")) && *key != front
+        };
+        let mut likely = if self.around.private() {
+            Vec::new()
+        } else {
+            self.sources(|s| s.likely(HABITS))
+        };
+        likely.retain(|one| is_app(&one.key));
+        likely.truncate(many);
+        let installed = self.computer.installed.borrow().clone();
+        let named = self.computer.named.borrow().clone();
+        let mut used: Vec<_> = installed
+            .iter()
+            .filter(|app| !self.running.contains(&app.id))
+            .collect();
+        used.sort_by_key(|app| app.used.unwrap_or(u32::MAX));
+        let ids = self.running.iter().skip(1);
+        for id in ids.chain(used.into_iter().map(|app| &app.id)) {
+            if likely.len() == many {
+                break;
+            }
+            let key = format!("app:{id}");
+            let there = likely.iter().any(|one| one.key.as_ref() == Some(&key));
+            if let Some(thing) = named.at(&key).filter(|_| !there) {
+                likely.push(Found::from(thing));
+            }
+        }
+        likely
     }
 
     fn sources<R>(&self, ask: impl FnOnce(&Sources) -> R) -> R {
@@ -771,6 +823,7 @@ impl Launcher {
             return;
         }
         self.typed = typed;
+        self.tasks.day = None;
         self.typed_over_note(cx);
         // What was said is read, and it doesn't close while someone writes.
         if self.said.take().is_some() {
@@ -785,7 +838,7 @@ impl Launcher {
         self.rows
             .get(i)
             .or_else(|| self.under.get(i.checked_sub(own)?))
-            .or_else(|| self.phrases.get(i.checked_sub(under)?))
+            .or_else(|| self.late.get(i.checked_sub(under)?))
     }
 
     /// Nothing is left of it but what was said, and it goes in a moment.
@@ -795,51 +848,18 @@ impl Launcher {
             && self.said.as_ref().is_some_and(|said| said.0)
     }
 
-    /// What agents are done with, what they do, and the note one wrote in.
-    fn see_ongoing(&mut self, cx: &mut Context<Self>) {
-        self.ongoing.clear();
-        self.works.clear();
-        let room = if self.free_rows() > 4 { 2 } else { 1 };
-        let note = self.note_to_go_on(cx);
-        let mut works = self.around.works(cx);
-        works.sort_by_key(|work| work.going);
-        works.truncate(match note {
-            Some(_) => (room - 1).max(1),
-            None => room,
-        });
-        let found = |work: &Work| {
-            let thing = Thing::new(What::Run(work.run), work.title.to_string(), 0.);
-            Found::from(&thing.detail(work.line.to_string()))
-        };
-        self.ongoing.extend(works.iter().map(found));
-        self.ongoing.extend(note);
-        self.ongoing.truncate(room);
-        self.works = works;
-    }
-
-    /// How many are due today and not ticked.
-    fn due_today(&self) -> usize {
-        let open = |row: &&Found| !matches!(row.what, What::Task(id) if self.is_ticked(id));
-        self.due.iter().filter(open).count()
-    }
-
-    fn dues_shown(&self) -> usize {
-        self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
-    }
-
     fn many(&self) -> usize {
-        self.rows.len() + self.under.len() + self.phrases.len()
+        self.rows.len() + self.under.len() + self.late.len()
     }
 
     /// What the keys are on, if it is something found.
     fn chosen(&self) -> Option<&Found> {
         match self.at {
             At::Row(i) => self.row(i),
-            At::Ongoing(i) => self.ongoing.get(i),
+            At::Next(i) => self.next_thing(i),
             At::Likely(i) => self.likely.get(i),
             At::Place(i) => self.places.get(i),
-            At::Due(i) => self.due.get(i),
-            At::Answer(_) | At::Just(_) | At::Nowhere => None,
+            At::Answer(_) | At::Begin(_) | At::Nowhere => None,
         }
     }
 
@@ -858,12 +878,7 @@ impl Launcher {
 
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         match found.what {
-            What::Do(doing) => {
-                if let Some(of) = self.under_of.clone() {
-                    self.about(of, window, cx);
-                }
-                return self.does(doing, window, cx);
-            }
+            What::Do(doing) => return self.does(doing, window, cx),
             What::Again(words) => {
                 self.keep_figure();
                 self.write(&words, window, cx);
@@ -876,6 +891,8 @@ impl Launcher {
             What::Run(_) => return self.open_talk(&found, window, cx),
             What::NewNote(words) => return self.begin_note(&words, window, cx),
             What::NewTask(_) if self.tasks.is_open() => return self.add_written(window, cx),
+            What::NewTask(words) => return self.keep_task(&words, window, cx),
+            What::Ask(words) => return self.ask_here(words, window, cx),
             _ => {}
         }
         // A search says that nothing these words led to was meant.
@@ -910,7 +927,6 @@ impl Launcher {
             What::Command(id) => return self.turn(id, None, window, cx),
             What::Turn(id, want) => return self.turn(id, Some(want), window, cx),
             What::Note(id) => return self.open_note(id, window, cx),
-            What::NewTask(words) => return self.deed(Deed::Task(words), window, cx),
             what => return self.deed(Deed::Go(what), window, cx),
         }
         self.close(cx);
@@ -937,6 +953,32 @@ impl Launcher {
             cx.emit(if stays { Asked::Back } else { Asked::Away });
             return;
         };
+        self.finish(kept, (done, failed), kept_words, goes_on, window, cx);
+    }
+
+    /// Adds these words as a task, on the day that was chosen for it.
+    fn keep_task(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let day = self.tasks.day.filter(|_| !self.around.private());
+        let Some(task) = day.and_then(|_| self.new_task(words)) else {
+            return self.deed(Deed::Task(words.to_owned()), window, cx);
+        };
+        if self.doing.is_none() {
+            let said = said(&Deed::Task(String::new()));
+            let kept = self.around.add_task(task, cx);
+            self.finish(kept, said, true, false, window, cx);
+        }
+    }
+
+    /// Waits for it, and says what came of it.
+    fn finish(
+        &mut self,
+        kept: Task<bool>,
+        (done, failed): (SharedString, &'static str),
+        kept_words: bool,
+        goes_on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.doing = Some(cx.spawn_in(window, async move |this, cx| {
             let kept = kept.await;
             let there = this.update_in(cx, |this, window, cx| {

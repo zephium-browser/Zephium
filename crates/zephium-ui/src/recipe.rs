@@ -205,7 +205,7 @@ impl ThemeFile {
     }
 }
 
-fn luminance(color: Hsla) -> f32 {
+pub(crate) fn luminance(color: Hsla) -> f32 {
     let c = color.to_rgb();
     let linear = |v: f32| {
         if v <= 0.04045 {
@@ -255,6 +255,7 @@ impl Recipe {
         let soft = self.contrast == Contrast::Soft && !high;
         if high || self.material == Material::Solid {
             look.sidebar_cover = 1.;
+            look.launcher_cover = 1.;
         }
         let tone = |c: &mut Hsla| {
             let [h, s] = self.ground();

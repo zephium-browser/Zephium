@@ -128,7 +128,8 @@ impl Launcher {
         self.write(&name, window, cx);
         self.answer(cx);
         let is = |row: &zephium_find::Found| row.what == What::Command(id);
-        let Some(at) = self.rows.iter().position(is) else {
+        let mut all = (0..self.many()).filter_map(|i| self.row(i));
+        let Some(at) = all.position(is) else {
             return;
         };
         self.at = At::Row(at);

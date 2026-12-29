@@ -91,7 +91,7 @@ pub(crate) fn say_known(
 /// no day.
 pub(crate) fn understood(w: &super::super::Written, without: &str, today: Date) -> String {
     let when = match (w.due, &w.time) {
-        (Some(due), Some(time)) => format!("{} {time}", say_day(due, today)),
+        (Some(due), Some(time)) => format!("{}, {time}", say_day(due, today)),
         (Some(due), None) => say_day(due, today),
         (None, _) if w.later => "Someday".into(),
         (None, _) => without.into(),
