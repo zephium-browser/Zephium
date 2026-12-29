@@ -130,6 +130,8 @@ raised = { near = 0.27, far = 0.2, base = 0 }
 sheet = { near = 0.13, far = 0.03, base = 0 }
 level = { near = 0.15, far = 0.15, base = 0.045 }
 sunken = { near = 0.05, far = 0.2, base = 0 }
+# The field hangs in the canvas and has to stand off it.
+field = { near = 0.27, far = 0.2, base = 0 }
 # What the pointer adds.
 hover_gain = 1.55
 # A panel's edge against a control's: long edges need less.
@@ -143,6 +145,8 @@ slab = [{ y = 1, blur = 2, spread = 0, dark = 0.34 }]
 control = [{ y = 1, blur = 2, spread = 0, dark = 0.3 }, { y = 3, blur = 6, spread = -2, dark = 0.2 }]
 # A card on the canvas.
 card = [{ y = 2, blur = 6, spread = 0, dark = 0.28 }, { y = 10, blur = 24, spread = -4, dark = 0.3 }]
+# The field at rest: its edge says enough.
+field = [{ y = 0, blur = 0, spread = 0, dark = 0 }, { y = 0, blur = 0, spread = 0, dark = 0 }]
 # A menu, the open field, a card in the hand.
 overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, spread = -10, dark = 0.5 }]
 
@@ -230,6 +234,7 @@ raised = { near = 1, far = 0.07, base = 0.03 }
 sheet = { near = 0.7, far = 0.11, base = 0 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
+field = { near = 1, far = 0.12, base = 0.06 }
 hover_gain = 1.35
 panel_gain = 0.75
 window_gain = 0.8
@@ -238,6 +243,8 @@ window_gain = 0.8
 slab = [{ y = 0.5, blur = 2, spread = 0, dark = 0.2 }]
 control = [{ y = 0.5, blur = 1.5, spread = 0, dark = 0.13 }, { y = 2, blur = 6, spread = -1, dark = 0.09 }]
 card = [{ y = 1, blur = 2, spread = 0, dark = 0.05 }, { y = 8, blur = 22, spread = -6, dark = 0.1 }]
+# The field at rest: light on light, its edge alone would be lost.
+field = [{ y = 1, blur = 3, spread = 0, dark = 0.06 }, { y = 6, blur = 18, spread = -4, dark = 0.1 }]
 overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, spread = -12, dark = 0.17 }]
 
 # The colours people tell their profiles apart by, the same in both looks, and
@@ -333,6 +340,8 @@ window = 18
 # The piece below the launcher's line, and a chosen row in it.
 launcher = 30
 launcher_row = 13
+# Where the piece beneath the line leaves it.
+field_turn = 12
 
 # Sizes of things that are pressed, and of the icons in them.
 [size]
@@ -357,6 +366,8 @@ row = 30
 table_row = 44
 menu_row = 30
 menu_tall = 34
+# A line that says more about itself under its name.
+menu_about = 46
 # Between a menu's edge and its rows.
 menu_pad = 5
 # How far the pointer goes from where a menu came out under it before letting
@@ -437,9 +448,16 @@ place = 760
 ask = 420
 # A person's picture where it is chosen.
 face = 64
-field_closed = 440
+# The field's line, wide and high, how wide it is while there is little room
+# for what stands on it, and the piece that comes out beneath it: usually, and
+# where there is only one thing on it.
 field_open = 640
 field_bar = 40
+field_narrow = 440
+field_piece = [560, 42]
+field_alone = 200
+# The menu of what can be added to a search.
+field_sources = 372
 # How high the picture of a place is among those under the field.
 glance = 82
 # The launcher over other apps: how wide both its pieces are, the line one

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+mod added;
 pub mod answers;
 pub mod calculation;
 mod contract;
@@ -28,6 +29,7 @@ pub use watching::*;
 pub use words::{asked, search_name};
 pub use zephium_map::Wall;
 
+pub use added::{Extra, Offers};
 pub use contract::*;
 pub use field::*;
 pub use person::Person;

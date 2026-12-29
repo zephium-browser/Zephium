@@ -111,7 +111,7 @@ impl Shell {
         if here && !self.store.link.private {
             let ask = Row {
                 pick: Pick::Agent(words.to_owned()),
-                lead: Lead::Sign(Sign::Agent),
+                lead: crate::shell::creature::lead(),
                 name: crate::shell::creature::ask(),
                 detail: words.to_owned().into(),
                 tag: None,

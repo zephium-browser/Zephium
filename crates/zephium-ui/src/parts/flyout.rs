@@ -779,6 +779,7 @@ pub struct Opens {
     asked: usize,
     beside: Option<Align>,
     flyout: Option<Entity<Flyout>>,
+    gap: Pixels,
 }
 
 impl Opens {
@@ -797,12 +798,18 @@ impl Opens {
             asked: 0,
             beside: None,
             flyout: None,
+            gap: space::s4(),
         }
     }
     /// Its owner keeps what it remembers, to know when it is out and to close
     /// it.
     pub fn kept(mut self, flyout: &Entity<Flyout>) -> Self {
         self.flyout = Some(flyout.clone());
+        self
+    }
+    /// How far from the button it stands, where that lies on something.
+    pub fn gap(mut self, gap: Pixels) -> Self {
+        self.gap = gap;
         self
     }
     /// Stands to the right of the button, their tops in one line, or their
@@ -915,7 +922,7 @@ impl RenderOnce for Opens {
                 let placed = Positioner::side(at)
                     .placement(wanted)
                     .align(align)
-                    .offset(space::s4())
+                    .offset(self.gap)
                     .margin(space::s8())
                     .on_position(move |position| side.set(position.placement))
                     .occlude()

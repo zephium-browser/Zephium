@@ -1,11 +1,15 @@
-//! What the person had in front of them last, at a glance: a way back to it,
-//! or something to ask about.
+//! What the person had in front of them last: a way back to it at a glance, or
+//! something that comes along with a question.
 
-use gpui::{div, AnyElement, Context, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui::{
+    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
+};
+use zephium_ui::parts::field::piece::{gap, Along};
 use zephium_ui::parts::field::sites::Site;
 use zephium_ui::parts::field::under::{Glance, Glances};
+use zephium_ui::parts::{Body, Button, ButtonKind, Menu, MenuItem, Opens, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{size, space, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::{card_sign, Pick};
 use crate::model::CardId;
@@ -14,52 +18,45 @@ use crate::shell::{Place, Shell};
 
 /// The most things one question can be about.
 const ABOUT: usize = 8;
+/// How many of them have room on the piece.
+const SHOWN: usize = 3;
+/// The most things the menu offers; the last ones the person was at.
+const OFFERED: usize = 10;
 
 impl Shell {
     /// The things shown, the last one first. The page in front is no way
-    /// back, but it is what a question is about most often.
+    /// back.
     pub(in crate::shell) fn glances(&self) -> Vec<CardId> {
-        let asks = self.agent_first();
-        let front = (self.place != Place::Canvas)
-            .then(|| self.front_card())
-            .flatten();
+        let front = self.page_in_front();
         let mut list = self.recent_list();
-        list.retain(|id| self.board.borrow().faces.contains_key(id));
-        if let Some(front) = front {
-            list.retain(|id| *id != front);
-            if asks {
-                list.insert(0, front);
-            }
-        }
-        // What was added stays in sight, and nothing else moves for it.
-        let first: Vec<_> = list.iter().copied().take(Glances::MANY).collect();
-        let hidden = self.field.attached.iter().filter(|id| !first.contains(id));
-        let mut shown: Vec<_> = hidden.copied().collect();
-        shown.extend(first);
-        shown.truncate(Glances::MANY);
-        shown
+        list.retain(|id| Some(*id) != front && self.board.borrow().faces.contains_key(id));
+        list.truncate(Glances::MANY);
+        list
     }
 
-    /// Whether the places are shown: while nothing is typed, and beside a
-    /// question for as long as it is written.
+    fn page_in_front(&self) -> Option<CardId> {
+        let there = self.place != Place::Canvas;
+        there.then(|| self.front_card()).flatten()
+    }
+
+    /// Whether the places are shown: while nothing is typed.
     pub(in crate::shell) fn glancing(&self, cx: &gpui::App) -> bool {
         self.field.target == super::Target::New
             && self.field.site.is_none()
             && self.field.against.is_none()
-            && (self.agent_first() || self.field.text(cx).trim().is_empty())
+            && !self.agent_first()
+            && self.field.text(cx).trim().is_empty()
             && !self.glances().is_empty()
     }
 
     pub(in crate::shell) fn glance_strip(&self, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
-        let asks = self.agent_first();
         let ids = self.glances();
         let board = self.board.borrow();
         let search = self.search.read(cx);
         let places = ids
             .iter()
             .filter_map(|id| {
-                let ticked = asks && self.field.attached.contains(id);
                 let Some(face) = board.faces.get(id) else {
                     // A search lies here without being a card.
                     let (name, picture) = search.at_a_glance(*id)?;
@@ -72,7 +69,6 @@ impl Shell {
                         picture,
                         mark: sign(size::mark(), look.ink.secondary),
                         large: sign(space::s24(), look.ink.tertiary),
-                        ticked,
                     });
                 };
                 let icon = board.icon(*id, face.site.as_deref());
@@ -94,31 +90,26 @@ impl Shell {
                     picture: board.media.picture(*id),
                     mark: draw(size::mark(), look.ink.secondary),
                     large: draw(space::s24(), look.ink.tertiary),
-                    ticked,
                 })
             })
             .collect();
         let shell = cx.weak_entity();
         let over = cx.weak_entity();
-        Glances::new(
-            "glances",
-            if asks { "Ask about" } else { "Where you were" },
-            places,
-        )
-        .chosen(self.field.glance)
-        .on_over(move |at, _, cx| {
-            let _ = over.update(cx, |this, cx| {
-                this.field.glance = at;
-                this.field.by_keys = false;
-                cx.notify();
-            });
-        })
-        .on_press(move |i, window, cx| {
-            if let Some(id) = ids.get(i).copied() {
-                let _ = shell.update(cx, |this, cx| this.press_glance(id, window, cx));
-            }
-        })
-        .into_any_element()
+        Glances::new("glances", "Where you were", places)
+            .chosen(self.field.glance)
+            .on_over(move |at, _, cx| {
+                let _ = over.update(cx, |this, cx| {
+                    this.field.glance = at;
+                    this.field.by_keys = false;
+                    cx.notify();
+                });
+            })
+            .on_press(move |i, window, cx| {
+                if let Some(id) = ids.get(i).copied() {
+                    let _ = shell.update(cx, |this, cx| this.pick(Pick::Card(id), window, cx));
+                }
+            })
+            .into_any_element()
     }
 
     /// The arrows go through the places and on to the rows under them.
@@ -148,23 +139,33 @@ impl Shell {
         true
     }
 
-    /// Goes back there, or asks about it.
-    pub(in crate::shell) fn press_glance(
+    /// What comes along with the question: the page that is open, unless it
+    /// was left out, and what was added.
+    pub(in crate::shell) fn comes_along(&self) -> Vec<CardId> {
+        let front = self.page_in_front().filter(|_| !self.field.alone);
+        let added = self.field.attached.iter().copied();
+        let mut all: Vec<_> = front.into_iter().collect();
+        all.extend(added.filter(|id| Some(*id) != front));
+        all
+    }
+
+    /// Takes something along, or leaves it out.
+    pub(in crate::shell) fn turn_along(
         &mut self,
         id: CardId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.agent_first() {
-            return self.pick(Pick::Card(id), window, cx);
-        }
-        let added = &mut self.field.attached;
-        match added.iter().position(|a| *a == id) {
-            Some(at) => {
-                added.remove(at);
-            }
-            None if added.len() < ABOUT => added.push(id),
-            None => return self.notice("A question can be about eight things.", cx),
+        let there = self.comes_along();
+        self.field.attached.retain(|added| *added != id);
+        if there.contains(&id) {
+            self.field.alone |= self.page_in_front() == Some(id);
+        } else if there.len() >= ABOUT {
+            self.notice("A question can be about eight things.", cx);
+        } else if self.page_in_front() == Some(id) {
+            self.field.alone = false;
+        } else {
+            self.field.attached.push(id);
         }
         self.field.focus(window, cx);
         cx.notify();
@@ -185,37 +186,104 @@ impl Shell {
             .collect()
     }
 
-    /// What is added, small, beside the model.
-    pub(in crate::shell) fn attached_marks(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// Its name and its mark.
+    fn name_and_mark(
+        &self,
+        id: CardId,
+        side: gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> (SharedString, AnyElement) {
         let look = cx.look();
-        let added = &self.field.attached;
-        if added.is_empty() {
+        let sign = |sign| {
+            let sign = Glyph::new(sign).size(side).color(look.ink.secondary);
+            sign.into_any_element()
+        };
+        let board = self.board.borrow();
+        let Some(face) = board.faces.get(&id) else {
+            let name = self.search.read(cx).at_a_glance(id);
+            let name = name.map_or("A search".into(), |(name, _)| name);
+            return (name, sign(Sign::Search));
+        };
+        let icon = board.icon(id, face.site.as_deref());
+        let mark = match (&icon, &face.site) {
+            _ if face.pdf => sign(Sign::Pdf),
+            (None, None) => sign(self.card(id).map_or(Sign::File, |c| card_sign(&c.kind))),
+            (_, site) => Site {
+                name: site.clone().unwrap_or_default().into(),
+                mark: icon,
+            }
+            .draw(side, &look),
+        };
+        (face.title.clone(), mark)
+    }
+
+    /// What comes along, each to be left out with one press. One says its
+    /// name, several only show their marks.
+    pub(super) fn along(&self, short: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+        let all = self.comes_along();
+        let short = short || all.len() > 1;
+        let shown = all.iter().take(SHOWN).enumerate().map(|(i, id)| {
+            let (name, mark) = self.name_and_mark(*id, size::mark(), cx);
+            let id = *id;
+            Along::new(
+                ("along", i),
+                name,
+                mark,
+                self.on_shell(cx, move |this, window, cx| this.turn_along(id, window, cx)),
+            )
+            .short(short)
+            .into_any_element()
+        });
+        let more = all.len().saturating_sub(SHOWN);
+        let more = (more > 0).then(|| {
+            gpui::div()
+                .flex_none()
+                .step(text::small())
+                .text_color(cx.look().ink.tertiary)
+                .child(format!("+{more}"))
+                .into_any_element()
+        });
+        shown.chain(more).collect()
+    }
+
+    /// What else can come along.
+    pub(super) fn attach_choice(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let along = self.comes_along();
+        let mut list = self.recent_list();
+        list.retain(|id| self.board.borrow().faces.contains_key(id));
+        // The page in front and what was added stand first.
+        list.retain(|id| !along.contains(id));
+        let list: Vec<_> = along.iter().copied().chain(list).take(OFFERED).collect();
+        if list.is_empty() {
             return None;
         }
-        let board = self.board.borrow();
-        let marks = added.iter().take(3).map(|id| {
-            let Some(face) = board.faces.get(id) else {
-                let sign = Glyph::new(Sign::Search).size(size::mark());
-                return sign.color(look.ink.secondary).into_any_element();
-            };
-            let site = Site {
-                name: face
-                    .site
-                    .clone()
-                    .unwrap_or_else(|| face.title.to_string())
-                    .into(),
-                mark: board.icon(*id, face.site.as_deref()),
-            };
-            site.draw(size::mark(), &look)
+        let lines = list.into_iter().enumerate().map(|(i, id)| {
+            let (name, mark) = self.name_and_mark(id, size::mark(), cx);
+            let line = MenuItem::new(("attach", i), name).lead(mark).on_press(
+                self.on_shell(cx, move |this, window, cx| this.turn_along(id, window, cx)),
+            );
+            if along.contains(&id) {
+                line.ticked()
+            } else {
+                line
+            }
         });
+        let menu = Menu::new("attach-menu", size::menu_wide());
+        let menu = menu.titled("Ask about", lines.collect());
+        let opens = Opens::new(
+            "attach-opens",
+            |open, key| {
+                Button::icon("attach-choice", Sign::Add, "Ask about something else")
+                    .kind(ButtonKind::Bare)
+                    .on(open)
+                    .on_press(move |window, cx| key(window, cx))
+            },
+            Body::Menu(menu),
+        );
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s4())
-                .px(space::s6())
-                .children(marks)
+            opens
+                .anchor(gpui::Anchor::TopRight)
+                .gap(gap())
                 .into_any_element(),
         )
     }

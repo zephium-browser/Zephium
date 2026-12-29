@@ -195,6 +195,8 @@ pub struct Edges {
     pub sheet: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
+    /// The field, which has to stand off the canvas it hangs in.
+    pub field: EdgeStrength,
     pub hover_gain: f32,
     pub panel_gain: f32,
     pub window_gain: f32,
@@ -216,6 +218,7 @@ pub struct Casts {
     pub slab: [Cast; 1],
     pub control: [Cast; 2],
     pub card: [Cast; 2],
+    pub field: [Cast; 2],
     pub overlay: [Cast; 2],
 }
 
@@ -387,6 +390,7 @@ impl Look {
             Depth::Slab => &self.shadow.slab,
             Depth::Control => &self.shadow.control,
             Depth::Card => &self.shadow.card,
+            Depth::Field => &self.shadow.field,
             Depth::Overlay => &self.shadow.overlay,
         };
         let shadows = casts.iter().map(|cast| BoxShadow {
@@ -408,6 +412,8 @@ pub enum Depth {
     Slab,
     Control,
     Card,
+    /// The field at rest.
+    Field,
     Overlay,
 }
 
@@ -679,6 +685,7 @@ numbers! {
         window: Pixels,
         launcher: Pixels,
         launcher_row: Pixels,
+        field_turn: Pixels,
     } + {
         pub fn inner(outer: Pixels, inset: Pixels) -> Pixels {
             (outer - inset).max(gpui::px(2.))
@@ -701,6 +708,7 @@ numbers! {
         table_row: Pixels,
         menu_row: Pixels,
         menu_tall: Pixels,
+        menu_about: Pixels,
         menu_pad: Pixels,
         menu_slop: Pixels,
     named_room: Pixels,
@@ -753,9 +761,12 @@ numbers! {
         place: Pixels,
         ask: Pixels,
         face: Pixels,
-        field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
+        field_narrow: Pixels,
+        field_piece: (Pixels, Pixels),
+        field_alone: Pixels,
+        field_sources: Pixels,
         glance: Pixels,
         launcher: Pixels,
         launcher_line: Pixels,

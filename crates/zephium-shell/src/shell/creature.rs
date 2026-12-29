@@ -249,6 +249,11 @@ pub fn small(state: State, side: Pixels) -> gpui::Div {
     kept(chosen(), state, SMALL, side)
 }
 
+/// The chosen one at the start of a row that asks it.
+pub fn lead() -> Lead {
+    face(chosen(), State::Rests).map_or(Lead::Sign(zephium_ui::sign::Sign::Agent), Lead::Picture)
+}
+
 /// Who does a piece of work, as it stands in a row. What failed keeps the
 /// mark that says so.
 pub fn at_work(state: RunState) -> gpui::AnyElement {

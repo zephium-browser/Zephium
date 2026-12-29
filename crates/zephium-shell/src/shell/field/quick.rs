@@ -18,7 +18,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> (AnyElement, Pixels) {
         let look = cx.look();
-        let narrow = width < size::field_closed() + space::s32();
+        let narrow = width < size::field_narrow() + space::s32();
         let pair = answer.from.is_some();
         let stacked = pair && (narrow || answer.value.chars().count() > 13);
         let big = if pair || narrow || answer.value.chars().count() > 16 {

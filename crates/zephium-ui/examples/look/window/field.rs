@@ -1,28 +1,27 @@
 //! What the field finds in the sample workspaces, and what is in it.
 
-use gpui::{
-    div, img, px, Anchor, Context, Div, IntoElement, ParentElement, Pixels, SharedString, Styled,
-};
+use gpui::{div, img, px, Anchor, Context, ParentElement, SharedString, Styled};
 
 use super::desks::Desks;
 use super::pages::Page;
 use super::pictures::PRODUCT;
 use super::{act, press, Workspace};
-use zephium_ui::parts::field::{controls, height, Field, Found, Hang, Rest, Writing};
+use zephium_ui::parts::field::piece::{gap, Choice, Piece, Return};
+use zephium_ui::parts::field::under::{Hit as Line, Hits};
+use zephium_ui::parts::field::{Field, Hang, Rest, Writing};
 use zephium_ui::parts::{
-    site, Body, Button, ButtonKind, KeyHint, Lead, ListRow, Menu, MenuButton, MenuItem, Opens,
-    Segment, Segmented, Typed as _,
+    site, Body, Button, ButtonKind, Lead, Menu, MenuItem, Opens, Segment, Segmented,
 };
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{radius, space, text, ActiveLook as _};
+use zephium_ui::tokens::{radius, size, space};
 
 /// What was typed for the pictures.
 pub const ASKED: &str = "quiet headphones for long flights with glasses under $450";
 /// The most rows under the field.
 pub const ROWS: usize = 5;
-/// Its height with every row there can be.
-pub fn open_height() -> Pixels {
-    height(ROWS)
+/// How far down it comes with every row there can be.
+pub fn open_height() -> gpui::Pixels {
+    size::field_bar() + size::field_piece().1 + space::s8() + Hits::height(&[ROWS]) + space::s12()
 }
 
 /// Where a row leads.
@@ -141,8 +140,7 @@ const MODES: [(&str, Sign); 4] = [
 ];
 
 impl Workspace {
-    fn found_rows(&self, cx: &Context<Self>) -> Found {
-        let look = cx.look();
+    pub(super) fn found_rows(&self, cx: &Context<Self>) -> Hits {
         let slot = || {
             div()
                 .flex()
@@ -161,26 +159,19 @@ impl Workspace {
                 }),
                 (None, None) => slot(),
             };
-            let row = ListRow::new(("found", i), found.name)
+            let row = Line::new(("found", i), found.name)
                 .lead(lead)
                 .detail(found.detail)
                 .on_press(press(act(&cx.entity(), move |this, window, cx| {
                     this.take_row(i, window, cx)
                 })));
             match found.end {
-                Some(end) => row.end(
-                    div()
-                        .step(text::body())
-                        .figures()
-                        .text_color(look.ink.secondary)
-                        .child(end),
-                ),
-                None if i == self.row => row.end(KeyHint("↩".into())),
+                Some(end) => row.end(end),
                 None => row,
             }
         });
         let over = cx.entity();
-        Found::new("found", rows.collect(), self.row, self.row_by_keys).on_over(
+        Hits::new("found", vec![rows.collect()], self.row, self.row_by_keys).on_over(
             move |row, _, cx| {
                 over.update(cx, |this, cx| {
                     this.row = row;
@@ -191,7 +182,7 @@ impl Workspace {
         )
     }
 
-    fn controls(&self, typed: bool, cx: &Context<Self>) -> Div {
+    fn piece(&self, cx: &Context<Self>) -> Piece {
         let view = &cx.entity();
         let who = view.clone();
         let (name, sign) = MODES[self.mode];
@@ -217,14 +208,12 @@ impl Workspace {
                 }))),
         ]);
         let asks = Segmented::new(
-            "ask-who",
+            "who-answers",
             "Who answers",
-            vec![
-                Segment::new("Search").sign(Sign::Search),
-                Segment::new("Agent").sign(Sign::Agent),
-            ],
+            vec![Segment::new("Search"), Segment::new("Agent")],
             usize::from(self.agent),
         )
+        .bare()
         .on_change(move |who_answers, _, cx| {
             who.update(cx, |this, cx| {
                 this.agent = who_answers == 1;
@@ -234,43 +223,33 @@ impl Workspace {
         let mode = Opens::new(
             "mode-opens",
             move |open, key| {
-                MenuButton::new("mode", name)
-                    .sign(sign)
+                Choice::new("mode", "Search", name)
+                    .lead(Glyph::new(sign).size(size::icon_s()))
                     .open(open)
                     .on_press(press(key))
             },
             Body::Menu(Menu::new("modes", px(200.)).group(modes.collect())),
-        );
+        )
+        .gap(gap());
         let add = Opens::new(
             "add-opens",
             |open, key| {
                 Button::icon("add", Sign::Add, "Add")
+                    .kind(ButtonKind::Bare)
                     .on(open)
                     .on_press(press(key))
             },
             Body::Menu(add),
         )
-        .anchor(Anchor::TopRight);
+        .anchor(Anchor::TopRight)
+        .gap(gap());
         let speak = Button::icon("voice", Sign::Speak, "Speak")
+            .kind(ButtonKind::Bare)
             .on(self.speaking)
             .on_press(press(act(view, |this, _, _| {
                 this.speaking = !this.speaking
             })));
-        let says = if self.agent { "Ask" } else { "Search" };
-        let send = Button::icon("send", Sign::Send, says)
-            .kind(ButtonKind::Main)
-            .disabled(!typed)
-            .on_press(press(act(view, |this, window, cx| {
-                this.take_row(0, window, cx)
-            })));
-        controls(
-            vec![asks.into_any_element(), mode.into_any_element()],
-            vec![
-                add.into_any_element(),
-                speak.into_any_element(),
-                send.into_any_element(),
-            ],
-        )
+        Piece::new().left(mode).middle(asks).right(add).right(speak)
     }
 
     pub(super) fn field(&self, hang: Hang, cx: &Context<Self>) -> Field {
@@ -294,9 +273,13 @@ impl Workspace {
                 this.turn_field(true, window, cx)
             })));
         if hang.open > 0. {
+            let says = if self.agent { "Ask" } else { "Search" };
+            let press = press(act(&cx.entity(), |this, window, cx| {
+                this.take_row(0, window, cx)
+            }));
             field = field
-                .part(self.controls(typed, cx))
-                .part(self.found_rows(cx));
+                .piece(self.piece(cx).draw())
+                .key(Return::new(says, press));
         }
         field
     }

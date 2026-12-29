@@ -28,15 +28,16 @@ use pictures::Pictures;
 
 use zephium_ui::dress::wear;
 use zephium_ui::material::{Lit, Reach, Relief};
-use zephium_ui::movement::{arrival, Opening, Spring};
-use zephium_ui::parts::field::{body, height, Hang, Under};
+use zephium_ui::movement::{arrival, Opening};
+use zephium_ui::parts::field::under::{pad, place, under, Hits};
+use zephium_ui::parts::field::{body, Hang, Under};
 use zephium_ui::parts::ground::{self, Layout};
 use zephium_ui::parts::{
     menu_at, panel_size, Body, Button, ButtonKind, ButtonSize, Flyout, Handler, KeyHint, Menu,
     MenuButton, MenuItem, Opens, RunState, Segment, Segmented, Slider, Switch, Turning, Typed as _,
 };
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{motion as time, radius, size, space, text, ActiveLook as _, Look, Mode};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Mode};
 
 pub const SIZE: Size<Pixels> = Size {
     width: px(1440.),
@@ -144,8 +145,6 @@ pub struct Workspace {
     watching: HashSet<usize>,
     opening: Opening,
     input: Entity<InputState>,
-    /// How tall the open field is; it follows the number of rows.
-    tall: Spring,
     row: usize,
     row_by_keys: bool,
     agent: bool,
@@ -192,14 +191,13 @@ impl Workspace {
             InputEvent::Change => {
                 this.row = 0;
                 this.row_by_keys = false;
-                this.measure(cx);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.take_row(this.row, window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
         });
         let focus = cx.focus_handle();
-        let mut this = Self {
+        Self {
             pictures,
             desks: Desks::new(),
             here: Desks::HEADPHONES,
@@ -209,7 +207,6 @@ impl Workspace {
             watching: HashSet::new(),
             opening: Opening::field(),
             input,
-            tall: Spring::at(f32::from(field::open_height()), time::close()),
             row: 0,
             row_by_keys: false,
             agent: false,
@@ -230,9 +227,7 @@ impl Workspace {
             focus,
             live: false,
             _subscriptions: vec![typing],
-        };
-        this.measure(cx);
-        this
+        }
     }
 
     /// As the pictures show it.
@@ -250,8 +245,6 @@ impl Workspace {
         };
         this.input
             .update(cx, |input, cx| input.set_value(field::ASKED, window, cx));
-        this.measure(cx);
-        this.tall = Spring::at(this.tall.target(), time::close());
         if open {
             this.opening = this.opening.opened();
             this.input.update(cx, |input, cx| input.focus(window, cx));
@@ -277,7 +270,6 @@ impl Workspace {
                 input.select_all(window, cx);
             });
             self.row = 0;
-            self.measure(cx);
         } else {
             self.speaking = false;
             window.focus(&self.focus, cx);
@@ -292,14 +284,6 @@ impl Workspace {
             &self.desks,
             self.here,
         )
-    }
-
-    /// Sends the field's foot to where its rows end.
-    fn measure(&mut self, cx: &mut Context<Self>) {
-        let tall = height(self.found(cx).len());
-        let open = self.opening.part() > 0.;
-        let reduce = cx.look().reduce_motion || !open;
-        self.tall.aim(f32::from(tall), time::close(), reduce);
     }
 
     fn take_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -643,11 +627,7 @@ impl Render for Workspace {
         let look = cx.look();
         self.beat(window, cx);
         let now = cx.background_executor().now();
-        let moving = [
-            self.opening.step(now),
-            self.tall.step(now),
-            self.sidebar.step(now),
-        ];
+        let moving = [self.opening.step(now), self.sidebar.step(now)];
         if moving.contains(&true) {
             window.request_animation_frame();
         }
@@ -663,8 +643,7 @@ impl Render for Workspace {
             well,
             whole: well,
             open,
-            tall: px(self.tall.value()),
-            below: px(0.),
+            piece: Some(size::field_piece().0),
             beside: px(0.),
             over: None,
             corners: (None, None),
@@ -678,6 +657,13 @@ impl Render for Workspace {
         let (run, time) = self.run(window, cx);
         let sidebar = (side > 0.).then(|| self.sidebar(run, time.into(), cx));
         let field = self.field(hang, cx);
+        let rows = self.found(cx).len();
+        let found = (open > 0. && rows > 0).then(|| {
+            let settled = Hang { open: 1., ..hang };
+            let at = place(&settled, Hits::height(&[rows]) + pad() * 2.);
+            let rows = div().p(pad()).child(self.found_rows(cx));
+            under(at, open, rows, window, cx)
+        });
         let desk = &self.desks.all[self.here];
         let carries = self.hand.as_ref().is_some_and(|hand| hand.carries);
         div()
@@ -767,6 +753,7 @@ impl Render for Workspace {
             .child(self.head(well, side, cx))
             .child(self.foot(cx))
             .child(body(hang, Under::Own))
+            .children(found)
             .child(field)
             .when(side > 0., |el| {
                 el.child(

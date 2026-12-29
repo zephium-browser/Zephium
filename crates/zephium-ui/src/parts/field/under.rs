@@ -1,4 +1,4 @@
-//! What lies under the line of the open field, on the same sheet: what the
+//! What lies under the open field, in a card of its own with a gap: what the
 //! words lead to, the places the person was at, or the models to choose from.
 
 use std::rc::Rc;
@@ -6,19 +6,18 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Div, ElementId, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, RenderImage,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
-    StyledText, Window,
+    div, img, point, relative, size as area, AnyElement, App, Bounds, Div, ElementId, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels,
+    RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, StyledText, Window,
 };
 
 use super::Hang;
-use crate::material::{edge_layer, focus_ring};
+use crate::material::{edge_layer, focus_ring, Reach, Relief};
 use crate::parts::card::pane_edge;
 use crate::parts::slip::Ground;
 use crate::parts::{covers, Changed, Handler, Held, Place, Slip, Touch, Typed};
-use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, motion, radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{motion, radius, size, space, text, ActiveLook, Depth};
 
 /// Between the sheet's edge and what is in it.
 pub fn pad() -> Pixels {
@@ -30,36 +29,48 @@ pub fn corner() -> Pixels {
     radius::inner(radius::window(), pad())
 }
 
-/// What is under the line, `shown` of the way there. It has the width of the
-/// field at rest from its first frame, and the sheet unrolls over it.
+/// Where that card lies under the field at rest in `settled`, `high` high: as
+/// wide as the piece it hangs from.
+pub fn place(settled: &Hang, high: Pixels) -> Bounds<Pixels> {
+    let (line, from) = (settled.bounds(), settled.piece());
+    // One thing alone on the piece makes it too narrow to line up with.
+    let wide = size::field_piece().0.min(line.size.width);
+    let middle = line.center().x;
+    let top = from.map_or(line.bottom(), |piece| piece.bottom()) + space::s8();
+    Bounds::new(point((middle - wide / 2.).round(), top), area(wide, high))
+}
+
+/// The card, `shown` of the way there. It has its place and its width from its
+/// first frame.
 pub fn under(
-    hang: &Hang,
-    settled: &Hang,
+    at: Bounds<Pixels>,
     shown: f32,
     content: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let (line, sheet, rest) = (hang.bounds(), hang.sheet(), settled.bounds());
+    let look = cx.look();
+    let round = radius::window();
     div()
         .absolute()
-        .left(sheet.left())
-        .top(line.bottom())
-        .w(sheet.size.width)
-        .h(hang.below)
+        .left(at.left())
+        .top(at.top() - motion::menu_rise() * (1. - shown))
+        .w(at.size.width)
+        .h(at.size.height)
+        .opacity(shown)
         .occlude()
-        .rounded_b(radius::window())
-        .overflow_hidden()
+        .rounded(round)
+        .bg(look.tone.overlay)
+        .shadow(look.shadow(Depth::Overlay))
         .child(covers("under-field", window, cx))
         .child(
             div()
-                .absolute()
-                .left(rest.left() - sheet.left())
-                .top(-motion::menu_rise() * (1. - shown))
-                .w(rest.size.width)
-                .opacity(shown)
+                .size_full()
+                .rounded(round)
+                .overflow_hidden()
                 .child(content),
         )
+        .child(edge_layer(round, look.edge(Relief::Raised, Reach::Panel)))
 }
 
 /// One thing the words lead to.
@@ -329,7 +340,6 @@ pub struct Glance {
     pub mark: AnyElement,
     /// The same, as large as it stands in a place without a picture.
     pub large: AnyElement,
-    pub ticked: bool,
 }
 
 /// Up to a handful of places beside each other.
@@ -429,32 +439,12 @@ impl RenderOnce for Glances {
                         ),
                         None => el.flex().items_center().justify_center().child(place.large),
                     })
-                    .child(edge_layer(inner, pane_edge(&look)))
-                    .when(place.ticked, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top(space::s6())
-                                .right(space::s6())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(size::badge())
-                                .rounded_full()
-                                .bg(look.main.top)
-                                .shadow(look.shadow(Depth::Control))
-                                .child(
-                                    Glyph::new(Sign::Tick)
-                                        .size(size::mark())
-                                        .color(look.ink.on_ink),
-                                ),
-                        )
-                    });
+                    .child(edge_layer(inner, pane_edge(&look)));
                 let el = div()
                     .id(("glance", i))
                     .role(Role::ListItem)
                     .aria_label(place.name.clone())
-                    .aria_selected(place.ticked || here)
+                    .aria_selected(here)
                     .relative()
                     .flex()
                     .flex_col()
@@ -478,20 +468,14 @@ impl RenderOnce for Glances {
                                     .min_w_0()
                                     .one_line()
                                     .step(text::small())
-                                    .text_color(if here || place.ticked {
+                                    .text_color(if here {
                                         look.ink.primary
                                     } else {
                                         look.ink.secondary
                                     })
                                     .child(place.name),
                             ),
-                    )
-                    .when(place.ticked && !here, |el| {
-                        el.child(edge_layer(
-                            corner,
-                            crate::material::Edge::closed(look.ink.faint, line::edge()),
-                        ))
-                    });
+                    );
                 div()
                     .id(("glance-place", i))
                     .flex_1()
