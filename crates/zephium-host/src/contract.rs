@@ -1113,6 +1113,7 @@ impl Window {
     ) {
         use crate::voice::live::{Failure, Service, Session};
         use zephium_agentic::lead::keys;
+        crate::diagnostics::hear_voice();
         let (private, temporary, store) = (self.private, self.temporary, self.export_store.clone());
         Session::start(
             async move {

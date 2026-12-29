@@ -85,6 +85,10 @@ pub(in crate::shell) fn moments() -> Vec<Moment> {
             vec![Event::Ended(Failure::Device(Fault::MicrophoneDenied))],
         ),
         ("16-quiet", vec![Event::Ended(Failure::Quiet)]),
+        (
+            "17-not-started",
+            vec![Event::Ended(Failure::Device(Fault::NotStarted))],
+        ),
     ]
 }
 

@@ -156,6 +156,7 @@ pub(in crate::shell) fn help(issue: Fault) -> (&'static str, &'static str) {
         Fault::NoMicrophone => ("Connect a microphone or choose one in Sound.", input),
         #[cfg(not(windows))]
         Fault::NoMicrophone => ("Choose an available microphone in Sound.", input),
+        Fault::NotStarted => ("The microphone didn’t start. Try again.", ""),
         #[cfg(windows)]
         Fault::MicrophoneBusy => ("Close the other app using the microphone.", ""),
         #[cfg(windows)]

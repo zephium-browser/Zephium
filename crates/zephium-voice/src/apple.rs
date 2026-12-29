@@ -23,7 +23,9 @@ use objc2_speech::{
 
 use crate::failure::{domain_tag, Failure};
 use crate::stitch::Stitch;
-use crate::{pick_locale, Core, Ending, Fault, Listener, Outcome, Permission, Recognition};
+use crate::{
+    pick_locale, Core, Ending, Fault, Listener, Outcome, Permission, Recognition, Trouble,
+};
 
 /// How long a permission prompt may stay up before the take gives up.
 const PROMPT_WAIT: Duration = Duration::from_secs(300);
@@ -510,6 +512,7 @@ impl Capture {
                 // SAFETY: cancelling a live task.
                 unsafe { on_device.task.cancel() };
             }
+            crate::report(Trouble::Input, channels.into());
             return Err(Fault::NoMicrophone);
         }
         let core = Arc::new(Core::new(
@@ -564,10 +567,10 @@ impl Capture {
             capture.engine.prepare();
             capture.engine.startAndReturnError()
         };
-        if started.is_err() {
-            capture.listener.note("engine did not start");
+        if let Err(error) = started {
+            crate::report(Trouble::Engine, error.code() as i64);
             capture.abandon();
-            return Err(Fault::NoMicrophone);
+            return Err(Fault::NotStarted);
         }
         capture.listener.note(&format!(
             "capture started rate={rate} channels={channels} on_device={}",
