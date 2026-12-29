@@ -883,6 +883,8 @@ impl EngineHost {
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let local_pdf = event_permit.document.is_some();
+        #[cfg(windows)]
+        let pdf_press = local_pdf.then(|| self.chrome.pdf_press(id.get()));
         let public_target = move |target: &str| {
             if local_pdf {
                 return crate::document::observed(target);
@@ -1880,9 +1882,16 @@ impl EngineHost {
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
             let popup_visible = presentation_permit.clone();
+            #[cfg(windows)]
+            let popup_press = pdf_press.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
                 if local_pdf {
-                    if features.user_initiated
+                    #[cfg(windows)]
+                    let clicked =
+                        popup_press.as_ref().is_some_and(|take| take()) && features.user_initiated;
+                    #[cfg(target_os = "macos")]
+                    let clicked = features.user_initiated;
+                    if clicked
                         && popup_visible.load(Ordering::Acquire)
                         && let Some(url) = zephium_core::navigation::external_target(&url)
                     {
@@ -3588,10 +3597,13 @@ impl EngineHost {
             let sink = self.sink.clone();
             let visible = presentation_permit.clone();
             let item = id.get();
-            let link = move |target: String| {
-                if visible.load(Ordering::Acquire)
-                    && let Some(url) = zephium_core::navigation::external_target(&target)
-                {
+            let take = pdf_press?;
+            let link = move |target: Option<&str>| {
+                if let Some(url) = crate::platform::imp::document::link_target(
+                    take(),
+                    visible.load(Ordering::Acquire),
+                    target,
+                ) {
                     permit.emit(
                         &sink,
                         EngineEvent::NewWindowRequested {

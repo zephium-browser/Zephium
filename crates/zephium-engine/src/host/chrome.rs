@@ -35,6 +35,17 @@ impl ChromeLayer for Composed {
 
 #[cfg(target_os = "windows")]
 impl Composed {
+    /// Follow reparenting, but never a replacement destination with the same item id.
+    pub(super) fn pdf_press(&self, id: ItemId) -> impl Fn() -> bool + Clone + use<> {
+        let place = self.pages.get(&id).map(Rc::downgrade);
+        move || {
+            let Some(place) = place.as_ref().and_then(Weak::upgrade) else {
+                return false;
+            };
+            matches!(place.page(), Drawn::By(page) if page.take_pdf_press() && place.presented.get())
+        }
+    }
+
     /// Whether a window draws this one, or will.
     pub(super) fn places(&self, id: ItemId) -> bool {
         self.pages.contains_key(&id)
@@ -65,11 +76,7 @@ impl Composed {
 
 #[cfg(target_os = "windows")]
 impl EngineHost {
-    pub(crate) fn attach_visual(
-        &mut self,
-        id: ItemId,
-        page: Rc<dyn WebView2CompositionHost>,
-    ) -> bool {
+    pub(crate) fn attach_visual(&mut self, id: ItemId, page: Rc<dyn crate::PageVisual>) -> bool {
         let views = &self.views;
         self.chrome.pages.retain(|item, place| {
             views.contains_key(item)
@@ -108,7 +115,7 @@ struct Binding {
 #[derive(Default)]
 struct Destination {
     /// Nothing while it waits.
-    page: RefCell<Option<Weak<dyn WebView2CompositionHost>>>,
+    page: RefCell<Option<Weak<dyn crate::PageVisual>>>,
     binding: RefCell<Option<Binding>>,
     presented: Cell<bool>,
 }
@@ -116,7 +123,7 @@ struct Destination {
 #[cfg(target_os = "windows")]
 enum Drawn {
     Waiting,
-    By(Rc<dyn WebView2CompositionHost>),
+    By(Rc<dyn crate::PageVisual>),
     Gone,
 }
 
@@ -131,7 +138,7 @@ impl Destination {
         }
     }
 
-    fn give(&self, page: Rc<dyn WebView2CompositionHost>) -> windows_core::Result<()> {
+    fn give(&self, page: Rc<dyn crate::PageVisual>) -> windows_core::Result<()> {
         let binding = self.binding.take();
         if let Some(mut binding) = binding {
             if let Some(detach) = binding.detach.take() {
@@ -202,6 +209,12 @@ impl WebView2CompositionHost for Destination {
 fn presentation_waits_for_the_new_stage_on_each_move() {
     #[derive(Default)]
     struct Visual(Cell<bool>);
+
+    impl crate::PageVisual for Visual {
+        fn take_pdf_press(&self) -> bool {
+            false
+        }
+    }
 
     impl WebView2CompositionHost for Visual {
         fn set_presented(&self, visible: bool) -> windows_core::Result<()> {

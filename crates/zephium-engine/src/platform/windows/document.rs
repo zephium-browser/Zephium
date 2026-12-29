@@ -54,11 +54,18 @@ fn header(headers: &ICoreWebView2HttpRequestHeaders, name: PCWSTR) -> Result<Opt
         .ok_or_else(|| E_INVALIDARG.into())
 }
 
+pub(crate) fn link_target(pressed: bool, visible: bool, target: Option<&str>) -> Option<url::Url> {
+    if !pressed || !visible {
+        return None;
+    }
+    zephium_core::navigation::external_target(target?)
+}
+
 pub(crate) fn open(
     view: &wry::WebView,
     url: &str,
     permit: EventPermit,
-    link: impl Fn(String) + 'static,
+    link: impl Fn(Option<&str>) + 'static,
 ) -> Result<()> {
     if permit.document.is_none() || !permit.allows_navigation(url) {
         return Err(E_ACCESSDENIED.into());
@@ -88,19 +95,16 @@ pub(crate) fn open(
                     .as_ref()
                     .is_some_and(|url| policy.allows_navigation(url))
                 {
+                    link(None);
                     return Ok(());
                 }
                 args.SetCancel(true)?;
-                let mut user = Default::default();
+                // The PDF viewer reports even a clicked link as automatic.
+                // Spend the surface press on the first attempt, including a
+                // redirect, an unreadable target or a refused scheme.
                 let mut redirect = Default::default();
-                args.IsUserInitiated(&mut user)?;
-                args.IsRedirected(&mut redirect)?;
-                if user.as_bool()
-                    && !redirect.as_bool()
-                    && let Some(url) = target
-                {
-                    link(url)
-                }
+                let direct = args.IsRedirected(&mut redirect).is_ok() && !redirect.as_bool();
+                link(target.as_deref().filter(|_| direct));
                 Ok(())
             }));
         core.add_NavigationStarting(&navigation, &mut 0)?;
@@ -172,6 +176,24 @@ pub(crate) fn open(
         core.cast::<ICoreWebView2_2>()?
             .NavigateWithWebResourceRequest(&initial)
     }
+}
+
+#[test]
+fn only_a_presented_press_can_open_a_web_target() {
+    for web in ["http://example.org/", "https://example.org/"] {
+        assert!(link_target(true, true, Some(web)).is_some());
+        assert!(link_target(false, true, Some(web)).is_none());
+        assert!(link_target(true, false, Some(web)).is_none());
+    }
+    for refused in [
+        "file:///private",
+        "javascript:void(0)",
+        "custom:open",
+        "about:blank",
+    ] {
+        assert!(link_target(true, true, Some(refused)).is_none());
+    }
+    assert!(link_target(true, true, None).is_none());
 }
 
 #[test]
