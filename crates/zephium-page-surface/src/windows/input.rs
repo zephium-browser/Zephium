@@ -21,9 +21,10 @@ pub(super) fn observe_entry(window: &mut Window, hitbox: gpui::Hitbox, mut insid
 }
 
 pub(super) fn mouse(weak: &Weak<Page>, event: &PlatformInput) -> DispatchEventResult {
-    let handled = weak
-        .upgrade()
-        .is_some_and(|page| page.route(event, true).unwrap_or(false));
+    let handled = weak.upgrade().is_some_and(|page| {
+        let native = page.pdf_button(event);
+        page.route(event, true, native).unwrap_or(false)
+    });
     DispatchEventResult {
         propagate: !handled,
         default_prevented: handled,
@@ -86,7 +87,12 @@ impl Page {
         }
     }
 
-    pub(super) fn route(self: &Rc<Self>, event: &PlatformInput, focus: bool) -> Result<bool> {
+    pub(super) fn route(
+        self: &Rc<Self>,
+        event: &PlatformInput,
+        focus: bool,
+        native: Option<pdf::Button>,
+    ) -> Result<bool> {
         let Some(binding) = self.live() else {
             return Ok(false);
         };
@@ -126,6 +132,7 @@ impl Page {
         };
         let leave = matches!(event, PlatformInput::MouseExited(_));
         if leave || (self.buttons.get() == 0 && !self.hit(client)) {
+            self.pdf_press.clear();
             if self.hover.replace(false) {
                 send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE.0 as u32, 0)?;
             }
@@ -145,12 +152,24 @@ impl Page {
                     }
                 }
                 self.buttons.set(self.buttons.get() | mask);
-                send(kind, data)?;
+                self.pdf_press
+                    .down(native.filter(|_| self.pdf_hit(&binding, client)), client);
+                if let Err(error) = send(kind, data) {
+                    self.pdf_press.clear();
+                    return Err(error.into());
+                }
             }
             PlatformInput::MouseUp(e) => {
                 let (kind, mask, data) = button(e.button, false, false);
+                // GPUI releases capture before dispatching up. The matching
+                // down on this page and the current hit test survive that.
+                self.pdf_press
+                    .up(native.filter(|_| self.pdf_hit(&binding, client)), client);
                 self.buttons.set(self.buttons.get() & !mask);
                 let result = send(kind, data);
+                if result.is_err() {
+                    self.pdf_press.clear();
+                }
                 if self.buttons.get() == 0 && unsafe { GetCapture() } == self.hwnd {
                     unsafe {
                         let _ = ReleaseCapture();
@@ -159,12 +178,14 @@ impl Page {
                 result?;
             }
             PlatformInput::MouseMove(_) => {
+                self.pdf_press.moved(client);
                 send(WM_MOUSEMOVE, 0)?;
                 #[cfg(feature = "measure-overlay")]
                 self.moves_sent.set(self.moves_sent.get().wrapping_add(1));
                 self.cursor();
             }
             PlatformInput::Scroll(e) => {
+                self.pdf_press.clear();
                 // Lines already carry the person's wheel setting, which the
                 // page applies itself.
                 let (x, y) = match e.delta {
