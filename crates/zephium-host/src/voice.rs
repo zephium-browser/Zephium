@@ -101,6 +101,7 @@ impl Input {
 }
 
 pub fn listen(voice: Arc<dyn Conversation>, control: Arc<Control>) -> Result<Input, Fault> {
+    crate::diagnostics::hear_voice();
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::AcqRel) {
         #[cfg(windows)]

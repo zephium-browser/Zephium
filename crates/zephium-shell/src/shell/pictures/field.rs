@@ -341,20 +341,20 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.turn_along(ids[2], w, cx);
     })?;
     shots.take("22-asked-about")?;
-    shots.bench.update(|s, w, cx| s.open_models(w, cx))?;
+    shots.bench.update(|s, w, cx| s.open_models(false, w, cx))?;
     shots.take("23-models")?;
     shots.bench.update(|s, w, cx| {
         s.close_models(w, cx);
         s.set(P::AnswerModel, V::Text("zephium/opus".into()), cx);
         s.set(P::Thinking, V::Text("max".into()), cx);
         s.set(P::Models, V::Text("zephium/opus\nzephium/luna".into()), cx);
-        s.open_models(w, cx);
+        s.open_models(false, w, cx);
     })?;
     shots.take("24-models-maker")?;
     shots.bench.update(|s, w, cx| {
         s.field.models.know(None);
         s.close_models(w, cx);
-        s.open_models(w, cx)
+        s.open_models(false, w, cx)
     })?;
     shots.take("25-models-out")?;
     // Opening asks for the list again, so the failure comes after that answer.

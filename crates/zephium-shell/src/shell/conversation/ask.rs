@@ -59,10 +59,6 @@ pub(in crate::shell) struct Speech {
     /// Where the earlier conversations are opened, for a check.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) earlier_at: crate::shell::check::Target,
-    /// They choose who answers, and began to here.
-    picks: bool,
-    /// There are no models to choose from.
-    lacks: bool,
     /// What they asked is asked in other words. It follows what came before
     /// that, not what came of it.
     instead: Option<ResourceId>,
@@ -110,7 +106,7 @@ impl Shell {
     pub(in crate::shell) fn speaks_here(&self, w: &Window, cx: &gpui::App) -> bool {
         let line = self.companion.line.as_ref();
         line.is_some_and(|(line, _)| line.focus_handle(cx).is_focused(w))
-            || self.companion.picks && self.choosing(w, cx)
+            || self.picks_beside() && self.choosing(w, cx)
     }
 
     fn typed_here(&self, cx: &gpui::App) -> String {
@@ -475,34 +471,20 @@ impl Shell {
         Some(opens.into_any_element())
     }
 
-    /// The list of models was opened from here and is closed again. It gives
-    /// the keyboard to the field at the top, which was not open.
-    pub(in crate::shell) fn keep_picking(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let chooses = self.field.models.open && !self.field.open && self.aside_out();
-        if chooses && !self.companion.picks {
-            self.companion.picks = true;
-            self.companion.lacks = false;
-        } else if self.companion.picks && !self.field.models.open {
-            self.companion.picks = false;
-            self.field.close(w, cx);
-            if self.aside_out() && self.places.open.is_none() {
-                self.speak_here(w, cx);
-            }
-        }
+    /// The menu of who answers is open, and was opened from here.
+    fn picks_beside(&self) -> bool {
+        self.field.models.open && self.field.models.beside
     }
 
-    /// With no models there is nothing to find, and the field at the top takes
-    /// the keyboard back to its words. Asked for here, it belongs to these.
-    pub(in crate::shell) fn keep_spoken(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let taken = |s: &Self| s.field.input.focus_handle(cx).is_focused(w);
-        if self.companion.picks && !self.field.open && taken(self) {
-            self.companion.lacks = true;
-            self.speak_here(w, cx);
+    /// The menu goes with the place it was opened from.
+    pub(in crate::shell) fn keep_picking(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picks_beside() && !self.aside_out() {
+            self.close_models(w, cx);
         }
     }
 
     fn put_models_away(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.companion.picks {
+        if self.picks_beside() {
             self.close_models(w, cx);
         }
     }
@@ -548,7 +530,7 @@ impl Shell {
     }
 
     fn talk_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.companion.picks {
+        if self.picks_beside() {
             return self.models_key(e, w, cx);
         }
         let key = e.keystroke.key.as_str();
@@ -795,7 +777,7 @@ impl Shell {
                 along: self.talk_along(cx),
                 names,
                 words: written.into_any_element(),
-                tools: vec![self.can_add(cx), self.model_choice(false, cx)],
+                tools: vec![self.can_add(cx), self.model_choice(true, false, cx)],
                 ends: vec![end.into_any_element()],
                 bare: false,
             }
@@ -805,11 +787,11 @@ impl Shell {
 
     /// The list of who can answer, over the field it was opened from.
     fn picks_here(&self, room: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.companion.picks || !self.field.models.open {
+        if !self.picks_beside() {
             return None;
         }
         let look = cx.look();
-        let high = match self.companion.lacks {
+        let high = match self.without_models(cx).is_some() {
             true => Models::height_without(),
             false => Models::height(),
         };

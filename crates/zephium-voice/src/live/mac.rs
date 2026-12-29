@@ -1,4 +1,5 @@
 use super::*;
+use crate::Trouble;
 use block2::RcBlock;
 use objc2::AnyThread;
 use objc2_avf_audio::{
@@ -8,11 +9,11 @@ use objc2_avf_audio::{
     AVAudioVoiceProcessingOtherAudioDuckingLevel,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString,
+    NSDistributedNotificationCenter, NSError, NSNotification, NSNotificationCenter, NSString,
 };
 use std::ptr::NonNull;
 
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSWorkspace, NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
@@ -60,12 +61,20 @@ impl Drop for Observers {
 }
 pub(super) fn run(link: &Arc<Link>) -> Result<(), Fault> {
     crate::apple::ask_microphone()?;
-    let clean = open(link, true);
-    if clean != Err(Fault::NoMicrophone) || !link.active() {
+    // The pool lets go of the first engine's devices before the second.
+    let clean = autoreleasepool(|_| open(link, true));
+    if !matches!(clean, Err(Fault::NoMicrophone | Fault::NotStarted)) || !link.active() {
         return clean;
     }
     // Some devices cannot take our own voice out. The gate does without.
-    open(link, false)
+    // What the first try made of the devices takes a moment to be gone.
+    std::thread::sleep(Duration::from_millis(400));
+    autoreleasepool(|_| open(link, false))
+}
+
+fn failed(trouble: Trouble, error: &NSError) -> Fault {
+    crate::report(trouble, error.code() as i64);
+    Fault::NotStarted
 }
 
 fn open(link: &Arc<Link>, cancel: bool) -> Result<(), Fault> {
@@ -81,7 +90,7 @@ fn open(link: &Arc<Link>, cancel: bool) -> Result<(), Fault> {
         if cancel {
             input
                 .setVoiceProcessingEnabled_error(true)
-                .map_err(|_| Fault::NoMicrophone)?;
+                .map_err(|error| failed(Trouble::Processing, &error))?;
             // Music goes on, only a little lower.
             if objc2::available!(macos = 14.0) {
                 input.setVoiceProcessingOtherAudioDuckingConfiguration(
@@ -95,6 +104,7 @@ fn open(link: &Arc<Link>, cancel: bool) -> Result<(), Fault> {
         let format = input.outputFormatForBus(0);
         let rate = format.sampleRate();
         if !(8000.0..=192000.0).contains(&rate) || format.channelCount() == 0 {
+            crate::report(Trouble::Input, format.channelCount().into());
             return Err(Fault::NoMicrophone);
         }
         // Voice processing puts its result into the first channel. The others
@@ -123,6 +133,18 @@ fn open(link: &Arc<Link>, cancel: bool) -> Result<(), Fault> {
         .ok_or(Fault::Playback)?;
         engine.attachNode(&player);
         engine.connect_to_format(&player, &engine.mainMixerNode(), Some(&mono));
+        if cancel {
+            // Voice processing starts only when what is played has the rate of
+            // what is heard. The mixer would take the speakers' rate.
+            let speakers = engine.outputNode().outputFormatForBus(0).channelCount();
+            let played = AVAudioFormat::initStandardFormatWithSampleRate_channels(
+                AVAudioFormat::alloc(),
+                rate,
+                speakers.clamp(1, 2),
+            )
+            .ok_or(Fault::Playback)?;
+            engine.connect_to_format(&engine.mainMixerNode(), &engine.outputNode(), Some(&played));
+        }
         input.installTapOnBus_bufferSize_format_block(0, 480, Some(&format), RcBlock::as_ptr(&tap));
         // Teardown runs on this worker, not in the notification.
         let center = NSNotificationCenter::defaultCenter();
@@ -141,7 +163,7 @@ fn open(link: &Arc<Link>, cancel: bool) -> Result<(), Fault> {
             engine.prepare();
             engine
                 .startAndReturnError()
-                .map_err(|_| Fault::NoMicrophone)?;
+                .map_err(|error| failed(Trouble::Engine, &error))?;
             let mut generation = 0;
             while link.active() {
                 if !engine.isRunning() {
