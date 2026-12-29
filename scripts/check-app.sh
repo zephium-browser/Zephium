@@ -8,7 +8,7 @@ if [ "${ZEPHIUM_CHECK_ONLY:-}" = documents ]; then set -- documents; fi
 if [ "${ZEPHIUM_CHECK_ONLY:-}" = asks ]; then set -- asks; fi
 # A conversation, its restart in between. The model behind it costs money.
 if [ "${1:-}" = talks ]; then
-    export ZEPHIUM_CHECK_TALKS=first ZEPHIUM_CHECK_ASK=talks
+    export ZEPHIUM_CHECK_TALKS="${ZEPHIUM_CHECK_TALKS:-first}" ZEPHIUM_CHECK_ASK=talks
     set -- asks
 fi
 if [ "${1:-}" = asks ]; then

@@ -31,6 +31,8 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn speaks(&mut self, stage: &str) -> Result<()> {
         match stage {
             "first" => self.speaks_first().await,
+            "canvas" => self.speaks_canvas().await,
+            "look" => self.looks_again().await,
             _ => self.speaks_again().await,
         }
     }
@@ -117,7 +119,18 @@ impl<H: Capture> Check<'_, H> {
                 Until::After(ms) => at > ms,
                 Until::Shown(letters) => shown > letters,
             };
-            if enough || at > 300_000 {
+            if enough || at > 120_000 {
+                break false;
+            }
+            // It would wait for somebody to open a page.
+            let needs = self.shell.read_with(self.cx, |s, _| {
+                matches!(
+                    s.running.as_ref().map(|r| &r.view.now),
+                    Some(answer::Now::NeedsPage(_))
+                )
+            })?;
+            if needs && at > 20_000 {
+                record("no page has to be opened", false);
                 break false;
             }
             self.pause(8).await;
@@ -260,6 +273,52 @@ impl<H: Capture> Check<'_, H> {
         self.picture("09-code-begins", None).await?;
         self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
+        Ok(())
+    }
+
+    /// One question alone, of three pages chosen on the canvas, with
+    /// something said meanwhile.
+    async fn speaks_canvas(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let mut cards = vec![];
+        for url in [OTHERS[0], OTHERS[1], PAGE] {
+            cards.push(self.enter(url).await?);
+            self.pause(2500).await;
+        }
+        self.update(|s, w, cx| s.go_back(w, cx))?;
+        self.pause(1500).await;
+        self.update(|s, _, cx| {
+            s.canvas.update(cx, |c, cx| {
+                c.selection.ids = cards.iter().map(|id| canvas_id(*id)).collect();
+                cx.notify();
+            });
+        })?;
+        self.talk_out().await?;
+        self.picture("06-canvas-begins", None).await?;
+        self.say_here("Which one should I take?")?;
+        self.hears("asks", false, Until::After(1200)).await?;
+        self.say_here("We have two small children and only a morning.")?;
+        self.pause(300).await;
+        self.picture("07-canvas-told", None).await?;
+        let ok = self.hears("canvas", true, Until::Over).await?;
+        record("three pages held against each other", ok);
+        self.pause(2500).await;
+        self.picture("08-canvas-said", None).await?;
+        Ok(())
+    }
+
+    async fn looks_again(&mut self) -> Result<()> {
+        self.pause(2500).await;
+        self.talk_out().await?;
+        self.pause(1500).await;
+        self.picture("11-restarted", None).await?;
+        let said = self.shell.read_with(self.cx, |s, cx| {
+            let dialogue = s.dialogue.read(cx);
+            let run = dialogue.runs().next();
+            let came = run.and_then(|run| dialogue.came(run));
+            came.map(|(_, came)| came.said.len())
+        })?;
+        record("what was said meanwhile is there again", said == Some(1));
         Ok(())
     }
 
