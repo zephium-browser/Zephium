@@ -25,7 +25,6 @@ import {
 const native = vi.hoisted(() => ({
   status: null as PageAssistStatusV1 | null,
   statusCalls: 0,
-  cancelVoice: vi.fn(async () => true),
   ask: vi.fn(async () => ({ reply: 2, fault: null })),
   stop: vi.fn(async () => true),
   focus: vi.fn(async () => true),
@@ -50,6 +49,12 @@ const native = vi.hoisted(() => ({
   remove: vi.fn(async () => true),
   url: vi.fn(async () => ({ accepted: true, operation_id: null })),
   surface: vi.fn(async () => true),
+  startVoice: vi.fn(async (_request: string) => ({
+    take: 7,
+    engine: "on_device" as const,
+    fault: null,
+  })),
+  cancelVoice: vi.fn(async () => true),
 }));
 
 vi.mock("$features/work", async (importOriginal) => {
@@ -67,7 +72,7 @@ vi.mock("$shared/ipc/bindings", async () => {
       native.statusCalls++;
       return native.status!;
     },
-    voiceStart: async () => ({ take: 7, engine: "on_device", fault: null }),
+    voiceStart: native.startVoice,
     voiceCancel: native.cancelVoice,
     pageAssistAsk: native.ask,
     pageAssistStop: native.stop,
@@ -195,12 +200,28 @@ test("Escape cancels dictation before it closes the panel", async () => {
   const { screen, field, onclose } = await open(status());
   await screen.getByRole("button", { name: "Dictate", exact: true }).click();
   await expect.element(screen.getByRole("button", { name: "Stop and insert" })).toHaveFocus();
+  expect(native.startVoice).toHaveBeenCalledOnce();
+  const [request] = native.startVoice.mock.calls[0]!;
+
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => native.cancelVoice.mock.calls.length).toBe(1);
+  await expect.poll(() => native.cancelVoice).toHaveBeenCalledWith(request, 7);
   await expect.element(field).toHaveFocus();
   expect(onclose).not.toHaveBeenCalled();
+
+  await field.fill("Read this page");
+  emitNativeEvent("voiceChanged", {
+    request,
+    take: 7,
+    phase: "done",
+    engine: "on_device",
+    partial: null,
+    text: "Late transcript",
+    fault: null,
+  });
+  await expect.element(field).toHaveValue("Read this page");
   await userEvent.keyboard("{Escape}");
   expect(onclose).toHaveBeenCalledOnce();
+  expect(native.cancelVoice).toHaveBeenCalledOnce();
   await screen.unmount();
 });
 
