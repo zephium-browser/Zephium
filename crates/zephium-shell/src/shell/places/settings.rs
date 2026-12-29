@@ -1280,42 +1280,48 @@ impl Shell {
 fn shortcut_page_and_search_keep_both_site_controls_accessible() -> anyhow::Result<()> {
     use crate::shell::{bench, Chrome};
 
-    bench::run_window(bench::Stage::default(), Chrome::Windows, false, |b| {
-        b.cx.simulate_accessibility_activation(b.window);
-        b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
-        b.settle(|_| true, |s| s.everyday.view.is_some())?;
-        let query = "launcher";
-        for end in 0..=query.len() {
-            let words = &query[..end];
-            if !words.is_empty() {
-                b.update(|s, w, cx| s.find_setting(words, w, cx))?;
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            b.cx.simulate_accessibility_activation(b.window);
+            b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+            b.settle(|_| true, |s| s.everyday.view.is_some())?;
+            let query = "launcher";
+            let prefixes = (0..=query.len()).map(|end| &query[..end]);
+            let singles = "abcdefghijklmnopqrstuvwxyz0123456789";
+            for words in prefixes.chain((0..singles.len()).map(|i| &singles[i..i + 1])) {
+                if !words.is_empty() {
+                    b.update(|s, w, cx| s.find_setting(words, w, cx))?;
+                }
+                b.cx.run_until_parked();
+                let tree = b.cx.update_window(b.window, |_, w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    w.debug_a11y_tree_json()
+                        .expect("settings accessibility tree")
+                })?;
+                let tree: serde_json::Value = serde_json::from_str(&tree)?;
+                let nodes = tree["nodes"].as_object().unwrap();
+                let mut ids = std::collections::HashSet::new();
+                for node in nodes.values() {
+                    let id = node["accesskit_id"].as_str().unwrap();
+                    assert!(ids.insert(id), "duplicate {id} for {words:?} on {chrome:?}");
+                }
+                let rows = |name: &str| {
+                    nodes
+                        .values()
+                        .filter(|n| n["aria"]["role"] == "Group" && n["aria"]["label"] == name)
+                        .count()
+                };
+                if query.starts_with(words) {
+                    assert_eq!(rows("Launcher"), 1, "{words:?} on {chrome:?}");
+                }
+                if words == "l" {
+                    assert_eq!(rows("The agent reads"), 2);
+                }
             }
-            b.cx.run_until_parked();
-            let tree = b.cx.update_window(b.window, |_, w, cx| {
-                w.simulate_next_frame(cx);
-                w.refresh();
-                w.draw(cx).clear(cx);
-                w.debug_a11y_tree_json()
-                    .expect("settings accessibility tree")
-            })?;
-            let tree: serde_json::Value = serde_json::from_str(&tree)?;
-            let nodes = tree["nodes"].as_object().unwrap();
-            let mut ids = std::collections::HashSet::new();
-            for node in nodes.values() {
-                let id = node["accesskit_id"].as_str().unwrap();
-                assert!(ids.insert(id), "duplicate {id} for {words:?}");
-            }
-            let rows = |name: &str| {
-                nodes
-                    .values()
-                    .filter(|n| n["aria"]["role"] == "Group" && n["aria"]["label"] == name)
-                    .count()
-            };
-            assert_eq!(rows("Launcher"), 1, "{words:?}");
-            if words == "l" {
-                assert_eq!(rows("The agent reads"), 2);
-            }
-        }
-        Ok(())
-    })
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
