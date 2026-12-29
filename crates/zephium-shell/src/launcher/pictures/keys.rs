@@ -301,7 +301,7 @@ fn film() -> anyhow::Result<()> {
             (To::Copied, held(true, true, false), "r"),
             (To::NewTask, held(true, false, true), "t"),
         ] {
-            shots.part.set(Some(px(0.)));
+            shots.gone.set(true);
             run(&mut shots, 45)?;
             let keys = crate::shell::places::keyboard::caps(&with, "");
             shots.pressed.replace(keys);
@@ -316,7 +316,7 @@ fn film() -> anyhow::Result<()> {
             shots.cx.update_window(window, |_, w, cx| {
                 launcher.update(cx, |launcher, cx| launcher.go_to(&to, w, cx))
             })?;
-            shots.part.set(None);
+            shots.gone.set(false);
             run(&mut shots, 22)?;
             shots.pressed.take();
             run(&mut shots, 60)?;

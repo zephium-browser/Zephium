@@ -265,6 +265,7 @@ pub struct Look {
     pub raised: Raised,
     pub shadow: Casts,
     pub sidebar_cover: f32,
+    pub launcher_cover: f32,
     pub buttons: Buttons,
     pub sidebar_pieces: Pieces,
     pub chosen_row: Pieces,
@@ -308,6 +309,7 @@ impl Look {
     /// The same look where the system has no blurred desktop to offer.
     pub fn solid(mut self) -> Self {
         self.sidebar_cover = 1.;
+        self.launcher_cover = 1.;
         self
     }
 
@@ -499,6 +501,17 @@ impl Number for Duration {
     }
 }
 
+impl<T: Number> Number for (T, T, T) {
+    type Written = (T::Written, T::Written, T::Written);
+    fn read(written: Self::Written) -> Result<Self, &'static str> {
+        Ok((
+            T::read(written.0)?,
+            T::read(written.1)?,
+            T::read(written.2)?,
+        ))
+    }
+}
+
 impl<T: Number> Number for (T, T) {
     type Written = (T::Written, T::Written);
     fn read(written: Self::Written) -> Result<Self, &'static str> {
@@ -640,6 +653,10 @@ numbers! {
         large: Step,
         display: Step,
         lead: Step,
+        typed: Step,
+        called: Step,
+        about: Step,
+        figure: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -660,6 +677,8 @@ numbers! {
         card: Pixels,
         well: Pixels,
         window: Pixels,
+        launcher: Pixels,
+        launcher_row: Pixels,
     } + {
         pub fn inner(outer: Pixels, inset: Pixels) -> Pixels {
             (outer - inset).max(gpui::px(2.))
@@ -737,13 +756,21 @@ numbers! {
         field_bar: Pixels,
         glance: Pixels,
         launcher: Pixels,
-        launcher_high: Pixels,
         launcher_line: Pixels,
-        launcher_app: Pixels,
+        launcher_gap: Pixels,
+        launcher_piece: Pixels,
+        launcher_air: (Pixels, Pixels, Pixels),
+        launcher_edge: Pixels,
+        launcher_words: Pixels,
+        launcher_face: (Pixels, Pixels),
+        launcher_beside: Pixels,
+        launcher_row: Pixels,
+        launcher_lead: Pixels,
+        launcher_icon: Pixels,
         launcher_mark: Pixels,
+        launcher_app: Pixels,
+        launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
-        launcher_picture: (Pixels, Pixels),
-        launcher_list: Pixels,
         thinking: Pixels,
         grid: Pixels,
         drag: Pixels,

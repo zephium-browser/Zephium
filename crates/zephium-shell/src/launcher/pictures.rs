@@ -12,6 +12,7 @@ use gpui::{
     div, img, prelude::*, px, size, AnyWindowHandle, HeadlessAppContext, Keystroke, ObjectFit,
     Render,
 };
+use zephium_ui::parts::launcher::{corners, whole, with_air};
 use zephium_ui::tokens::{radius, ActiveLook as _};
 use zephium_ui::Appearance;
 
@@ -30,23 +31,24 @@ struct Desk {
     launcher: Entity<Launcher>,
     sharp: Option<Arc<RenderImage>>,
     soft: Option<Arc<RenderImage>>,
-    /// How much of it is seen, in the film that shows what it could do instead.
-    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// It is closed, before it opens and after.
+    gone: Rc<std::cell::Cell<bool>>,
     /// What is pressed, written below it in a film.
     pressed: Rc<RefCell<SharedString>>,
 }
 
 const WIDE: f32 = 1100.;
-const HIGH: f32 = 760.;
+const HIGH: f32 = 680.;
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use zephium_ui::tokens::size;
         let look = cx.look();
-        let (wide, high) = (size::launcher(), size::launcher_high());
-        let left = (px(WIDE) - wide) / 2.;
-        let top = px(130.);
-        let whole = |image: Option<Arc<RenderImage>>| {
+        let (whole, air) = (whole(), with_air(whole()));
+        let (sides, above, _) = size::launcher_air();
+        let left = (px(WIDE) - whole.width) / 2.;
+        let top = px(90.);
+        let screen = |image: Option<Arc<RenderImage>>| {
             image.map(|image| {
                 img(image)
                     .absolute()
@@ -55,14 +57,11 @@ impl Render for Desk {
                     .object_fit(ObjectFit::Cover)
             })
         };
-        // The system's own material is a blur under a cover of this tone.
-        let cover = look.tone.material.opacity(0.72);
-        let gone = self.part.get() == Some(px(0.));
         let pressed = self.pressed.borrow().clone();
         let desk = div()
             .relative()
             .size_full()
-            .children(whole(self.sharp.clone()))
+            .children(screen(self.sharp.clone()))
             .children((!pressed.is_empty()).then(|| {
                 div()
                     .absolute()
@@ -78,45 +77,44 @@ impl Render for Desk {
                             .child(zephium_ui::parts::launcher::KeyCaps::new(pressed)),
                     )
             }));
-        if gone {
+        if self.gone.get() {
             return desk;
         }
-        desk.child(
+        // The system lays its material under each piece: the desktop, blurred.
+        let under = |from: gpui::Pixels, high: gpui::Pixels, round: gpui::Pixels| {
+            let top = top + from;
             div()
                 .absolute()
                 .left(left)
                 .top(top)
-                .w(wide)
-                .h(self.part.get().unwrap_or(high))
-                .rounded(radius::window())
-                .shadow_xl()
+                .w(whole.width)
+                .h(high)
+                .rounded(round)
                 .overflow_hidden()
-                .children(
-                    whole(self.soft.clone())
-                        .map(|i| i.left(-left).top(-top).rounded(radius::window())),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(left)
-                .top(top)
-                .w(wide)
-                .h(self.part.get().unwrap_or(high))
-                .rounded(radius::window())
-                .overflow_hidden()
-                .bg(cover)
-                .child(div().w(wide).h(high).child(self.launcher.clone())),
-        )
+                .children(screen(self.soft.clone()).map(|i| i.left(-left).top(-top).rounded(round)))
+        };
+        let (line_round, round) = corners();
+        let piece = size::launcher_line() + size::launcher_gap();
+        desk.child(under(px(0.), size::launcher_line(), line_round))
+            .child(under(piece, whole.height - piece, round))
+            .child(
+                div()
+                    .absolute()
+                    .left(left - sides)
+                    .top(top - above)
+                    .w(air.width)
+                    .h(air.height)
+                    .child(self.launcher.clone()),
+            )
     }
 }
 
 pub(super) struct Shots {
     pub cx: HeadlessAppContext,
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     dir: PathBuf,
     name: String,
-    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    gone: Rc<std::cell::Cell<bool>>,
     pressed: Rc<RefCell<SharedString>>,
     pub launcher: Entity<Launcher>,
     pub made: Rc<Made>,
@@ -197,7 +195,8 @@ impl Shots {
             key if key.starts_with("cmd-") => Keystroke {
                 key: key[4..].into(),
                 modifiers: gpui::Modifiers {
-                    platform: true,
+                    platform: cfg!(target_os = "macos"),
+                    control: cfg!(not(target_os = "macos")),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -215,6 +214,17 @@ impl Shots {
         self.cx.update_window(self.window, |_, w, cx| {
             w.dispatch_keystroke(key, cx);
         })
+    }
+    /// The key for shortcuts is held, or let go.
+    fn holds(&mut self, held: bool) -> anyhow::Result<()> {
+        let launcher = self.launcher.clone();
+        self.cx.update(|cx| {
+            launcher.update(cx, |launcher, cx| {
+                launcher.held = held;
+                cx.notify();
+            });
+        });
+        self.frame().map(drop)
     }
     pub fn words(&mut self, words: &str) -> anyhow::Result<()> {
         for _ in 0..4 {
@@ -269,8 +279,8 @@ pub(super) fn staged(
         media::decode(&bytes, 1600).map(Arc::new)
     };
     let (sharp, soft) = (read("sharp"), read("soft"));
-    let part = Rc::new(std::cell::Cell::new(None));
-    let seen = part.clone();
+    let gone = Rc::new(std::cell::Cell::new(false));
+    let seen = gone.clone();
     let pressed = Rc::new(RefCell::new(SharedString::default()));
     let written = pressed.clone();
     let made = Rc::new(made);
@@ -278,7 +288,13 @@ pub(super) fn staged(
     let kept = there.clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(WIDE), px(HIGH)), |window, cx| {
-            let computer = Rc::new(made::computer());
+            let mut computer = made::computer();
+            computer.meaning = Some(|word| {
+                let lull = "lull | lʌl | noun a time of quiet between two that are \
+                            loud: there was a lull in the storm.";
+                (word == "lull").then(|| lull.into())
+            });
+            let computer = Rc::new(computer);
             let launcher = cx.new(|cx| {
                 let mut launcher = Launcher::new(around, computer, window, cx);
                 launcher.come(window, cx);
@@ -289,7 +305,7 @@ pub(super) fn staged(
                 launcher,
                 sharp,
                 soft,
-                part: seen,
+                gone: seen,
                 pressed: written,
             });
             cx.new(|cx| gpui_component::Root::new(desk, window, cx))
@@ -305,7 +321,7 @@ pub(super) fn staged(
         window,
         dir,
         name,
-        part,
+        gone,
         pressed,
     })
 }
@@ -328,18 +344,31 @@ fn own() -> anyhow::Result<()> {
         };
         let mut shots = stage(false, false)?;
         shots.take("a-start")?;
+        shots.holds(true)?;
+        shots.take("a-start-held")?;
+        shots.holds(false)?;
+        shots.press("up")?;
+        shots.take("a-start-place")?;
         shots.press("down")?;
         shots.press("down")?;
-        shots.take("a-start-down")?;
-        for _ in 0..9 {
-            shots.press("down")?;
-        }
-        for _ in 0..1 {
-            shots.press("up")?;
-        }
-        shots.press("enter")?;
-        shots.take("a-start-ticked")?;
-        stage(true, false)?.take("a-start-asked")?;
+        shots.take("a-start-next")?;
+        let mut shots = stage(true, false)?;
+        shots.take("a-start-asked")?;
+        shots.press("down")?;
+        shots.take("a-start-asked-yes")?;
+        let mut shots = stage(true, false)?;
+        shots.made.waits.set(2);
+        shots.words("")?;
+        shots.press("a")?;
+        shots.press("backspace")?;
+        shots.take("a-start-asked-two")?;
+        let mut shots = stage(false, false)?;
+        shots.made.places.set(1);
+        shots.press("a")?;
+        shots.press("backspace")?;
+        shots.take("a-start-one")?;
+        shots.press("down")?;
+        shots.take("a-start-one-app")?;
         stage(false, true)?.take("a-start-bare")?;
 
         let mut shots = stage(false, false)?;
@@ -560,8 +589,11 @@ fn launcher() -> anyhow::Result<()> {
         let mut shots = stage(look, &desk, made(false, false), dir.clone(), word.into())?;
         shots.take("3-empty")?;
         for (name, words) in [
-            ("4-app", "cal"),
+            ("4-app", "mess"),
+            ("4-calendar", "cal"),
             ("5-page", "chorus"),
+            ("5-word", "define lull"),
+            ("5-address", "ferrytimes.example/coast"),
             ("6-everything", "coast"),
             ("7-figure", "1200 usd in eur"),
             ("8-web", "moving to the coast"),
@@ -741,7 +773,6 @@ fn lengths() -> anyhow::Result<()> {
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() -> anyhow::Result<()> {
-    use zephium_ui::tokens::{motion, size as sizes};
     const TICK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
     /// Between two letters of somebody quick, and so long one reads.
     const LETTER: usize = 6;
@@ -757,7 +788,7 @@ fn film() -> anyhow::Result<()> {
             ". c h o r u s . backspace backspace backspace . escape .",
         ),
         ("few", ". h a n d b . down . backspace backspace . escape ."),
-        ("sizes", ". c h o r u s . escape . ."),
+        ("whole", "! . m e s s . down . down . down . up . up . up . escape . escape !"),
         (
             "clipboard",
             ". cmd-shift-v . down . down . down . down . down . right . right . escape .",
@@ -789,32 +820,29 @@ fn film() -> anyhow::Result<()> {
                 // Its blinking isn't what is counted.
                 zephium_ui::theme::set_caret_live(false, cx);
             })?;
-            let (line, whole) = (sizes::launcher_line(), sizes::launcher_high());
-            let grows = film == "sizes";
-            let mut since = None;
-            if grows {
-                shots.part.set(Some(line));
-            }
             let (mut n, mut drawn, mut last) = (0, 0, None);
             for key in keys.split(' ') {
-                if key != "." {
-                    shots.press(if key == "_" { " " } else { key })?;
-                    since.get_or_insert(n);
+                if key == "!" {
+                    // Nothing but the desktop, and then the launcher over it.
+                    shots.gone.set(true);
+                    let whole = shots.window;
+                    shots.cx.update_window(whole, |_, w, _| w.refresh())?;
+                } else if shots.gone.replace(false) {
+                    let whole = shots.window;
+                    shots.cx.update_window(whole, |_, w, _| w.refresh())?;
                 }
-                for _ in 0..if key == "." { REST } else { LETTER } {
+                if !matches!(key, "." | "!") {
+                    shots.press(if key == "_" { " " } else { key })?;
+                }
+                for _ in 0..if matches!(key, "." | "!") {
+                    REST
+                } else {
+                    LETTER
+                } {
                     shots.cx.advance_clock(TICK);
                     shots.cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(2));
                     shots.cx.run_until_parked();
-                    if let (true, Some(since)) = (grows, since) {
-                        let part = TICK.as_secs_f32() * (n - since) as f32;
-                        let part = (part / motion::lead().as_secs_f32()).min(1.);
-                        let part = zephium_ui::motion::ease_out(part);
-                        shots.part.set(Some(line + (whole - line) * part));
-                        shots
-                            .cx
-                            .update_window(shots.window, |_, w, _| w.refresh())?;
-                    }
                     shots.cx.update_window(shots.window, |_, w, cx| {
                         w.simulate_next_frame(cx);
                     })?;

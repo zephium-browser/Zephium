@@ -280,6 +280,17 @@ impl Around for Launch {
         })
     }
 
+    fn read(&self, run: ResourceId, cx: &mut App) {
+        if self.shell(cx, |shell| shell.over_read(run)).is_none() {
+            self.keep(cx, async move |over, scope| over.read(scope, run).await)
+                .detach();
+        }
+    }
+
+    fn left(&self) {
+        self.pages.borrow_mut().clear();
+    }
+
     fn works(&self, cx: &App) -> Vec<Work> {
         if let Some(works) = self.shell(cx, |shell| shell.over_works()) {
             return works;

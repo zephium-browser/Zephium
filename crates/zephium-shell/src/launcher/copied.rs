@@ -19,7 +19,6 @@ use zephium_host::clipboard::{colour, Content, Entry, Kind, Stand, DAYS};
 use super::{today, Asked as Asks, At, Deed, Launcher, Was};
 use crate::clips::{kinds, Clips, Just};
 use crate::shell::places::words;
-use zephium_ui::parts::field::under::Hit;
 use zephium_ui::sign::Sign;
 
 /// Among other things, only a few.
@@ -76,14 +75,6 @@ pub(super) const SORTS: [Sort; 7] = [
     ("Pinned", Sign::Pushpin, |e| e.pinned),
 ];
 
-/// One line of the list.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Line {
-    Day(SharedString),
-    /// By its place among the rows.
-    Row(usize),
-}
-
 pub(super) struct Level {
     /// What led here.
     was: Option<Was>,
@@ -91,7 +82,6 @@ pub(super) struct Level {
     pub taken: Vec<u64>,
     /// Only these, of [`SORTS`].
     pub sort: Option<usize>,
-    pub lines: Vec<Line>,
     /// The one that is shown large, and all of its words once they were read.
     /// A secret's only when the person wanted to see it.
     pub shown: Option<(u64, Option<SharedString>)>,
@@ -363,7 +353,6 @@ impl Launcher {
             was: Some(was),
             taken: Vec::new(),
             sort: None,
-            lines: Vec::new(),
             shown: None,
         });
         self.write("", window, cx);
@@ -401,8 +390,7 @@ impl Launcher {
     }
 
     /// Those that fit the words, the last one first unless the words say more.
-    /// Whether they lie by day is told as well.
-    fn fitting(&self, typed: &str) -> (Vec<(f32, &Known)>, bool) {
+    fn fitting(&self, typed: &str) -> Vec<(f32, &Known)> {
         let start = crate::shell::places::week_start();
         let days = words::past(typed, today(), start);
         let (rest, days) = match days {
@@ -459,7 +447,7 @@ impl Launcher {
             .collect();
         // Only a much better one comes before a later one.
         found.sort_by_key(|(fit, _)| *fit < 60. && !asked.is_empty());
-        (found, asked.is_empty())
+        found
     }
 
     /// What a copied link is called, if the person was there.
@@ -488,7 +476,8 @@ impl Launcher {
 
     /// The rows of the list that is about them.
     pub(super) fn pieces(&mut self) {
-        self.phrases.clear();
+        self.under.clear();
+        self.late.clear();
         self.web = None;
         self.list_pieces();
         self.at = At::Row(0);
@@ -497,39 +486,8 @@ impl Launcher {
     }
 
     fn list_pieces(&mut self) {
-        let (found, by_day) = self.fitting(self.typed.trim());
-        let mut lines = Vec::with_capacity(found.len() + 8);
-        let mut last = None;
-        for (i, (_, one)) in found.iter().enumerate() {
-            let day = one.day.filter(|_| by_day);
-            if let Some(day) = day.filter(|day| last != Some(*day)) {
-                lines.push(Line::Day(words::say_day(day, today()).into()));
-                last = Some(day);
-            }
-            lines.push(Line::Row(i));
-        }
+        let found = self.fitting(self.typed.trim());
         self.rows = found.iter().map(|(_, one)| self.piece(one)).collect();
-        if let Some(level) = &mut self.copied.level {
-            level.lines = lines;
-        }
-    }
-
-    /// The chosen one is in sight, and so is the day above the first one.
-    pub(super) fn scroll_in_copied(&self) {
-        let (At::Row(at), Some(level)) = (self.at, &self.copied.level) else {
-            return;
-        };
-        let line = level.lines.iter().position(|line| *line == Line::Row(at));
-        let line = if at == 0 { Some(0) } else { line };
-        if let Some(line) = line {
-            let list = &self.copied.list;
-            let above = -list.0.borrow().base_handle.offset().y;
-            // The list begins a little above where it is seen: what is the
-            // first one there shows whole when the one before it is there too.
-            let first = Hit::height() * line as f32 <= above;
-            let line = line.saturating_sub(usize::from(first));
-            list.scroll_to_item(line, ScrollStrategy::Nearest);
-        }
     }
 
     /// The kinds there are any of.
@@ -555,14 +513,6 @@ impl Launcher {
         let many = all.len();
         let step = if on { 1 } else { many - 1 };
         self.only_sort(all[(at + step) % many]);
-    }
-
-    /// The app it would be pasted to.
-    pub(super) fn target(&self) -> Option<String> {
-        let front = self.running.first()?;
-        let installed = self.computer.installed.borrow();
-        let app = installed.iter().find(|app| app.id == *front)?;
-        Some(app.name.clone())
     }
 
     /// All of its words, once they were read. The beginning is there already.
@@ -639,7 +589,7 @@ impl Launcher {
         if typed.chars().count() < LETTERS {
             return;
         }
-        let (found, _) = self.fitting(typed);
+        let found = self.fitting(typed);
         let ordinary = |(fit, one): &&(f32, &Known)| *fit >= 60. && one.entry.kind != Kind::Secret;
         let rows: Vec<_> = found
             .iter()

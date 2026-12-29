@@ -9,10 +9,14 @@ use gpui::Context;
 use zephium_find::{everywhere, files, steady, Files, Found, Sources, Thing, What};
 use zephium_search::Quick;
 
+use super::meaning::Meaning;
 use super::{At, Launcher};
 
-/// The most rows of one list. Who has to read further types a letter more.
-const MOST: usize = 24;
+/// The most that is found. Who has to read further types a letter more.
+const MOST: usize = 12;
+/// So many of them come before the ways the words can go from here, so that
+/// everything that matters is in sight.
+const FIRST: usize = 4;
 /// Phrases of the search engine, below everything else.
 const PHRASES: usize = 5;
 /// Files are looked for from this many letters on.
@@ -26,7 +30,8 @@ impl Launcher {
         let Some(reader) = self.around.reader() else {
             return;
         };
-        let was = self.chosen().map(|found| found.what.clone());
+        self.tidy();
+        self.meaning = None;
         let list = self.sources(|s| everywhere(&self.typed, &reader, s, MOST));
         let words = self.typed.trim().to_lowercase();
         let goes_on = words.starts_with(&self.before) || self.before.starts_with(&words);
@@ -37,36 +42,126 @@ impl Launcher {
         };
         let rows = files::last(self.files.put(std::mem::take(&mut self.rows)));
         self.rows = self.sources(|s| s.beside(rows));
-        let exchanged = self.exchange(cx);
+        let exchanged = self.exchange(cx) || self.explain(cx);
         self.web = list.web;
         if !exchanged {
             self.add_pieces();
         }
         // Phrases that go on with these words stay until better ones come.
-        self.phrases
-            .retain(|phrase| goes_on && phrase.name.to_lowercase().starts_with(&words));
+        let searches = self.is_search();
+        self.late.retain(|late| {
+            let is_phrase = matches!(late.what, What::Search { .. });
+            let fits = late.name.to_lowercase().starts_with(&words);
+            is_phrase && searches && goes_on && fits
+        });
         self.before = words;
         self.at = At::Row(0);
         self.by_keys = true;
-        self.under_words();
-        if self.rests.is_some() || self.chosen().map(|found| &found.what) != was.as_ref() {
-            self.rests = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(RESTS).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.rests = None;
-                    this.under_chosen(cx);
-                    this.phrases_for_few(cx);
-                    cx.notify();
-                });
-            }));
+        if !exchanged {
+            self.under_words();
         }
+        self.rests = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESTS).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rests = None;
+                this.go_on(cx);
+                cx.notify();
+            });
+        }));
         self.scroll
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         self.knew = !self.computer.named.borrow().0.is_empty();
         if !exchanged {
+            self.coming = None;
             self.look_for_files(cx);
-            self.go_on(cx);
         }
+    }
+
+    /// The list as it was found, without what was put among it.
+    fn tidy(&mut self) {
+        let found = |row: &Found| {
+            use What::{Again, Answer, Ask, Search};
+            !matches!(row.what, Again(_) | Answer(_) | Ask(_) | Search { .. })
+        };
+        self.rows.extend(self.under.drain(..).filter(found));
+    }
+
+    /// Nothing of theirs is meant: the words themselves stand large.
+    fn is_search(&self) -> bool {
+        matches!(
+            self.rows.first().map(|row| &row.what),
+            Some(What::Search { .. })
+        )
+    }
+
+    /// What is less likely comes after the ways the words can go from here.
+    pub(super) fn split(&mut self) -> Vec<Found> {
+        self.rows.split_off(self.rows.len().min(FIRST))
+    }
+
+    /// The meaning of a word. Its place is there from the first frame.
+    fn explain(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(word) = super::meaning::asked(&self.typed) else {
+            return false;
+        };
+        let Some(look) = self.computer.meaning else {
+            return false;
+        };
+        let typed = self.typed.clone();
+        let web = self.hold_figure();
+        self.under = self.ways_on();
+        self.meaning = Some(Meaning::coming(&word));
+        self.coming = Some(cx.spawn(async move |this, cx| {
+            let asked = word.clone();
+            let text = cx.background_executor().spawn(async move { look(&asked) });
+            let text = text.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.typed != typed || this.rows.is_empty() {
+                    return;
+                }
+                match text.and_then(|text| Meaning::read(&word, &text)) {
+                    Some(meaning) => {
+                        this.rows[0].name = word;
+                        this.rows[0].what = What::Answer(Box::new(Quick {
+                            from: None,
+                            label: String::new(),
+                            value: meaning.word.to_string(),
+                            copy: meaning.says.to_string(),
+                        }));
+                        this.meaning = Some(meaning);
+                    }
+                    None => {
+                        this.meaning = None;
+                        this.no_figure(web);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        true
+    }
+
+    /// Holds the first place for what is still worked out. The web is one key
+    /// away for such words, and not meant.
+    fn hold_figure(&mut self) -> Option<Found> {
+        let held = What::Answer(Box::new(Quick {
+            from: None,
+            label: String::new(),
+            value: String::new(),
+            copy: String::new(),
+        }));
+        let search = |row: &Found| matches!(row.what, What::Search { .. });
+        let web = self.rows.iter().position(search);
+        let web = web.map(|at| self.rows.remove(at));
+        self.rows.insert(0, Found::from(&Thing::new(held, "", 0.)));
+        web
+    }
+
+    /// Nothing came of it: the words are what they are.
+    fn no_figure(&mut self, web: Option<Found>) {
+        self.rows.remove(0);
+        self.rows.splice(0..0, web);
+        self.under = self.ways_on();
     }
 
     /// Today's rates may take a moment. The place of the amount is held from
@@ -79,30 +174,22 @@ impl Launcher {
         let Some(amount) = self.around.exchanged(&words, cx) else {
             return false;
         };
-        let held = What::Answer(Box::new(Quick {
-            from: None,
-            label: String::new(),
-            value: String::new(),
-            copy: String::new(),
-        }));
-        // The web is one key away for these words, and not meant.
-        let web = self
-            .rows
-            .iter()
-            .position(|row| matches!(row.what, What::Search { .. }));
-        let web = web.map(|at| self.rows.remove(at));
-        self.rows.insert(0, Found::from(&Thing::new(held, "", 0.)));
-        let others = self.other_money();
-        let others: Vec<_> = others
-            .iter()
-            .filter_map(|words| self.around.exchanged(words, cx))
+        let web = self.hold_figure();
+        // Each other currency has its row at once, and its amount when that
+        // is known.
+        let others: Vec<_> = self
+            .other_money()
+            .into_iter()
+            .filter_map(|(code, words)| Some((code, self.around.exchanged(&words, cx)?)))
             .collect();
+        self.under = others.iter().map(|(code, _)| money(code, None)).collect();
+        self.under.extend(self.ways_on());
         self.coming = Some(cx.spawn(async move |this, cx| {
             let amount = amount.await;
             // They are worked out with the same rates, so they are there too.
             let mut more = Vec::new();
-            for other in others {
-                more.extend(other.await);
+            for (code, other) in others {
+                more.push(money(&code, other.await));
             }
             let _ = this.update(cx, |this, cx| {
                 if this.typed.trim() != words || this.rows.is_empty() {
@@ -111,12 +198,10 @@ impl Launcher {
                 match amount {
                     Some(quick) => {
                         this.rows[0].what = What::Answer(Box::new(quick));
-                        this.money_came(more);
+                        let many = more.len();
+                        this.under.splice(0..many, more);
                     }
-                    None => {
-                        this.rows.remove(0);
-                        this.rows.extend(web);
-                    }
+                    None => this.no_figure(web),
                 }
                 cx.notify();
             });
@@ -206,35 +291,30 @@ impl Launcher {
             only.own(words, MOST)
         });
         let new = self.files.below(&mut self.rows, found);
-        let before = self.rows.len();
-        self.rows
-            .extend(new.into_iter().take(MOST.saturating_sub(before)));
-        let added = self.rows.len() - before;
-        if let At::Row(at) = self.at
-            && at >= before
-        {
-            self.at = At::Row(at + added);
-        }
+        let there = |new: &Found| {
+            let mut all = self.under.iter().chain(&self.late);
+            all.any(|row| row.what == new.what)
+        };
+        let new: Vec<_> = new.into_iter().filter(|new| !there(new)).collect();
+        let room = MOST.saturating_sub(self.rows.len() + self.late.len());
+        self.late.extend(new.into_iter().take(room));
         cx.notify();
     }
 
-    /// How the person's own engine goes on, when nothing here is meant.
-    fn go_on(&mut self, cx: &mut Context<Self>) {
-        self.coming = None;
-        if !matches!(
-            self.rows.first().map(|r| &r.what),
-            Some(What::Search { .. })
-        ) {
-            if !self.is_few() {
-                self.phrases.clear();
-            }
+    /// How the person's own engine goes on. The words leave the computer for
+    /// it, so only when a search is what stands large, and not for every
+    /// letter.
+    pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
+        let words = self.typed.trim().to_owned();
+        let search = match self.chosen().map(|row| &row.what) {
+            Some(What::Search { words: of, .. }) => *of == words,
+            _ => false,
+        };
+        let phrase = |row: &Found| matches!(row.what, What::Search { .. });
+        let known = !self.is_search() && self.late.iter().any(phrase);
+        if !search || known || self.rests.is_some() || self.is_listed() || self.around.private() {
             return;
         }
-        self.ask_phrases(cx);
-    }
-
-    pub(super) fn ask_phrases(&mut self, cx: &mut Context<Self>) {
-        let words = self.typed.trim().to_owned();
         let Some(phrases) = self.around.phrases(&words, cx) else {
             return;
         };
@@ -263,15 +343,31 @@ impl Launcher {
                 };
                 Some(Found::from(&Thing::new(search, phrase, 0.)))
             })
-            .take(PHRASES.min(self.free_below(cx)))
+            .take(PHRASES)
             .collect();
-        // Those that are read already stay above the new ones.
-        self.phrases.retain(|there| phrases.contains(there));
-        let new = |phrase: &Found| !self.phrases.contains(phrase);
-        let new: Vec<_> = phrases.iter().filter(|p| new(p)).cloned().collect();
-        self.phrases.extend(new);
+        // Those that are read already stay above the new ones, and files stay.
+        let is_phrase = |row: &Found| matches!(row.what, What::Search { .. });
+        self.late
+            .retain(|there| !is_phrase(there) || phrases.contains(there));
+        let new = |phrase: &&Found| !self.late.contains(phrase);
+        let new: Vec<_> = phrases.iter().filter(new).cloned().collect();
+        self.late.extend(new);
         cx.notify();
     }
+}
+
+/// The same amount in this currency, or the place for it.
+fn money(code: &str, quick: Option<Quick>) -> Found {
+    let quick = quick.unwrap_or_else(|| Quick {
+        from: None,
+        label: String::new(),
+        value: String::new(),
+        copy: String::new(),
+    });
+    // Its name is said before it.
+    let value = quick.value.trim_end_matches(code).trim_end().to_owned();
+    let row = Thing::new(What::Answer(Box::new(quick)), code.to_owned(), 0.);
+    Found::from(&row.detail(value))
 }
 
 fn file(file: zephium_system::File) -> Thing {

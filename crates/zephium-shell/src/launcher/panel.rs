@@ -11,11 +11,14 @@ use std::rc::Rc;
 use futures_util::future::BoxFuture;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DisplayId, Pixels,
-    Subscription, Task, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use zephium_system::Front;
 use zephium_ui::parts::inline::Rope;
+#[cfg(target_os = "macos")]
+use zephium_ui::parts::launcher::corners;
+use zephium_ui::parts::launcher::{whole, with_air};
 use zephium_ui::tokens::{size as sizes, ActiveLook as _};
 
 use super::{Around, Asked, Computer, Launcher, To};
@@ -232,7 +235,7 @@ impl Panel {
         }
         let opening = cx.open_window(options, move |window, cx| {
             let state = &this.0;
-            let material = Material::install(window);
+            let material = clear(window);
             if let Some(material) = &material {
                 material.appearance(cx.look().is_dark());
             }
@@ -260,7 +263,8 @@ impl Panel {
                 },
             );
             let left = this.clone();
-            let root = cx.new(|cx| Root::new(launcher.clone(), window, cx));
+            let ground = gpui::transparent_black();
+            let root = cx.new(|cx| Root::new(launcher.clone(), window, cx).bg(ground));
             // A press anywhere else is where the person goes on.
             let was = std::cell::Cell::new(false);
             let leaves = root.update(cx, |_, cx| {
@@ -343,7 +347,7 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
         .into_iter()
         .find(|d| Some(d.id()) == screen)
         .or_else(|| cx.primary_display());
-    let whole = size(sizes::launcher(), sizes::launcher_high());
+    let whole = whole();
     let bounds = display.as_ref().map_or_else(
         || Bounds::centered(None, whole, cx),
         |display| place(display.visible_bounds(), whole),
@@ -363,19 +367,48 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
     }
 }
 
-/// In the middle, a little above it, and whole on a small screen.
+/// In the middle, a little above it, and whole on a small screen. The room
+/// for its shadow lies around that, and may go beyond the screen.
 fn place(area: Bounds<Pixels>, wanted: gpui::Size<Pixels>) -> Bounds<Pixels> {
     let edge = px(12.);
     let wide = wanted.width.min(area.size.width - edge * 2.);
     let high = wanted.height.min(area.size.height - edge * 2.);
     let down = (area.size.height * DOWN).min(area.size.height - high - edge);
+    let (sides, above, _) = sizes::launcher_air();
     Bounds::new(
         point(
-            area.origin.x + (area.size.width - wide) / 2.,
-            area.origin.y + down,
+            area.origin.x + (area.size.width - wide) / 2. - sides,
+            area.origin.y + down - above,
         ),
-        size(wide, high),
+        with_air(size(wide, high)),
     )
+}
+
+/// The window is clear, and only its two pieces lie on something.
+#[cfg(target_os = "macos")]
+fn clear(window: &mut Window) -> Option<Material> {
+    let (sides, above, below) = sizes::launcher_air();
+    let all = window.viewport_size();
+    let wide = all.width - sides * 2.;
+    let line = sizes::launcher_line();
+    let top = above + line + sizes::launcher_gap();
+    let (line_round, round) = corners();
+    let piece = |y, high| Bounds::new(point(sides, y), size(wide, high));
+    Material::under(
+        window,
+        &[
+            (piece(above, line), line_round),
+            (piece(top, all.height - top - below), round),
+        ],
+    )
+}
+
+/// Here a material always fills the whole window, so both pieces have a ground
+/// of their own.
+#[cfg(target_os = "windows")]
+fn clear(window: &mut Window) -> Option<Material> {
+    window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -400,23 +433,16 @@ fn float(window: &Window, unseen: bool) {
     };
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.setHidesOnDeactivate(false);
-    window.setHasShadow(true);
+    // Each of its pieces casts its own.
+    window.setHasShadow(false);
     if unseen {
         window.setAlphaValue(0.01);
         window.setIgnoresMouseEvents(true);
-        window.setHasShadow(false);
     }
 }
 
 #[cfg(target_os = "windows")]
-fn float(window: &Window, _: bool) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::Win32(handle) = handle.as_raw()
-    {
-        zephium_system::round(handle.hwnd.get());
-    }
-}
+fn float(_: &Window, _: bool) {}
 
 /// A window that is drawn and not on screen yet. It is put there while
 /// nothing of the app is held, so the system can ask for its first picture in
@@ -470,7 +496,7 @@ mod tests {
     /// It stays whole on the smallest screen and beside a tall dock.
     #[test]
     fn lies_on_the_screen() {
-        let wanted = size(px(768.), px(484.));
+        let (sides, above, below) = sizes::launcher_air();
         for (x, y, wide, high) in [
             (0., 25., 1512., 944.),
             (-1920., 0., 1920., 1080.),
@@ -478,9 +504,11 @@ mod tests {
             (100., 0., 1024., 500.),
         ] {
             let area = Bounds::new(point(px(x), px(y)), size(px(wide), px(high)));
-            let at = place(area, wanted);
-            assert!(area.contains(&at.origin), "{area:?} {at:?}");
-            assert!(area.contains(&at.bottom_right()), "{area:?} {at:?}");
+            let at = place(area, whole());
+            let from = at.origin + point(sides, above);
+            let to = at.bottom_right() - point(sides, below);
+            assert!(area.contains(&from), "{area:?} {at:?}");
+            assert!(area.contains(&to), "{area:?} {at:?}");
         }
     }
 }

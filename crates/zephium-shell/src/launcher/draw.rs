@@ -1,30 +1,29 @@
-//! The launcher as it is drawn: its line, the list and the foot. The list is
-//! always at the top and pictures at the bottom, so there is one place to look
-//! at for each.
+//! The launcher as it is drawn: its line, and apart from it the piece where one
+//! thing stands large and the others are rows below it.
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, img, AnyElement, Context, InteractiveElement, IntoElement, Modifiers, ParentElement,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_find::doing::Doing;
 use zephium_find::{Found, What};
-use zephium_host::clipboard::Kind;
 use zephium_ui::parts::field::sites::initial;
-use zephium_ui::parts::field::under::{pad, Hit, Hits};
-use zephium_ui::parts::launcher::{
-    act, foot, foot_high, sheet, Chip, Deed as Do, Figure, Glimpse, Line,
-};
-use zephium_ui::parts::{Handler, Lead, Switch, Typed as _};
+use zephium_ui::parts::launcher::{icon, sheet, Line, Row, Stage};
+use zephium_ui::parts::{Handler, Lead, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
-use super::{Asked, At, Deed, Launcher};
+use super::{Asked, At, Launcher};
+use crate::shell::creature::State;
 use crate::shell::over::commands::{self, Stand};
 
-fn sign_of(what: &What) -> Sign {
+/// A key held for so long is held to see what it does.
+const HELD: std::time::Duration = std::time::Duration::from_millis(350);
+
+pub(super) fn sign_of(what: &What) -> Sign {
     match what {
         What::App(_) => Sign::Monitor,
         What::File(_) | What::Files(_) => Sign::File,
@@ -39,6 +38,7 @@ fn sign_of(what: &What) -> Sign {
         What::Copied(_) => Sign::Copy,
         What::Search { .. } => Sign::Search,
         What::Answer(_) => Sign::Copy,
+        What::Ask(_) => Sign::Agent,
         What::Again(_) => Sign::Clock,
         What::Focus(_) => Sign::Clock,
         What::Do(doing) => match doing {
@@ -85,11 +85,6 @@ pub(super) fn keys(mac: &'static str, other: &'static str) -> SharedString {
     .into()
 }
 
-/// The room between the line and the foot.
-pub(super) fn body_high() -> Pixels {
-    size::launcher_high() - size::launcher_line() - foot_high()
-}
-
 /// How the first thing goes on after the words: the rest of its name, or the
 /// whole of it when it doesn't begin with them.
 fn rest(typed: &str, name: &str) -> String {
@@ -126,19 +121,15 @@ impl Launcher {
         })
     }
 
-    /// Its own picture where it has one, `side` large.
-    pub(super) fn mark(
-        &mut self,
-        found: &Found,
-        side: Pixels,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match found.what {
-            What::Copied(id) => return self.piece_mark(id, side, cx),
-            What::Task(id) => return self.task_mark(id, &found.name, cx),
+    /// Its own picture where it has one, as large as a row holds it.
+    pub(super) fn mark(&mut self, found: &Found, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.look();
+        match &found.what {
+            What::Copied(id) => return self.piece_mark(*id, cx),
+            What::Task(id) => return self.task_mark(*id, &found.name, cx),
+            What::Ask(_) => return self.who(State::Rests),
             What::Run(run) => {
-                let look = cx.look();
-                let work = self.works.iter().find(|work| work.run == run);
+                let work = self.works.iter().find(|work| work.run == *run);
                 let lead = work.map_or(Lead::Sign(Sign::Agent), |work| work.lead.clone());
                 return lead.draw(look.ink.secondary, &look);
             }
@@ -148,10 +139,9 @@ impl Launcher {
         if found.what == What::Do(Doing::Open) && self.with.as_ref().is_some_and(copied) {
             return Glyph::new(Sign::Done)
                 .size(size::icon_m())
-                .color(cx.look().ink.secondary)
+                .color(look.ink.secondary)
                 .into_any_element();
         }
-        let look = cx.look();
         let picture = match &found.what {
             What::App(_) | What::File(_) => self.icon(&found.what, cx),
             What::Files(name) => {
@@ -161,11 +151,11 @@ impl Launcher {
             _ => None,
         };
         if let Some(picture) = picture {
-            return img(picture).flex_none().size(side).into_any_element();
+            return icon(picture, size::launcher_lead()).into_any_element();
         }
         if let Some(url) = &found.url {
             // A site's icon has no room of its own around it, as an app's has.
-            let side = side * 0.82;
+            let side = size::icon_m();
             return match self.site_mark(url, cx) {
                 Some(icon) => img(icon)
                     .flex_none()
@@ -178,32 +168,20 @@ impl Launcher {
                 }
             };
         }
-        if matches!(found.what, What::App(_)) {
-            // It is read within a frame or two: hold its place, show nothing.
-            return div().flex_none().size(side).into_any_element();
+        if matches!(found.what, What::App(_) | What::Do(Doing::Choose(_, false))) {
+            // An app's is read within a frame or two: hold its place, show
+            // nothing.
+            return div().into_any_element();
         }
-        if matches!(found.what, What::Do(Doing::Choose(_, false))) {
-            return div().flex_none().size(size::icon_m()).into_any_element();
-        }
-        let large = side > size::launcher_mark();
         let sign = match found.what {
             // It has no address, so it is something else on a workspace.
             What::Card(..) => Sign::Canvas,
             _ => sign_of(&found.what),
         };
-        let sign = Glyph::new(sign).color(look.ink.secondary);
-        if large {
-            return div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(side * 0.9)
-                .rounded(side * 0.22)
-                .bg(look.fill.quiet)
-                .child(sign.size(size::icon_l()))
-                .into_any_element();
-        }
-        sign.size(size::icon_m()).into_any_element()
+        Glyph::new(sign)
+            .size(size::icon_m())
+            .color(look.ink.secondary)
+            .into_any_element()
     }
 
     fn line(&mut self, cx: &mut Context<Self>) -> Line {
@@ -214,11 +192,12 @@ impl Launcher {
             _ => None,
         };
         let named = chosen.filter(|f| {
-            use What::{Again, Answer, Do, Focus, NewTask, Search};
+            use What::{Again, Answer, Ask, Do, Focus, NewTask, Search};
             !matches!(
                 f.what,
                 Answer(_)
                     | Again(_)
+                    | Ask(_)
                     | Do(_)
                     | NewTask(_)
                     | Focus(_)
@@ -234,164 +213,103 @@ impl Launcher {
         };
         // Before it closes there is nothing left to type.
         let last = self.said.clone().filter(|_| self.is_done());
-        let mark = Glyph::new(if last.is_some() {
-            Sign::Tick
-        } else {
-            Sign::Search
-        })
-        .size(size::icon_l())
-        .color(if last.is_some() {
-            look.ink.primary
-        } else {
-            look.ink.secondary
-        });
         let last_words = last.is_some();
-        let hint = last.map_or_else(|| self.hint(), |(_, words)| words);
-        let chip = about.map(|of| Chip {
-            mark: self.mark(&of, size::icon_m(), cx),
-            name: of.name.into(),
-            press: self.press(cx, |this, window, cx| this.go_back(window, cx)),
-        });
-        let chip = chip.or_else(|| {
-            let (sign, name, press) = if self.copied.level.is_some() {
-                let back = self.press(cx, |this, window, cx| this.leave_copied(window, cx));
-                (Sign::Copy, "Clipboard".into(), back)
-            } else if self.notes.is_wide() {
-                let back = self.press(cx, |this, window, cx| this.leave_note(window, cx));
-                // Its name would move the line with every letter.
-                (Sign::Note, "Note".into(), back)
-            } else if self.notes.is_open() {
-                let back = self.press(cx, |this, window, cx| this.leave_notes(window, cx));
-                (Sign::Note, "Notes".into(), back)
-            } else if self.tasks.is_open() {
-                let back = self.press(cx, |this, window, cx| this.leave_tasks(window, cx));
-                let name = if self.tasks.is_new() {
-                    "New task"
+        let (lead, back) = if last_words {
+            let tick = Glyph::new(Sign::Tick)
+                .size(size::icon_l())
+                .color(look.ink.primary);
+            (tick.into_any_element(), None)
+        } else if let Some(of) = about {
+            let back = self.press(cx, |this, window, cx| this.go_back(window, cx));
+            (self.mark(&of, cx), Some(back))
+        } else if self.copied.level.is_some() {
+            let back = self.press(cx, |this, window, cx| this.leave_copied(window, cx));
+            (self.sign_lead(Sign::Copy, cx), Some(back))
+        } else if self.notes.is_open() {
+            let back = self.press(cx, |this, window, cx| {
+                if this.notes.is_wide() {
+                    this.leave_note(window, cx);
                 } else {
-                    "Tasks"
-                };
-                (Sign::Task, name.into(), back)
-            } else if self.talk.is_some() {
-                let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
-                let name = if self.asks_first() { "Ask" } else { "Answer" };
-                (Sign::Agent, name.into(), back)
-            } else {
-                return None;
-            };
-            Some(Chip {
-                mark: Glyph::new(sign)
-                    .size(size::icon_m())
-                    .color(look.ink.secondary)
-                    .into_any_element(),
-                name,
-                press,
-            })
-        });
-        Line::new(self.input.clone(), mark)
+                    this.leave_notes(window, cx);
+                }
+            });
+            (self.sign_lead(Sign::Note, cx), Some(back))
+        } else if self.tasks.is_open() {
+            let back = self.press(cx, |this, window, cx| this.leave_tasks(window, cx));
+            (self.sign_lead(Sign::Task, cx), Some(back))
+        } else if self.talk.is_some() {
+            let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
+            (self.who(State::Rests), Some(back))
+        } else {
+            (self.sign_lead(Sign::Search, cx), None)
+        };
+        let hint = last.map_or_else(|| self.hint(), |(_, words)| words);
+        let end = if last_words { None } else { self.told(cx) };
+        let end = end.or_else(|| self.choices_of_kind(cx));
+        Line::new(self.input.clone(), lead)
+            .back(back)
             .words(self.typed.clone(), rest)
             .hint(hint)
             .says(last_words)
-            .about(chip)
-            .end(self.choices_of_kind(cx))
+            .end(end)
     }
 
-    /// How a command stands, at the end of its row.
-    fn stands(&self, i: usize, id: &'static str, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
-        let words = |words: SharedString| {
-            div()
-                .step(text::small())
-                .figures()
-                .text_color(look.ink.secondary)
-                .child(words)
-                .into_any_element()
-        };
-        match commands::stand(id, &self.here) {
-            Stand::None if self.cleared == Some(id) => Some(words("Cleared".into())),
-            Stand::None => None,
-            Stand::On(on) => {
-                let name = self.row(i).map(|row| row.name.clone()).unwrap_or_default();
-                let turn = self.press(cx, move |this, window, cx| {
-                    this.at = At::Row(i);
-                    this.turn(id, None, window, cx);
-                });
-                Some(
-                    Switch::new(("launcher-switch", i), name, on)
-                        .on_change(move |_, window, cx| turn(window, cx))
-                        .into_any_element(),
-                )
+    /// What a row says after the name, and nothing that only repeats it.
+    fn about_row(&self, found: &Found) -> SharedString {
+        let site = || found.url.as_deref().and_then(crate::media::site);
+        let about = match &found.what {
+            What::App(_) | What::Copied(_) => String::new(),
+            What::Task(id) => {
+                let task = self.task_known(*id);
+                let day = task.as_ref().and_then(crate::shell::places::planner::day);
+                let day = day.map(|day| crate::shell::places::words::say_day(day, super::today()));
+                [day, task.and_then(|task| task.time)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
-            Stand::Is(value) => Some(words(value.into())),
-            Stand::Left(minutes, rests) => Some(words(if rests {
-                format!("Paused, {minutes} min left").into()
-            } else {
-                format!("{minutes} min left").into()
-            })),
-        }
-    }
-
-    fn end(&self, i: usize, found: &Found, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
-        let chosen = self.at == At::Row(i);
-        let quiet = |tag: SharedString| {
-            div()
-                .step(text::small())
-                .text_color(look.ink.tertiary)
-                .child(tag)
-                .into_any_element()
+            What::Search { .. } if found.name != self.typed.trim() => String::new(),
+            What::Workspace(_) if found.detail.is_empty() => "Workspace".into(),
+            What::Command(id) | What::Turn(id, _) => match commands::stand(id, &self.here) {
+                Stand::On(true) => "On".into(),
+                Stand::On(false) => "Off".into(),
+                Stand::Is(value) => value,
+                _ => found.detail.clone(),
+            },
+            _ => site().unwrap_or_else(|| found.detail.clone()),
         };
-        let stands = match &found.what {
-            What::Command(id) | What::Turn(id, _) => self.stands(i, id, cx),
-            _ => None,
-        };
-        let key = found.key.as_deref();
-        let key = key.and_then(|key| super::key_of(key, cx));
-        let is_command = matches!(found.what, What::Command(_) | What::Turn(..));
-        let mind = self.around.mind();
-        let own = found
-            .key
-            .as_deref()
-            .and_then(|key| mind.habits.word_of(key));
-        let own = own.map(|word| quiet(word.to_owned().into()));
-        let last = if chosen && self.is_so(&found.what) {
-            // What it should become it is already: nothing to press.
-            Some(quiet(self.verb(&found.what).into()))
-        } else if chosen {
-            Some(act(self.verb(&found.what).into(), cx).into_any_element())
+        if about == found.name {
+            SharedString::default()
         } else {
-            match &found.what {
-                // Its own icon says that it is an app.
-                What::App(id) if self.running.contains(id) => Some(quiet("Open".into())),
-                // Its icon and where it lies say that it is a file.
-                What::App(_) | What::File(_) | What::Page(_) => None,
-                _ if is_command => None,
-                _ => found.tag.clone().map(|tag| quiet(tag.into())),
-            }
-        };
-        if own.is_none() && last.is_none() && stands.is_none() && key.is_none() {
-            return None;
+            about.into()
         }
-        // What stands there stays where it is when the row is chosen.
-        let (left, right) = (last, stands);
-        Some(
+    }
+
+    /// What stands at the end of a row: a key of its own, or a word of theirs.
+    fn end_row(&self, found: &Found, cx: &Context<Self>) -> Option<AnyElement> {
+        let key = found.key.as_deref()?;
+        let given = super::key_of(key, cx);
+        let mind = self.around.mind();
+        let own = mind.habits.word_of(key).map(str::to_owned);
+        (given.is_some() || own.is_some()).then(|| {
             div()
                 .flex()
-                .items_center()
                 .gap(space::s12())
                 .children(own)
-                .children(left)
-                .children(right)
-                .children(key.map(|key| div().text_color(cx.look().ink.tertiary).child(key)))
-                .into_any_element(),
-        )
+                .children(given)
+                .into_any_element()
+        })
     }
 
-    fn hit(&mut self, i: usize, found: &Found, typed: &str, cx: &mut Context<Self>) -> Hit {
-        let own = if found.name.to_lowercase().starts_with(typed) {
-            typed.len()
-        } else {
-            0
-        };
+    /// The key for a row, while the one that means a number is held.
+    pub(super) fn nth(&self, n: usize) -> Option<SharedString> {
+        (self.held && (1..=9).contains(&n))
+            .then(|| format!("{}{n}", super::draw::keys("⌘", "Ctrl ")).into())
+    }
+
+    /// Something found, below what stands large.
+    pub(super) fn drawn(&mut self, i: usize, found: &Found, cx: &mut Context<Self>) -> Row {
         let (pick, more) = (found.clone(), found.clone());
         let press = self.press(cx, move |this, window, cx| {
             this.pick(pick.clone(), window, cx);
@@ -400,214 +318,119 @@ impl Launcher {
             this.at = At::Row(i);
             this.about(more.clone(), window, cx);
         });
-        Hit::new(("launcher-hit", i), found.name.clone())
-            .typed(own)
-            // A page without a title is called by its address.
-            .detail(if found.detail == found.name {
-                String::new()
-            } else {
-                found.detail.clone()
-            })
-            .lead(self.mark(found, size::control_s(), cx))
-            .when_some(
-                match found.what {
-                    What::Copied(id) => self.piece_end(i, id, cx),
-                    _ => self.end(i, found, cx),
-                },
-                Hit::end,
-            )
-            .on_press(move |w, cx| press(w, cx))
-            .on_more(move |w, cx| more(w, cx))
+        // Where nothing stands large, the first one has the first number.
+        let n = if self.with.is_some() { i + 1 } else { i };
+        Row::new(("launcher-row", i), found.name.clone())
+            .about(self.about_row(found))
+            .lead(self.mark(found, cx))
+            .end(self.end_row(found, cx))
+            .keys(self.nth(n))
+            .over(matches!(found.what, What::Task(id) if self.is_ticked(id)))
+            .chosen(self.at == At::Row(i))
+            .on_press(move |_, w, cx| press(w, cx))
+            .on_more(more)
     }
 
-    fn figure(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let found = self.rows.first()?;
-        let What::Answer(quick) = &found.what else {
-            return None;
-        };
-        let pick = found.clone();
-        let from = quick.from.clone();
-        Some(
-            Figure {
-                from: from.map(|(label, value)| (label.into(), value.into())),
-                label: quick.label.clone().into(),
-                value: quick.value.clone().into(),
-                chosen: self.at == At::Row(0),
-                press: self.press(cx, move |this, window, cx| {
-                    this.pick(pick.clone(), window, cx);
-                }),
-            }
-            .into_any_element(),
-        )
-    }
-
-    pub(super) fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.many() == 0 {
-            return self.nothing(self.none_fits(cx).unwrap_or_default(), cx);
-        }
-        let typed = self.typed.trim().to_lowercase();
-        let figure = self.figure(cx);
-        let skip = usize::from(figure.is_some());
-        let own = self.rows.clone();
-        let mut hits = Vec::with_capacity(own.len());
-        for (i, found) in own.iter().enumerate().skip(skip) {
-            hits.push(self.hit(i, found, &typed, cx));
-        }
-        let (under, phrases) = (self.under.clone(), self.phrases.clone());
-        let mut more = |rows: Vec<Found>, after: usize, cx: &mut Context<Self>| {
-            let rows = rows.iter().enumerate();
-            rows.map(|(i, found)| self.hit(after + i, found, &typed, cx))
-                .collect::<Vec<_>>()
-        };
-        let after = own.len() + under.len();
-        let under = more(under, own.len(), cx);
-        let phrases = more(phrases, after, cx);
-        let chosen = match self.at {
-            At::Row(i) if i >= skip => i - skip,
-            _ => usize::MAX,
-        };
-        let glimpse = if figure.is_none() {
-            self.glimpse(Hits::height(&[hits.len(), under.len(), phrases.len()]), cx)
-        } else {
-            None
-        };
-        let over = cx.weak_entity();
-        let hits = Hits::new(
-            "launcher-hits",
-            vec![hits, under, phrases],
-            chosen,
-            self.by_keys,
-        )
-        .on_over(move |i, _, cx| {
-            let _ = over.update(cx, |this, cx| {
-                this.at = At::Row(i + skip);
-                this.by_keys = false;
-                cx.notify();
-            });
-        });
-        let over = cx.weak_entity();
-        let figure = figure.map(|figure| {
-            div()
-                .id("launcher-figure")
-                .flex_none()
-                .pb(space::s4())
-                .on_mouse_move(move |_, _, cx| {
-                    let _ = over.update(cx, |this, cx| {
-                        if this.at != At::Row(0) {
-                            this.at = At::Row(0);
-                            this.by_keys = false;
-                            cx.notify();
-                        }
-                    });
-                })
-                .child(figure)
-        });
+    /// Rows below what stands large, as many as there are.
+    pub(super) fn below(&self, rows: Vec<Row>) -> AnyElement {
         div()
-            .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
-            .px(pad())
+            .pb(space::s8())
             .child(
                 div()
                     .id("launcher-list")
-                    .flex_1()
-                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .pb(pad())
-                            .children(figure)
-                            .child(hits),
-                    ),
+                    .children(rows),
             )
-            .children(glimpse)
             .into_any_element()
     }
 
-    /// The chosen page as it was seen last, where the list leaves room for it.
-    fn glimpse(&mut self, rows: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let room = rows + pad() * 2. + Glimpse::height() <= body_high();
-        if !room || self.with.is_none() && self.rests.is_some() {
-            return None;
-        }
-        // A list about a page shows that page.
-        let about = self.with.as_ref().map(|with| &with.of);
-        let chosen = || self.under_of.as_ref().or_else(|| self.chosen());
-        let found = about.or_else(chosen)?;
-        let found = Some(found).filter(|found| found.url.is_some())?.clone();
-        let picture = self.seen(&found, cx)?;
-        let pick = found.clone();
-        let about = [found.detail, found.tag.unwrap_or_default()];
-        let about = about.into_iter().filter(|words| !words.is_empty());
-        Some(
-            Glimpse {
-                picture,
-                name: found.name.into(),
-                about: about.map(Into::into).collect(),
-                press: self.press(cx, move |this, window, cx| {
-                    this.pick(pick.clone(), window, cx);
-                }),
-            }
-            .into_any_element(),
-        )
+    pub(super) fn page(&self, stage: Stage, below: AnyElement) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(stage)
+            .child(below)
+            .into_any_element()
     }
 
-    /// How many rows there is room for before anything is typed.
-    pub(super) fn free_rows(&self) -> usize {
-        // One gap below the list, one above the pictures and two within it.
-        let mut free = body_high() - self.below_high() - space::s6() * 4.;
-        for (there, high) in [
-            (!self.waits.is_empty(), super::first::question_high()),
-            (self.copied.just.is_some(), super::first::just_high()),
-        ] {
-            if there {
-                free -= high + space::s6();
-            }
+    /// A quiet word where nothing can stand.
+    pub(super) fn nothing(&self, words: impl Into<SharedString>) -> AnyElement {
+        let stage = Stage {
+            title: words.into(),
+            ..Stage::default()
+        };
+        self.page(stage, div().into_any_element())
+    }
+
+    /// What the words lead to, or what can be done with one thing.
+    fn found_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let about = self.with.as_ref().map(|with| with.of.clone());
+        let large = match &about {
+            Some(of) => Some(of.clone()),
+            None => self.chosen().cloned().or_else(|| self.row(0).cloned()),
+        };
+        let Some(large) = large else {
+            return self.nothing(self.none_fits(cx).unwrap_or_default());
+        };
+        self.looks_at(&large.what);
+        let mut stage = self.large(&large, cx);
+        if about.is_none() {
+            (stage.does, stage.more) = self.does_for(&large, cx);
+            stage.press = Some(self.press(cx, move |this, window, cx| {
+                this.pick(large.clone(), window, cx);
+            }))
+            .filter(|_| {
+                !matches!(
+                    stage.face,
+                    Some(zephium_ui::parts::launcher::Face::Switch { .. })
+                )
+            });
         }
-        (free / Hit::height()) as usize
+        // The first one stands there already.
+        let first = usize::from(about.is_none());
+        let all: Vec<_> = (first..self.many())
+            .filter_map(|i| Some((i, self.row(i)?.clone())))
+            .collect();
+        let mut rows = Vec::with_capacity(all.len());
+        for (i, found) in &all {
+            rows.push(self.drawn(*i, found, cx));
+        }
+        self.page(stage, self.below(rows))
+    }
+
+    /// Something else stands large now, so what comes for it comes in anew.
+    pub(super) fn looks_at(&mut self, what: &What) {
+        if self.looks.as_ref() != Some(what) {
+            self.looks = Some(what.clone());
+            self.icons.seen_anew();
+        }
     }
 
     /// Keeps what the keys chose in sight.
     pub(super) fn scroll_to_chosen(&self) {
-        if self.copied.level.is_some() && self.with.is_none() {
-            return self.scroll_in_copied();
-        }
-        if self.with.is_none() && self.notes.is_open() {
-            return self.scroll_in_notes();
-        }
-        if self.with.is_none() && self.tasks.is_open() {
-            return self.scroll_in_tasks();
-        }
         let At::Row(at) = self.at else { return };
-        let bounds = self.scroll.bounds();
-        if bounds.size.height == Pixels::ZERO {
-            return;
+        if self.with.is_none() {
+            if self.copied.level.is_some() {
+                return self.copied.list.scroll_to_item(at, NEAREST);
+            } else if self.notes.is_open() {
+                return self.notes.list.scroll_to_item(at, NEAREST);
+            } else if self.tasks.is_open() {
+                return self.tasks.list.scroll_to_item(at, NEAREST);
+            }
         }
-        let whole = self.scroll.max_offset().y + bounds.size.height;
-        let below = Hit::height() * (self.many() - at - 1) as f32;
-        let under = self.rows.len() + self.under.len();
-        let gaps = usize::from(at < self.rows.len() && !self.under.is_empty())
-            + usize::from(at < under && !self.phrases.is_empty());
-        let below = below + space::s6() * gaps as f32;
-        let end = whole - below - pad();
-        let start = if at == 0 {
-            Pixels::ZERO
-        } else {
-            end - Hit::height()
-        };
-        let offset = self.scroll.offset();
-        let y = (-offset.y).min(start).max(end - bounds.size.height);
-        self.scroll
-            .set_offset(gpui::point(offset.x, -y.max(Pixels::ZERO)));
+        let first = usize::from(self.with.is_none());
+        self.scroll.scroll_to_item(at.saturating_sub(first));
     }
 
-    /// What was done or couldn't be, at the end of the foot. The line is only
-    /// for what is typed.
-    pub(super) fn told(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// What was done or couldn't be, at the end of the line.
+    fn told(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let look = cx.look();
         let (done, words) = self.said.clone()?;
         let sign = if done { Sign::Tick } else { Sign::Warning };
@@ -616,7 +439,7 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .gap(space::s6())
-                .px(space::s8())
+                .step(text::body())
                 .text_color(look.ink.primary)
                 .child(
                     Glyph::new(sign)
@@ -628,216 +451,27 @@ impl Launcher {
         )
     }
 
-    pub(super) fn more_deed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let more = self.chosen().is_some_and(|of| self.has_more(of));
-        more.then(|| {
-            Do {
-                id: "do-more",
-                name: "More".into(),
-                sign: Sign::More,
-                keys: keys("⇥", "Tab"),
-                press: self.press(cx, |this, window, cx| this.more(window, cx)),
+    /// The key for shortcuts is held: each thing shows its own then.
+    pub(super) fn hold_keys(&mut self, held: &Modifiers, cx: &mut Context<Self>) {
+        let ours = held.secondary(cx) && !held.shift && !held.alt;
+        if !ours {
+            self.holds = None;
+            if std::mem::take(&mut self.held) {
+                cx.notify();
             }
-            .into_any_element()
-        })
-    }
-
-    /// What can be done with any words and with the chosen thing, always in
-    /// the same place.
-    fn deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.gives.is_some() {
-            return self.give_deeds(cx);
-        }
-        if self.with.is_some() {
-            let back = Do {
-                id: "do-back",
-                name: "Back".into(),
-                sign: Sign::Back,
-                keys: "Esc".into(),
-                press: self.press(cx, |this, window, cx| this.go_back(window, cx)),
-            };
-            let right = self.told(cx);
-            let right = right.or_else(|| self.files_of().and_then(|_| self.more_deed(cx)));
-            return foot(vec![back.into_any_element()], right, cx);
-        }
-        if self.copied.level.is_some() {
-            return self.copied_deeds(cx);
-        }
-        if self.notes.is_open() {
-            return self.note_deeds(cx);
-        }
-        if self.tasks.is_open() {
-            return self.task_deeds(cx);
-        }
-        if self.talk.is_some() {
-            return self.talk_deeds(cx);
-        }
-        if self.pastes.is_some() || self.is_done() {
-            return foot(Vec::new(), None, cx);
-        }
-        if self.typed.trim().is_empty() {
-            let copied = Do {
-                id: "do-copied",
-                name: "Clipboard".into(),
-                sign: Sign::Copy,
-                keys: keys("⇧⌘V", "Ctrl Shift V"),
-                press: self.press(cx, |this, window, cx| {
-                    this.turn_to_copied(window, cx);
-                }),
-            };
-            let right = self.told(cx).or_else(|| self.more_deed(cx));
-            let note = Do {
-                id: "do-new",
-                name: "New note".into(),
-                sign: Sign::Note,
-                keys: keys("⌘N", "Ctrl N"),
-                press: self.press(cx, |this, window, cx| this.begin_note("", window, cx)),
-            };
-            // Those that don't stand above are counted where all of them are.
-            let due = self.due_today();
-            let tasks = Do {
-                id: "do-tasks",
-                name: if due > self.dues_shown() {
-                    format!("Tasks · {due} today").into()
-                } else {
-                    "Tasks".into()
-                },
-                sign: Sign::Task,
-                keys: keys("⌘T", "Ctrl T"),
-                press: self.press(cx, |this, window, cx| this.open_tasks(window, cx)),
-            };
-            let left = [note, tasks, copied].map(IntoElement::into_any_element);
-            return foot(left.into(), right, cx);
-        }
-        let does = |does: fn(&mut Self, String, &mut Window, &mut Context<Self>)| {
-            self.press(cx, move |this, window, cx| {
-                does(this, this.typed.trim().to_owned(), window, cx);
-            })
-        };
-        // When Return searches, it needs no second way.
-        let searches = matches!(self.chosen().map(|f| &f.what), Some(What::Search { .. }));
-        let search = (!searches).then(|| Do {
-            id: "do-search",
-            name: "Search the web".into(),
-            sign: Sign::Search,
-            keys: keys("⇧↩", "Shift ↩"),
-            press: self.press(cx, |this, window, cx| this.search(window, cx)),
-        });
-        let own = [
-            Do {
-                id: "do-ask",
-                name: "Ask".into(),
-                sign: Sign::Agent,
-                keys: keys("⌘↩", "Ctrl ↩"),
-                press: does(Self::ask_here),
-            },
-            Do {
-                id: "do-note",
-                name: "Note".into(),
-                sign: Sign::Note,
-                keys: keys("⌘N", "Ctrl N"),
-                press: does(|this, words, window, cx| this.begin_note(&words, window, cx)),
-            },
-            Do {
-                id: "do-task",
-                name: "Task".into(),
-                sign: Sign::Task,
-                keys: keys("⌘T", "Ctrl T"),
-                press: does(|this, words, window, cx| this.deed(Deed::Task(words), window, cx)),
-            },
-        ];
-        // What is always there keeps its place; the search comes after it.
-        let left = own.into_iter().chain(search);
-        let left = left.map(IntoElement::into_any_element).collect();
-        let right = self.told(cx).or_else(|| self.more_deed(cx));
-        foot(left, right, cx)
-    }
-
-    /// The same for what was copied.
-    fn copied_deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let chosen = match self.chosen().map(|found| &found.what) {
-            Some(What::Copied(id)) if self.keeps_copies(cx) => Some(*id),
-            _ => None,
-        };
-        let Some(id) = chosen.filter(|_| self.pastes.is_none() && !self.is_done()) else {
-            let back = Do {
-                id: "do-back",
-                name: "Back".into(),
-                sign: Sign::Back,
-                keys: "Esc".into(),
-                press: self.press(cx, |this, window, cx| {
-                    if this.pastes.take().is_none() {
-                        this.leave_copied(window, cx);
-                    }
+        } else if self.holds.is_none() {
+            self.holds = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HELD).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.held = true;
                     cx.notify();
-                }),
-            };
-            let back = (!self.is_done()).then(|| back.into_any_element());
-            return foot(back.into_iter().collect(), self.told(cx), cx);
-        };
-        let taken = self.taken();
-        let (many, is_taken) = (taken.len(), taken.contains(&id));
-        let pinned = self.entry(id).is_some_and(|entry| entry.pinned);
-        let what = if many > 1 {
-            format!("Paste {many}")
-        } else {
-            "Paste".to_owned()
-        };
-        let paste = Do {
-            id: "do-paste",
-            // Where it goes is said before it goes there.
-            name: match self.target() {
-                Some(app) => format!("{what} to {app}"),
-                None => what,
-            }
-            .into(),
-            sign: Sign::Done,
-            keys: "↩".into(),
-            press: self.press(cx, move |this, window, cx| {
-                this.paste(id, false, window, cx)
-            }),
-        };
-        let take = Do {
-            id: "do-take",
-            name: if is_taken {
-                "Leave out"
-            } else {
-                "Take several"
-            }
-            .into(),
-            sign: if is_taken { Sign::Minus } else { Sign::Add },
-            keys: keys("⌘↩", "Ctrl ↩"),
-            press: self.press(cx, |this, _, cx| this.take(cx)),
-        };
-        let mut left = vec![paste, take];
-        let plain = match self.entry(id) {
-            Some(entry) if entry.kind != Kind::Picture => Some("Paste plain"),
-            Some(entry) if super::copied::is_written(entry) => Some("Paste its words"),
-            _ => None,
-        };
-        if let Some(name) = plain {
-            left.push(Do {
-                id: "do-plain",
-                name: name.into(),
-                sign: Sign::Answer,
-                keys: keys("⇧↩", "Shift ↩"),
-                press: self.press(cx, move |this, window, cx| this.paste(id, true, window, cx)),
-            });
+                });
+            }));
         }
-        if !self.is_secret(id) {
-            left.push(Do {
-                id: "do-pin",
-                name: if pinned { "Unpin" } else { "Pin" }.into(),
-                sign: Sign::Pushpin,
-                keys: keys("⌘P", "Ctrl P"),
-                press: self.press(cx, |this, _, cx| this.pin(cx)),
-            });
-        }
-        let right = self.told(cx).or_else(|| self.more_deed(cx));
-        let left = left.into_iter().map(IntoElement::into_any_element);
-        foot(left.collect(), right, cx)
     }
 }
+
+const NEAREST: gpui::ScrollStrategy = gpui::ScrollStrategy::Nearest;
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -849,37 +483,37 @@ impl Render for Launcher {
             cx.drop_image(gone, Some(window));
         }
         self.front_came(cx);
-        let line = self.line(cx);
         let nothing_typed = self.typed.trim().is_empty() && !self.is_done();
-        let body = if let Some(asks) = self.asks_paste(cx) {
+        let piece = if let Some(asks) = self.asks_paste(cx) {
             asks
         } else if self.gives.is_some() {
             self.give_page(cx)
-        } else if self.copied.level.is_some() && self.with.is_none() {
+        } else if self.with.is_some() {
+            self.found_page(cx)
+        } else if self.copied.level.is_some() {
             self.copied_page(cx)
-        } else if self.notes.is_open() && self.with.is_none() {
+        } else if self.notes.is_open() {
             self.notes_page(cx)
-        } else if self.tasks.is_open() && self.with.is_none() {
+        } else if self.tasks.is_open() {
             self.tasks_page(cx)
-        } else if self.talk.is_some() && self.with.is_none() {
+        } else if self.talk.is_some() {
             self.talk_page(cx)
-        } else if let Some(with) = self.copied_with(cx).or_else(|| self.note_with(cx)) {
-            with
-        } else if nothing_typed && self.with.is_none() {
-            self.empty(cx)
+        } else if nothing_typed {
+            self.rest_page(cx)
         } else {
-            self.list(cx)
+            self.found_page(cx)
         };
-        sheet(cx)
+        let line = self.line(cx);
+        let leave = self.press(cx, |this, _, cx| this.close(cx));
+        sheet(line, piece, leave, cx)
             .id("launcher")
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, _, cx| {
                     this.hold(&event.modifiers, cx);
+                    this.hold_keys(&event.modifiers, cx);
                 },
             ))
+            .when(self.is_done(), |el| el.cursor_default())
             .child(self.announcer.region())
-            .child(line)
-            .child(body)
-            .child(self.deeds(cx).debug_selector(|| "launcher-foot".into()))
     }
 }

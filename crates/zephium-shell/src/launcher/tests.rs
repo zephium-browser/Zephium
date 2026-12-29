@@ -39,8 +39,8 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
 
 /// Nothing that is always there moves, whatever is typed and found.
 #[gpui::test]
-fn the_line_and_the_foot_never_move(cx: &mut gpui::TestAppContext) {
-    use zephium_ui::tokens::size;
+fn the_two_pieces_never_move(cx: &mut gpui::TestAppContext) {
+    use zephium_ui::parts::launcher::{whole, with_air};
     cx.update(|cx| {
         gpui_component::init(cx);
         zephium_ui::theme::install(Appearance::Dark, cx);
@@ -60,25 +60,30 @@ fn the_line_and_the_foot_never_move(cx: &mut gpui::TestAppContext) {
         });
         gpui_component::Root::new(launcher, window, cx)
     });
-    let whole = gpui::size(size::launcher(), size::launcher_high());
-    cx.simulate_resize(whole);
+    cx.simulate_resize(with_air(whole()));
     let stands = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let foot = cx.debug_bounds("launcher-foot").expect("a foot");
-        assert_eq!(foot.bottom(), whole.height);
-        foot
+        let line = cx.debug_bounds("launcher-line").expect("a line");
+        let piece = cx.debug_bounds("launcher-piece").expect("a piece");
+        assert_eq!(piece.bottom() - line.top(), whole().height);
+        (line, piece)
     };
-    let foot = stands(cx);
+    let both = stands(cx);
     for c in "coast".chars().chain("zzqq".chars()) {
         cx.simulate_input(&c.to_string());
-        assert_eq!(stands(cx), foot);
+        assert_eq!(stands(cx), both);
     }
-    for key in ["escape", "cmd-shift-v", "escape"] {
+    let copied = if cfg!(target_os = "macos") {
+        "cmd-shift-v"
+    } else {
+        "ctrl-shift-v"
+    };
+    for key in ["escape", copied, "escape"] {
         cx.simulate_keystrokes(key);
-        assert_eq!(stands(cx), foot);
+        assert_eq!(stands(cx), both);
     }
 }
 
@@ -98,30 +103,24 @@ fn answers(acts: &RefCell<Vec<Deed>>) -> usize {
         .count()
 }
 
-/// Up to it, past what goes on.
+/// Its answers are the first thing the keys come to.
 fn to_the_question(shots: &mut Shots) -> anyhow::Result<()> {
-    for _ in 0..4 {
-        shots.press("up")?;
-    }
+    shots.press("down")?;
     let launcher = shots.launcher.clone();
     let at = shots.cx.update(|cx| launcher.read(cx).at);
     assert_eq!(at, At::Answer(0));
     Ok(())
 }
 
-/// Return right after opening opens the first thing, and never says yes.
+/// Return right after opening never says yes.
 #[test]
 fn an_answer_is_never_chosen_by_itself() -> anyhow::Result<()> {
     let (mut shots, acts) = asked()?;
     shots.cx.advance_clock(Duration::from_secs(2));
-    crate::outside::done();
     for _ in 0..3 {
         shots.press("enter")?;
     }
     assert_eq!(answers(&acts), 0);
-    let opened = crate::outside::done();
-    assert!(opened.iter().all(|one| one == "open Mail"), "{opened:?}");
-    assert!(!opened.is_empty());
     Ok(())
 }
 
@@ -129,9 +128,8 @@ fn an_answer_is_never_chosen_by_itself() -> anyhow::Result<()> {
 #[test]
 fn a_new_question_takes_no_answer() -> anyhow::Result<()> {
     let (mut shots, acts) = asked()?;
+    // The plain next step is the first of them.
     to_the_question(&mut shots)?;
-    shots.press("right")?;
-    shots.press("right")?;
     shots.cx.advance_clock(Duration::from_millis(400));
     shots.press("enter")?;
     assert_eq!(answers(&acts), 0);
@@ -204,7 +202,12 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("coast");
     let at = cx.update(|_, cx| launcher.read(cx).at);
     let done = acts.borrow().len();
-    for key in ["down", "escape", "enter", "cmd-enter", "tab"] {
+    let ask = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    for key in ["down", "escape", "enter", ask, "tab"] {
         // The system's own method takes these keys first; here they arrive.
         cx.update(|window, cx| {
             let input = launcher.read(cx).input.clone();
@@ -417,11 +420,7 @@ fn an_answer_that_needs_a_window_opens_it_at_the_answer() -> anyhow::Result<()> 
         let (mut shots, acts) = asked()?;
         shots.made.alone.set(alone);
         shots.words("who was here")?;
-        shots.press(if cfg!(target_os = "macos") {
-            "cmd-enter"
-        } else {
-            "ctrl-enter"
-        })?;
+        shots.press("cmd-enter")?;
         shots.cx.run_until_parked();
         assert!(acts.borrow().is_empty(), "it only began");
         shots.made.says(0.5);

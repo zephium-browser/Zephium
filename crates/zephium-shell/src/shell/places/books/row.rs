@@ -1175,8 +1175,7 @@ pub(crate) trait Draws: Desk {
     }
 
     /// What went wrong with the open note, and the ways out.
-    fn note_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
+    fn note_ways_out(&self, cx: &Context<Self>) -> Option<(SharedString, Vec<Button>)> {
         let b = self.note();
         let dirty = b.doc.as_ref().is_some_and(|d| d.dirty);
         let button =
@@ -1235,6 +1234,12 @@ pub(crate) trait Draws: Desk {
             }
             (b.error?.into(), ways)
         };
+        Some((words, ways))
+    }
+
+    fn note_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let (words, ways) = self.note_ways_out(cx)?;
         Some(
             div()
                 .flex_none()

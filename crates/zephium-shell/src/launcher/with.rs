@@ -68,6 +68,7 @@ impl Launcher {
             | What::NewNote(_)
             | What::Run(_)
             | What::Again(_)
+            | What::Ask(_)
             | What::Do(_)
             | What::Search { .. } => false,
             _ => true,
@@ -197,8 +198,8 @@ impl Launcher {
         }
         self.rows = rows;
         self.under = under;
-        self.under_of = None;
-        self.phrases.clear();
+        self.late.clear();
+        self.meaning = None;
         self.web = None;
         let now = |row: &Found| matches!(row.what, What::Do(Doing::Choose(_, true)));
         self.at = At::Row(self.rows.iter().position(now).unwrap_or_default());
@@ -278,6 +279,7 @@ impl Launcher {
             What::App(_) if self.is_open(what) => "Switch",
             What::Card(..) | What::Workspace(_) => "Go there",
             What::Search { .. } => "Search",
+            What::Ask(_) => "Ask",
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",

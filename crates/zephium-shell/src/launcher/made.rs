@@ -57,7 +57,11 @@ const PAGES: [(&str, &str, &str, &str); 4] = [
     ),
 ];
 
-const HISTORY: [(&str, &str); 26] = [
+const HISTORY: [(&str, &str); 27] = [
+    (
+        "https://handbook.example/messages",
+        "Passing messages between threads",
+    ),
     ("https://patchwork.example/", "Patchwork"),
     (
         "https://patchwork.example/maya/reviews",
@@ -179,22 +183,28 @@ const SOUP: &str = "# Soup for six
 - A litre of stock
 - Potatoes, as many as there are
 ";
+const TO_ANSWER: &str = "# Messages to answer
+
+Maya, the landlord, Tom about Sunday
+";
 /// Notes, and how many minutes ago somebody wrote in them.
-const NOTES: [(&str, i64); 5] = [
+const NOTES: [(&str, i64); 6] = [
     (PACK, 42),
     (MAYA, 26 * 60),
     (NAMES, 3 * 24 * 60),
     (CHORUS, 6 * 24 * 60),
     (SOUP, 40 * 24 * 60),
+    (TO_ANSWER, 9 * 24 * 60),
 ];
 /// Tasks as somebody types them.
-const TASKS: [&str; 9] = [
+const TASKS: [&str; 10] = [
     "Send Maya the contract today at 11:00 !1",
     "Book the train to the coast today",
     "Call the bank about the card today at 16:30",
     "Water the plants today",
     "Pay the ferry tickets tomorrow",
     "Return the walking boots tomorrow at 10:00",
+    "Message Tom about the boat tomorrow",
     "Dentist in 3 days at 9:15",
     "Read the handbook to the end",
     "Find a frame for the harbour picture",
@@ -279,7 +289,22 @@ impl Things {
         let mut lines = markdown.lines().filter(|line| !line.trim().is_empty());
         let title = lines.next().unwrap_or_default();
         let title = title.trim_start_matches(['#', ' ']).to_owned();
-        let preview = lines.collect::<Vec<_>>().join(" ").replace(['*', '#'], "");
+        // As the notes' own index says it: without the marks, a link by name.
+        let plain = |line: &str| {
+            let marks = ["- [x] ", "- [ ] ", "- ", "> "];
+            let line = marks
+                .iter()
+                .fold(line, |line, mark| line.trim_start_matches(mark));
+            let named = line
+                .strip_prefix('[')
+                .and_then(|line| line.split_once("]("));
+            match named.and_then(|(name, rest)| Some((name, rest.split_once(')')?.1))) {
+                Some((name, rest)) => format!("{name}{rest}"),
+                None => line.to_owned(),
+            }
+        };
+        let preview = lines.map(plain).collect::<Vec<_>>().join(" ");
+        let preview = preview.replace(['*', '#'], "").replace("  ", " ");
         let summary = NoteSummary {
             path: format!("{title}.md"),
             id,
@@ -307,7 +332,12 @@ pub struct Made {
     reader: Rc<Reader>,
     rooms: Vec<(WorkspaceId, String)>,
     pictures: Vec<(CardId, Arc<RenderImage>)>,
-    waits: bool,
+    icons: HashMap<String, Arc<RenderImage>>,
+    /// How many questions wait, and how many places there are to go back to.
+    pub waits: std::cell::Cell<usize>,
+    pub places: std::cell::Cell<usize>,
+    /// Answers that were read here.
+    pub read: Rc<RefCell<Vec<ResourceId>>>,
     /// What was asked of it.
     pub acts: Rc<RefCell<Vec<Deed>>>,
 }
@@ -348,6 +378,18 @@ impl Made {
                 });
             }
         }
+        let icons = PAGES
+            .iter()
+            .map(|page| page.0)
+            .chain(HISTORY.iter().map(|page| page.0));
+        let icons = icons
+            .filter_map(media::site)
+            .filter_map(|site| {
+                let name = site.split('.').next()?;
+                let bytes = std::fs::read(desk.join(format!("site-{name}.png"))).ok()?;
+                Some((site, Arc::new(media::decode(&bytes, 64)?)))
+            })
+            .collect();
         let mut kept = Things::default();
         if !bare {
             for (words, ago) in NOTES {
@@ -452,7 +494,10 @@ impl Made {
             )),
             rooms,
             pictures: if bare { Vec::new() } else { pictures },
-            waits,
+            icons,
+            waits: std::cell::Cell::new(waits.into()),
+            places: std::cell::Cell::new(PAGES.len()),
+            read: Rc::default(),
             acts: Rc::default(),
         }
     }
@@ -708,6 +753,10 @@ impl Around for Made {
     fn ask(&self, _: &str, _: &mut App) -> Option<Task<Option<ResourceId>>> {
         Some(Task::ready(self.works.get(1).map(|work| work.run)))
     }
+    fn read(&self, run: ResourceId, _: &mut App) {
+        self.read.borrow_mut().push(run);
+    }
+    fn left(&self) {}
     fn told(&self, run: ResourceId, _: &App) -> Option<Told> {
         self.told.borrow().get(&run).cloned()
     }
@@ -777,10 +826,14 @@ impl Around for Made {
             room: &|id| self.room(id),
         };
         let page = |(url, ..): &(&str, &str, &str, &str)| sources.place(url);
-        PAGES.iter().filter_map(page).collect()
+        PAGES
+            .iter()
+            .filter_map(page)
+            .take(self.places.get())
+            .collect()
     }
-    fn site_icon(&self, _: &str, _: &App) -> Option<Arc<RenderImage>> {
-        None
+    fn site_icon(&self, site: &str, _: &App) -> Option<Arc<RenderImage>> {
+        self.icons.get(site).cloned()
     }
     fn find_site_icon(&self, _: &str, _: &mut App) -> Task<bool> {
         Task::ready(false)
@@ -799,11 +852,20 @@ impl Around for Made {
                 ("Send it".into(), ButtonKind::Usual),
             ],
         };
-        if self.waits {
-            vec![question]
-        } else {
-            vec![]
-        }
+        let contract = Question {
+            key: "stop-2".into(),
+            asks: "Sign the contract with this name?".into(),
+            means: "contract.example, “Maya Lind, Farpost”".into(),
+            about: "Work".into(),
+            answers: vec![
+                ("Stop".into(), ButtonKind::Bare),
+                ("Go on".into(), ButtonKind::Usual),
+            ],
+            ..question.clone()
+        };
+        let mut all = vec![question, contract];
+        all.truncate(self.waits.get());
+        all
     }
     fn due(&self, _: &App) -> Vec<Found> {
         let mind = self.mind();
@@ -1066,7 +1128,11 @@ fn made_files(words: &str) -> zephium_system::files::Read {
 pub fn computer() -> Computer {
     Computer::new(
         Apps::within(vec!["/System/Applications".into()]),
-        || vec![made_app("Preview"), made_app("Mail"), made_app("Music")],
+        || {
+            ["Preview", "Mail", "Music", "Messages"]
+                .map(made_app)
+                .into()
+        },
         Arc::new(made_files),
     )
 }

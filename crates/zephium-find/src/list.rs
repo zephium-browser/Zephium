@@ -44,6 +44,8 @@ pub enum What {
         words: String,
     },
     Answer(Box<Quick>),
+    /// The words as a question to an agent.
+    Ask(String),
     Focus(u16),
     NewTask(String),
     NewNote(String),
@@ -70,6 +72,7 @@ impl What {
             | Self::Task(_)
             | Self::Search { .. }
             | Self::Answer(_)
+            | Self::Ask(_)
             | Self::Focus(_)
             | Self::Again(_)
             | Self::NewTask(_)

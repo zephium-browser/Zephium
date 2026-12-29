@@ -332,6 +332,13 @@ impl Shell {
         self.store.state.runs.entries.get(&run).map(|row| told(row))
     }
 
+    /// Its answer was read over the other apps, so nothing here has to say
+    /// that it is there.
+    pub fn over_read(&self, run: ResourceId) {
+        use zephium_core::product::Intent;
+        self.enqueue(Ask::Edit(Intent::Reviewed(run)));
+    }
+
     /// A page of this window's workspace.
     pub fn over_found(&self, card: CardId) -> Option<Found> {
         let url = self.store.address(card)?.to_owned();
@@ -389,6 +396,7 @@ impl Shell {
                 | What::Do(_)
                 | What::Again(_)
                 | What::NewTask(_)
+                | What::Ask(_)
                 | What::NewNote(_) => return None,
                 What::Run(run) => {
                     self.open_work(run, window, cx);
