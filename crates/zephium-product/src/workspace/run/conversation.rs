@@ -161,8 +161,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .filter_map(|s| serde_json::from_value(s["id"].clone()).ok())
                 .collect();
             let now = jiff::Zoned::now();
-            let context = json!({"workspace":outline,"today":now.date().to_string(),"time_zone":now.time_zone().iana_name(),
+            let mut context = json!({"workspace":outline,"today":now.date().to_string(),"time_zone":now.time_zone().iana_name(),
                 "offset":now.offset().to_string(),"languages":sys_locale::get_locales().filter(|s|safe(s,40)).take(5).collect::<Vec<_>>()});
+            if let Some(home) = zephium_search::Home::get() {
+                context["lives_in"] = json!(home.country);
+                context["pays_in"] = json!(home.currency);
+            }
             let mut parts = vec![Text(boundary.evidence(context.to_string()))];
             if !self.state.request.before.is_empty() {
                 let before = json!({"earlier_steps":self.state.request.before});

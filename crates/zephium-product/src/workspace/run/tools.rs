@@ -754,6 +754,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
             Tool::WebSearch { query, step, pages } => {
+                let query = match zephium_search::Home::get() {
+                    Some(home) => home.leave_out(&query, &self.state.words()),
+                    None => query,
+                };
                 if self
                     .queries
                     .iter()
