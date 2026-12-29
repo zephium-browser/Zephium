@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
 vi.mock("$domain/preferences", () => ({
   preferences: {
     value: (key: string) => state.values[key] ?? "",
+    unread: () => false,
     saving: () => false,
     saveFailed: () => state.failed,
     set: vi.fn().mockResolvedValue(undefined),

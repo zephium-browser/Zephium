@@ -84,6 +84,30 @@ async function drag(container: HTMLElement, id: string, to: { x: number; y: numb
   mouse(window, "mouseup", end);
 }
 
+test("a wheel pan cannot publish a view after the canvas closes", async () => {
+  const onviewchange = vi.fn<(view: CanvasView) => void>();
+  const { screen } = await canvas(onviewchange);
+  const pane = screen.container.querySelector(".svelte-flow__pane")!;
+  const pan = () =>
+    pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true }));
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    onviewchange.mockClear();
+    expect(pan()).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onviewchange.mock.lastCall?.[0].viewport.y).toBe(-40);
+
+    expect(pan()).toBe(false);
+    await screen.unmount();
+    onviewchange.mockClear();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onviewchange).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a card dropped in open room stays exactly where it was put", async () => {
   const onviewchange = vi.fn();
   const { screen, placeDrop } = await canvas(onviewchange);

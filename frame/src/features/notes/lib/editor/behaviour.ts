@@ -82,6 +82,7 @@ function placeholders(title: string, body: string) {
     element.textContent = body;
     element.addEventListener("mousedown", (event) => {
       event.preventDefault();
+      if (!view.editable) return;
       const { state } = view;
       const end = state.doc.content.size;
       const tr = state.tr.insert(end, state.schema.nodes.paragraph!.create());

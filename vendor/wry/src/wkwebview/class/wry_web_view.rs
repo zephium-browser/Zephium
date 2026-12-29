@@ -8,9 +8,12 @@ use std::{collections::HashMap, sync::Mutex};
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, rc::Retained, runtime::Bool, DeclaredClass, Message};
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSDraggingDestination, NSEvent, NSMenu, NSTrackingArea, NSView};
+use objc2_app_kit::{
+  NSDraggingDestination, NSEvent, NSEventModifierFlags as Flags, NSEventType, NSMenu,
+  NSTrackingArea, NSView,
+};
 #[cfg(target_os = "macos")]
-use objc2_foundation::NSPoint;
+use objc2_foundation::{ns_string, NSPoint, NSString};
 use objc2_foundation::{NSObjectProtocol, NSUUID};
 
 #[cfg(not(target_os = "macos"))]
@@ -20,7 +23,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use crate::{
   native_admission::InFlightAdmission,
-  wkwebview::{drag_drop, synthetic_mouse_events},
+  wkwebview::{drag_drop, responder_is_owned_by_webview, synthetic_mouse_events},
   DragDropEvent,
 };
 #[cfg(target_os = "ios")]
@@ -85,16 +88,19 @@ define_class!(
 
     #[unsafe(method(performKeyEquivalent:))]
     fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
-      // This is a temporary workaround for https://github.com/tauri-apps/tauri/issues/9426
-      // FIXME: When the webview is a child webview, performKeyEquivalent always return YES
-      // and stop propagating the event to the window, hence the menu shortcut won't be
-      // triggered. However, overriding this method also means the cmd+key event won't be
-      // handled in webview, which means the key cannot be listened by JavaScript.
+      // Preserve the child-view menu workaround for https://github.com/tauri-apps/tauri/issues/9426.
+      // Focused page editors need these Edit shortcuts as keydown events first (#663).
       if self.ivars().is_child {
-        Bool::NO
-      } else {
-        unsafe { objc2::msg_send![super(self), performKeyEquivalent: event] }
+        #[cfg(target_os = "macos")]
+        let forward_to_page = self.should_forward_edit_key_equivalent(event);
+        #[cfg(not(target_os = "macos"))]
+        let forward_to_page = false;
+
+        if !forward_to_page {
+          return Bool::NO;
+        }
       }
+      unsafe { objc2::msg_send![super(self), performKeyEquivalent: event] }
     }
 
     #[cfg(target_os = "macos")]
@@ -226,6 +232,20 @@ define_class!(
 
 #[cfg(target_os = "macos")]
 impl WryWebView {
+  fn should_forward_edit_key_equivalent(&self, event: &NSEvent) -> bool {
+    let is_key_down = event.r#type() == NSEventType::KeyDown;
+    let modifiers = event.modifierFlags();
+    // Keep the Command keyboard layout while translating without Shift or Caps Lock.
+    let key = (is_key_down && modifiers.contains(Flags::Command))
+      .then(|| event.charactersByApplyingModifiers(Flags::Command))
+      .flatten();
+    let child_focused = key.is_some()
+      && self.window().is_some_and(|window| {
+        responder_is_owned_by_webview(window.firstResponder().as_ref(), self)
+      });
+    is_focused_edit_key_equivalent(modifiers, key.as_deref(), is_key_down, child_focused)
+  }
+
   /// While inert the view takes no mouse input at all: it is skipped by
   /// hit-testing and holds none of WebKit's tracking areas, which AppKit
   /// delivers to even when another view covers this one (they set the cursor
@@ -266,6 +286,23 @@ impl WryWebView {
   pub fn is_tracking_parked(&self) -> bool {
     self.ivars().parked_tracking.borrow().is_some()
   }
+}
+
+#[cfg(target_os = "macos")]
+fn is_focused_edit_key_equivalent(
+  modifiers: Flags,
+  key: Option<&NSString>,
+  is_key_down: bool,
+  child_focused: bool,
+) -> bool {
+  let modifiers = modifiers & (Flags::DeviceIndependentFlagsMask - Flags::CapsLock);
+  is_key_down
+    && child_focused
+    && (modifiers == Flags::Command || modifiers == (Flags::Command | Flags::Shift))
+    && key.is_some_and(|key| {
+      key.isEqualToString(ns_string!("z"))
+        || (modifiers == Flags::Command && key.isEqualToString(ns_string!("a")))
+    })
 }
 
 /// An area WebKit installed for its own mouse tracking: its owner is a
@@ -316,6 +353,36 @@ impl WryWebView {
 
 #[cfg(test)]
 mod tests {
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn edit_key_equivalents_require_key_down_and_child_focus() {
+    use super::{is_focused_edit_key_equivalent, ns_string, Flags};
+
+    let cmd = Flags::Command;
+    let shift = Flags::Shift;
+    let z = Some(ns_string!("z"));
+    let a = Some(ns_string!("a"));
+    for (modifiers, key, key_down, focused, expected) in [
+      (cmd, z, true, true, true),
+      (cmd | shift, z, true, true, true),
+      (cmd, a, true, true, true),
+      (cmd | Flags::CapsLock, a, true, true, true),
+      (cmd | shift, a, true, true, false),
+      (cmd | Flags::Option, z, true, true, false),
+      (cmd | Flags::Control, a, true, true, false),
+      (Flags::empty(), z, true, true, false),
+      (cmd, z, false, true, false),
+      (cmd, z, true, false, false),
+      (cmd, None, true, true, false),
+    ] {
+      assert_eq!(
+        is_focused_edit_key_equivalent(modifiers, key, key_down, focused),
+        expected,
+        "{modifiers:?}, key={key:?}, key_down={key_down}, focused={focused}"
+      );
+    }
+  }
+
   #[cfg(target_os = "macos")]
   #[test]
   fn hidden_webview_refuses_both_responder_admission_routes() {

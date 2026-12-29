@@ -3,6 +3,7 @@
   import { preferences } from "$domain/preferences";
   import { normalizeSite } from "$domain/time";
   import Button from "$shared/ui/Button";
+  import PreferenceControl from "./PreferenceControl.svelte";
   import Field from "$shared/ui/Field";
 
   let draft = $state("");
@@ -25,45 +26,47 @@
 </script>
 
 <div class="exceptions" data-setting="performance.exceptions">
-  <form
-    onsubmit={(event) => {
-      event.preventDefault();
-      void add();
-    }}
-  >
-    <Field
-      label={m.field_url()}
-      bind:value={draft}
-      autocomplete="off"
-      inputmode="url"
-      maxlength={2048}
-      disabled={preferences.saving()}
-      error={invalid ? m.field_invalid_url() : undefined}
-    />
-    <Button type="submit" disabled={!draft.trim() || preferences.saving() || sites.length >= 256}>
-      {m.action_add()}
-    </Button>
-  </form>
-  {#if sites.length > 0}
-    <ul aria-label={m.pref_performance_exceptions()}>
-      {#each sites as site (site)}
-        <li>
-          <span>{site}</span><Button
-            variant="ghost"
-            disabled={preferences.saving()}
-            aria-label={`${m.action_remove()} ${site}`}
-            onclick={() =>
-              void preferences.set(
-                "performance.exceptions",
-                sites.filter((kept) => kept !== site).join("\n"),
-              )}
-          >
-            {m.action_remove()}
-          </Button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
+  <PreferenceControl preference="performance.exceptions" label={m.pref_performance_exceptions()}>
+    <form
+      onsubmit={(event) => {
+        event.preventDefault();
+        void add();
+      }}
+    >
+      <Field
+        label={m.field_url()}
+        bind:value={draft}
+        autocomplete="off"
+        inputmode="url"
+        maxlength={2048}
+        disabled={preferences.saving()}
+        error={invalid ? m.field_invalid_url() : undefined}
+      />
+      <Button type="submit" disabled={!draft.trim() || preferences.saving() || sites.length >= 256}>
+        {m.action_add()}
+      </Button>
+    </form>
+    {#if sites.length > 0}
+      <ul aria-label={m.pref_performance_exceptions()}>
+        {#each sites as site (site)}
+          <li>
+            <span>{site}</span><Button
+              variant="ghost"
+              disabled={preferences.saving()}
+              aria-label={`${m.action_remove()} ${site}`}
+              onclick={() =>
+                void preferences.set(
+                  "performance.exceptions",
+                  sites.filter((kept) => kept !== site).join("\n"),
+                )}
+            >
+              {m.action_remove()}
+            </Button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </PreferenceControl>
 </div>
 
 <style>

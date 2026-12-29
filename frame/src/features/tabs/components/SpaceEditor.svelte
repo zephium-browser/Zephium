@@ -28,6 +28,8 @@
   // Every change applies as it is made. The editor keeps what it opened on,
   // so Escape can put the space back exactly as it was.
   const id = untrack(() => space.id);
+  const owner = untrack(() => tabs.profile()?.id);
+  const sameProfile = () => owner !== undefined && owner === tabs.profile()?.id;
   const original = untrack(() => ({
     name: space.name,
     icon: space.icon,
@@ -42,10 +44,13 @@
   let failed = $state(false);
   let confirming = $state(false);
   let deleting = $state(false);
+  let deleteFailed = $state(false);
   let field = $state<HTMLInputElement>();
   let named = $state(original.name);
   let dirty = false;
-  let sending = false;
+  let sending = $state(false);
+  let finishing = $state(false);
+  let disposed = false;
   let again = false;
   let typing: ReturnType<typeof setTimeout> | undefined;
 
@@ -58,21 +63,35 @@
     }
     sending = true;
     do {
+      if (!sameProfile()) {
+        failed = true;
+        break;
+      }
       again = false;
       named = name.trim() || named;
-      const result = await tabs.updateSpace(id, named, { icon, color, theme: chosen });
-      failed = result.outcome === "failed" || result.outcome === "rejected";
+      try {
+        const { outcome } = await tabs.updateSpace(id, named, { icon, color, theme: chosen });
+        failed = outcome !== "applied" && outcome !== "no_op";
+      } catch {
+        failed = true;
+      }
     } while (again);
     sending = false;
+    if (finishing) {
+      finishing = false;
+      if (!failed && !disposed && sameProfile()) onclose(true);
+    }
   }
 
   function change(apply: () => void) {
+    finishing = false;
     apply();
     dirty = true;
     void commit();
   }
 
   function typeName(text: string) {
+    finishing = false;
     name = text;
     dirty = true;
     clearTimeout(typing);
@@ -86,13 +105,20 @@
     if (found) change(() => (icon = { kind: "emoji", text: found }));
   }
 
-  function done(event?: SubmitEvent) {
-    event?.preventDefault();
-    if (typing !== undefined) void commit();
-    onclose(true);
+  function done(event: SubmitEvent) {
+    event.preventDefault();
+    if (finishing || confirming || deleting) return;
+    if (!sending && typing === undefined && !failed) {
+      onclose(true);
+      return;
+    }
+    // A name can still be waiting on its timer or on an earlier change.
+    finishing = true;
+    if (!sending || typing !== undefined) void commit();
   }
 
   function restore() {
+    finishing = false;
     if (dirty) {
       name = original.name;
       icon = original.icon;
@@ -104,14 +130,19 @@
   }
 
   async function remove() {
-    if (deleting) return;
-    clearTimeout(typing);
-    typing = undefined;
+    if (deleting || sending || !sameProfile()) return;
     deleting = true;
-    const result = await tabs.deleteSpace(id);
-    deleting = false;
-    if (result.outcome === "failed" || result.outcome === "rejected") failed = true;
-    else onclose(true);
+    deleteFailed = false;
+    try {
+      const { outcome } = await tabs.deleteSpace(id);
+      if (disposed || !sameProfile()) return;
+      if (outcome === "applied") onclose(true);
+      else deleteFailed = true;
+    } catch {
+      deleteFailed = true;
+    } finally {
+      deleting = false;
+    }
   }
 
   const appTheme = $derived(
@@ -153,6 +184,7 @@
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
+      if (deleting) return;
       if (confirming) confirming = false;
       else restore();
     };
@@ -165,6 +197,7 @@
       field?.select();
     }
     return () => {
+      disposed = true;
       if (typing !== undefined) void commit();
       appearance.previewTheme(null);
     };
@@ -180,13 +213,12 @@
 
 <div class="editor" data-space-hue={color}>
   <form class="editor-form" aria-label={m.space_edit_title()} onsubmit={done}>
-    <div class="editor-body">
+    <div class="editor-body" inert={confirming}>
       <input
         bind:this={field}
         class="editor-name"
         value={name}
         oninput={(event) => typeName(event.currentTarget.value)}
-        onblur={() => typing !== undefined && void commit()}
         maxlength={48}
         placeholder={named}
         aria-label={m.space_name()}
@@ -308,13 +340,21 @@
         <div class="confirm-text">
           <p class="confirm-title">{m.space_delete_title({ name: named })}</p>
           <p class="confirm-body">{closing(space.tabs)}</p>
+          {#if deleteFailed}<p class="editor-error" role="alert">{m.panel_action_failed()}</p>{/if}
         </div>
         <div class="editor-actions">
-          <Button size="compact" variant="secondary" onclick={() => (confirming = false)}
-            >{m.space_cancel()}</Button
+          <Button
+            size="compact"
+            variant="secondary"
+            disabled={deleting}
+            onclick={() => (confirming = false)}>{m.space_cancel()}</Button
           >
-          <Button size="compact" variant="danger" pending={deleting} onclick={remove}
-            >{m.space_delete_confirm()}</Button
+          <Button
+            size="compact"
+            variant="danger"
+            disabled={sending}
+            pending={deleting}
+            onclick={remove}>{m.space_delete_confirm()}</Button
           >
         </div>
       </div>
@@ -324,9 +364,16 @@
             size="compact"
             variant="ghost"
             class="editor-delete"
-            onclick={() => (confirming = true)}>{m.space_delete()}</Button
+            disabled={finishing}
+            onclick={() => {
+              if (typing !== undefined) void commit();
+              deleteFailed = false;
+              confirming = true;
+            }}>{m.space_delete()}</Button
           >{/if}
-        <Button size="compact" variant="primary" type="submit">{m.space_done()}</Button>
+        <Button size="compact" variant="primary" type="submit" pending={finishing}
+          >{m.space_done()}</Button
+        >
       </div>
     {/if}
   </form>

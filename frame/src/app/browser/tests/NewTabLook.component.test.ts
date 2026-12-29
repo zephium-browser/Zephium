@@ -236,6 +236,37 @@ test("the field's mark opens the engines and shortcuts", async () => {
   }
 });
 
+test("a wide sidebar leaves a usable search field in a minimum-size window", async () => {
+  const screen = await setup();
+  screen.container.style.cssText = "inline-size:680px;block-size:480px;padding:8px";
+  const sidebar = screen.container.querySelector<HTMLElement>(".browser-sidebar")!;
+  sidebar.style.inlineSize = "460px";
+  const input = screen.getByRole("combobox");
+  const gear = screen.getByRole("button", { name: "Customize New Tab" });
+  await expect.element(gear).toBeVisible();
+  await expect.element(input).toBeVisible();
+  const field = () => screen.container.querySelector(".field")!.getBoundingClientRect();
+  const button = () => gear.element().getBoundingClientRect();
+  await expect.poll(() => field().top > button().bottom).toBe(true);
+
+  await input.fill("notes");
+  await expect.element(input).toHaveFocus();
+  const textBox = input.element();
+  const writingWidth =
+    textBox.getBoundingClientRect().width - parseFloat(getComputedStyle(textBox).paddingInlineEnd);
+  expect(writingWidth).toBeGreaterThan(48);
+  const clear = screen.getByRole("button", { name: "Clear search" });
+  await expect.element(clear).toBeVisible();
+  expect(clear.element().getBoundingClientRect().right).toBeLessThan(field().right);
+  await clear.click();
+  await expect.element(input).toHaveValue("");
+  await input.fill("draft");
+  sidebar.style.inlineSize = "180px";
+  await expect.poll(() => field().right < button().left && field().top < button().top).toBe(true);
+  await expect.element(input).toHaveValue("draft");
+  await expect.element(input).toHaveFocus();
+});
+
 test("a narrow pane keeps the field inside the page", async () => {
   const screen = await setup({}, 0);
   screen.container.style.inlineSize = "660px";
