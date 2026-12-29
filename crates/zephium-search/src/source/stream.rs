@@ -78,6 +78,7 @@ pub(super) struct Stream {
     event: String,
     data: Vec<u8>,
     cr: bool,
+    started: bool,
     done: bool,
 }
 
@@ -92,6 +93,7 @@ impl Stream {
             event: String::new(),
             data: vec![],
             cr: false,
+            started: false,
             done: false,
         })
     }
@@ -113,6 +115,11 @@ impl Stream {
                 }
                 self.line.push(b);
                 continue;
+            }
+            // One byte order mark may open the stream.
+            if !std::mem::replace(&mut self.started, true) && self.line.starts_with(b"\xef\xbb\xbf")
+            {
+                self.line.drain(..3);
             }
             if self.line.is_empty() {
                 if !self.data.is_empty() {

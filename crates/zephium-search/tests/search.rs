@@ -183,3 +183,19 @@ async fn a_page_of_results_is_handed_over_whole() {
         .iter()
         .any(|h| matches!(result.recognition(h), Some((Role::Independent, _)))));
 }
+
+#[test]
+fn a_byte_order_mark_before_the_stream_loses_nothing() {
+    let stream = format!("\u{feff}{START}{DONE}").into_bytes();
+    for first in 1..6 {
+        for second in first..6 {
+            let pieces = [&stream[..first], &stream[first..second], &stream[second..]];
+            let result = replay(Request::new("desk", Mode::Shopping), pieces, |_| {});
+            assert!(result.is_ok(), "{first} {second}");
+        }
+    }
+    assert!(replay(Request::new("desk", Mode::Shopping), [&stream[..]], |_| {}).is_ok());
+    // The mark alone is an unfinished stream.
+    let alone = replay(Request::new("desk", Mode::Shopping), [&stream[..3]], |_| {});
+    assert!(alone.is_err());
+}
