@@ -330,8 +330,9 @@ impl Walk<'_> {
                 })??;
             }
             "offer" => {
+                let (who, rest) = rest.split_once(' ').context("to whom")?;
                 let (folder, title) = rest.split_once(' ').context("which task")?;
-                self.offers(here, folder.into(), title).await?;
+                self.offers(here, who, folder.into(), title).await?;
             }
             "follow" => {
                 let (name, seconds) = rest.split_once(' ').context("how long")?;
@@ -523,6 +524,7 @@ impl Walk<'_> {
     async fn offers(
         &mut self,
         window: usize,
+        who: &str,
         folder: std::path::PathBuf,
         title: &str,
     ) -> Result<()> {
@@ -554,7 +556,7 @@ impl Walk<'_> {
         })?;
         self.pause(1200).await;
         self.at(window).update(|s, w, cx| {
-            let agent = String::from("{\"kind\":\"claude\"}");
+            let agent = format!("{{\"kind\":\"{who}\"}}");
             s.offer_task(id, p::Doer::Coding { agent, folder }, w, cx)
         })?;
         Ok(())
@@ -577,6 +579,12 @@ impl Walk<'_> {
                     s.pick_spot(page, w, cx);
                 }
                 "bring" => s.session_intent(&I::Join(card), w, cx),
+                "read" => {
+                    let work = s.session_layer.read(cx).work(card);
+                    let page = work.and_then(|w| w.unread.first()).map(|one| one.page);
+                    let page = page.context("nothing it could not read")?;
+                    s.session_intent(&I::LetRead(card, page), w, cx)
+                }
                 "show" => {
                     let run = s.working.run_of(card).context("no run")?;
                     s.fold_task(cx);

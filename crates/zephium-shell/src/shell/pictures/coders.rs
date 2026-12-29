@@ -92,7 +92,7 @@ fn note(shots: &mut Shots, words: &str, at: Bounds) -> anyhow::Result<CardId> {
         .bench
         .read(|s| s.cards().iter().map(|c| c.id).collect());
     let words = words.to_owned();
-    shots.bench.update(|s, _, _| s.new_note(words.into()))?;
+    shots.bench.update(|s, _, _| s.new_note(words))?;
     let new = |s: &Shell| s.cards().iter().map(|c| c.id).find(|c| !before.contains(c));
     shots.bench.settle(|_| true, |s| new(s).is_some())?;
     let id = shots.bench.read(new);
