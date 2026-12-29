@@ -324,6 +324,8 @@ struct Live {
     lease: Option<Lease>,
     key: Session,
     turn: Option<agent::TurnId>,
+    /// What it said last in this turn, in a line.
+    came: Option<String>,
     paused: bool,
     pending: Vec<agent::RequestId>,
     turns_due: usize,
@@ -869,7 +871,7 @@ impl ProductService {
 /// words as a name has room for.
 pub fn named(words: &str) -> String {
     const LEAST: usize = 12;
-    const MOST: usize = 48;
+    const MOST: usize = 64;
     let mut line = words.lines().map(str::trim).find(|l| !l.is_empty());
     for lead in ["please ", "can you ", "could you "] {
         line = line.map(|l| match l.get(..lead.len()) {
@@ -1341,6 +1343,7 @@ impl Sessions {
                 lease,
                 key,
                 turn: None,
+                came: None,
                 paused: false,
                 pending: vec![],
                 turns_due: usize::from(queue.is_empty()),
@@ -1768,6 +1771,7 @@ impl Sessions {
                 live.usage_this_turn = false;
                 live.diff = None;
                 live.turn = Some(turn.clone());
+                live.came = None;
                 live.paused = false;
                 Some((TaskState::Running, "Working"))
             }
@@ -1862,6 +1866,11 @@ impl Sessions {
                 let current = live.turn.as_ref() == Some(&item.turn);
                 if current {
                     live.last_entry = Some(item.seq);
+                    if let agent::ItemBody::Agent { markdown } = &item.body {
+                        // An address is not kept outside its own words.
+                        live.came = agent::first_words(markdown)
+                            .filter(|line| safe(line, 1024) && !line.contains("://"));
+                    }
                 }
                 if current
                     && item.status == agent::ItemStatus::Done
@@ -1936,7 +1945,10 @@ impl Sessions {
             _ => None,
         };
         if let Some((state, step)) = status {
-            let line = (state != TaskState::Done).then(|| step.to_owned());
+            let line = match state {
+                TaskState::Done => live.came.take(),
+                _ => Some(step.to_owned()),
+            };
             self.product.session_status(key, state, line).await?;
         }
         live.publish_event(event);

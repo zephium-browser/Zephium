@@ -933,7 +933,7 @@ fn a_session_has_a_short_name() {
         ),
         (
             "Add a function to src/list.ts that sorts the entries by the day they were saved",
-            "Add a function to src/list.ts that sorts the…",
+            "Add a function to src/list.ts that sorts the entries by the day…",
         ),
         (
             "In the reading list, give every entry a day and say which of them have none",
