@@ -47,8 +47,6 @@ pub enum Place {
     /// Something is said of another in this, and nothing of this one.
     Unsaid,
     Empty,
-    /// It stands there before its value does, while the agent is at work.
-    Due(Lacking),
 }
 
 impl Place {
@@ -63,17 +61,6 @@ impl Place {
             other => other,
         }
     }
-}
-
-/// What a place waits for.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Lacking {
-    /// Its value is about to be written.
-    Written,
-    /// Nothing that was read gives it one, and that is looked for.
-    Sought,
-    /// It has this one, and no page yet that says so.
-    Checked(Words),
 }
 
 /// A number, written one way: 160.000 and 160,000 are the same, and so are
@@ -347,7 +334,7 @@ impl Figures {
 
 /// Whether each figure and each name in one line stands in what was said
 /// there, or was asked with.
-pub(in crate::workspace) fn stated(line: &str, said: &str, asked: &str) -> bool {
+pub(super) fn stated(line: &str, said: &str, asked: &str) -> bool {
     let (told, question) = (Told::of(said), Told::of(asked));
     let given = |f: &Figure| told.holds(f) || question.holds(f);
     let words = |text: &str| -> HashSet<String> {
@@ -458,6 +445,9 @@ impl Pages<'_> {
         let text = spoken(words);
         if text.is_empty() {
             return Place::Empty;
+        }
+        if measures::is_unsaid(&text) {
+            return Place::Unsaid;
         }
         if measures::is_open(&text) {
             return Place::Open;

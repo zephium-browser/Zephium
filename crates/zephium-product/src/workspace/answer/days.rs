@@ -66,7 +66,11 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
     let (name, why) = named(text)
         .or_else(|| text.split_once(". "))
         .unwrap_or((text, ""));
-    let (name, place) = name.rsplit_once(" @ ").unwrap_or((name, ""));
+    let (name, place) = match name.strip_prefix("@ ") {
+        // Only where it is was given, and that is what it is called.
+        Some(place) => (place.split(',').next().unwrap_or(place), place),
+        None => name.rsplit_once(" @ ").unwrap_or((name, "")),
+    };
     let words = line(name, pages);
     let url = words.iter().find_map(|s| match s {
         Span::Link { url, .. } => Some(url.clone()),
@@ -186,7 +190,10 @@ impl Costs {
     pub(super) fn read(limit: &str, body: &str, pages: &Pages) -> Option<Self> {
         let limit = Amount::of(limit);
         let mut unit = limit.as_ref().map(|l| l.unit.clone());
-        let mut items = vec![];
+        let mut items: Vec<Cost> = vec![];
+        // The sum is worked out here. One that was written as well, and what
+        // is left after it, would count twice.
+        let mut summed = false;
         for (label, value) in body.lines().filter_map(|l| named(unmarked(l))) {
             let words = line(value, pages);
             let said = spoken(&words);
@@ -208,6 +215,13 @@ impl Costs {
                 _ => 0,
             };
             let value = amount.value * i128::from(times.unwrap_or(1));
+            let sum: i128 = items.iter().map(|i| i128::from(i.value)).sum();
+            let left = limit.as_ref().map(|l| l.value - sum);
+            if times.is_none() && (items.len() > 1 && value == sum || summed && Some(value) == left)
+            {
+                summed = true;
+                continue;
+            }
             items.push(Cost {
                 name: truncate(&spoken(&line(label, pages)), 64).0,
                 value: i64::try_from(value).ok().filter(|v| *v > 0)?,
@@ -337,12 +351,25 @@ mod tests {
             ("Late afternoon", "Alfama")
         );
 
+        let named = read("Friday\n18:30 @ Starka, Józefa 14: dinner", &of);
+        let starka = &named[0].stops[0];
+        assert_eq!(
+            (&starka.name[..], &starka.place[..]),
+            ("Starka", "Starka, Józefa 14")
+        );
+
         let costs = Costs::read(
             "€900",
             "Flights: 2 x €119 [1]\nFood: €290\nRoom: €250 [2]",
             &of,
         );
         let costs = costs.unwrap();
+        let twice = "Flights: €320\nRoom: €240\nFood: €290\nTotal: €850\nUnspent: €50";
+        let twice = Costs::read("€900", twice, &of).unwrap();
+        assert_eq!(
+            (twice.items.len(), twice.left()),
+            (3, Some(50 * ONE as i64))
+        );
         let got: Vec<_> = costs
             .items
             .iter()

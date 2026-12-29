@@ -221,7 +221,7 @@ pub(in crate::shell) fn letters(part: &Section) -> usize {
     let long = match part {
         Section::Title { text } | Section::Heading { text } => text.chars().count(),
         Section::Quote { text, .. } | Section::Code { text, .. } => text.chars().count(),
-        Section::Text { words } | Section::Turned { words } => many(words),
+        Section::Text { words } => many(words),
         Section::List { items, .. } => items.iter().map(many).sum(),
         Section::Grid { columns, rows, .. } => {
             let heads: usize = columns.iter().map(|c| c.chars().count()).sum();
@@ -240,7 +240,7 @@ pub(in crate::shell) fn plain(part: &Section) -> String {
         _ => String::new(),
     };
     match part {
-        Section::Text { words } | Section::Turned { words } => words.iter().map(one).collect(),
+        Section::Text { words } => words.iter().map(one).collect(),
         Section::Title { text } | Section::Heading { text } => text.clone(),
         _ => String::new(),
     }
@@ -257,10 +257,6 @@ pub(in crate::shell) fn cut(part: &Section, n: usize, calm: bool) -> Option<Sect
         Section::Text { words } => {
             let words = cut_words(words, n, calm);
             (!words.is_empty()).then_some(Section::Text { words })
-        }
-        Section::Turned { words } => {
-            let words = cut_words(words, n, calm);
-            (!words.is_empty()).then_some(Section::Turned { words })
         }
         Section::List { style, items } => {
             let mut left = n;

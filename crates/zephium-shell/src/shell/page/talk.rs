@@ -248,6 +248,12 @@ impl Shell {
             }
             return;
         }
+        if self.replies(&words, w, cx) {
+            if typed {
+                self.sent_here(w, cx);
+            }
+            return;
+        }
         if !self.front.tools.presented || self.front.tools.about.is_none() {
             return self.notice("Wait for the page to finish opening.", cx);
         }
@@ -290,7 +296,7 @@ impl Shell {
         if typed {
             self.sent_here(w, cx);
         }
-        self.begin_agent(words, None, (selected, typed), w, cx);
+        self.begin_agent(words, None, (selected, typed, true), w, cx);
     }
 
     /// Beside a page the note opens in the sidebar, and the page stays.

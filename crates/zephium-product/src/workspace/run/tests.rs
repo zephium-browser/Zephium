@@ -160,6 +160,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         workspace: false,
         workflows: vec![],
         before: vec![],
+        aside: false,
         after: None,
     };
     (directory, service(product), scope, request)
@@ -308,7 +309,9 @@ async fn what_was_said_to_it_outlives_the_app() {
     let key = run.key();
     drop(run);
     let product = crate::tests::reopen(&dir, service.product.clone(), scope).await;
-    let (asked, _, said) = self::service(product.clone()).said(key).await.unwrap();
+    let super::super::Talk {
+        words: asked, said, ..
+    } = self::service(product.clone()).talk(key).await.unwrap();
     assert_eq!(asked, request.words);
     assert_eq!(said, ["Only the last week", "And in euros"]);
     product.close().await.unwrap();
@@ -787,6 +790,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
                 workflows: vec![],
                 typed: false,
                 before: vec![],
+                aside: false,
                 after: None,
             },
         )
@@ -855,6 +859,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                aside: false,
                 after: None,
             },
         )

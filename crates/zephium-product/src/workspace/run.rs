@@ -24,9 +24,12 @@ pub(super) struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub road: Option<Road>,
     corrections: Vec<String>,
-    /// What it asked them, while it went on. Empty once they said it.
+    /// What an earlier version asked while it went on.
+    #[serde(default, skip_serializing, rename = "asked")]
+    _asked: serde::de::IgnoredAny,
+    /// What it asked them. Until they say it nothing runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    asked: Option<String>,
+    asks: Option<Asks>,
     agent: CardId,
     card: Option<(CardId, ResourceId)>,
     pub answer: Answer,
@@ -248,7 +251,7 @@ impl State {
                 && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
-                && (self.asked.iter()).all(|a| a.is_empty() || safe(a, 240))
+                && self.asks.iter().all(Asks::valid)
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
@@ -350,8 +353,7 @@ pub struct Document {
     pub sources: Vec<Source>,
     pub outputs: BTreeMap<u16, Output>,
     request: String,
-    /// All of it is there, and only values may still come.
-    written: bool,
+    asks: Option<Asks>,
 }
 
 /// Page metadata for a product or stay. A shared page image illustrates
@@ -366,13 +368,24 @@ impl Document {
     /// How it stands on the canvas.
     pub fn layout(&self) -> super::answer::Layout {
         let words = self.answer.their_words(&self.request);
-        super::answer::Layout::of(self.answer.blocks(), &self.sources, &words).settled(&self.answer)
+        let layout = super::answer::Layout::of(self.answer.blocks(), &self.sources, &words);
+        self.told(layout.settled(&self.answer))
     }
 
     /// How it stands while more of it is written.
     pub fn layout_so_far(&self) -> super::answer::Layout {
         let words = self.answer.their_words(&self.request);
-        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &words, self.written)
+        self.told(super::answer::Layout::so_far(
+            self.answer.blocks(),
+            &self.sources,
+            &words,
+        ))
+    }
+
+    fn told(&self, mut layout: super::answer::Layout) -> super::answer::Layout {
+        let asks = self.asks.clone();
+        layout.told = asks.and_then(|asks| Some((asks.question, asks.said?)));
+        layout
     }
 
     pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
@@ -536,19 +549,22 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         });
         cards.extend(after);
         let title = truncate(&request.words, 256).0;
-        let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
-        let op = self
-            .product
-            .submit(
-                scope,
-                snapshot.revision,
-                Intent::StartRun {
-                    owner: Owner::Agent,
-                    title: title.clone(),
-                    cards,
-                },
-            )
-            .await?;
+        // In the chat it follows what was said before, whatever goes along.
+        let follows = after.filter(|_| request.aside && !request.beside);
+        let from = follows.or_else(|| cards.first().copied());
+        let origin = from.map_or(Origin::Field, Origin::Card);
+        let start = match request.aside {
+            true => Intent::StartTalk {
+                title: title.clone(),
+                cards,
+            },
+            false => Intent::StartRun {
+                owner: Owner::Agent,
+                title: title.clone(),
+                cards,
+            },
+        };
+        let op = self.product.submit(scope, snapshot.revision, start).await?;
         let run = op
             .changes
             .iter()
@@ -630,10 +646,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             called: None,
             found: vec![],
             glances: 0,
-            early: false,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
+            stands: false,
+            held: false,
+            unseen: false,
             closing: false,
             settled: 0,
             turn: None,
@@ -665,11 +683,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         Ok(self.progress(key).await?.1)
     }
 
-    /// What they asked, whether that was beside a page, and what they said to
-    /// it since.
-    pub async fn said(&self, key: Key) -> Result<(String, bool, Vec<String>)> {
+    pub async fn talk(&self, key: Key) -> Result<Talk> {
         let saved = self.load(key).await?;
-        Ok((saved.request.words, saved.request.beside, saved.corrections))
+        Ok(Talk {
+            words: saved.request.words,
+            beside: saved.request.beside,
+            aside: saved.request.aside,
+            said: saved.corrections,
+            asks: saved.asks,
+        })
     }
 
     /// The step of the plan each search serves, counted from 0.
@@ -757,8 +779,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let state = self.answered(scope, id).await?;
         let outputs = state.answer.render(&state.sources, &state.request.words)?;
         Ok(Document {
-            written: !state.chat.page.is_empty(),
             request: state.request.words,
+            asks: state.asks,
             answer: state.answer,
             road: state.road,
             sources: state.sources,
@@ -793,8 +815,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         self.wake(key, None).await
     }
 
-    /// Goes on with a finished answer that asked something back, now that
-    /// they replied. It changes where it stands.
+    /// Goes on with what it asked before it began, or with a finished answer
+    /// that they changed something about. That one changes where it stands.
     pub async fn reply(&self, key: Key, words: String) -> Result<Run<H>> {
         require(safe(&words, 2048) && !words.trim().is_empty())?;
         self.wake(key, Some(words)).await
@@ -844,17 +866,25 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         if !run.state.plan.is_empty() {
             run.events.push(Event::Plan(run.state.plan.clone()));
         }
-        if let Some(words) = reply {
+        let waits = run.state.asks.as_ref().is_some_and(Asks::waits);
+        if let Some(words) = reply.as_ref().filter(|_| waits) {
+            // Their answer to what it asked before it began.
+            require(!task.state.closed() && !run.state.status.closed())?;
+            if let Some(asks) = &mut run.state.asks {
+                asks.said = Some(words.clone());
+                run.events.push(Event::Asks(asks.clone()));
+            }
+            run.take_in(words.clone());
+            run.log(Activity::Corrected);
+            run.save().await?;
+            run.status(TaskState::Running).await?;
+        } else if let Some(words) = reply {
             require(task.state == TaskState::Done && run.state.status == TaskState::Done)?;
             require(run.state.card.is_some() && !run.state.chat.messages.is_empty())?;
             if run.state.corrections.len() >= 16 || run.state.record.len() > ROUND {
                 return Err(Error::Capacity);
             }
             run.take_reply(words)?;
-            if run.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
-                run.state.asked = Some(String::new());
-                run.events.push(Event::Asks(String::new()));
-            }
             run.log(Activity::Corrected);
             run.save().await?;
             run.status(TaskState::Running).await?;
@@ -868,7 +898,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 });
             }
         } else {
-            require(!run.state.status.closed())?;
+            // Without their answer there is nothing to go on with.
+            require(!waits && !run.state.status.closed())?;
             run.state.answer.clear_pause();
             run.log(Activity::Continued);
             run.save().await?;
@@ -877,6 +908,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         run.save().await?;
         Ok(run)
     }
+}
+
+/// Whether what is kept here is a question that waits for the person.
+pub fn asks(kept: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Kept {
+        asks: Option<Asks>,
+    }
+    serde_json::from_slice::<Kept>(kept).is_ok_and(|k| k.asks.is_some_and(|a| a.waits()))
 }
 
 /// What the person asks of work under way.
@@ -1018,13 +1058,17 @@ pub struct Run<H> {
     found: Vec<(Citation, String)>,
     /// How many pages were looked at for that.
     glances: usize,
-    /// They were shown a short answer already, before the whole one.
-    early: bool,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
     told: bool,
     written: bool,
+    /// They see what this turn writes. It is neither taken back nor changed.
+    stands: bool,
+    /// What it writes is not shown before all of it is there.
+    held: bool,
+    /// The page is written and waits for a second look before they see it.
+    unseen: bool,
     /// The answer is written; only a second look at it is still on its way.
     closing: bool,
     /// How much of the reply being written is on the page already.
@@ -1062,6 +1106,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
     pub fn status_now(&self) -> TaskState {
         self.state.status
+    }
+    /// It asked them something and does nothing before they answer.
+    pub fn waits(&self) -> bool {
+        self.state.status == TaskState::NeedsYou
+            && self.state.asks.as_ref().is_some_and(Asks::waits)
+    }
+    /// Whether it may still ask: before it looked at anything, and once.
+    fn may_ask(&self) -> bool {
+        self.state.asks.is_none()
+            && self.state.corrections.is_empty()
+            && self.state.searches() == 0
+            && self.pages() == 0
+            && !self.stands
     }
     pub fn outputs(&self) -> Result<BTreeMap<u16, Output>> {
         self.state
@@ -1269,7 +1326,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !self.events.is_empty() && self.recv.interruption().is_none() {
             return Ok(std::mem::take(&mut self.events));
         }
-        require(!self.state.status.closed() && self.state.status != TaskState::Waiting)?;
+        require(
+            !self.state.status.closed() && self.state.status != TaskState::Waiting && !self.waits(),
+        )?;
         // A dropped future must be resumed from the journal, never re-polled
         // as a new call on the same live owner.
         self.failed = true;
@@ -1533,7 +1592,8 @@ impl State {
             plan: vec![],
             road: None,
             corrections: vec![],
-            asked: None,
+            _asked: Default::default(),
+            asks: None,
             learned: vec![],
             status: TaskState::Running,
             dispatching: false,

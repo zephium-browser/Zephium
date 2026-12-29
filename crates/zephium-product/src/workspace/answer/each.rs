@@ -2,13 +2,12 @@
 //! it and the one against it, and once what is true of all of them. It is a
 //! table like any other underneath, so whatever one can do with a table of
 //! things holds for these too.
-use super::written::{cited, in_order, is_bold, line, names, spoken, unmarked, Pages, Stage};
+use super::written::{cited, in_order, is_bold, line, names, spoken, unmarked, Pages};
 use super::*;
 
 const MOST: usize = 6;
 
-/// `of` says in one line what they are, so that they can stand there before
-/// anything is said of them.
+/// `of` names them, in the order they stand in.
 pub(super) fn read(of: &str, body: &str, pages: &Pages) -> Option<Section> {
     let of = names(of);
     let mut rows: Vec<Row> = vec![];
@@ -43,9 +42,8 @@ pub(super) fn read(of: &str, body: &str, pages: &Pages) -> Option<Section> {
     if rows.iter().filter(|r| r.picked).count() > 1 {
         rows.iter_mut().for_each(|r| r.picked = false);
     }
-    let writes = pages.stage == Stage::Writes && !of.is_empty();
-    let told = |r: &Row| !spoken(&r.cells[0]).is_empty() && (writes || !r.cells[1].is_empty());
-    rows = in_order(rows, &of, 3, pages);
+    let told = |r: &Row| !spoken(&r.cells[0]).is_empty() && !r.cells[1].is_empty();
+    rows = in_order(rows, &of);
     (rows.len() > 1 && rows.iter().all(told)).then(|| Section::Grid {
         columns: ["", "For", "Against"].map(String::from).into(),
         rows,

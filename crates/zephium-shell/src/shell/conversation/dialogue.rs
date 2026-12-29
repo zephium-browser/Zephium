@@ -8,15 +8,12 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Window,
+    div, px, AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use indexmap::IndexMap;
-use zephium_canvas::Canvas;
-use zephium_host::cards::runs::{RunView, Section};
+use zephium_host::cards::runs::{Asks, RunView, Section};
 use zephium_ui::parts::answer::{self as look, citation, Marks, Scale, Trace};
-use zephium_ui::parts::companion::Piece;
 use zephium_ui::parts::session::{Step, Steps};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Turning};
 use zephium_ui::sign::Sign;
@@ -37,6 +34,8 @@ pub enum TalkIntent {
     /// Goes to what the words rest on, or only points at it.
     Cite(ResourceId, Cite, bool),
     Link(ResourceId, String),
+    /// What they press as their answer to what it asked.
+    Reply(ResourceId, String),
     /// Goes to where the answer lies.
     Show(ResourceId),
     Copy(ResourceId),
@@ -66,20 +65,11 @@ pub(in crate::shell) struct Did {
     pub url: Option<String>,
 }
 
-/// What lies on the canvas for it.
-#[derive(Clone, Default)]
-pub(in crate::shell) struct Lies {
-    /// There is more in it than words, so a picture of it says something.
-    pub seen: bool,
-    pub name: SharedString,
-    pub line: SharedString,
-}
-
 /// What came of one question, as far as it has come.
 #[derive(Default)]
 pub(in crate::shell) struct Came {
     pub live: bool,
-    /// It was asked beside a page, and is answered there in full.
+    /// It was said here or beside a page, and is answered here.
     pub aside: bool,
     /// What was said to it after it was asked, as the run has it.
     pub said: Vec<SharedString>,
@@ -89,15 +79,14 @@ pub(in crate::shell) struct Came {
     pub read: SharedString,
     pub did: Vec<Did>,
     pub view: Option<Rc<AnswerView>>,
-    /// The same in a sentence or two, for where the answer lies in sight.
+    /// All of it, where that is a sentence or two.
     pub short: Option<Section>,
-    /// That is all of it, a sentence or two, wherever it was asked.
-    pub brief: bool,
-    pub lies: Option<Lies>,
+    /// It stands on the canvas, and this leads there.
+    pub lies: Option<SharedString>,
     /// Words of its own before there is an answer.
     pub streaming: Arc<str>,
-    /// What it asks back.
-    pub asks: Option<Section>,
+    /// What it has to know from them, and waits for.
+    pub asks: Option<Asks>,
     /// How it ended, where it did not come to its end.
     pub ended: Option<SharedString>,
     /// It can be taken up again where it stopped.
@@ -144,6 +133,8 @@ struct Turn {
     page: Option<CardId>,
     about: Option<SharedString>,
     row: Option<Arc<RunView>>,
+    /// It was asked for. One that is not there is not asked for again.
+    wanted: bool,
     came: Came,
     /// What was said to it and is not in the run yet.
     more: Vec<SharedString>,
@@ -182,9 +173,6 @@ enum Row {
 
 pub struct Dialogue {
     answers: Entity<AnswerLayer>,
-    /// Draws what lies on the canvas small.
-    small: Entity<AnswerLayer>,
-    _drawn: Subscription,
     turns: IndexMap<ResourceId, Turn>,
     front: Front,
     /// The last one in front.
@@ -241,6 +229,7 @@ impl Turn {
             page,
             about: None,
             row: None,
+            wanted: false,
             came: Came::default(),
             more: vec![],
             flow: Flow::default(),
@@ -250,9 +239,10 @@ impl Turn {
         }
     }
 
-    /// Said shortly here, because the answer itself is in sight.
+    /// Said here as a sentence or two, or not at all because it stands on the
+    /// canvas.
     fn is_short(&self) -> bool {
-        !self.came.aside || self.came.brief
+        !self.came.aside || self.came.short.is_some()
     }
 
     fn count(&mut self) {
@@ -303,16 +293,9 @@ impl Turn {
 }
 
 impl Dialogue {
-    pub fn new(
-        answers: Entity<AnswerLayer>,
-        canvas: Entity<Canvas>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let small = cx.new(|cx| AnswerLayer::new(canvas, cx));
+    pub fn new(answers: Entity<AnswerLayer>) -> Self {
         Self {
             answers,
-            _drawn: cx.observe(&small, |_, _, cx| cx.notify()),
-            small,
             turns: IndexMap::new(),
             front: Front::default(),
             last: None,
@@ -421,6 +404,11 @@ impl Dialogue {
         cx.notify();
     }
 
+    /// The first question of the conversation this belongs to.
+    pub fn first_of(&self, run: ResourceId) -> Option<ResourceId> {
+        self.turns.get(&run).map(|turn| turn.first)
+    }
+
     /// Whether this belongs to what is in front.
     pub fn shows(&self, run: ResourceId) -> bool {
         self.turns.get(&run).map(|t| t.first) == self.in_front()
@@ -466,7 +454,7 @@ impl Dialogue {
         turn.asked = row.words.clone().into();
         turn.heard(&came.said);
         turn.about = about;
-        turn.row = Some(row);
+        (turn.row, turn.wanted) = (Some(row), false);
         let wrote = turn.writes();
         turn.came = came;
         turn.count();
@@ -585,7 +573,6 @@ impl Dialogue {
         let turn = turn.or_insert_with(|| Turn::new(asked, page, first));
         turn.heard(&came.said);
         (turn.about, turn.came) = (about, came);
-        turn.came.aside = page.is_some();
         turn.count();
         if new && !turn.came.live {
             turn.step(std::time::Instant::now(), Manner::Now);
@@ -615,11 +602,18 @@ impl Dialogue {
         for (&run, turn) in self.turns.iter().filter(|(_, t)| Some(t.first) == first) {
             rows.push(Row::Asked(run));
             let came = &turn.came;
+            let more = (came.said.len() + turn.more.len()) as u16;
+            let mut answered = 0;
+            // What they said first is their answer to it.
+            if came.asks.is_some() {
+                rows.push(Row::Asks(run));
+                answered = more.min(1);
+                rows.extend((0..answered).map(|n| Row::More(run, n)));
+            }
             if came.live || !came.read.is_empty() {
                 rows.push(Row::Did(run));
             }
-            let more = 0..(came.said.len() + turn.more.len()) as u16;
-            rows.extend(more.map(|n| Row::More(run, n)));
+            rows.extend((answered..more).map(|n| Row::More(run, n)));
             let short = turn.is_short();
             let (whole, _) = turn.flow.at();
             if !turn.writes() {
@@ -640,19 +634,16 @@ impl Dialogue {
                 }
             }
             let all = !turn.comes;
-            if all && short && came.lies.is_some() {
+            if came.lies.is_some() {
                 rows.push(Row::Lies(run));
-            }
-            // The whole answer says it itself.
-            if all && came.asks.is_some() && (short || came.live) {
-                rows.push(Row::Asks(run));
             }
             if self.current == Some(run) && self.fault.is_some() {
                 rows.push(Row::Fault);
             } else if came.ended.is_some() && self.current != Some(run) {
                 rows.push(Row::Ended(run));
             }
-            if all && !came.live && came.view.as_ref().is_some_and(|v| !v.blocks.is_empty()) {
+            let said = came.view.as_ref().is_some_and(|v| !v.blocks.is_empty());
+            if all && !came.live && came.aside && said {
                 rows.push(Row::After(run));
                 self.answered = Some(run);
             }
@@ -759,7 +750,8 @@ impl Dialogue {
                 let frames = self.frames;
                 let turn = self.turns.get_mut(&run)?;
                 turn.seen = frames;
-                if turn.row.is_none() && turn.came.view.is_none() && !turn.came.live {
+                let gone = turn.row.is_none() && turn.came.view.is_none() && !turn.came.live;
+                if gone && !std::mem::replace(&mut turn.wanted, true) {
                     cx.emit(TalkIntent::Load(run));
                 }
                 self.of_turn(run, row, n, cx)?
@@ -876,14 +868,18 @@ impl Dialogue {
                 };
                 let said = cut.as_ref().unwrap_or(said);
                 match (said, &came.view) {
-                    // It stands nowhere else, so it leads to its pages here.
-                    (Section::Text { words }, Some(view)) if came.brief => {
+                    // It leads to its pages here.
+                    (Section::Text { words }, Some(view)) => {
                         page.told(self.answers.read(cx).margin_words(view, words, cx))
                     }
                     _ => page.said(said)?,
                 }
             }
-            Row::Asks(_) => self.page(run, n, cx).said(came.asks.as_ref()?)?,
+            Row::Asks(_) => {
+                let asks = came.asks.as_ref()?;
+                let waits = asks.waits() && turn.more.is_empty();
+                self.asks(run, asks, waits, n, cx)
+            }
             Row::Part(_, part, before) => {
                 let view = came.view.clone()?;
                 let trace = self.trace(run, n, cx);
@@ -927,35 +923,21 @@ impl Dialogue {
                     .into_any_element()
             }
             Row::Lies(_) => {
-                let lies = came.lies.clone()?;
-                let view = came.view.clone()?;
-                if !lies.seen {
-                    // It has been said. This is the way there.
-                    let go = self.does(TalkIntent::Show(run), cx);
-                    let line = Step {
-                        sign: Sign::Canvas,
-                        words: lies.name,
-                        end: SharedString::default(),
-                        now: None,
-                        failed: false,
-                        press: Some(Rc::new(go)),
-                    };
-                    let line = Steps {
-                        id: format!("talk-lies-{n}").into(),
-                        steps: vec![line],
-                        scale: Scale(1.),
-                    };
-                    return Some(line.into_any_element());
-                }
-                // As wide as the plate leaves it.
-                let wide = wide - f32::from(space::s12()) * 2.;
-                let looks = self.answers.read(cx).reads_with();
-                let picture = self
-                    .small
-                    .update(cx, |layer, cx| layer.miniature(&view, wide, looks, cx));
-                let piece = Piece::new(("talk-lies", n), picture, lies.name, lies.line)
-                    .on_press(self.does(TalkIntent::Show(run), cx));
-                piece.into_any_element()
+                let go = self.does(TalkIntent::Show(run), cx);
+                let line = Step {
+                    sign: Sign::Canvas,
+                    words: came.lies.clone()?,
+                    end: SharedString::default(),
+                    now: None,
+                    failed: false,
+                    press: Some(Rc::new(go)),
+                };
+                let line = Steps {
+                    id: format!("talk-lies-{n}").into(),
+                    steps: vec![line],
+                    scale: Scale(1.),
+                };
+                line.into_any_element()
             }
             // The last one can be taken up again, also after a restart.
             Row::Ended(_)
@@ -975,6 +957,42 @@ impl Dialogue {
             Row::After(_) => self.after(run, came, cx),
             Row::Sending | Row::Fault => return None,
         })
+    }
+
+    /// What it has to know from them, with the likely answers. Their own words
+    /// go into the field below.
+    fn asks(
+        &self,
+        run: ResourceId,
+        asks: &Asks,
+        waits: bool,
+        n: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        let trace = self.trace(run, n, cx);
+        let says = SharedString::from(asks.question.clone());
+        let says = trace.words(says, text::reading(), 6, look.ink.primary, Scale(1.));
+        let answers = asks.answers.iter().filter(|_| waits);
+        let answers = answers.enumerate().map(|(i, answer)| {
+            let reply = TalkIntent::Reply(run, answer.clone());
+            Button::new(("talk-reply", i), answer.clone())
+                .kind(ButtonKind::Usual)
+                .size(ButtonSize::Small)
+                .on_press(self.does(reply, cx))
+        });
+        let answers: Vec<_> = answers.collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::s12())
+            .child(says)
+            .children(waits.then(|| {
+                // Room for what a button casts, which the list would cut.
+                let line = div().flex().flex_wrap().gap(space::s8());
+                line.pl(space::s2()).pb(space::s8()).children(answers)
+            }))
+            .into_any_element()
     }
 
     /// The one before it in its conversation.
@@ -1198,7 +1216,6 @@ impl Render for Dialogue {
             self.lay();
         }
         self.marks.anew(false);
-        self.small.update(cx, |small, cx| small.begin_small(cx));
         let this = cx.weak_entity();
         let rows = self.rows.list(move |n, _, cx| {
             let row = this.update(cx, |this, cx| this.row(n, cx)).ok().flatten();

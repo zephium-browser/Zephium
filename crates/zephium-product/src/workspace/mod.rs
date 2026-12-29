@@ -20,7 +20,7 @@ pub(crate) use money::prices;
 pub use money::{currency, regional, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
-    Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
+    asks, Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
 };
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
@@ -150,6 +150,9 @@ pub struct Request {
     /// they belong together, and lets nothing of it be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<CardId>,
+    /// Asked in the chat, so it is answered there and stands nowhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,25 +572,53 @@ pub enum Fetch {
     Failed,
 }
 
+/// A question to the person, with answers they can press. Everything waits
+/// for one, or for their own words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asks {
+    pub question: String,
+    pub answers: Vec<String>,
+    /// What they said to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
+impl Asks {
+    pub fn waits(&self) -> bool {
+        self.said.is_none()
+    }
+    fn valid(&self) -> bool {
+        safe(&self.question, 240)
+            && (2..=4).contains(&self.answers.len())
+            && self.answers.iter().all(|a| safe(a, 80))
+            && self.said.iter().all(|a| safe(a, 2048))
+    }
+}
+
+/// What was said between them and it so far.
+pub struct Talk {
+    pub words: String,
+    pub beside: bool,
+    pub aside: bool,
+    /// What they said to it since, in its order.
+    pub said: Vec<String>,
+    pub asks: Option<Asks>,
+}
+
 pub enum Event {
     /// Replace the in-progress text. Empty clears it when parts take over.
     Text(String),
-    /// What stood on the page so far is taken back.
-    Unwritten,
     Plan(Vec<String>),
     /// A search and the step of the plan it serves, counted from 0.
     Serves(CardId, usize),
     Result(CardId, String, Fetch),
-    /// What a result says outright of a small question, before its page was
-    /// read: the words, its address and its name.
-    Early(String, String, String),
-    /// What it would like to know from the person while it goes on working.
-    /// Empty once they said it.
-    Asks(String),
+    /// What it has to know from them before it begins, and then what they said.
+    Asks(Asks),
     /// Something they said to it was taken in.
     Heard(String),
-    /// Which way it leans while it looks on, and why.
-    Leans(String),
+    /// What was answered in the chat stands on the canvas now.
+    Placed,
     /// A short passage from evidence admitted for this run.
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
@@ -614,6 +645,7 @@ impl LeadModel {
             workflows: vec![],
             before: vec![],
             after: None,
+            aside: false,
         };
         request.validate()?;
         let offered = model::Offered {
@@ -624,7 +656,6 @@ impl LeadModel {
             acts: false,
             last: true,
             stronger: false,
-            unasked: false,
         };
         let (lead, request) = model::turn(self, messages, &offered, &request);
         let mut turn = model::start(&lead, request, || {});

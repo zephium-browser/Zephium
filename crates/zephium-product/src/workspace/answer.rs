@@ -1,19 +1,17 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod by;
 mod days;
 mod each;
-mod filled;
 mod hands;
 mod known;
 pub(crate) mod layout;
 mod measures;
-pub(in crate::workspace) mod turned;
 mod world;
 pub use days::{Cost, Costs, Day, Stop};
 use hands::Hands;
 pub use hands::{Hand, Spot};
-pub(in crate::workspace) use known::stated;
-pub use known::{Basis, Known, Lacking, Place};
+pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use measures::{By, Drawn};
 pub use world::{Appointment, Clock};

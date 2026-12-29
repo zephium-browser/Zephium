@@ -78,9 +78,13 @@ impl Shell {
     pub(super) fn keep_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.aside_out() {
             self.keep_speaking(window, cx);
+            self.companion.found = false;
         }
         self.keep_picking(window, cx);
         self.tell_dialogue(cx);
+        if self.aside_out() {
+            self.keep_asking(window, cx);
+        }
         let open = self.aside_out();
         let talks = self.front.talk.is_some();
         if !open && talks && !self.tools.aside.moving() {

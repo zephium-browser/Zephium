@@ -10,8 +10,7 @@ use zephium_host::cards::runs::{self as runs, Activity, RunView, Section, Span, 
 use zephium_host::product as p;
 use zephium_ui::sign::Sign;
 
-use super::dialogue::{Came, Did, Fault, Lies, Listed};
-use super::pace;
+use super::dialogue::{Came, Did, Fault, Listed};
 use crate::media;
 use crate::model::{CardId, ResourceId};
 use crate::shell::answer::{self, AnswerView, Remedy, RunIntent};
@@ -19,8 +18,6 @@ use crate::shell::connect::agent::{doing, said_of};
 use crate::shell::status::RunLine;
 use crate::shell::Shell;
 
-/// Longer than this nothing is said beside what lies in sight.
-const SHORT: usize = 320;
 /// So many steps say how it went.
 const STEPS: usize = 40;
 
@@ -66,36 +63,18 @@ fn answers(cards: &Cards) -> HashMap<CardId, ResourceId> {
     cards.values().filter_map(of).collect()
 }
 
-/// The first of what an answer says, no longer than a glance.
-fn shortly(view: &AnswerView) -> Option<Section> {
-    // All it says is a sentence or two, and none of it is left out.
-    if let Some(layout) = (view.stands.as_deref()).filter(|l| matches!(l.stands, Stands::Said))
-        && !layout.words.is_empty()
-    {
-        let mut words = layout.words[0].clone();
-        for more in &layout.words[1..] {
-            words.push(Span::Plain("\n".into()));
-            words.extend(more.iter().cloned());
-        }
-        return Some(Section::Text { words });
+/// The whole answer, where it is no more than a sentence or two.
+fn brief(view: &AnswerView) -> Option<Section> {
+    let layout = view.stands.as_deref()?;
+    if !matches!(layout.stands, Stands::Said) || !layout.by.is_empty() {
+        return None;
     }
-    let words = match view.stands.as_deref() {
-        Some(layout) if !layout.words.is_empty() => layout.words[0].clone(),
-        Some(layout) => vec![Span::Plain(layout.head.clone()?)],
-        None => view.blocks.iter().find_map(|b| match &b.part {
-            answer::Part::Written(Section::Text { words }) => Some(words.clone()),
-            answer::Part::Text { text, .. } if !text.is_empty() => {
-                Some(vec![Span::Plain(text.to_string())])
-            }
-            _ => None,
-        })?,
-    };
-    let said = Section::Text { words };
-    if pace::letters(&said) <= SHORT {
-        return Some(said);
+    let mut words = layout.words.first()?.clone();
+    for more in &layout.words[1..] {
+        words.push(Span::Plain("\n".into()));
+        words.extend(more.iter().cloned());
     }
-    // Back to the end of a sentence, or of a word where there is none.
-    pace::cut(&said, SHORT, true).or_else(|| pace::cut(&said, SHORT, false))
+    Some(Section::Text { words })
 }
 
 /// What takes a question up again where it stopped.
@@ -110,22 +89,6 @@ pub(super) fn goes_on(row: &RunView) -> Option<SharedString> {
         Some(E::Unknown) => None,
         None | Some(E::Capacity | E::Model(M::ContextTooLong)) => Some("Continue".into()),
         Some(_) => Some("Try again".into()),
-    }
-}
-
-/// The answer is said in full already.
-fn is_said(view: &AnswerView, short: Option<&Section>) -> bool {
-    match view.stands.as_deref().map(|l| &l.stands) {
-        Some(Stands::Said) => true,
-        Some(_) => false,
-        None => match view.blocks.as_slice() {
-            [one] => matches!(
-                (&one.part, short),
-                (answer::Part::Written(all), Some(short))
-                    if pace::letters(all) == pace::letters(short)
-            ),
-            _ => false,
-        },
     }
 }
 
@@ -231,6 +194,7 @@ impl Shell {
                 let page = view.sources.iter().find_map(|s| s.card);
                 let asked = view.asked.clone();
                 let came = Came {
+                    aside: true,
                     view: Some(Rc::new(view)),
                     ..Came::default()
                 };
@@ -304,40 +268,19 @@ impl Shell {
                 None => view,
             }
         });
-        let leans = || {
-            let words = row.leans.clone().filter(|_| row.live)?;
-            Some(Section::Text {
-                words: vec![Span::Plain(words)],
-            })
-        };
-        let short = view.as_ref().and_then(shortly).or_else(leans);
-        let lies = view
-            .as_ref()
-            .filter(|view| !view.blocks.is_empty() && !is_said(view, short.as_ref()));
-        let lies = lies.map(|view| {
-            let head = view.stands.as_ref().and_then(|s| s.head.clone());
-            let name = head.map(SharedString::from).or_else(|| view.title_of());
-            let read = view.pages();
-            Lies {
-                seen: view.has_to_be_seen(),
-                name: name.unwrap_or_else(|| row.words.clone().into()),
-                line: match read {
-                    0 => self.tr("On the canvas").into(),
-                    1 => "From 1 page".into(),
-                    n => format!("From {n} pages").into(),
-                },
-            }
+        // What was asked on the canvas is answered there, and only there.
+        let aside = page.is_some() || row.aside;
+        let short = view.as_ref().filter(|_| aside).and_then(brief);
+        let lies = (!aside).then(|| match row.waits_for() {
+            Some(_) => Some("It asks you something on the canvas"),
+            _ => view.as_ref().map(|_| "On the canvas"),
         });
-        let brief = short.is_some()
-            && view.as_ref().is_some_and(|v| {
-                (v.stands.as_deref()).is_some_and(|l| matches!(l.stands, Stands::Said))
-            });
-        let asks = row.asks.clone().map(|words| vec![Span::Plain(words)]);
-        let back = view.as_ref().and_then(|v| v.stands.as_ref()?.asks.clone());
+        let lies = lies.flatten().map(|words| self.tr(words).into());
+        let asks = row.asks.clone().filter(|_| aside);
         let (did, read) = self.did(row);
         let over = !row.live && row.state != p::TaskState::Done;
         Came {
-            aside: page.is_some(),
+            aside,
             live: row.live,
             said: row.said.iter().map(SharedString::from).collect(),
             now: match row.live {
@@ -347,10 +290,12 @@ impl Shell {
             read,
             did,
             short,
-            brief,
             lies,
-            streaming: row.streaming.clone(),
-            asks: back.or(asks).map(|words| Section::Text { words }),
+            streaming: match aside {
+                true => row.streaming.clone(),
+                false => Arc::default(),
+            },
+            asks,
             goes_on: goes_on(row),
             ended: (over || row.error.is_some()).then(|| match row.error {
                 Some(_) => said_of(row),

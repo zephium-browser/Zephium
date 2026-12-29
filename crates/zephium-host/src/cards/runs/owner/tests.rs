@@ -69,6 +69,7 @@ async fn streaming_across_workspaces_and_recovery() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                aside: false,
                 after: None,
             },
         )
@@ -277,7 +278,7 @@ fn every_change_but_streamed_words_is_told() {
     assert!(!differs(&|r| r.streaming = "The body".into()));
     let (id, card) = (ResourceId::generate(), CardId::generate());
     let text = || String::from("x");
-    let changes: [&dyn Fn(&mut RunView); 28] = [
+    let changes: [&dyn Fn(&mut RunView); 27] = [
         &|r| r.key = key(id),
         &|r| r.words = text(),
         &|r| r.said.push(text()),
@@ -294,9 +295,14 @@ fn every_change_but_streamed_words_is_told() {
         &|r| {
             r.findings.insert(text(), (card, text(), text()));
         },
-        &|r| r.early = Some((text(), text(), text())),
-        &|r| r.leans = Some(text()),
-        &|r| r.asks = Some(text()),
+        &|r| r.aside = true,
+        &|r| {
+            r.asks = Some(Asks {
+                question: text(),
+                answers: vec![text()],
+                said: None,
+            });
+        },
         &|r| {
             r.read.insert(text());
         },

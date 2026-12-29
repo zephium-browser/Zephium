@@ -74,6 +74,7 @@ impl Over {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            aside: false,
             after: None,
         });
         let begins = self.runs.clone().apply(scope, Some(base), start);

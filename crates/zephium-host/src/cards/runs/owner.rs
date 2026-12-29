@@ -16,7 +16,7 @@ pub enum RunAsk {
     Continue(Key),
     Inspect(Key),
     Steer(Key, String),
-    /// They reply to what a finished answer asked. It changes in place.
+    /// They answer what it asked, or change something about a finished answer.
     Reply(Key, String),
     Pause(Key),
     Stop(Key),
@@ -92,6 +92,8 @@ pub struct RunView {
     pub said: Vec<String>,
     /// It was asked beside a page, and not of what lies on the canvas.
     pub beside: bool,
+    /// It was asked in the chat, and is answered there and nowhere else.
+    pub aside: bool,
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
     pub client: Option<ResourceId>,
@@ -107,13 +109,8 @@ pub struct RunView {
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub findings: IndexMap<String, (CardId, String, String)>,
-    /// What a result says outright, with its address and its name, until
-    /// the answer stands.
-    pub early: Option<(String, String, String)>,
-    /// Which way it leans and why, until the answer stands.
-    pub leans: Option<String>,
-    /// What it asks them while it goes on.
-    pub asks: Option<String>,
+    /// What it asked them before it began. Until they say it nothing runs.
+    pub asks: Option<w::Asks>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
@@ -332,6 +329,12 @@ impl Book {
             true
         });
     }
+    /// A run that asked them something and rests until they answer.
+    fn waits_for(&self, key: Key) -> Option<Arc<RunView>> {
+        let views = self.views.borrow();
+        let row = views.entries.get(&key.run)?;
+        row.waits_for().map(|_| row.clone())
+    }
     pub(crate) async fn apply(
         self: Arc<Self>,
         scope: Scope,
@@ -360,6 +363,19 @@ impl Book {
             runs.product = runs.product.assigned(token);
         }
         let workspace = scope.workspace.ok_or(Refusal::Scope)?;
+        let asked = ask.key().and_then(|k| self.waits_for(k));
+        let ask = match (ask, asked) {
+            // Whatever they say to a question is their answer to it.
+            (Steer(k, words), Some(_)) => Reply(k, words),
+            (Stop(k) | Pause(k), Some(row)) => {
+                runs.drop_question(k).await.map_err(refusal)?;
+                let mut row = Arc::unwrap_or_clone(row);
+                (row.asks, row.state) = (None, TaskState::Cancelled);
+                self.publish(row);
+                return Ok(Some(k));
+            }
+            (ask, _) => ask,
+        };
         match ask {
             Workflow(WorkflowAsk::Start(flow)) => {
                 if !ready.load(Ordering::Acquire) {
@@ -506,8 +522,8 @@ impl Book {
                 return Err(refusal(error));
             }
             let open = match ask {
-                Reply(..) => old.state == TaskState::Done,
-                _ => !old.state.closed(),
+                Reply(..) => old.state == TaskState::Done || old.waits_for().is_some(),
+                _ => !old.state.closed() && old.waits_for().is_none(),
             };
             if !open {
                 return Err(Refusal::Stale);
@@ -523,11 +539,11 @@ impl Book {
             }
         })
         .map_err(|_| Refusal::Busy)?;
-        let beside = match &ask {
-            Start(request) => request.beside,
+        let (beside, aside) = match &ask {
+            Start(request) => (request.beside, request.aside),
             #[cfg(debug_assertions)]
-            Script(_, request, _) => request.beside,
-            _ => false,
+            Script(_, request, _) => (request.beside, request.aside),
+            _ => (false, false),
         };
         let (words, session) = match ask {
             Start(request) => (
@@ -554,6 +570,7 @@ impl Book {
             .take()
             .unwrap_or_else(|| RunView::new(session.key, words));
         row.beside |= beside;
+        row.aside |= aside;
         row.state = TaskState::Running;
         row.live = true;
         let driver = Driver {
@@ -710,6 +727,10 @@ impl Book {
     }
 }
 impl RunView {
+    /// What it waits for them to say.
+    pub fn waits_for(&self) -> Option<&w::Asks> {
+        self.asks.as_ref().filter(|asks| !self.live && asks.waits())
+    }
     /// Whether anything differs from `before` but the words still streaming
     /// in. Taken apart whole, so that a new field has to be placed here.
     pub fn differs_besides_words(&self, before: &Self) -> bool {
@@ -718,6 +739,7 @@ impl RunView {
             words,
             said,
             beside,
+            aside,
             by,
             client,
             told,
@@ -729,8 +751,6 @@ impl RunView {
             activity,
             pages,
             findings,
-            early,
-            leans,
             asks,
             read,
             results,
@@ -759,6 +779,7 @@ impl RunView {
             || *words != before.words
             || *said != before.said
             || *beside != before.beside
+            || *aside != before.aside
             || *by != before.by
             || *client != before.client
             || *told != before.told
@@ -768,8 +789,6 @@ impl RunView {
             || *show != before.show
             || *acts != before.acts
             || *answer != before.answer
-            || *early != before.early
-            || *leans != before.leans
             || *asks != before.asks
             || *plan != before.plan
             || *activity != before.activity
@@ -885,6 +904,7 @@ impl RunView {
             words,
             said: vec![],
             beside: false,
+            aside: false,
             by: None,
             client: None,
             told: vec![],
@@ -896,8 +916,6 @@ impl RunView {
             activity: vec![],
             pages: vec![],
             findings: IndexMap::new(),
-            early: None,
-            leans: None,
             asks: None,
             read: HashSet::new(),
             results: HashMap::new(),
@@ -961,7 +979,13 @@ impl RunView {
             let doc = runs.document(id).await?;
             row.document = Some(Arc::new(doc));
         }
-        (row.words, row.beside, row.said) = runs.said(key).await?;
+        let talk = runs.talk(key).await?;
+        (row.words, row.said) = (talk.words, talk.said);
+        (row.beside, row.aside) = (talk.beside, talk.aside);
+        row.asks = (talk.asks).filter(|asks| !(asks.waits() && task.state.closed()));
+        if row.waits_for().is_some() {
+            row.state = TaskState::NeedsYou;
+        }
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
@@ -1070,27 +1094,16 @@ impl RunView {
                 (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
-            Update::Agent(Event::Early(words, url, title)) => {
-                self.early = Some((words, url, title));
-            }
-            Update::Agent(Event::Leans(words)) => {
-                self.leans = Some(words).filter(|words| !words.is_empty());
-            }
             Update::Agent(Event::Heard(words)) if self.by.is_some() => self.line(words, true),
             Update::Agent(Event::Heard(words)) => self.said.push(words),
-            Update::Agent(Event::Asks(words)) => {
-                self.asks = Some(words).filter(|words| !words.is_empty());
-            }
+            Update::Agent(Event::Asks(asks)) => self.asks = Some(asks),
+            Update::Agent(Event::Placed) => self.aside = false,
             Update::Agent(Event::Text(line)) if self.by.is_some() => self.line(line, false),
             Update::Agent(Event::Text(text)) => {
                 if !text.is_empty() {
                     self.status = "Writing the answer".into();
                 }
                 self.streaming = text.into();
-            }
-            Update::Agent(Event::Unwritten) => {
-                self.document = None;
-                self.streaming = Default::default();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
@@ -1178,7 +1191,6 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
-                (self.early, self.leans) = (None, None);
                 self.live = false;
                 self.permission = None;
                 self.acts = false;
@@ -1216,7 +1228,25 @@ pub(in crate::cards) async fn recover(
             let Some(last) = tasks.last() else { break };
             after = Some(last.id);
             for task in tasks {
+                let workspace = task.context.workspace;
+                let asked = async || {
+                    let workspace = workspace?;
+                    let key = Key {
+                        profile,
+                        space: space.id,
+                        workspace,
+                        run: task.id,
+                    };
+                    let kept = w::Checkpoints::load(service, key).await.ok()?;
+                    w::asks(&kept).then_some(())
+                };
                 let state = match task.context.owner {
+                    // What it asked them it still wants to know.
+                    p::Owner::Agent
+                        if task.state == TaskState::NeedsYou && asked().await.is_some() =>
+                    {
+                        continue
+                    }
                     p::Owner::Agent => TaskState::Waiting,
                     // Its program is gone. It begins anew when it comes back.
                     p::Owner::OutsideAgent(_) => TaskState::Cancelled,
@@ -1249,5 +1279,7 @@ pub(in crate::cards) async fn recover(
     Ok(())
 }
 
+#[cfg(test)]
+mod asked;
 #[cfg(test)]
 mod tests;

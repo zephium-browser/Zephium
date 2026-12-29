@@ -7,10 +7,10 @@ use std::sync::Arc;
 use super::window::{fill, tell};
 use super::*;
 use crate::shell::answer::{AnswerView, Block, Now, Part, RunView, Source};
-use crate::shell::conversation::dialogue::{Came, Did, Lies};
+use crate::shell::conversation::dialogue::{Came, Did};
 use crate::shell::Chrome;
 use zephium_host::cards::outside::Reading;
-use zephium_host::cards::runs::{Section, Span};
+use zephium_host::cards::runs::{Asks, Section, Span};
 use zephium_host::page_tools::{About, PageKind};
 use zephium_ui::sign::Sign;
 
@@ -29,6 +29,9 @@ const LEAVES: (&str, &str) = (
      brings you nothing the contract would pay for.\n\n- Give notice in writing this week.\n- Ask \
      for the date of the handover at the same time.",
 );
+
+const GLASSES: &str = "Then the Bose. Its cushions are softer at the temples, and two people who \
+tested both with glasses kept it on for the whole flight.";
 
 fn view(words: &str, page: Option<CardId>) -> Rc<AnswerView> {
     let mut reading = Reading::default();
@@ -103,16 +106,7 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
             Came {
                 read: "Read 6 pages".into(),
                 did: read(&["Sony WH-1000XM6 review", "Quiet on a plane, measured"]),
-                view: Some(view(LONG, None)),
-                short: plain(
-                    "The Sony. It is the quietest of the three on a plane and the only one that \
-                     folds, and it costs €60 less than the Bose this week.",
-                ),
-                lies: Some(Lies {
-                    seen: true,
-                    name: "Three headphones for long flights".into(),
-                    line: "From 6 pages".into(),
-                }),
+                lies: Some("On the canvas".into()),
                 ..Came::default()
             },
         ),
@@ -120,17 +114,11 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
             2,
             "And if I wear glasses?",
             Came {
+                aside: true,
                 read: "Read 2 pages".into(),
                 did: read(&["With glasses, after four hours"]),
-                view: Some(view("Then the Bose.", None)),
-                short: plain(
-                    "Then the Bose. Its cushions are softer at the temples, and two people who \
-                     tested both with glasses kept it on for the whole flight.",
-                ),
-                lies: Some(Lies {
-                    name: "The Bose, if you wear glasses".into(),
-                    ..Lies::default()
-                }),
+                view: Some(view(GLASSES, None)),
+                short: plain(GLASSES),
                 ..Came::default()
             },
         ),
@@ -141,6 +129,7 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
         }
         if let Some(page) = page {
             let came = Came {
+                aside: true,
                 read: "Read 1 page".into(),
                 view: Some(view(LONG, Some(page))),
                 ..Came::default()
@@ -155,6 +144,7 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
                 "Where is the Bose cheapest today, with delivery before Friday?".into(),
                 (page, None),
                 Came {
+                    aside: true,
                     live: true,
                     now: "Reading 3 pages".into(),
                     did: read(&["Bose QuietComfort, prices"]),
@@ -164,6 +154,45 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
             );
         }
         cx.notify();
+    });
+}
+
+/// A greeting, and a question it cannot begin without an answer to.
+fn waits(s: &mut Shell, cx: &mut Context<Shell>) {
+    let hello = "Hello. What are we doing today?";
+    let turns = [
+        (
+            6_u128,
+            "hello",
+            Came {
+                aside: true,
+                view: Some(view(hello, None)),
+                short: plain(hello),
+                ..Came::default()
+            },
+        ),
+        (
+            7,
+            "plan a weekend for me and my wife",
+            Came {
+                aside: true,
+                asks: Some(Asks {
+                    question: "Where should it go?".into(),
+                    answers: ["A city by train", "Mountains", "The sea", "Stay at home"]
+                        .map(Into::into)
+                        .to_vec(),
+                    said: None,
+                }),
+                ..Came::default()
+            },
+        ),
+    ];
+    s.dialogue.update(cx, |d, cx| {
+        d.bring(None, cx);
+        for (run, asked, came) in turns {
+            d.pretend(run.into(), asked.into(), (None, None), came);
+        }
+        d.bring(Some(1_u128.into()), cx);
     });
 }
 
@@ -231,6 +260,8 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("05b-asks")?;
     tell(shots, |s, _, cx| s.stop_before(None, cx))?;
+    tell(shots, |s, _, cx| waits(s, cx))?;
+    shots.take("05c-waits")?;
     tell(shots, |s, w, cx| s.open_models(true, w, cx))?;
     shots.take("06-models")?;
     tell(shots, |s, w, cx| {
@@ -265,6 +296,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.dialogue.update(cx, |d, cx| {
             let mut ask = |live, view| {
                 let came = Came {
+                    aside: true,
                     live,
                     now: "Writing the answer".into(),
                     read: "Read 1 page".into(),

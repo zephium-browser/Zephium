@@ -38,13 +38,14 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
-    currency, regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error,
-    Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
+    currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
+    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection,
+    Source,
 };
 pub use zephium_product::workspace::{
-    spoken, taken, Basis, By, Chapter, Cost, Costs, Day, Drawn, Hand, Item, Known, Lacking, Layout,
-    Leg, Place, Road, Row, Section, Shows, Span, Spot, Stands, Stop, Style, Thing, Travel, Wait,
-    Words, MOST_WORDS,
+    spoken, taken, Basis, By, Chapter, Cost, Costs, Day, Drawn, Hand, Item, Known, Layout, Leg,
+    Place, Road, Row, Section, Shows, Span, Spot, Stands, Stop, Style, Thing, Travel, Wait, Words,
+    MOST_WORDS,
 };
 use zephium_product::{
     self as p,
@@ -422,9 +423,9 @@ impl Runs {
         self.check(key)?;
         self.at_rest().progress(key).await
     }
-    pub async fn said(&self, key: Key) -> Result<(String, bool, Vec<String>)> {
+    pub(super) async fn talk(&self, key: Key) -> Result<w::Talk> {
         self.check(key)?;
-        self.at_rest().said(key).await
+        self.at_rest().talk(key).await
     }
     pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
         self.check(key)?;
@@ -451,6 +452,19 @@ impl Runs {
         self.check(key)?;
         let _owner = self.claim(key.run)?;
         self.at_rest().resume(key).await?.by_hand(hand).await
+    }
+    /// They want nothing more of what it asked them about.
+    async fn drop_question(&self, key: Key) -> Result<()> {
+        self.check(key)?;
+        let _owner = self.claim(key.run)?;
+        let at = self.product.snapshot(key.scope()).await?.revision;
+        let dropped = p::Intent::SetRun {
+            run: key.run,
+            state: p::TaskState::Cancelled,
+            result: None,
+        };
+        self.product.submit(key.scope(), at, dropped).await?;
+        Ok(())
     }
     async fn on_road(&self, key: Key, change: Travel) -> Result<()> {
         self.check(key)?;
@@ -530,7 +544,10 @@ impl Runs {
                     tx.try_send(Update::Agent(event))
                         .map_err(|_| Error::Capacity)
                 };
-                while !run.status_now().closed() && run.status_now() != p::TaskState::Waiting {
+                while !run.status_now().closed()
+                    && run.status_now() != p::TaskState::Waiting
+                    && !run.waits()
+                {
                     if let Ok((id, n, reply)) = changes.try_recv() {
                         let result = run.adjust(id, n).await;
                         let _ = reply.send(result.as_ref().map(|_| ()).map_err(|e| *e));

@@ -119,6 +119,7 @@ impl Worker {
                 ..Default::default()
             }),
             run_cards: Default::default(),
+            talks: Arc::new(self.talks(scope).await?),
             boards: Default::default(),
             pieces: Default::default(),
             searches: Default::default(),
@@ -356,6 +357,12 @@ impl Worker {
             | CardKind::Artifact { .. } => return Ok(false),
         }
         Ok(true)
+    }
+    async fn talks(&self, scope: Scope) -> Result<BTreeSet<ResourceId>> {
+        let View::Talks(runs) = self.service.read(scope, Query::Talks).await? else {
+            return Err(Error::Unavailable);
+        };
+        Ok(runs.into_iter().collect())
     }
     /// Cards this change touched here and in another workspace.
     async fn moved(&self, scope: Scope, changes: &[Change]) -> Result<BTreeMap<CardId, Scope>> {
@@ -623,6 +630,10 @@ impl Worker {
             };
             if rows != state.canvas.outline.as_ref() {
                 Arc::make_mut(&mut state.canvas).outline = rows.into();
+            }
+            let talks = self.talks(scope).await?;
+            if talks != *state.canvas.talks {
+                Arc::make_mut(&mut state.canvas).talks = Arc::new(talks);
             }
         }
         if attention {

@@ -35,6 +35,9 @@ const MOST: usize = 8;
 /// So many conversations are listed, the latest first.
 const EARLIER: usize = 14;
 
+const ANYTHING: &str = "Say something";
+const OWN_WORDS: &str = "Or say it in your own words";
+
 /// What a conversation could begin with.
 struct Begins {
     /// What is open or chosen, and where it is from.
@@ -62,6 +65,10 @@ pub(in crate::shell) struct Speech {
     /// What they asked is asked in other words. It follows what came before
     /// that, not what came of it.
     instead: Option<ResourceId>,
+    /// It asks them something in the conversation in front.
+    asks: bool,
+    /// An answer came while the chat was closed.
+    pub(in crate::shell) found: bool,
 }
 
 impl Speech {
@@ -85,7 +92,7 @@ impl Shell {
             TextareaState::new(w, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Say something")
+                .placeholder(ANYTHING)
         });
         let sub = cx.subscribe_in(&line, w, |s, _, event: &InputEvent, w, cx| match event {
             InputEvent::PressEnter { .. } => s.converse(None, w, cx),
@@ -94,6 +101,21 @@ impl Shell {
         });
         self.companion.line = Some((line.clone(), sub));
         line
+    }
+
+    /// The field says what it is for: anything, or their answer.
+    pub(in crate::shell) fn keep_asking(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let dialogue = self.dialogue.read(cx);
+        let front = dialogue.runs().next().and_then(|run| dialogue.came(run));
+        let asks =
+            front.is_some_and(|(_, came)| came.asks.as_ref().is_some_and(|asks| asks.waits()));
+        if std::mem::replace(&mut self.companion.asks, asks) == asks {
+            return;
+        }
+        let says = if asks { OWN_WORDS } else { ANYTHING };
+        if let Some((line, _)) = &self.companion.line {
+            line.update(cx, |line, cx| line.set_placeholder(says, w, cx));
+        }
     }
 
     /// Puts the keyboard into the field.
@@ -116,7 +138,12 @@ impl Shell {
         })
     }
 
-    fn write_here(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn write_here(
+        &mut self,
+        words: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let line = self.keep_speaking(w, cx);
         line.update(cx, |line, cx| {
             line.set_value(words.to_owned(), w, cx);
@@ -206,37 +233,30 @@ impl Shell {
         if typed {
             self.companion.last = words.clone();
         }
+        if self.companion.instead.is_none() && self.replies(&words, w, cx) {
+            if typed {
+                self.sent_here(w, cx);
+            }
+            return;
+        }
         if self.page_along().is_some() {
             return self.submit_talk(spoken, w, cx);
         }
         let mut ids = self.chosen_along(cx);
         let words = self.named(words, &mut ids);
         let before = self.answer_before(cx);
-        if ids.is_empty()
-            && let Some(card) = before
-            && self.connected.agent.answer == Some(card)
-            && self.waits_for_reply(card, cx)
-        {
-            // It asked something back, and this is the answer.
-            if let Some(key) = self.connected.agent.key {
-                let more = words.clone().into();
-                self.dialogue.update(cx, |d, _| d.say_more(key.run, more));
-            }
-            self.go_through_again(words, w, cx);
-        } else {
-            self.dialogue.update(cx, |d, _| d.go_on());
-            ids.extend(before);
-            let bindings = &self.store.state.canvas.bindings;
-            let about = ids.into_iter().filter_map(|card| {
-                Some(Selection {
-                    card,
-                    changed: *bindings.cards.get(&card)?,
-                    quote: None,
-                })
-            });
-            let about = about.collect();
-            self.begin_agent(words, None, (about, typed), w, cx);
-        }
+        self.dialogue.update(cx, |d, _| d.go_on());
+        ids.extend(before);
+        let bindings = &self.store.state.canvas.bindings;
+        let about = ids.into_iter().filter_map(|card| {
+            Some(Selection {
+                card,
+                changed: *bindings.cards.get(&card)?,
+                quote: None,
+            })
+        });
+        let about = about.collect();
+        self.begin_agent(words, None, (about, typed, true), w, cx);
         if typed {
             self.sent_here(w, cx);
         }
@@ -309,7 +329,8 @@ impl Shell {
                 if let Some(key) = self.run_key(*run)
                     && !self.store.state.runs.entries.contains_key(run)
                 {
-                    self.enqueue(m::Ask::Run(RunAsk::Inspect(key)));
+                    let ask = m::Ask::Run(RunAsk::Inspect(key));
+                    self.track(self.store.link.ask(ask), true, None);
                 }
             }
             T::Cite(run, n, goes) => self.go_to_passage(*run, *n, *goes, w, cx),
@@ -324,8 +345,16 @@ impl Shell {
                 let origin = origin.map_or(m::Origin::Field, m::Origin::Card);
                 self.open_page(url.clone(), origin);
             }
+            T::Reply(run, words) => {
+                if let Some(key) = self.run_key(*run) {
+                    self.reply_to(key, words.clone(), w, cx);
+                }
+            }
             T::Show(run) => {
-                if self.connected.agent.key.map(|k| k.run) == Some(*run) {
+                if self.place != Place::Canvas {
+                    self.go_back(w, cx)
+                }
+                if self.come_back(cx) && self.connected.agent.key.map(|k| k.run) == Some(*run) {
                     return self.face_answer(cx);
                 }
                 self.view_agent(*run, w, cx);
@@ -363,7 +392,9 @@ impl Shell {
                 let Some((key, words)) = row.map(|row| (row.key, row.words.clone())) else {
                     return;
                 };
-                self.view_agent(*run, w, cx);
+                if !self.is_talk(*run) {
+                    self.view_agent(*run, w, cx);
+                }
                 self.start_agent(words, Some(key), w, cx);
             }
             T::Change(run) => {
@@ -412,6 +443,8 @@ impl Shell {
         let agent = &self.connected.agent;
         if agent.start.is_none() && agent.key.is_none() && self.running.is_some() {
             self.set_run(None, w, cx);
+            self.come_back(cx);
+            self.restore_agent(w, cx);
         }
         self.dialogue.update(cx, |d, cx| d.bring(first, cx));
         self.companion.instead = None;
@@ -1186,12 +1219,17 @@ impl Shell {
             return State::Asks;
         }
         let seen = |id| self.island.had == Some(id);
+        let asks = |row: &std::sync::Arc<runs::RunView>| row.aside && row.waits_for().is_some();
         match self.run_line() {
-            Some(RunLine::Asking { .. } | RunLine::NotSetUp { .. }) => State::Asks,
+            Some(RunLine::Asking { .. } | RunLine::Question { .. } | RunLine::NotSetUp { .. }) => {
+                State::Asks
+            }
             Some(RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Stopping) => {
                 State::Reads
             }
             Some(RunLine::Done { id, .. }) if !seen(id) => State::Found,
+            _ if self.store.state.runs.entries.values().any(asks) => State::Asks,
+            _ if self.companion.found => State::Found,
             _ if !self.store.state.runs.active.is_empty() => State::Reads,
             _ => State::Rests,
         }

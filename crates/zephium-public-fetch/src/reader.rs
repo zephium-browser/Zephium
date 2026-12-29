@@ -664,7 +664,7 @@ impl ReadSession {
                         ),
                         Err(
                             ReadRefusal::WrongContentType
-                            | ReadRefusal::Status(StatusRefusal::Client),
+                            | ReadRefusal::Status(StatusRefusal::Client | StatusRefusal::Missing),
                         ) => (Vec::new(), true),
                         Err(
                             ReadRefusal::Transport | ReadRefusal::Status(StatusRefusal::Server),
@@ -706,7 +706,9 @@ impl ReadSession {
             | Err(
                 ReadRefusal::WrongContentType
                 | ReadRefusal::Transport
-                | ReadRefusal::Status(StatusRefusal::Client | StatusRefusal::Server),
+                | ReadRefusal::Status(
+                    StatusRefusal::Client | StatusRefusal::Missing | StatusRefusal::Server,
+                ),
             ) => Ok(page),
             Err(error) => Err(error),
         }

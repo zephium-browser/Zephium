@@ -108,7 +108,6 @@ fn both_sides_have_each_ability_or_a_reason() {
         acts: true,
         last: false,
         stronger: false,
-        unasked: true,
     };
     let request = Request {
         words: "Buy it".into(),
@@ -119,6 +118,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         workflows: vec![zephium_core::ids::ResourceId::generate()],
         before: vec![],
         after: None,
+        aside: false,
     };
     let (_, turn) = model::turn(&lead, vec![], &everything, &request);
     let ours: Vec<_> = turn.tools.iter().map(|t| t.name.as_str()).collect();

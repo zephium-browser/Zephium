@@ -20,7 +20,10 @@ impl Shell {
                 && matches!(
                     self.run_line(),
                     Some(
-                        RunLine::Asking { .. } | RunLine::Failed { .. } | RunLine::NotSetUp { .. }
+                        RunLine::Asking { .. }
+                            | RunLine::Question { .. }
+                            | RunLine::Failed { .. }
+                            | RunLine::NotSetUp { .. }
                     )
                 );
         if needs && self.island.over != over && self.island.over != Over::FocusSheet {

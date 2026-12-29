@@ -1150,7 +1150,7 @@ impl Shell {
                     self.field.attached = self.comes_along();
                 }
                 let about = self.attached();
-                self.begin_agent(words, None, (about, true), window, cx)
+                self.begin_agent(words, None, (about, true, false), window, cx)
             }
             (Pick::Beside(id), _) => {
                 self.search.update(cx, |l, cx| l.compare(id, cx));

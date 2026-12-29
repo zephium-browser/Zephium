@@ -262,7 +262,7 @@ impl Web {
     }
 }
 
-fn found(page: fetch::PageWords) -> Found {
+pub(super) fn found(page: fetch::PageWords) -> Found {
     let line = |text: String| Passage {
         heading: false,
         text,

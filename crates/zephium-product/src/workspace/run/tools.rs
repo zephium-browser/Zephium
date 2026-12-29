@@ -325,17 +325,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 // is still worth having.
                 self.turn = None;
                 self.closing = false;
-                self.written = false;
-                self.state.chat.filling = self.state.chat.renews;
+                (self.written, self.unseen) = (false, false);
+                self.state.chat.filling = false;
                 self.events.push(Event::Text(String::new()));
                 self.take_in(words);
-                // What it takes now follows from what they said.
-                (self.state.chat.took, self.state.chat.leans) = (None, None);
-                self.events.push(Event::Leans(String::new()));
-                if self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
-                    self.state.asked = Some(String::new());
-                    self.events.push(Event::Asks(String::new()));
-                }
                 if self.state.status != TaskState::Running {
                     self.status(TaskState::Running).await?;
                 }
@@ -432,10 +425,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Stopped);
                 if self.state.answer.unturned() {
                     self.state.answer.by_hand(&answer::Hand::Back)?;
-                } else {
-                    // Settle what is already on the canvas. Completing a
-                    // revision would also write to the person's saved note.
-                    self.prove().await?;
                 }
                 self.state.chat.renews = false;
                 self.status(TaskState::Done).await?;
@@ -597,8 +586,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
                 | Tool::AskPerson { .. }
-                | Tool::Aim { .. }
-                | Tool::Lean { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
                 _ => {}
@@ -953,31 +940,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 road.offer(&self.product, key.scope()).await?;
                 self.state.road = Some(road);
             }
-            Tool::Aim { wanted, decides } => {
+            Tool::AskPerson { question, answers } => {
+                if !self.may_ask() {
+                    return Err(why(
+                        "Decide it yourself and say in the answer what you went by".into(),
+                    ));
+                }
                 let line = |words: &str, most| safe(words, most) && !words.contains('\n');
-                require(
-                    line(&wanted, 240)
-                        && (1..=4).contains(&decides.len())
-                        && decides.iter().all(|what| line(what, 120)),
-                )?;
-                self.state.chat.aim = Some(super::conversation::Aim { wanted, decides });
-            }
-            Tool::Lean { to, says } => {
-                let line = |words: &str, most| safe(words, most) && !words.contains('\n');
-                require(
-                    line(&to, 120) && line(&says, 160) && self.pages() > 0 && !self.has_answer(),
-                )?;
-                self.events.push(Event::Leans(says));
-                self.state.chat.leans = Some(to.clone());
-                self.state.chat.took = Some(to);
-            }
-            Tool::AskPerson { question, standing } => {
                 let question = question.trim().to_owned();
-                require(self.state.asked.is_none() && safe(&question, 240))?;
-                let standing = Some(standing).filter(|s| safe(s, 240) && !s.contains('\n'));
-                self.state.chat.standing = standing.unwrap_or_default();
-                self.events.push(Event::Asks(question.clone()));
-                self.state.asked = Some(question);
+                let mut said = std::collections::HashSet::new();
+                let answers: Vec<String> = answers
+                    .iter()
+                    .map(|a| a.trim().trim_end_matches('.').to_owned())
+                    .filter(|a| line(a, 80) && said.insert(a.to_lowercase()))
+                    .take(4)
+                    .collect();
+                if !line(&question, 240) || answers.len() < 2 {
+                    return Err(why("Give one short question and two to four answers".into()));
+                }
+                let asks = Asks {
+                    question,
+                    answers,
+                    said: None,
+                };
+                self.events.push(Event::Asks(asks.clone()));
+                self.state.asks = Some(asks);
+            }
+            Tool::PutOnCanvas {} => {
+                require(self.state.request.aside)?;
+                self.submit(Intent::PlaceTalk(key.run)).await?;
+                self.state.request.aside = false;
+                self.events.push(Event::Placed);
             }
             Tool::ProposeWatch {
                 source,
@@ -1450,8 +1443,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // The words stand in the answer all the same.
             self.trace(|| format!("the note was not kept: {why:?}"));
         }
-        self.prove().await?;
-        if self.state.named.is_none() {
+        if self.state.named.is_none() && !self.state.request.aside {
             let snapshot = self.product.snapshot(self.key().scope()).await?;
             if let Some(canvas) = snapshot.canvas.as_ref()
                 && canvas.workspace.day.is_none()
@@ -1496,12 +1488,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return self.stop_run(command).await;
         }
         self.state.chat.renews = false;
-        // Nobody told it, so it says what it took instead.
-        let standing = std::mem::take(&mut self.state.chat.standing);
-        if !standing.is_empty() && self.state.asked.as_ref().is_some_and(|a| !a.is_empty()) {
-            self.events.push(Event::Asks(standing.clone()));
-            self.state.asked = Some(standing);
-        }
         self.status(TaskState::Done).await?;
         self.log(Activity::Finished);
         Ok(())
@@ -1571,6 +1557,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             other => other?,
         };
+        // One figure is a line, and no table with a single place in it.
+        if let (Part::Table { columns, rows, .. }, Some(Output::Table(told, _))) =
+            (&block.part, values.get(&block.id))
+            && let ([_, _], [_], Some([_, value])) =
+                (&columns[..], &rows[..], told.first().map(|r| &r[..]))
+        {
+            self.dropped = Some(format!("It comes to {value}. Write that as one line, with the figure in bold and what it is, and nothing else: one figure is no table."));
+            return Ok(());
+        }
         if !self.written {
             self.written = true;
             self.log(Activity::Writing);
