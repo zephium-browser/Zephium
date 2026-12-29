@@ -87,7 +87,7 @@ pub(super) struct Working {
     returned: Option<CardId>,
     unsent: Option<(String, Vec<Given>)>,
     /// What was said before one went on, until it is there.
-    before: HashMap<CardId, Vec<protocol::Item>>,
+    before: HashMap<CardId, live::Before>,
     come: Option<Come>,
     /// The ones on this computer.
     pub(super) installed: Vec<protocol::Provider>,

@@ -236,7 +236,7 @@ pub struct Message {
     pub undone: Vec<String>,
 }
 
-fn took_back(files: &[String]) -> Option<String> {
+pub(super) fn took_back(files: &[String]) -> Option<String> {
     let files: Vec<_> = files.iter().filter(|f| safe(f, 4096)).take(64).collect();
     let named = serde_json::to_string(&files).ok()?;
     (!files.is_empty()).then(|| {
@@ -526,18 +526,28 @@ impl Sessions {
         self.product
             .on_worker(move |w| {
                 w.session(key)?;
-                let content = Open::Page {
-                    url: format!("http://{}/", page.address),
-                    title: format!("Local preview · {}", page.address.port()),
+                let url = format!("http://{}/", page.address);
+                let origin = Origin::Agent(key.card);
+                let canvas = w.snapshot(key.scope)?.canvas.ok_or(Error::Missing)?;
+                // One that went on serves its page where it did before.
+                let mut before = None;
+                for card in canvas.cards.iter().filter(|c| c.origin == origin) {
+                    if let CardKind::Page(id) = card.kind
+                        && let View::Page { url: now, .. } = w.read(key.scope, Query::Page(id))?
+                        && now == url
+                    {
+                        before = Some(card.id);
+                    }
+                }
+                let title = format!("Local preview · {}", page.address.port());
+                let content = Open::Page { url, title };
+                let card = match before {
+                    Some(card) => card,
+                    None => {
+                        let base = w.store.current_revision()?;
+                        opened(w.apply(key.scope, base, Intent::Open { origin, content })?)?
+                    }
                 };
-                let card = opened(w.apply(
-                    key.scope,
-                    w.store.current_revision()?,
-                    Intent::Open {
-                        origin: Origin::Agent(key.card),
-                        content,
-                    },
-                )?)?;
                 let changed = w.card(key.scope, card)?.changed;
                 w.records
                     .sessions

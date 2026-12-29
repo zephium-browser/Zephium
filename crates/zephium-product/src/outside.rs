@@ -551,18 +551,46 @@ impl Worker<'_> {
             .ok_or(Error::Conflict)
     }
 
+    /// The work that is gone on from, by what its agent calls it.
+    fn said_before(
+        &self,
+        scope: Scope,
+        provider: &agent::Provider,
+        native: &agent::NativeId,
+    ) -> Option<Session> {
+        let all = self.records.sessions.values();
+        let said = all.filter(|r| {
+            r.client.is_none()
+                && r.session.scope == scope
+                && r.provider == *provider
+                && r.conversation.native.as_ref() == Some(native)
+        });
+        said.map(|r| r.session).max_by_key(|s| s.run.bytes())
+    }
+
     fn start_session(
         &mut self,
         scope: Scope,
         words: String,
         (selected, before): (Vec<Selected>, Vec<String>),
         provider: agent::Provider,
-        offered: Option<Vec<ResourceId>>,
-        token: Option<ResourceId>,
+        (offered, token): (Option<Vec<ResourceId>>, Option<ResourceId>),
+        from: Option<Session>,
     ) -> Result<(Session, Prompt), Error> {
         let title = named(&words);
         let input = self.input(scope, words, (&selected, &before), offered.as_deref())?;
-        let cards = selected.iter().map(|s| s.card).collect();
+        let mut cards: Vec<_> = selected.iter().map(|s| s.card).collect();
+        // It is still about the same.
+        if let Some(from) = from
+            && let View::Task(task) = self.read(scope, Query::Task(from.run))?
+        {
+            let snapshot = self.snapshot(scope)?;
+            let here = snapshot.canvas.as_ref().map(|c| c.cards.iter());
+            let here: HashSet<_> = here.into_iter().flatten().map(|c| c.id).collect();
+            let mut old = task.context.cards;
+            old.retain(|card| here.contains(card) && !cards.contains(card));
+            cards.extend(old);
+        }
         Ok((
             self.open_session(scope, title, cards, provider, token)?,
             input,
@@ -1182,6 +1210,10 @@ impl Sessions {
                 .unwrap_or_default()
         });
         let provider = spec.provider.clone();
+        let goes_on = match &spec.launch {
+            agent::Launch::Continue(native) => Some(native.clone()),
+            _ => None,
+        };
         let folder = spec.folder.clone();
         let (
             key,
@@ -1211,9 +1243,36 @@ impl Sessions {
                         .waiting = None;
                     (key, input)
                 } else {
-                    w.start_session(scope, words, (selected, before), provider, offered, token)?
+                    let from = goes_on.and_then(|native| w.said_before(scope, &provider, &native));
+                    let mut new = w.start_session(
+                        scope,
+                        words,
+                        (selected, before),
+                        provider,
+                        (offered, token),
+                        from,
+                    )?;
+                    if let Some(from) = from {
+                        let back = |w: &mut Worker, key: Session| {
+                            let record = w.records.sessions.get_mut(&key.run);
+                            record.map(|r| std::mem::take(&mut r.conversation.back))
+                        };
+                        let mut back = back(w, from).unwrap_or_default();
+                        let untold = back.iter_mut().flat_map(|b| std::mem::take(&mut b.untold));
+                        let untold: Vec<_> = untold.collect();
+                        if let Some(told) = conversation::took_back(&untold) {
+                            new.1.input.about.insert_str(0, &told);
+                        }
+                        if let Some(record) = w.records.sessions.get_mut(&new.0.run) {
+                            record.conversation.back = back;
+                        }
+                        let base = w.store.current_revision()?;
+                        let (from, to) = (from.card, new.0.card);
+                        w.edit(scope, base, CanvasEdit::GoesOn { from, to })?;
+                    }
+                    new
                 };
-                let resumed = if let Some(old) = previous {
+                let resumed = if let Some((old, aside)) = previous {
                     w.session(old)?;
                     let prior = &mut w
                         .records
@@ -1222,7 +1281,7 @@ impl Sessions {
                         .ok_or(Error::Missing)?
                         .conversation;
                     Some((
-                        prior.copy_id.take().ok_or(Error::Missing)?,
+                        std::mem::replace(&mut prior.copy_id, aside).ok_or(Error::Missing)?,
                         prior.copy.take().ok_or(Error::Missing)?,
                         prior.folder.clone(),
                         prior.native.clone(),

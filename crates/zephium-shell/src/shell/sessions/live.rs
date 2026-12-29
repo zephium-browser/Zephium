@@ -137,9 +137,9 @@ impl Shell {
             if let Some(folder) = actual.clone() {
                 self.what_it_brings(key.card, folder, provider.clone(), cx);
             }
-            if let Some(before) = self.working.before.remove(&key.card) {
-                work.older = before;
-            }
+            let before = self.working.before.remove(&key.card).unwrap_or_default();
+            work.older = before.said;
+            work.page = before.page.filter(|p| self.card(*p).is_some());
             self.session_layer.update(cx, |l, cx| l.add(work, cx));
             fresh.push(key.card);
             let follow = self.follow_session(outside.clone(), key, cx);
@@ -162,7 +162,7 @@ impl Shell {
                     undone: untold,
                     looking: None,
                     given: vec![],
-                    made: Default::default(),
+                    made: before.made,
                 },
             );
         }
@@ -924,7 +924,10 @@ impl Shell {
         let Some(live) = self.working.live.get(&card) else {
             return;
         };
-        let (Some(native), Some(folder)) = (live.native.clone(), live.folder.clone()) else {
+        // A copy with nothing changed in it went when the agent did.
+        let copy = live.folder.clone().filter(|f| f.is_dir());
+        let folder = copy.or_else(|| live.home.clone());
+        let (Some(native), Some(folder)) = (live.native.clone(), folder) else {
             self.unsaid(
                 card,
                 words.into(),
@@ -1275,6 +1278,18 @@ impl Shell {
             return;
         }
         if let Some((old, before)) = instead {
+            let live = self.working.live.get_mut(&old.card);
+            let mut made = live
+                .map(|l| std::mem::take(&mut l.made))
+                .unwrap_or_default();
+            made.goes_over();
+            let page = self.session_layer.read(cx).work(old.card);
+            let page = page.and_then(|w| w.page);
+            let before = Before {
+                said: before,
+                page,
+                made,
+            };
             self.working.before.insert(key.card, before);
             if let Some(outside) = self.connected.outside.clone() {
                 cx.spawn(async move |_, _| {
@@ -1379,6 +1394,14 @@ impl Shell {
             },
         );
     }
+}
+
+/// What a work has of the one it goes on from.
+#[derive(Default)]
+pub(super) struct Before {
+    said: Vec<agent::Item>,
+    page: Option<CardId>,
+    made: super::made::Made,
 }
 
 /// The room between a piece of work and what comes of it.

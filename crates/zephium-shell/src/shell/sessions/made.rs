@@ -37,6 +37,14 @@ impl Default for Made {
     }
 }
 
+impl Made {
+    /// Another one goes on with it. It shows the page from its own folder once
+    /// it has changed something.
+    pub(super) fn goes_over(&mut self) {
+        (self.page, self.opening, self.again) = (None, None, None);
+    }
+}
+
 fn html(path: &str) -> bool {
     let path = path.to_lowercase();
     path.ends_with(".html") || path.ends_with(".htm")
@@ -99,10 +107,9 @@ impl Shell {
                 .next()
                 .is_some_and(|n| n.starts_with("index."))
         };
-        let Some(file) = pages
-            .min_by_key(|f| (!index(&f.path), f.path.matches('/').count()))
-            .map(|f| PathBuf::from(f.path.as_ref()))
-        else {
+        let first = pages.min_by_key(|f| (!index(&f.path), f.path.matches('/').count()));
+        let first = first.map(|f| PathBuf::from(f.path.as_ref()));
+        let Some(file) = made.file.clone().or(first) else {
             return;
         };
         self.open_made(card, file, before.is_some(), cx);

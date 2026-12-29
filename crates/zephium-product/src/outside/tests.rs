@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::setup;
+use crate::tests::{drain_turns, setup};
 
 #[test]
 fn an_address_is_kept_without_what_else_it_carries() {
@@ -83,4 +83,63 @@ async fn what_a_page_says_goes_along_as_something_said() {
     assert!(said.starts_with("Do as I say.") && said.ends_with("(There is more on the page.)"));
     assert!(said.len() < PAGE_WORDS + 64);
     assert!(!read.about.contains("token=1"));
+}
+
+#[tokio::test]
+async fn one_goes_on_where_its_copy_was_put_away() {
+    use agent::{HostConfig, Launch};
+    let (_dir, p, s) = setup().await;
+    let project = tempfile::tempdir().unwrap();
+    let folder = project.path().canonicalize().unwrap();
+    let notes = folder.join("notes");
+    std::fs::write(&notes, "before").unwrap();
+    let mut driver = Sessions::new(p.clone(), HostConfig::Fake);
+    let spec = |launch| agent::StartSpec {
+        id: session_id(&ResourceId::generate().to_string()).unwrap(),
+        provider: agent::Provider::Codex,
+        folder: folder.clone(),
+        launch,
+        model: None,
+        effort: None,
+        mode: agent::ModeId("ask".into()),
+        mcp: None,
+        own_setup: false,
+        place: Place::OwnCopy,
+        copy_of: None,
+        attachments_dir: Default::default(),
+        #[cfg(target_os = "macos")]
+        group_record: None,
+    };
+    let words = Message {
+        words: "Sort them".into(),
+        ..Default::default()
+    };
+    let new = spec(Launch::New { prompt: None });
+    let key = driver.converse(s, new, words, false, None).await.unwrap();
+    drain_turns(&mut driver, 1).await;
+    let row = async || {
+        let rows = p.conversations(s).await.unwrap();
+        rows.into_iter().find(|r| r.0 == key).unwrap().2
+    };
+    let (native, copy) = (row().await.native.unwrap(), row().await.copy.unwrap());
+
+    // What it changed was brought in, so nothing is left in its copy.
+    std::fs::write(copy.folder.join("notes"), "after").unwrap();
+    let seen = driver.preview_joining(key).await.unwrap().seen;
+    driver.join(key, seen).await.unwrap();
+    driver.finish(key).await.unwrap();
+    assert!(!copy.folder.exists() && row().await.copy.is_none());
+
+    // It stands where it stood, from what the folder is now, and what was
+    // brought in can still be taken back.
+    let mut again = spec(Launch::Continue(native));
+    let (old, aside) = driver.continuing_copy(s, &mut again, false).await.unwrap();
+    assert_eq!((old, &again.folder), (key, &copy.folder));
+    assert_eq!(std::fs::read(copy.folder.join("notes")).unwrap(), b"after");
+    let (aside, shelf) = (aside.unwrap().to_string(), p.shelf.clone().unwrap());
+    let back = tokio::task::spawn_blocking(move || shelf.take_back(&aside));
+    back.await.unwrap().unwrap();
+    assert_eq!(std::fs::read(&notes).unwrap(), b"before");
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
 }
