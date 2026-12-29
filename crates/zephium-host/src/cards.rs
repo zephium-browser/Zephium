@@ -57,6 +57,10 @@ use zephium_engine::{InitialUserContent, WebviewEngine};
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
 
+/// What a quit gives list work before leaving it behind: longer than the
+/// compile helper has to be killed in.
+const LIST_STOP: Duration = Duration::from_secs(1);
+
 /// Created under the profile lock before the window can take edits. Only a
 /// confirmed drain removes it. No user text or addresses go into this file.
 pub struct SessionMarker(PathBuf);
@@ -805,22 +809,29 @@ impl Profile {
         progress.enter(ShutdownStep::Product);
         let product = progress.check(self.product.close().await.is_ok());
         let stopped = tokio::task::spawn_blocking(move || {
-            let blocker = self
-                .blocker
-                .get()
-                .filter(|_| !self.shared_store && !self.private)
-                .map_or(BlockerShutdownOutcome::Clean, |b| {
-                    progress.enter(ShutdownStep::Protection);
-                    b.shutdown_until(deadline)
-                });
-            let protected = progress.check(blocker == BlockerShutdownOutcome::Clean);
             progress.enter(ShutdownStep::Store);
             let store = if self.shared_store {
                 StoreShutdownOutcome::Clean
             } else {
                 self.store.shutdown_until(deadline)
             };
-            progress.check(store == StoreShutdownOutcome::Clean) && protected
+            let stored = progress.check(store == StoreShutdownOutcome::Clean);
+            // Last, and only briefly: every list can be made again and its
+            // files are replaced whole, while the system's list compiler cannot
+            // be stopped. What is still busy ends with the process.
+            if let Some(blocker) = self
+                .blocker
+                .get()
+                .filter(|_| !self.shared_store && !self.private)
+            {
+                progress.enter(ShutdownStep::Protection);
+                // Ahead of the deadline, so the watchdog cannot end a saved quit.
+                let until = (Instant::now() + LIST_STOP).min(deadline - LIST_STOP);
+                if blocker.shutdown_until(until) != BlockerShutdownOutcome::Clean {
+                    eprintln!("blocker: list work left unfinished; the next start does it again");
+                }
+            }
+            stored
         })
         .await
         .unwrap_or(false);
@@ -1595,6 +1606,96 @@ impl CardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_quit_leaves_a_compile_it_cannot_stop_and_keeps_what_was_saved() {
+        let (dir, root) = ProfileDirectory::throwaway().unwrap();
+        let cache = dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY);
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (marker, _) = profile.begin_session().await.unwrap();
+        let url = "https://example.org/";
+        let add = crate::bookmarks::BookmarkAsk::Add {
+            parent: None,
+            title: String::new(),
+            url: url.into(),
+        };
+        profile.bookmarks.ask(add).unwrap().await.unwrap().unwrap();
+        let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        // The system's compiler: it takes no notice of the quit.
+        let blocker = blocker_service::start_held(
+            &cache,
+            Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = held.lock().unwrap().recv();
+                false
+            }),
+        )
+        .unwrap();
+        let compile = |blocker: &ManagedBlocker| {
+            let (send, receive) = oneshot::channel();
+            let scheduled = blocker.compile(
+                ProfileId::generate(),
+                ContentPolicyGeneration::new(1).unwrap(),
+                zephium_core::blocker::BlockerConfig { enabled: true },
+                Box::new(move |outcome| {
+                    let _ = send.send(outcome);
+                }),
+            );
+            assert_eq!(scheduled, BlockerDispatch::Scheduled);
+            receive
+        };
+        let first = compile(&blocker);
+        entered.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(profile.blocker.set(blocker).is_ok());
+
+        let progress = ShutdownProgress::watch();
+        let started = Instant::now();
+        let clean = profile
+            .close_until(
+                started + SHUTDOWN_WORK,
+                std::future::ready(true),
+                progress.clone(),
+            )
+            .await;
+        assert!(
+            clean,
+            "{:?}",
+            progress.steps().and_then(|s| s.1).map(|s| s.label())
+        );
+        assert!(started.elapsed() < SHUTDOWN_WORK / 2);
+        assert!(marker.finish().await);
+
+        drop(release);
+        let _ = first.await;
+        // The old worker has let go of the cache once it drops the compiler.
+        assert!(entered.recv_timeout(Duration::from_secs(60)).is_err());
+        let next = Profile::prepare(ProfileDirectory::temporary(&root).unwrap())
+            .await
+            .unwrap();
+        let (marker, interrupted) = next.begin_session().await.unwrap();
+        assert!(!interrupted);
+        let find = crate::bookmarks::BookmarkAsk::Current(url.into());
+        next.bookmarks.ask(find).unwrap().await.unwrap().unwrap();
+        let found = next.bookmarks.latest().value.current.clone();
+        assert!(matches!(found, Some((_, Some(_)))));
+        let blocker =
+            blocker_service::start_seed_only(&ProfileDirectory::temporary(&root).unwrap().path)
+                .unwrap();
+        let rules = tokio::time::timeout(Duration::from_secs(60), compile(&blocker))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(rules, BlockerCompileOutcome::Compiled(r) if r.enabled()));
+        assert_eq!(
+            blocker.shutdown_until(Instant::now() + Duration::from_secs(8)),
+            BlockerShutdownOutcome::Clean
+        );
+        assert!(cache.join("current.bin").is_file());
+        assert!(next.close().await);
+        assert!(marker.finish().await);
+    }
 
     #[tokio::test]
     async fn quit_during_seed_helper_releases_the_cache_for_restart() {
