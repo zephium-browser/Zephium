@@ -478,10 +478,11 @@ impl EngineHost {
         }
         self.shutdown_windows_extensions();
         self.release_spare();
+        // A writer may have finished between close() and this barrier. The
+        // download timer releases the rest as each last writer settles.
         if let Some(downloads) = &self.downloads {
-            downloads.cancel_native_work(None);
+            downloads.release_retained_views();
         }
-        self.close_download_views();
     }
 
     #[cfg(windows)]

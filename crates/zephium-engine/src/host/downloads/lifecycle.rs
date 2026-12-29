@@ -20,9 +20,7 @@ impl Downloads {
         self.finish_retirement(profile);
     }
 
-    // The last Windows workspace releases its controllers, but the manager
-    // must continue to accept downloads from a later window.
-    pub(in crate::host) fn cancel_native_work(&self, profile: Option<ProfileId>) {
+    fn cancel_native_work(&self, profile: Option<ProfileId>) {
         let ids: Vec<_> = self
             .active
             .borrow()

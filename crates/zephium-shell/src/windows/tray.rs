@@ -38,6 +38,7 @@ pub(super) struct Tray {
     pub(super) hwnd: HWND,
     events: Rc<Events>,
     listening: bool,
+    downloads: Cell<usize>,
 }
 
 impl Tray {
@@ -86,6 +87,7 @@ impl Tray {
                 hwnd,
                 events,
                 listening,
+                downloads: Cell::new(0),
             })
         }
     }
@@ -119,11 +121,26 @@ impl Tray {
         }
     }
 
-    pub(super) fn show(&self, restart: bool) -> bool {
+    pub(super) fn update_downloads(&self, count: usize) -> bool {
+        if self.downloads.get() == count {
+            return true;
+        }
+        let mut icon = data(self.hwnd);
+        icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+        icon.szTip = wide(&tip(count));
+        // SAFETY: Explorer copies the text before returning.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) }.as_bool() {
+            self.downloads.set(count);
+            return true;
+        }
+        self.show(true, count)
+    }
+
+    pub(super) fn show(&self, restart: bool, downloads: usize) -> bool {
         let mut icon = data(self.hwnd);
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = MESSAGE;
-        icon.szTip = wide("Zephium");
+        icon.szTip = wide(&tip(downloads));
         let Some(mark) = mark() else { return false };
         icon.hIcon = mark;
         // SAFETY: Explorer copies the icon. Version 4 routes both keyboard
@@ -145,6 +162,7 @@ impl Tray {
             }
             let _ = DestroyIcon(mark);
             self.events.visible.set(ok);
+            self.downloads.set(downloads);
             ok
         }
     }
@@ -162,6 +180,21 @@ impl Tray {
     pub(super) fn check_quit(&self) {
         self.events.command(3, self.events.generation.get());
     }
+}
+
+fn tip(count: usize) -> String {
+    match count {
+        0 => "Zephium".into(),
+        1 => "Zephium, 1 download running".into(),
+        n => format!("Zephium, {n} downloads running"),
+    }
+}
+
+#[test]
+fn tip_returns_to_the_plain_name_after_the_last_transfer() {
+    assert_eq!(tip(2), "Zephium, 2 downloads running");
+    assert_eq!(tip(1), "Zephium, 1 download running");
+    assert_eq!(tip(0), "Zephium");
 }
 
 impl Drop for Tray {

@@ -509,6 +509,22 @@ impl Desktop {
         window.replace_root(cx, |window, cx| {
             gpui_component::Root::new(app.clone(), window, cx)
         });
+        #[cfg(windows)]
+        if !core.private() {
+            let notices = self
+                .0
+                .borrow_mut()
+                .session
+                .as_mut()
+                .and_then(|s| s.ready.as_mut())
+                .and_then(|ready| ready.notices.remove(&core.profile().id()));
+            if let Some(ids) = notices {
+                app.update(cx, |app, cx| {
+                    app.shell
+                        .update(cx, |shell, cx| shell.resume_downloads(ids, cx));
+                });
+            }
+        }
         let notice = self
             .0
             .borrow_mut()
@@ -549,8 +565,9 @@ impl Desktop {
             s.last_closed = None;
         }
         #[cfg(windows)]
-        if let Some(ready) = &s.ready {
+        if let Some(ready) = &mut s.ready {
             ready.hide();
+            ready.retained.remove(&profile);
         }
         s.windows.push(Link {
             #[cfg(windows)]
@@ -664,11 +681,34 @@ impl Desktop {
                 .then(|| s.last_closed.as_ref().map(|row| row.borrow().clone()))
                 .flatten()
         });
+        #[cfg(windows)]
+        if let Some(ready) = self
+            .0
+            .borrow_mut()
+            .session
+            .as_mut()
+            .and_then(|s| s.ready.as_mut())
+        {
+            ready.opening = true;
+        }
         let result = if incoming {
             self.open_links(cx).await
         } else {
             self.open(request, saved, origin.as_ref(), cx).await
         };
+        #[cfg(windows)]
+        {
+            if let Some(ready) = self
+                .0
+                .borrow_mut()
+                .session
+                .as_mut()
+                .and_then(|s| s.ready.as_mut())
+            {
+                ready.opening = false;
+            }
+            cx.update(|cx| self.downloads_changed(cx));
+        }
         if let Err(error) = result {
             let message = if error.to_string() == zephium_host::settings::PROXY_ERROR {
                 zephium_host::settings::PROXY_ERROR
@@ -878,20 +918,6 @@ impl Desktop {
             };
             session.profiles[0].core.clone()
         };
-        #[cfg(windows)]
-        if !private
-            && id == primary.profile().id()
-            && self
-                .0
-                .borrow()
-                .session
-                .as_ref()
-                .and_then(|s| s.ready.as_ref())
-                .is_some_and(ready::Ready::resume)
-        {
-            anyhow::ensure!(handle.update(cx, |_, window, _| primary.parent(window))?);
-            primary.restore_extensions().await?;
-        }
         let existing = self
             .0
             .borrow()
@@ -901,6 +927,18 @@ impl Desktop {
             .map(|p| p.core.clone());
         let fresh = private || existing.is_none();
         let (core, interrupted) = if !private && let Some(core) = existing.as_ref() {
+            #[cfg(windows)]
+            if self
+                .0
+                .borrow()
+                .session
+                .as_ref()
+                .and_then(|s| s.ready.as_ref())
+                .is_some_and(|ready| ready.resume(id))
+            {
+                anyhow::ensure!(handle.update(cx, |_, window, _| core.parent(window))?);
+                core.restore_extensions().await?;
+            }
             (core.clone(), false)
         } else {
             let (profile, temp, marker, interrupted) = if private {
@@ -1082,6 +1120,10 @@ impl Desktop {
     }
 
     fn route(&self, event: Event, cx: &mut gpui::App) {
+        #[cfg(windows)]
+        if matches!(&event, Event::Downloads(..)) {
+            self.downloads_changed(cx);
+        }
         let state = self.0.borrow();
         #[cfg(windows)]
         if state.shutdown.is_some() {
@@ -1365,6 +1407,20 @@ impl Desktop {
             return;
         };
         #[cfg(windows)]
+        if !s.check
+            && s.ready.is_none()
+            && s.windows.len() == 1
+            && s.running_downloads().is_none_or(|rows| !rows.is_empty())
+        {
+            let app = s.windows[i].app.clone();
+            drop(state);
+            let _ = app.update(cx, |app, cx| {
+                app.shell.update(cx, |shell, cx| shell.window_failed(
+                    "Zephium couldn’t run in the background. Keep this window open until downloads finish.", cx));
+            });
+            return;
+        }
+        #[cfg(windows)]
         let quit = s.quits_on_close(cx);
         #[cfg(not(windows))]
         let quit = s.check && s.windows.len() == 1;
@@ -1385,7 +1441,9 @@ impl Desktop {
             // Never leave the engine with a destroyed (and reusable) HWND.
             if !s.profiles[0].core.parent(ready) {
                 s.windows.insert(i, link);
-                zephium_shell::request_quit(cx);
+                if s.running_downloads().is_some_and(|rows| rows.is_empty()) {
+                    zephium_shell::request_quit(cx);
+                }
                 return;
             }
         }
@@ -1408,8 +1466,42 @@ impl Desktop {
         } else {
             None
         };
+        #[cfg(windows)]
+        let running = s.running_downloads();
+        #[cfg(windows)]
+        if !link.private
+            && !s.windows.iter().any(|w| w.profile == link.profile)
+            && let Some(ready) = &mut s.ready
+        {
+            let mut ids = link
+                .app
+                .read_with(cx, |app, cx| app.shell.read(cx).download_notices())
+                .unwrap_or_default();
+            for (_, id) in running
+                .iter()
+                .flatten()
+                .filter(|(owner, _)| *owner == link.profile)
+            {
+                let id = id.to_string();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if !ids.is_empty() {
+                ready.notices.insert(link.profile, ids);
+            }
+        }
         let (writer, saved, save) = link.save(cx, Some(s.rescues.clone()));
-        if s.windows.is_empty() && link.profile == s.profiles[0].core.profile().id() {
+        #[cfg(windows)]
+        let reopen_downloads = s
+            .ready
+            .as_ref()
+            .is_some_and(|ready| ready.notices.contains_key(&link.profile));
+        #[cfg(not(windows))]
+        let reopen_downloads = false;
+        if s.windows.is_empty()
+            && (link.profile == s.profiles[0].core.profile().id() || reopen_downloads)
+        {
             s.last_closed = saved;
         }
         // Keep the shared store owner and any named owner still serving
@@ -1424,8 +1516,20 @@ impl Desktop {
                     && Rc::strong_count(&p.core) == 1
                     && !s.windows.iter().any(|w| w.owner == link.owner)
             })
-            .map(|(i, _)| i)
-            .map(|i| s.profiles.remove(i));
+            .map(|(i, _)| i);
+        #[cfg(windows)]
+        let named = named.filter(|_| {
+            if running
+                .as_ref()
+                .is_none_or(|rows| rows.iter().any(|(id, _)| *id == link.owner))
+                && let Some(ready) = &mut s.ready
+            {
+                ready.retained.insert(link.owner);
+                return false;
+            }
+            true
+        });
+        let named = named.map(|i| s.profiles.remove(i));
         let prior = if named.is_some() {
             s.retiring.clone()
         } else {
@@ -1476,6 +1580,8 @@ impl Desktop {
                 let unsaved = std::mem::take(&mut *s.rescues.borrow_mut());
                 (unsaved, s.stopping.clone())
             };
+            #[cfg(windows)]
+            cx.update(|cx| owner.downloads_changed(cx));
             if was_private && !clean {
                 let message = "The private window didn’t close cleanly. Some data may remain.";
                 let target = owner

@@ -2144,6 +2144,25 @@ pub fn downloads_in_progress(done: impl FnOnce(bool) + 'static) -> bool {
 }
 
 impl WebviewEngine {
+    /// Main thread only. None means a native callback owns the snapshot.
+    #[cfg(windows)]
+    pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+        host::running_downloads()
+    }
+
+    /// The desktop owns this hidden parent for the entire engine lifetime.
+    #[cfg(windows)]
+    pub fn background_downloads(&self, parent: isize, changed: impl Fn() + Send + 'static) -> bool {
+        self.run(move || {
+            host::try_with(move |host| {
+                if let Some(downloads) = &host.downloads {
+                    downloads.download_parent.set(Some(parent));
+                    downloads.set_watch(Box::new(move |_| changed()));
+                }
+            });
+        })
+    }
+
     pub fn set_profile_focus(
         &self,
         id: zephium_core::ids::ProfileId,

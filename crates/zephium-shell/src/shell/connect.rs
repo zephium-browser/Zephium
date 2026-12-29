@@ -76,12 +76,16 @@ impl Shell {
             layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
         });
         let owner = &self.store.state.downloads.value;
-        if owner.loaded {
+        let loaded = owner.loaded;
+        // A background transfer can update the feed before its first page.
+        // That page only emits rows whose revision changed since the update.
+        if loaded || (cfg!(windows) && !owner.rows.is_empty()) {
             self.set_downloads(
                 owner.rows.iter().map(|d| Self::download_row(d)).collect(),
                 cx,
             )
-        } else {
+        }
+        if !loaded {
             self.download_call(
                 String::new(),
                 DownloadCall::List {

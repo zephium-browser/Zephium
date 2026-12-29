@@ -1298,6 +1298,14 @@ impl CardHost {
         self.engine.set_parent(window)
     }
     #[cfg(windows)]
+    pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+        self.engine.running_downloads()
+    }
+    #[cfg(windows)]
+    pub fn background_downloads(&self, parent: isize, changed: impl Fn() + Send + 'static) -> bool {
+        self.engine.background_downloads(parent, changed)
+    }
+    #[cfg(windows)]
     pub fn release_windowless_views(&self, current: Arc<std::sync::atomic::AtomicBool>) -> bool {
         // A close during initial protection must follow extension restore.
         // The policy receipts will give the desktop another turn.

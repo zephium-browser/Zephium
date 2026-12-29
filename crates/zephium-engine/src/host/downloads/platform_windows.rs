@@ -1135,7 +1135,44 @@ impl Downloads {
     }
 }
 
+fn runs_after_close(authorized: bool, state: DownloadState) -> bool {
+    authorized
+        && matches!(
+            state,
+            DownloadState::Pending
+                | DownloadState::Receiving
+                | DownloadState::Cancelling
+                | DownloadState::Finalizing
+        )
+}
+
+#[test]
+fn closing_waits_for_admitted_writes_and_publication_only() {
+    use DownloadState::*;
+    assert!(!runs_after_close(false, Pending));
+    for state in [Pending, Receiving, Cancelling, Finalizing] {
+        assert!(runs_after_close(true, state));
+    }
+    for state in [Paused, Held, Completed, Failed, Interrupted, Cancelled] {
+        assert!(!runs_after_close(true, state));
+    }
+}
+
 impl Downloads {
+    pub(crate) fn running(&self) -> Option<Vec<(ProfileId, DownloadId)>> {
+        Some(
+            self.active
+                .try_borrow()
+                .ok()?
+                .iter()
+                .filter_map(|(&id, transfer)| {
+                    runs_after_close(transfer.authorized, transfer.record.state)
+                        .then_some((transfer.partition.profile(), id))
+                })
+                .collect(),
+        )
+    }
+
     pub(in crate::host) fn retain_closed_view(
         &self,
         view: super::super::ObservedView,
@@ -1176,6 +1213,19 @@ impl Downloads {
             return Some(view);
         }
         use wry::WebViewExtWindows;
+        // The workspace HWND can disappear even when another window stays.
+        // Composition controllers have no child HWND for wry to reparent.
+        if let Some(parent) = self.download_parent.get() {
+            let moved = if view.view.composition_host().is_some() {
+                // SAFETY: the desktop owns this hidden window through shutdown.
+                unsafe { view.view.controller().SetParentWindow(HWND(parent as _)) }.is_ok()
+            } else {
+                view.view.reparent(parent).is_ok()
+            };
+            if !moved {
+                eprintln!("Couldn’t move a download to the background.");
+            }
+        }
         let parked = (|| -> windows::core::Result<()> {
             let core = view.view.webview();
             unsafe {
@@ -1191,7 +1241,7 @@ impl Downloads {
         self.retained_views.borrow_mut().push(view);
         None
     }
-    pub(super) fn release_retained_views(&self) {
+    pub(in crate::host) fn release_retained_views(&self) {
         if self.stopping.get() {
             return;
         }

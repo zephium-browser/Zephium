@@ -319,6 +319,8 @@ pub(crate) struct Downloads {
     directory_panels: RefCell<HashMap<u64, (DirectoryPanel, DialogLease)>>,
     #[cfg(target_os = "windows")]
     retained_views: RefCell<Vec<super::ObservedView>>,
+    #[cfg(windows)]
+    pub(crate) download_parent: Cell<Option<isize>>,
     /// Hears every change the shell hears, on this thread.
     watch: RefCell<Option<Watch>>,
     #[cfg(target_os = "macos")]
@@ -380,7 +382,6 @@ impl Downloads {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn set_watch(&self, watch: Watch) {
         *self.watch.borrow_mut() = Some(watch);
     }
@@ -414,6 +415,8 @@ impl Downloads {
             directory_panels: RefCell::new(HashMap::new()),
             #[cfg(target_os = "windows")]
             retained_views: RefCell::new(Vec::new()),
+            #[cfg(windows)]
+            download_parent: Cell::new(None),
             watch: RefCell::new(None),
             #[cfg(target_os = "macos")]
             extension_admission: Cell::new(false),

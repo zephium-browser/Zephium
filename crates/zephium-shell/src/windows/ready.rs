@@ -12,8 +12,12 @@ pub(super) struct Ready {
     pub(super) last: Option<Frame>,
     notice: Notice,
     changes: async_channel::Receiver<()>,
-    release: RefCell<Option<Arc<AtomicBool>>>,
-    restore: std::cell::Cell<bool>,
+    release: RefCell<Option<(Arc<AtomicBool>, Vec<ProfileId>)>>,
+    restore: RefCell<Vec<ProfileId>>,
+    pub(super) notices: std::collections::HashMap<ProfileId, Vec<String>>,
+    pub(super) retained: std::collections::HashSet<ProfileId>,
+    retry_pending: std::cell::Cell<bool>,
+    pub(super) opening: bool,
 }
 
 impl HasWindowHandle for Ready {
@@ -33,24 +37,53 @@ impl Ready {
     }
 
     pub(super) fn hide(&self) {
-        if let Some(current) = self.release.take()
+        if let Some((current, profiles)) = self.release.take()
             && !current.swap(false, Ordering::AcqRel)
         {
-            self.restore.set(true);
+            self.restore.replace(profiles);
         }
         self.tray.hide();
     }
 
-    pub(super) fn resume(&self) -> bool {
-        self.restore.replace(false)
+    pub(super) fn resume(&self, id: ProfileId) -> bool {
+        let mut restore = self.restore.borrow_mut();
+        let Some(i) = restore.iter().position(|p| *p == id) else {
+            return false;
+        };
+        restore.swap_remove(i);
+        true
     }
 }
 
-fn quit_on_close(count: usize, available: bool, assigned: bool, saving: bool) -> bool {
-    count == 1 && !(available && (assigned || saving))
+fn quit_on_close(
+    count: usize,
+    available: bool,
+    assigned: bool,
+    saving: bool,
+    running: Option<usize>,
+) -> bool {
+    count == 1 && (!available || quit_when_idle(true, assigned, saving, running))
+}
+
+fn quit_when_idle(windowless: bool, assigned: bool, saving: bool, running: Option<usize>) -> bool {
+    windowless && !assigned && !saving && running == Some(0)
 }
 
 impl Session {
+    pub(super) fn running_downloads(
+        &self,
+    ) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+        let mut running = self.profiles[0].core.running_downloads()?;
+        // A temporary regular workspace can also use an ephemeral partition.
+        // Only the desktop knows which owners are private windows.
+        running.retain(|(id, _)| {
+            self.profiles
+                .iter()
+                .any(|p| !p.core.private() && p.core.profile().id() == *id)
+        });
+        Some(running)
+    }
+
     pub(super) fn release_if_idle(&self) {
         let Some(ready) = &self.ready else { return };
         if self.windows.is_empty()
@@ -63,7 +96,13 @@ impl Session {
                 .core
                 .release_windowless_views(current.clone())
             {
-                ready.release.replace(Some(current));
+                let profiles = self
+                    .profiles
+                    .iter()
+                    .filter(|p| !p.core.private())
+                    .map(|p| p.core.profile().id())
+                    .collect();
+                ready.release.replace(Some((current, profiles)));
             }
         }
     }
@@ -74,6 +113,7 @@ impl Session {
             !self.check && self.ready.is_some(),
             launcher::enabled(cx),
             launcher::saving(cx),
+            self.running_downloads().map(|d| d.len()),
         )
     }
 }
@@ -135,25 +175,37 @@ impl Desktop {
             last: None,
             changes,
             release: RefCell::default(),
-            restore: std::cell::Cell::new(false),
+            restore: RefCell::default(),
+            notices: Default::default(),
+            retained: Default::default(),
+            retry_pending: Default::default(),
+            opening: false,
             notice: if core.profile().temporary() || core.profile().explained_ready_icon() {
                 Notice::Done
             } else {
                 Notice::New
             },
         };
+        let (wake, downloads) = async_channel::bounded(1);
+        if core.background_downloads(ready.owner(), move || {
+            let _ = wake.try_send(());
+        }) {
+            let owner = Rc::downgrade(&self.0);
+            cx.spawn(async move |cx| {
+                while downloads.recv().await.is_ok() {
+                    let Some(state) = owner.upgrade() else { break };
+                    cx.update(|cx| Desktop(state).downloads_changed(cx));
+                }
+            })
+            .detach();
+        }
         if let Some(session) = &mut self.0.borrow_mut().session {
             session.ready = Some(ready);
         }
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         let owner = self.clone();
         launcher::when_disabled(cx, move |cx| {
-            let state = owner.0.borrow();
-            if state.shutdown.is_none()
-                && state.session.as_ref().is_some_and(|s| s.windows.is_empty())
-            {
-                zephium_shell::request_quit(cx);
-            }
+            owner.downloads_changed(cx);
         });
         let owner = Rc::downgrade(&self.0);
         cx.spawn(async move |cx| {
@@ -229,8 +281,9 @@ impl Desktop {
         if !s.windows.is_empty() {
             return;
         }
+        let running = s.running_downloads().map(|d| d.len());
         let Some(ready) = &mut s.ready else { return };
-        if !ready.tray.show(restart) {
+        if !ready.tray.show(restart, running.unwrap_or_default()) {
             // Never strand a process with neither an icon nor a working key.
             eprintln!("Couldn’t put Zephium in the notification area.");
             cx.defer(|cx| cx.dispatch_action(&ShowWindow));
@@ -243,6 +296,93 @@ impl Desktop {
         }
         ready.notice.offer(|| ready.tray.explain());
         s.release_if_idle();
+        drop(state);
+        self.downloads_changed(cx);
+    }
+
+    pub(super) fn downloads_changed(&self, cx: &mut gpui::App) {
+        let mut state = self.0.borrow_mut();
+        if state.shutdown.is_some() {
+            return;
+        }
+        let Some(s) = &mut state.session else { return };
+        let Some(ready) = &s.ready else { return };
+        if !ready.tray.visible() && ready.retained.is_empty() {
+            return;
+        }
+        let Some(running) = s.running_downloads() else {
+            // A nested native message cannot inspect the download manager.
+            // Retry after the owning callback returns, never infer zero.
+            if ready.retry_pending.replace(true) {
+                return;
+            }
+            let owner = self.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                if let Some(ready) = owner
+                    .0
+                    .borrow()
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.ready.as_ref())
+                {
+                    ready.retry_pending.set(false);
+                }
+                cx.update(|cx| owner.downloads_changed(cx));
+            })
+            .detach();
+            return;
+        };
+        // Opening hides the icon before profile restoration can yield.
+        let windowless = s.windows.is_empty() && ready.tray.visible() && !ready.opening;
+        if quit_when_idle(
+            windowless,
+            launcher::enabled(cx),
+            launcher::saving(cx),
+            Some(running.len()),
+        ) {
+            drop(state);
+            cx.dispatch_action(&zephium_shell::actions::Quit);
+            return;
+        }
+        if windowless && !ready.tray.update_downloads(running.len()) {
+            cx.defer(|cx| cx.dispatch_action(&ShowWindow));
+        }
+        if ready.opening || !s.retiring.is_empty() || ready.retained.is_empty() {
+            return;
+        }
+        let Some(ready) = &mut s.ready else { return };
+        for i in (1..s.profiles.len()).rev() {
+            let p = &s.profiles[i];
+            let id = p.core.profile().id();
+            if !ready.retained.contains(&id)
+                || running.iter().any(|(owner, _)| *owner == id)
+                || Rc::strong_count(&p.core) != 1
+                || s.windows.iter().any(|w| w.owner == id)
+            {
+                continue;
+            }
+            ready.retained.remove(&id);
+            let profile = s.profiles.remove(i);
+            let closing = Closing::new(async move {
+                profile.core.begin_shutdown();
+                profile.finish(Instant::now() + SHUTDOWN_WORK).await
+            });
+            s.retiring.push(closing.clone());
+            let owner = self.clone();
+            cx.spawn(async move |cx| {
+                let clean = closing.wait().await;
+                if let Some(s) = &mut owner.0.borrow_mut().session {
+                    s.clean &= clean;
+                    s.retiring.retain(|v| !v.0.ptr_eq(&closing.0));
+                    s.release_if_idle();
+                }
+                cx.update(|cx| owner.downloads_changed(cx));
+            })
+            .detach();
+        }
     }
 
     // GPUI's broadcast window accepts WM_QUERYENDSESSION immediately. Normal
@@ -269,11 +409,24 @@ async fn save_until(save: Closing, deadline: Instant) -> bool {
 
 #[test]
 fn only_the_last_close_can_quit_and_key_registration_is_not_required() {
-    assert!(!quit_on_close(2, false, false, false));
-    assert!(quit_on_close(1, true, false, false));
-    assert!(!quit_on_close(1, true, true, false));
-    assert!(!quit_on_close(1, true, false, true));
-    assert!(quit_on_close(1, false, true, false));
+    assert!(!quit_on_close(2, false, false, false, Some(0)));
+    assert!(quit_on_close(1, true, false, false, Some(0)));
+    assert!(!quit_on_close(1, true, true, false, Some(0)));
+    assert!(!quit_on_close(1, true, false, true, Some(0)));
+    assert!(quit_on_close(1, false, true, false, Some(0)));
+    assert!(!quit_on_close(1, true, false, false, Some(2)));
+    assert!(!quit_on_close(1, true, false, false, None));
+}
+
+#[test]
+fn completion_quits_only_while_still_windowless_and_disabled() {
+    for count in [Some(2), Some(1), None] {
+        assert!(!quit_when_idle(true, false, false, count));
+    }
+    assert!(quit_when_idle(true, false, false, Some(0)));
+    assert!(!quit_when_idle(false, false, false, Some(0)));
+    assert!(!quit_when_idle(true, true, false, Some(0)));
+    assert!(!quit_when_idle(true, false, true, Some(0)));
 }
 
 #[test]
