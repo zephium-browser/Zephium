@@ -142,7 +142,7 @@ fn admit(old: &Downloads, ask: &DownloadAsk) -> Result<()> {
     use DownloadState::*;
     let (id, allowed): (&str, fn(DownloadState) -> bool) = match ask {
         Pause { id } => (id, |s| s == Receiving),
-        Restart { id } => (id, |s| matches!(s, Failed | Interrupted)),
+        Restart { id } => (id, |s| matches!(s, Failed | Interrupted | PausedRestart)),
         Resume { id } => (id, |s| s == Paused),
         Cancel { id } => (id, |s| matches!(s, Receiving | Pending | Paused)),
         Open { id } | Reveal { id } => (id, |s| s == Completed),
@@ -181,7 +181,7 @@ impl Downloads {
         rows.retain(|d| !removed.contains(&d.id));
         let mut changed = Vec::new();
         for entry in entries {
-            let Ok(revision) = entry.revision.parse::<u32>() else {
+            let Ok(revision) = u32::from_str_radix(&entry.revision, 16) else {
                 continue;
             };
             if removed.contains(&entry.id) {
@@ -189,7 +189,7 @@ impl Downloads {
             }
             let i = rows.partition_point(|r| r.id > entry.id);
             if let Some(old) = rows.get(i).filter(|r| r.id == entry.id) {
-                if old.revision.parse::<u32>().is_ok_and(|v| v >= revision) {
+                if u32::from_str_radix(&old.revision, 16).is_ok_and(|v| v >= revision) {
                     continue;
                 }
                 rows.remove(i);
@@ -232,6 +232,49 @@ pub fn message(error: DownloadError) -> &'static str {
         MissingFile => "The file is no longer in its download folder.",
         Cancelled => "The download was cancelled.",
     }
+}
+
+#[test]
+fn only_a_live_pause_can_resume_and_only_a_released_pause_can_restart() {
+    let id = zephium_core::ids::DownloadId::generate().to_string();
+    let pause = DownloadView {
+        id: id.clone(),
+        revision: "0000000a".into(),
+        created_at: "1".into(),
+        filename: "file.exe".into(),
+        source: "https://example.org".into(),
+        source_is_context: false,
+        state: DownloadState::Paused,
+        received: "10".into(),
+        total: Some("20".into()),
+        error: None,
+        insecure: false,
+    };
+    let cleanup = DownloadCleanup {
+        running: false,
+        error: None,
+    };
+    let mut list = Downloads::default();
+    let resume = DownloadAsk::Resume { id: id.clone() };
+    let restart = DownloadAsk::Restart { id: id.clone() };
+    list.merge(vec![pause.clone()], vec![], cleanup.clone(), true);
+    assert!(admit(&list, &resume).is_ok());
+    assert!(admit(&list, &restart).is_err());
+    list.merge(
+        vec![DownloadView {
+            revision: "0000000b".into(),
+            state: DownloadState::PausedRestart,
+            ..pause.clone()
+        }],
+        vec![],
+        cleanup.clone(),
+        false,
+    );
+    list.merge(vec![pause], vec![], cleanup, false);
+    assert!(admit(&list, &restart).is_ok());
+    assert!(admit(&list, &resume).is_err());
+    assert!(admit(&list, &DownloadAsk::Keep { id: id.clone() }).is_err());
+    assert!(admit(&list, &DownloadAsk::Open { id }).is_err());
 }
 
 #[test]

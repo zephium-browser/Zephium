@@ -24,6 +24,7 @@ pub enum Got {
     Stopping,
     Finishing,
     Paused,
+    PausedRestart,
     /// Fully received but of a kind that can harm the computer; it waits.
     Held,
     Done,
@@ -88,6 +89,8 @@ pub fn status(d: &Downloading) -> String {
             _ => format!("{} so far", size(d.received)),
         },
         Got::Paused => "Paused".into(),
+        Got::PausedRestart if d.received == 0 => "Paused. This file must start over.".into(),
+        Got::PausedRestart => format!("Paused at {}. Starts over.", size(d.received)),
         Got::Held => format!(
             "This file can harm your computer. Keep it only if you trust {}.",
             d.site
@@ -120,10 +123,14 @@ pub struct DownloadsPlace {
 
 impl Downloading {
     pub(super) fn just_ended(&self, before: &Self) -> bool {
-        !self.got.comes() && self.got != Got::Paused && before.got.comes()
+        !self.got.comes() && !self.got.paused() && before.got.comes()
     }
 }
 impl Got {
+    fn paused(&self) -> bool {
+        matches!(self, Self::Paused | Self::PausedRestart)
+    }
+
     fn comes(&self) -> bool {
         matches!(
             self,
@@ -146,7 +153,7 @@ fn returned_downloads(ids: &mut Vec<String>, rows: &[Downloading]) -> Vec<Shared
         let Some(row) = rows.iter().find(|row| row.id.as_ref() == id.as_str()) else {
             return true;
         };
-        if !row.got.comes() && row.got != Got::Paused {
+        if !row.got.comes() && !row.got.paused() {
             arrived.push(row.id.clone());
         }
         false
@@ -359,7 +366,7 @@ impl Shell {
             .downloads
             .iter()
             .enumerate()
-            .filter(|(i, d)| *i < 12 || d.got.comes() || matches!(d.got, Got::Paused | Got::Held))
+            .filter(|(i, d)| *i < 12 || d.got.comes() || d.got.paused() || d.got == Got::Held)
             .map(|(n, d)| {
                 let (sign, tone) = look_of(&d.got);
                 let mut row = DownloadRow::new(("download", n), sign, tone, d.name.clone())
@@ -402,7 +409,7 @@ impl Shell {
                         .action(tool(
                             "dl-resume",
                             Sign::Play,
-                            "Go on",
+                            "Resume",
                             DownloadIntent::Resume(id.clone()),
                         ))
                         .action(tool(
@@ -411,6 +418,15 @@ impl Shell {
                             "Stop downloading",
                             DownloadIntent::Cancel(id.clone()),
                         )),
+                    Got::PausedRestart => row
+                        .answer(
+                            Button::new(("dl-restart", n), "Start again")
+                                .size(ButtonSize::Small)
+                                .on_press(
+                                    self.download_press(DownloadIntent::Restart(id.clone()), cx),
+                                ),
+                        )
+                        .action(clear()),
                     Got::Held => row
                         .answer(
                             Button::new(("dl-keep", n), "Keep")
@@ -529,6 +545,7 @@ fn look_of(got: &Got) -> (Sign, Tone) {
         Got::Starting
         | Got::Coming
         | Got::Paused
+        | Got::PausedRestart
         | Got::Stopped
         | Got::Stopping
         | Got::Finishing => (Sign::Download, Tone::Plain),

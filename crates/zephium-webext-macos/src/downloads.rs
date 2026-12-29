@@ -144,7 +144,11 @@ pub(crate) fn item(item: &DownloadItem) -> Value {
     out.insert("state".into(), state.into());
     out.insert(
         "paused".into(),
-        (view.state == DownloadState::Paused).into(),
+        matches!(
+            view.state,
+            DownloadState::Paused | DownloadState::PausedRestart
+        )
+        .into(),
     );
     out.insert(
         "canResume".into(),

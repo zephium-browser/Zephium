@@ -199,6 +199,7 @@ impl Shell {
             D::Cancelling => Got::Stopping,
             D::Finalizing => Got::Finishing,
             D::Paused => Got::Paused,
+            D::PausedRestart => Got::PausedRestart,
             D::Held => Got::Held,
             D::Completed => Got::Done,
             D::Cancelled => Got::Stopped,
@@ -288,11 +289,20 @@ impl Shell {
                             {
                                 return;
                             }
-                            if let Ok(DownloadResponse::Restart(url)) = reply {
-                                s.open_from_place(url.0, String::new(), w, cx)
-                            } else {
-                                s.show_panel(Some(places::Panel::Downloads), cx);
-                                s.prompt_address(true, w, cx)
+                            match reply {
+                                Ok(DownloadResponse::Restart(url)) => {
+                                    s.open_from_place(url.0, String::new(), w, cx)
+                                }
+                                Ok(DownloadResponse::Error {
+                                    error: zephium_core::downloads::DownloadError::Source,
+                                }) => s.notice(
+                                    "This link can’t be reused. Get a new link from the site.",
+                                    cx,
+                                ),
+                                Ok(DownloadResponse::Error { error }) => {
+                                    s.notice(zephium_host::downloads::message(error), cx)
+                                }
+                                _ => s.notice("Couldn’t start the download again.", cx),
                             }
                         });
                     }),

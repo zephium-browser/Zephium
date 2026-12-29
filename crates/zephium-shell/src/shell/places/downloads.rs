@@ -72,7 +72,10 @@ impl Shell {
         let Some(d) = self.got(cx).get(row).and_then(|&i| self.downloads.get(i)) else {
             return;
         };
-        if !matches!(d.got, Got::Done | Got::Failed(_) | Got::Stopped) {
+        if !matches!(
+            d.got,
+            Got::Done | Got::Failed(_) | Got::Stopped | Got::PausedRestart
+        ) {
             return;
         }
         self.clear_downloads(vec![d.clone()], cx);
@@ -81,6 +84,7 @@ impl Shell {
     fn clear_downloads(&mut self, gone: Vec<Downloading>, cx: &mut Context<Self>) {
         let words = match gone.as_slice() {
             [] => return,
+            [one] if one.got == Got::PausedRestart => format!("“{}” is off the list.", one.name),
             [one] => format!("“{}” is off the list. The file stays.", one.name),
             many => format!("{} are off the list. The files stay.", many.len()),
         };
@@ -401,7 +405,7 @@ impl Shell {
                 .action(tool(
                     "got-on",
                     Sign::Play,
-                    "Go on",
+                    "Resume",
                     DownloadIntent::Resume(id.clone()),
                 ))
                 .action(tool(
@@ -410,6 +414,13 @@ impl Shell {
                     "Stop downloading",
                     DownloadIntent::Cancel(id),
                 )),
+            Got::PausedRestart => row
+                .answer(
+                    Button::new(("got-restart", n), "Start again")
+                        .size(ButtonSize::Small)
+                        .on_press(press(DownloadIntent::Restart(id))),
+                )
+                .action(clear()),
             Got::Held => row
                 .answer(
                     Button::new(("got-keep", n), "Keep")
