@@ -11,6 +11,12 @@ serde_json.workspace = true
 tempfile.workspace = true
 url.workspace = true
 plist = { version = "1.11", default-features = false }
+serde.workspace = true
+flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+scrypt = { version = "=0.11.0", default-features = false }
+sha2 = "=0.10.9"
+zeroize = "=1.9.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
