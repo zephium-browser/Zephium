@@ -178,3 +178,19 @@ test.each([0, 3])("an import stopped by a limit reports partial with %i added", 
     .toBeVisible();
   await expect.element(screen.getByText("Already here")).not.toBeInTheDocument();
 });
+
+test("leaving Settings during a browser import keeps the active job", async () => {
+  const fake = importer();
+  browserImport.provide(fake.adapter);
+  const panel = await render(ImportBrowserData);
+  await panel.getByRole("button", { name: "Import", exact: true }).click();
+  fake.emit(job(false, { kind: "history", state: "running", done: 2, total: 14 }));
+  await expect.element(panel.getByText("Importing from Zen")).toBeVisible();
+  expect(browserImport.busy()).toBe(true);
+  await panel.unmount();
+  fake.emit(job(false, { kind: "history", state: "running", done: 8, total: 14 }));
+  const again = await render(ImportBrowserData);
+  expect(browserImport.busy()).toBe(true);
+  expect(browserImport.current()?.kinds.at(-1)?.done).toBe(8);
+  await expect.element(again.getByText("Importing from Zen")).toBeVisible();
+});

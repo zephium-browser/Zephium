@@ -28,6 +28,7 @@
   import * as tools from "$session/tools.svelte";
   import { preferences } from "$domain/preferences";
   import { keymap } from "$domain/keymap";
+  import { browserImport, nativeImportAdapter } from "$domain/browser-import";
   import { findInPage } from "$features/address";
   import { acceleratorFrom } from "$shared/lib/accelerator";
   import { applyLanguage } from "$shared/lib/locale.svelte";
@@ -172,6 +173,9 @@
     const sidebarReady = sidebar.init();
     const uiEventsReady = ui.init();
     void keymap.init();
+    // An embedder (a test) may have provided its own port already.
+    const ownsImport = !browserImport.available();
+    if (ownsImport) browserImport.provide(nativeImportAdapter());
     void operations.init();
     void blocker.init();
     if (!IS_MAC) void layout.init();
@@ -235,6 +239,7 @@
       ui.dispose();
       keymap.dispose();
       findInPage.dispose();
+      if (ownsImport) browserImport.provide(null);
       if (!IS_MAC) layout.dispose();
       document.removeEventListener("keydown", handleKeydown);
     };

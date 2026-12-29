@@ -4,7 +4,6 @@
   import * as m from "$shared/i18n/messages";
   import {
     browserImport,
-    nativeImportAdapter,
     type ImportJob,
     type ImportKind,
     type ImportProblem,
@@ -42,13 +41,7 @@
   const number = new Intl.NumberFormat();
 
   onMount(() => {
-    // An embedder (a test) may have provided its own port already.
-    const ownsImport = !browserImport.available();
-    if (ownsImport) browserImport.provide(nativeImportAdapter());
     void browserImport.detect();
-    return () => {
-      if (ownsImport) browserImport.provide(null);
-    };
   });
 
   function choose(id: string) {
