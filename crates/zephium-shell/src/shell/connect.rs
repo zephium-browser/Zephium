@@ -199,7 +199,8 @@ impl Shell {
             D::Cancelling => Got::Stopping,
             D::Finalizing => Got::Finishing,
             D::Paused => Got::Paused,
-            D::PausedRestart => Got::PausedRestart,
+            D::PausedRestart if d.can_restart => Got::PausedRestart,
+            D::PausedRestart => Got::NeedsLink,
             D::Held => Got::Held,
             D::Completed => Got::Done,
             D::Cancelled => Got::Stopped,
@@ -269,6 +270,10 @@ impl Shell {
                 if self.connected.replies.contains_key(id.as_ref()) {
                     return;
                 }
+                let taking_pause = self
+                    .downloads
+                    .iter()
+                    .any(|row| row.id == *id && row.got == downloads::Got::PausedRestart);
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 self.downloads(
                     DownloadCall::Restart { id: id.to_string() },
@@ -284,14 +289,17 @@ impl Shell {
                         let reply = rx.await;
                         let _ = weak.update_in(cx, |s, w, cx| {
                             s.connected.replies.remove(&key);
+                            // Taking the address removes the old pause. Its removal
+                            // may reach the list before this reply.
                             if s.store.scope().0 != scope
-                                || !s.downloads.iter().any(|r| r.id.as_ref() == key)
+                                || (!taking_pause
+                                    && !s.downloads.iter().any(|r| r.id.as_ref() == key))
                             {
                                 return;
                             }
                             match reply {
                                 Ok(DownloadResponse::Restart(url)) => {
-                                    s.open_from_place(url.0, String::new(), w, cx)
+                                    s.open_from_place(url.into_string(), String::new(), w, cx)
                                 }
                                 Ok(DownloadResponse::Error {
                                     error: zephium_core::downloads::DownloadError::Source,

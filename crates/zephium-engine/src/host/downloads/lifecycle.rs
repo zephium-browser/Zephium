@@ -44,6 +44,13 @@ impl Downloads {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
+            // Native cancellation may outlive a private window. Only the
+            // writer and its cleanup receipt are needed while it drains.
+            if let Some(transfer) = self.active.borrow_mut().get_mut(&id)
+                && volatile_history(transfer.partition)
+            {
+                transfer.retry = None;
+            }
             self.release_transfer(id, None);
         }
         let tokens: Vec<_> = self

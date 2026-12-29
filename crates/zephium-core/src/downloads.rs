@@ -72,18 +72,6 @@ pub enum DownloadError {
     Cancelled,
 }
 
-/// Only remember a route that exactly reproduces the original request from
-/// the existing origin and filename. An arbitrary path can itself be a secret.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadRoute {
-    File,
-    Files,
-    Download,
-    Downloads,
-    Endpoint,
-}
-
 /// Only Rust's store/native boundary sees paths and on-disk identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,8 +83,13 @@ pub struct DownloadRecord {
     pub filename: String,
     /// An HTTP(S) origin, never a signed URL, credentials, query or blob token.
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restart: Option<DownloadRoute>,
+    /// Only the paused history row may carry the original request.
+    #[serde(
+        default,
+        deserialize_with = "read_restart",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restart: Option<RetryAddress>,
     /// For origin-less generated data, the displayed origin is page context.
     #[serde(default)]
     pub source_is_context: bool,
@@ -141,6 +134,23 @@ pub struct FileIdentity {
 }
 
 impl DownloadRecord {
+    pub fn retain_paused_request(&mut self) {
+        if self.source_is_context
+            || !matches!(
+                self.state,
+                DownloadState::Paused | DownloadState::PausedRestart
+            )
+        {
+            self.restart = None;
+        }
+    }
+
+    pub fn can_restart(&self) -> bool {
+        self.state == DownloadState::PausedRestart
+            && !self.source_is_context
+            && self.restart.is_some()
+    }
+
     pub fn validate(&self) -> bool {
         self.writer
             .as_ref()
@@ -187,6 +197,7 @@ impl DownloadRecord {
             filename: self.filename.clone(),
             source: self.source.clone(),
             source_is_context: self.source_is_context,
+            can_restart: self.can_restart(),
             state: self.state,
             received: self.received.to_string(),
             total: self.total.map(|value| value.to_string()),
@@ -206,6 +217,8 @@ pub struct DownloadView {
     /// For origin-less generated data, the displayed origin is page context.
     #[serde(default)]
     pub source_is_context: bool,
+    #[serde(default)]
+    pub can_restart: bool,
     pub state: DownloadState,
     pub received: String,
     pub total: Option<String>,
@@ -672,6 +685,8 @@ pub enum DownloadStoreCall {
         active: Vec<DownloadId>,
     },
     Get(DownloadId),
+    /// Consume a released pause exactly once in its owning profile.
+    TakeRestart(DownloadId),
     Forget(DownloadId),
     /// Deletes every terminal record. Transfers still writing keep theirs.
     Clear,
@@ -693,6 +708,8 @@ pub enum DownloadPreferenceChange {
 #[derive(Clone, Debug)]
 pub enum DownloadStoreReply {
     Saved,
+    /// The pause fits the history budget only without its optional address.
+    SavedWithoutRestart,
     Profiles(Vec<crate::ids::ProfileId>),
     Page(Vec<DownloadRecord>),
     Record(Option<Box<DownloadRecord>>),
@@ -1182,9 +1199,37 @@ mod tests {
     }
 }
 
-/// A short-lived navigation target. Never serialized into history or diagnostics by downloads.
-#[derive(Clone)]
-pub struct RetryAddress(pub String);
+/// A checked request address. Only the download store serializes it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct RetryAddress(String);
+
+impl RetryAddress {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.len() > MAX_DOWNLOAD_RECORD_BYTES {
+            return None;
+        }
+        let url = url::Url::parse(value).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.as_str().len() <= MAX_DOWNLOAD_RECORD_BYTES
+            && crate::navigation::is_allowed(&url)
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then(|| Self(url.into()))
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+fn read_restart<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RetryAddress>, D::Error> {
+    // Older rows contain a route name here. It cannot authorize a navigation.
+    Ok(Option::<String>::deserialize(d)?
+        .as_deref()
+        .and_then(RetryAddress::parse))
+}
+
 impl std::fmt::Debug for RetryAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RetryAddress")

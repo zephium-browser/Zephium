@@ -116,6 +116,13 @@ impl Source {
     }
 }
 
+// A later clean response must never restore a rejected request.
+fn check_response(request: &mut Option<RetryAddress>, address: Option<&str>) {
+    if request.is_some() && address.and_then(RetryAddress::parse).is_none() {
+        *request = None;
+    }
+}
+
 impl Downloads {
     /// Continues a download WebKit stopped, from the data it gave back. The
     /// continuing transfer is a new WKDownload on the same page; it is handed
@@ -161,6 +168,12 @@ impl Downloads {
     /// The continuing WKDownload exists: it takes over the transfer.
     fn resumed(self: &Rc<Self>, id: DownloadId, download: Option<Retained<WKDownload>>) {
         let mtm = MainThreadMarker::new();
+        let resumed_request = download
+            .as_ref()
+            .and_then(|download| unsafe { download.originalRequest() })
+            .and_then(|request| request.URL())
+            .and_then(|url| url.absoluteString())
+            .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES));
         let profile = {
             let mut active = self.active.borrow_mut();
             let Some(transfer) = active.get_mut(&id).filter(|transfer| {
@@ -182,6 +195,7 @@ impl Downloads {
                 return;
             };
             let delegate = DownloadDelegate::new(mtm, Rc::downgrade(self), id);
+            check_response(&mut transfer.retry, resumed_request.as_deref());
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
             transfer.native = download;
             transfer._delegate = delegate;
@@ -514,7 +528,7 @@ impl Downloads {
                             .and_then(|r| r.HTTPMethod())
                             .is_some_and(|m| m.to_string() == "GET")
                     })
-                    .and_then(|u| super::retry_address(u.as_str())),
+                    .and_then(|u| RetryAddress::parse(u.as_str())),
                 partition,
                 record,
                 native: native.into(),
@@ -578,9 +592,12 @@ impl Downloads {
         id: DownloadId,
         name: Option<String>,
         origin: Option<PageOrigin>,
+        requested: Option<RetryAddress>,
     ) {
         if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
             transfer.name = name;
+            // Both the extension request and the native request must qualify.
+            transfer.retry = transfer.retry.take().and(requested);
             match origin {
                 Some(origin) => transfer.record.source = origin.as_str().into(),
                 None => transfer.record.source_is_context = true,
@@ -594,12 +611,18 @@ impl Downloads {
         suggested: &NSString,
         completion: &Block<dyn Fn(*mut NSURL)>,
     ) {
+        let response_url = response
+            .URL()
+            .and_then(|url| url.absoluteString())
+            .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES));
         // A continuing download asks again where its file goes: back into the
         // staging folder it was already writing in.
         let continuing = self.active.borrow_mut().get_mut(&id).and_then(|transfer| {
+            check_response(&mut transfer.retry, response_url.as_deref());
             if !transfer.resuming {
                 return None;
             }
+            transfer.record.insecure |= is_insecure_response(response_url.as_deref());
             transfer.resuming = false;
             transfer
                 .destination
@@ -644,13 +667,7 @@ impl Downloads {
             transfer.record.total = u64::try_from(response.expectedContentLength()).ok();
             // The response's own address, after every redirect. One that is
             // missing, too long or unreadable is held as insecure.
-            transfer.record.insecure = is_insecure_response(
-                response
-                    .URL()
-                    .and_then(|url| url.absoluteString())
-                    .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES))
-                    .as_deref(),
-            );
+            transfer.record.insecure = is_insecure_response(response_url.as_deref());
             let completion = completion.copy();
             transfer.destination_reply = Some(DestinationReply::new(move |path| {
                 let url = path.and_then(|path| {
@@ -849,6 +866,11 @@ impl Downloads {
             self.changed(transfer.partition.profile());
             // A pause already owns the native cancel completion.
             if transfer.user_pausing {
+                let releasing = transfer.deadline.phase == DecisionPhase::ReleasingPause;
+                drop(active);
+                if !releasing {
+                    self.persist(id);
+                }
                 return;
             }
             (
@@ -1193,15 +1215,30 @@ define_class!(
         unsafe fn redirect(
             &self,
             _download: &WKDownload,
-            _response: &NSHTTPURLResponse,
+            response: &NSHTTPURLResponse,
             request: &NSURLRequest,
             completion: &Block<dyn Fn(WKDownloadRedirectPolicy)>,
         ) {
-            let allowed = request
+            let target = request
                 .URL()
                 .and_then(|url| url.absoluteString())
-                .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES))
-                .is_some_and(|url| zephium_core::navigation::is_allowed_str(&url));
+                .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES));
+            let from = response
+                .URL()
+                .and_then(|url| url.absoluteString())
+                .and_then(|url| bounded(&url, zephium_core::navigation::MAX_URL_BYTES));
+            if let Some(manager) = self.ivars().manager.upgrade()
+                && let Some(transfer) = manager
+                    .active
+                    .borrow_mut()
+                    .get_mut(self.ivars().id.as_ref())
+            {
+                check_response(&mut transfer.retry, from.as_deref());
+                check_response(&mut transfer.retry, target.as_deref());
+            }
+            let allowed = target
+                .as_deref()
+                .is_some_and(zephium_core::navigation::is_allowed_str);
             completion.call((if allowed {
                 WKDownloadRedirectPolicy::Allow
             } else {
@@ -1243,6 +1280,24 @@ impl DownloadDelegate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redirects_can_only_revoke_the_original_request() {
+        let original = RetryAddress::parse("https://example.org/export/42");
+        let mut retry = original.clone();
+        check_response(&mut retry, Some("http://cdn.example.org/file"));
+        assert_eq!(retry, original);
+        for unsafe_hop in [
+            None,
+            Some("https://example.org/signed?secret"),
+            Some("blob:https://example.org/42"),
+        ] {
+            let mut retry = original.clone();
+            check_response(&mut retry, unsafe_hop);
+            check_response(&mut retry, Some("https://cdn.example.org/file"));
+            assert!(retry.is_none());
+        }
+    }
+
     #[test]
     fn only_failures_a_retry_can_cure_are_kept_to_resume() {
         for error in [

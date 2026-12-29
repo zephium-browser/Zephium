@@ -210,48 +210,19 @@ impl Drop for InitialDownload {
     }
 }
 
-fn retry_address(url: &str) -> Option<RetryAddress> {
-    let parsed = zephium_core::navigation::web_address(url)?;
-    (parsed.scheme() == "https"
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && url.len() <= zephium_core::navigation::MAX_URL_BYTES
-        && zephium_core::navigation::is_allowed_str(url))
-    .then(|| RetryAddress(parsed.to_string()))
-}
-
-fn route_address(record: &DownloadRecord, route: DownloadRoute) -> Option<RetryAddress> {
-    if record.source_is_context || !record.validate() {
-        return None;
-    }
-    let mut url = zephium_core::navigation::web_address(&record.source)?;
+/// Only a durable pause may copy the in-flight request into history.
+fn paused_address(
+    partition: Partition,
+    state: DownloadState,
+    request: Option<&RetryAddress>,
+) -> Option<RetryAddress> {
+    if !volatile_history(partition)
+        && matches!(state, DownloadState::Paused | DownloadState::PausedRestart)
     {
-        let mut path = url.path_segments_mut().ok()?;
-        path.clear();
-        match route {
-            DownloadRoute::File => {}
-            DownloadRoute::Files => {
-                path.push("files");
-            }
-            DownloadRoute::Download | DownloadRoute::Endpoint => {
-                path.push("download");
-            }
-            DownloadRoute::Downloads => {
-                path.push("downloads");
-            }
-        }
-        if route != DownloadRoute::Endpoint {
-            path.push(&record.filename);
-        }
+        request.cloned()
+    } else {
+        None
     }
-    retry_address(url.as_str())
-}
-
-fn restart_route(record: &DownloadRecord, retry: &RetryAddress) -> Option<DownloadRoute> {
-    use DownloadRoute::*;
-    [File, Files, Download, Downloads, Endpoint]
-        .into_iter()
-        .find(|&route| route_address(record, route).is_some_and(|url| url.0 == retry.0))
 }
 
 fn durable_pause(partition: Partition, state: DownloadState, user_pausing: bool) -> bool {
@@ -561,15 +532,8 @@ impl Downloads {
             if transfer.user_pausing && record.state == DownloadState::Receiving {
                 record.state = DownloadState::Paused;
             }
-            if matches!(
-                record.state,
-                DownloadState::Paused | DownloadState::PausedRestart
-            ) {
-                record.restart = transfer
-                    .retry
-                    .as_ref()
-                    .and_then(|url| restart_route(&record, url));
-            }
+            record.restart =
+                paused_address(transfer.partition, record.state, transfer.retry.as_ref());
             (transfer.partition, record)
         });
         let Some((partition, record)) = entry else {
@@ -648,6 +612,7 @@ impl Downloads {
                 self.changed(profile);
                 return;
             }
+            let checkpointed_pause = transfer.user_pausing;
             transfer.record.state = DownloadState::Finalizing;
             transfer.record.revision += 1;
             transfer.destination.take().map(|destination| {
@@ -656,13 +621,17 @@ impl Downloads {
                     transfer.record.source.clone(),
                     transfer.partition.profile(),
                     transfer.native.clone(),
+                    checkpointed_pause,
                 )
             })
         };
-        let Some((destination, source, profile, native)) = work else {
+        let Some((destination, source, profile, native, checkpointed_pause)) = work else {
             self.terminal(id, DownloadState::Failed, Some(DownloadError::Destination));
             return;
         };
+        if checkpointed_pause {
+            self.persist(id);
+        }
         // Native getters can pump callbacks. Finalizing is set before this
         // call, so a reentrant completion cannot start another publication.
         let expected_bytes = match platform::completion_bytes(&native) {
@@ -1142,7 +1111,10 @@ impl Downloads {
                     .filter(|transfer| transfer.record.revision == revision)
                     .map(|transfer| transfer.persisting_terminal);
                 let Some(terminal) = terminal else { return };
-                let saved = matches!(reply, DownloadStoreReply::Saved);
+                let saved = matches!(
+                    reply,
+                    DownloadStoreReply::Saved | DownloadStoreReply::SavedWithoutRestart
+                );
                 if terminal {
                     let transfer = self.active.borrow_mut().remove(&id);
                     if let Some(mut transfer) = transfer {
@@ -1159,22 +1131,31 @@ impl Downloads {
                             transfer.record.error = Some(DownloadError::Storage);
                         }
                         let profile = transfer.partition.profile();
-                        if self.stopping.get() {
-                            // A late save must not refill the retry list cleared by quiesce.
-                            transfer.retry = None;
-                            if !volatile_history(transfer.partition) {
-                                self.recovery
-                                    .borrow_mut()
-                                    .remember_stage(profile, &transfer.record);
-                            }
+                        if self.stopping.get() && !volatile_history(transfer.partition) {
+                            self.recovery
+                                .borrow_mut()
+                                .remember_stage(profile, &transfer.record);
+                        }
+                        // Late saves must not refill caches after quiesce.
+                        if self.retired.borrow().contains(&profile) || self.stopping.get() {
+                            self.schedule_recovery(profile);
+                            return;
+                        }
+                        // Released pauses are consumed through the store only.
+                        // A cached retry must never bypass a clear or a second click.
+                        if matches!(reply, DownloadStoreReply::Saved)
+                            && transfer.record.state == DownloadState::PausedRestart
+                        {
+                            transfer.record.restart = paused_address(
+                                transfer.partition,
+                                transfer.record.state,
+                                transfer.retry.as_ref(),
+                            );
                         }
                         if matches!(
                             transfer.record.state,
-                            DownloadState::Failed
-                                | DownloadState::Interrupted
-                                | DownloadState::PausedRestart
-                        ) && !self.retired.borrow().contains(&profile)
-                            && let Some(url) = transfer.retry.take()
+                            DownloadState::Failed | DownloadState::Interrupted
+                        ) && let Some(url) = transfer.retry.take()
                         {
                             let mut retries = self.retries.borrow_mut();
                             retries.push_front((transfer.partition, id, url));
@@ -1719,12 +1700,11 @@ mod state_tests {
         row.staging = Some(stage.clone());
         row.staging_identity = Some(pending.staging_identity.clone());
         row.destination = Some(target.clone());
-        let url = retry_address("https://files.example/report.txt").unwrap();
-        let route = restart_route(&row, &url).unwrap();
+        row.restart = RetryAddress::parse("https://files.example/export/42");
         drop(pending);
         assert!(!stage.exists());
         recover_staging(&row).unwrap();
-        assert_eq!(route_address(&row, route).unwrap().0, url.0);
+        assert!(row.can_restart());
 
         std::fs::create_dir(&stage).unwrap();
         let payload = stage.join("payload");
@@ -1732,53 +1712,27 @@ mod state_tests {
         // Even a filesystem that reuses the same inode must see a mismatch.
         row.staging_identity.as_mut().unwrap().file_high ^= 1;
         assert_eq!(recover_staging(&row), Err(DownloadError::ChangedFile));
-        assert_eq!(route_address(&row, route).unwrap().0, url.0);
+        assert!(row.can_restart());
         assert_eq!(std::fs::read(payload).unwrap(), b"unrelated");
         assert!(!target.exists());
     }
 
     #[test]
-    fn a_restart_uses_only_an_exact_original_link_and_a_new_keep_decision() {
-        let mut row = refused_download_record(
-            DownloadId::generate(),
-            "https://files.example",
-            DownloadError::Unavailable,
+    fn only_a_durable_pause_can_save_an_address() {
+        let profile = ProfileId::from(1);
+        let url = RetryAddress::parse("http://files.example/export/42").unwrap();
+        for state in [DownloadState::Paused, DownloadState::PausedRestart] {
+            assert!(paused_address(Partition::Ephemeral(profile), state, Some(&url)).is_none());
+            assert!(paused_address(Partition::Persistent(profile), state, Some(&url)).is_some());
+        }
+        assert!(paused_address(
+            Partition::Persistent(profile),
+            DownloadState::Receiving,
+            Some(&url)
         )
-        .unwrap();
-        row.filename = "setup.exe".into();
-        row.source_is_context = false;
-        row.state = DownloadState::PausedRestart;
-        row.error = None;
-        let url = retry_address("https://files.example/downloads/setup.exe").unwrap();
-        row.restart = restart_route(&row, &url);
-        assert_eq!(row.restart, Some(DownloadRoute::Downloads));
-        assert!(needs_confirmation(false, &row.filename, row.insecure));
-        assert_eq!(route_address(&row, row.restart.unwrap()).unwrap().0, url.0);
-        for link in [
-            "https://files.example/secret/setup.exe",
-            "https://other.example/downloads/setup.exe",
-            "https://files.example/downloads/different.exe",
-        ] {
-            assert!(restart_route(&row, &retry_address(link).unwrap()).is_none());
-        }
-        row.source_is_context = true;
-        assert!(route_address(&row, DownloadRoute::File).is_none());
-    }
-
-    #[test]
-    fn retries_never_keep_credentials_query_or_fragment() {
-        for url in [
-            "https://a:b@files.example/report",
-            "http://files.example/report",
-            "https://files.example/report?key=abc",
-            "https://files.example/report#token",
-        ] {
-            assert!(retry_address(url).is_none());
-        }
-        let url = "https://files.example/report";
-        let retry = retry_address(url).unwrap();
-        assert_eq!(retry.0, url);
-        assert!(!format!("{retry:?}").contains(url));
+        .is_none());
+        assert!(needs_confirmation(false, "setup.exe", false));
+        assert!(needs_confirmation(false, "report.txt", true));
     }
 
     #[test]

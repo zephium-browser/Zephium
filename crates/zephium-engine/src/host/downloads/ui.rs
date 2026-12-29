@@ -52,7 +52,11 @@ impl Downloads {
                 self.active
                     .borrow()
                     .values()
-                    .filter(|transfer| transfer.partition.profile() == partition.profile())
+                    // The save acknowledgement decides whether the address fit.
+                    .filter(|transfer| {
+                        transfer.partition.profile() == partition.profile()
+                            && transfer.record.state != DownloadState::PausedRestart
+                    })
                     .map(|transfer| transfer.record.view()),
             );
             let removed = self
@@ -144,7 +148,7 @@ impl Downloads {
         match call {
             DownloadCall::Restart { id } => {
                 let id = DownloadId::parse(&id).expect("validated download id");
-                self.ui_store(token, partition, DownloadStoreCall::Get(id));
+                self.ui_store(token, partition, DownloadStoreCall::TakeRestart(id));
             }
             DownloadCall::List { before, limit } => {
                 if volatile_history(partition) {
@@ -292,18 +296,17 @@ impl Downloads {
         }
         match (call, reply) {
             (DownloadCall::Restart { id }, DownloadStoreReply::Record(Some(record))) => {
-                let url = record
-                    .restart
-                    .filter(|_| {
-                        record.id.to_string() == id && record.state == DownloadState::PausedRestart
-                    })
-                    .and_then(|route| route_address(&record, route));
-                done.finish(url.map_or(
-                    DownloadResponse::Error {
+                if record.id.to_string() == id
+                    && record.can_restart()
+                    && let Some(url) = record.restart
+                {
+                    self.forgot(partition, record.id);
+                    done.finish(DownloadResponse::Restart(url));
+                } else {
+                    done.finish(DownloadResponse::Error {
                         error: DownloadError::Source,
-                    },
-                    DownloadResponse::Restart,
-                ));
+                    });
+                }
             }
             (DownloadCall::List { before, limit }, DownloadStoreReply::Page(mut records)) => {
                 let full = records.len() == limit as usize;
@@ -313,12 +316,10 @@ impl Downloads {
                         records.push(record.clone());
                     }
                 }
-                for transfer in self
-                    .active
-                    .borrow()
-                    .values()
-                    .filter(|transfer| transfer.partition.profile() == partition.profile())
-                {
+                for transfer in self.active.borrow().values().filter(|transfer| {
+                    transfer.partition.profile() == partition.profile()
+                        && transfer.record.state != DownloadState::PausedRestart
+                }) {
                     records.retain(|record| record.id != transfer.record.id);
                     records.push(transfer.record.clone());
                 }
@@ -407,20 +408,9 @@ impl Downloads {
                 }
             }
             (DownloadCall::Forget { id }, DownloadStoreReply::Saved) => {
-                self.recent.borrow_mut().retain(|(owner, record)| {
-                    owner.profile() != partition.profile() || record.id.to_string() != id
-                });
                 if let Some(id) = DownloadId::parse(&id) {
-                    self.retries
-                        .borrow_mut()
-                        .retain(|(owner, key, _)| *owner != partition || *key != id);
-                    let mut forgotten = self.forgotten.borrow_mut();
-                    forgotten.push_front((partition.profile(), id));
-                    while forgotten.len() > RECENT_LIMIT {
-                        forgotten.pop_back();
-                    }
+                    self.forgot(partition, id);
                 }
-                self.changed(partition.profile());
                 done.finish(DownloadResponse::Applied);
             }
             (
@@ -462,6 +452,20 @@ impl Downloads {
                 error: DownloadError::Unavailable,
             }),
         }
+    }
+
+    fn forgot(&self, partition: Partition, id: DownloadId) {
+        self.recent
+            .borrow_mut()
+            .retain(|(owner, record)| owner.profile() != partition.profile() || record.id != id);
+        self.retries
+            .borrow_mut()
+            .retain(|(owner, key, _)| *owner != partition || *key != id);
+        let mut forgotten = self.forgotten.borrow_mut();
+        forgotten.push_front((partition.profile(), id));
+        forgotten.truncate(RECENT_LIMIT);
+        drop(forgotten);
+        self.changed(partition.profile());
     }
 
     pub(super) fn verified(&self, token: u64, path: PathBuf, result: Result<(), DownloadError>) {

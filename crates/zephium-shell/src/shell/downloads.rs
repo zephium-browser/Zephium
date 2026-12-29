@@ -25,6 +25,7 @@ pub enum Got {
     Finishing,
     Paused,
     PausedRestart,
+    NeedsLink,
     /// Fully received but of a kind that can harm the computer; it waits.
     Held,
     Done,
@@ -89,6 +90,7 @@ pub fn status(d: &Downloading) -> String {
             _ => format!("{} so far", size(d.received)),
         },
         Got::Paused => "Paused".into(),
+        Got::NeedsLink => "Paused. This download needs a fresh link.".into(),
         Got::PausedRestart if d.received == 0 => "Paused. This file must start over.".into(),
         Got::PausedRestart => format!("Paused at {}. Starts over.", size(d.received)),
         Got::Held => format!(
@@ -127,8 +129,8 @@ impl Downloading {
     }
 }
 impl Got {
-    fn paused(&self) -> bool {
-        matches!(self, Self::Paused | Self::PausedRestart)
+    pub(super) fn paused(&self) -> bool {
+        matches!(self, Self::Paused | Self::PausedRestart | Self::NeedsLink)
     }
 
     fn comes(&self) -> bool {
@@ -418,6 +420,7 @@ impl Shell {
                             "Stop downloading",
                             DownloadIntent::Cancel(id.clone()),
                         )),
+                    Got::NeedsLink => row.action(clear()),
                     Got::PausedRestart => row
                         .answer(
                             Button::new(("dl-restart", n), "Start again")
@@ -546,6 +549,7 @@ fn look_of(got: &Got) -> (Sign, Tone) {
         | Got::Coming
         | Got::Paused
         | Got::PausedRestart
+        | Got::NeedsLink
         | Got::Stopped
         | Got::Stopping
         | Got::Finishing => (Sign::Download, Tone::Plain),

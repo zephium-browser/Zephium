@@ -97,7 +97,7 @@ def reopen_site(site):
     return Local
 
 
-def stopped(root, out, paused=False):
+def stopped(root, out, restart=None):
     from contextlib import closing
     import sqlite3
 
@@ -106,12 +106,15 @@ def stopped(root, out, paused=False):
         return False
     with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         rows = db.execute("""
-            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity')
+            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity'),
+                   json_extract(payload, '$.restart')
             FROM downloads WHERE json_extract(payload, '$.filename') = 'journal.txt'
         """).fetchall()
-    if paused:
-        return rows == [(1, "paused_restart", None)]
-    return rows in ([(1, "cancelled", None)], [(1, "interrupted", None)])
+        if db.execute("SELECT 1 FROM download_cleanup WHERE json_type(payload, '$.restart') IS NOT NULL LIMIT 1").fetchone():
+            return False
+    if restart is not None:
+        return rows == [(1, "paused_restart", None, restart)]
+    return rows in ([(1, "cancelled", None, None)], [(1, "interrupted", None, None)])
 
 
 def reopen(binary, out, env, root, paused=False):
@@ -179,7 +182,7 @@ def reopen(binary, out, env, root, paused=False):
                       and "PASS previous session closed" in new.log.splitlines()
                       and "PASS address visible" in new.log.splitlines()
                       and ("PASS partial paused" if paused else "PASS partial stopped") in new.log.splitlines()
-                      and stopped(root, out, paused))
+                      and stopped(root, out, f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/journal.txt" if paused else None))
             print(old.summary(), "PASS native reopen" if passed else "FAIL native reopen")
             return int(not passed)
 

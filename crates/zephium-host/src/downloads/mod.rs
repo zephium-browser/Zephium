@@ -67,6 +67,11 @@ impl Library {
             admit(old, &req.call)?;
             let (tx, rx) = mpsc::sync_channel(1);
             let first = matches!(req.call, DownloadAsk::List { before: None, .. });
+            let clear_since = match &req.call {
+                DownloadAsk::Clear => Some(i64::MIN),
+                DownloadAsk::ClearSince { since } => Some(*since),
+                _ => None,
+            };
             if !engine.download_call(
                 partition,
                 req.call,
@@ -109,6 +114,31 @@ impl Library {
                 } => {
                     let update = next.merge(entries, removed, cleanup, false);
                     super::cards::emit(events, Event::Downloads(partition.profile(), update));
+                    DownloadResponse::Applied
+                }
+                DownloadResponse::Applied => {
+                    // The recent ring cannot name older rows loaded from history.
+                    if let (Some(since), Some(cleanup)) = (clear_since, old.cleanup.clone()) {
+                        let mut rows = old.rows.to_vec();
+                        let mut removed = Vec::new();
+                        rows.retain(|row| {
+                            if row.state.terminal()
+                                && row.created_at.parse::<i64>().is_ok_and(|at| at >= since)
+                            {
+                                removed.push(row.id.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        next.rows = rows.into();
+                        let update = DownloadResponse::Updates {
+                            entries: Vec::new(),
+                            removed,
+                            cleanup,
+                        };
+                        super::cards::emit(events, Event::Downloads(partition.profile(), update));
+                    }
                     DownloadResponse::Applied
                 }
                 r @ DownloadResponse::Preferences { .. } => {
@@ -154,7 +184,11 @@ fn admit(old: &Downloads, ask: &DownloadAsk) -> Result<()> {
         } if old.next.as_ref() != Some(before) => return Err(STALE),
         _ => return Ok(()),
     };
-    if old.rows.iter().any(|r| r.id == id && allowed(r.state)) {
+    if old.rows.iter().any(|r| {
+        r.id == id
+            && allowed(r.state)
+            && (!matches!(ask, Restart { .. }) || r.state != PausedRestart || r.can_restart)
+    }) {
         Ok(())
     } else {
         Err("The download changed. Check its status first.")
@@ -244,6 +278,7 @@ fn only_a_live_pause_can_resume_and_only_a_released_pause_can_restart() {
         filename: "file.exe".into(),
         source: "https://example.org".into(),
         source_is_context: false,
+        can_restart: false,
         state: DownloadState::Paused,
         received: "10".into(),
         total: Some("20".into()),
@@ -264,6 +299,7 @@ fn only_a_live_pause_can_resume_and_only_a_released_pause_can_restart() {
         vec![DownloadView {
             revision: "0000000b".into(),
             state: DownloadState::PausedRestart,
+            can_restart: true,
             ..pause.clone()
         }],
         vec![],
@@ -275,6 +311,18 @@ fn only_a_live_pause_can_resume_and_only_a_released_pause_can_restart() {
     assert!(admit(&list, &resume).is_err());
     assert!(admit(&list, &DownloadAsk::Keep { id: id.clone() }).is_err());
     assert!(admit(&list, &DownloadAsk::Open { id }).is_err());
+    let without_link = DownloadView {
+        revision: "0000000c".into(),
+        can_restart: false,
+        ..(*list.rows[0]).clone()
+    };
+    list.merge(
+        vec![without_link],
+        vec![],
+        list.cleanup.clone().unwrap(),
+        false,
+    );
+    assert!(admit(&list, &restart).is_err());
 }
 
 #[test]
@@ -287,6 +335,7 @@ fn stale_progress_cannot_release_a_held_file_or_revive_it_after_removal() {
         filename: "file.exe".into(),
         source: "https://example.org".into(),
         source_is_context: false,
+        can_restart: false,
         state: DownloadState::Held,
         received: "10".into(),
         total: None,
