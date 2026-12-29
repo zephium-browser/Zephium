@@ -86,6 +86,10 @@ fn take(text: PWSTR) -> Option<String> {
     }
 }
 
+pub fn home() -> Option<PathBuf> {
+    known(&windows::Win32::UI::Shell::FOLDERID_Profile)
+}
+
 fn known(folder: &GUID) -> Option<PathBuf> {
     // SAFETY: the system's own id; the string that comes back is freed.
     let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DONT_VERIFY, None) };

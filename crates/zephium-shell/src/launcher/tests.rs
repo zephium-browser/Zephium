@@ -242,6 +242,67 @@ fn plain() -> anyhow::Result<Shots> {
     Ok(shots)
 }
 
+/// Every row there is, from the large one down.
+fn shown(shots: &mut Shots) -> Vec<What> {
+    let launcher = shots.launcher.clone();
+    shots.cx.update(|cx| {
+        let launcher = launcher.read(cx);
+        let rows = (0..launcher.many()).filter_map(|i| launcher.row(i));
+        rows.map(|row| row.what.clone()).collect()
+    })
+}
+
+fn rest(shots: &mut Shots) {
+    shots.cx.run_until_parked();
+    shots.cx.advance_clock(super::find::RESTS);
+    shots.cx.run_until_parked();
+}
+
+/// Copies of libraries are full of names. One who searches gets phrases, and
+/// the files only as one row below them.
+#[test]
+fn files_come_after_the_phrases_and_move_nothing() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    shots.words("hello wor")?;
+    shots.cx.run_until_parked();
+    let first = shown(&mut shots);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(matches!(first[0], What::Search { .. }));
+    rest(&mut shots);
+    let rows = shown(&mut shots);
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    let phrase = |row: &What| matches!(row, What::Search { .. });
+    assert!(rows[..5].iter().all(phrase), "{rows:?}");
+    assert_eq!(rows[5], What::Files);
+    // With the next letter the phrases that still fit stay where they were.
+    shots.press("l")?;
+    let next = shown(&mut shots);
+    assert!(next.iter().all(|row| phrase(row) || *row == What::Files));
+
+    // All of them are one press further, and each says where it is.
+    shots.words("hello wor")?;
+    rest(&mut shots);
+    for _ in 0..5 {
+        shots.press("down")?;
+    }
+    shots.press("enter")?;
+    let all = shown(&mut shots);
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert!(all.iter().all(|row| matches!(row, What::File(_))));
+
+    // One they opened comes by its name, below where the words can go.
+    shots.words("coast")?;
+    rest(&mut shots);
+    let rows = shown(&mut shots);
+    let files: Vec<_> = (0..rows.len())
+        .filter(|i| matches!(rows[*i], What::File(_)))
+        .collect();
+    assert!(files.len() <= 2, "{rows:?}");
+    let way = rows.iter().position(|row| matches!(row, What::Ask(_)));
+    assert!(files.iter().all(|i| *i == 0 || Some(*i) > way), "{rows:?}");
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn enter_opens_the_program_or_file_found_by_name() -> anyhow::Result<()> {
@@ -254,16 +315,11 @@ fn enter_opens_the_program_or_file_found_by_name() -> anyhow::Result<()> {
         ),
     ] {
         shots.words(words)?;
-        shots.cx.run_until_parked();
-        let launcher = shots.launcher.clone();
-        let index = shots.cx.update(|cx| {
-            launcher
-                .read(cx)
-                .rows
-                .iter()
-                .position(|row| matches!(row.what, What::App(_) | What::File(_)))
-                .expect("a matching program or file")
-        });
+        rest(&mut shots);
+        let index = shown(&mut shots)
+            .iter()
+            .position(|row| matches!(row, What::App(_) | What::File(_)))
+            .expect("a matching program or file");
         for _ in 0..index {
             shots.press("down")?;
         }

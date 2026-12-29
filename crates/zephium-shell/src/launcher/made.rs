@@ -1122,7 +1122,10 @@ fn made_files(words: &str) -> zephium_system::files::Read {
     ];
     let copies = copies.map(|name| format!("Developer/{name}/parts/boat-host/src/timetable"));
     let copies = copies.iter().map(|path| (path.as_str(), true, 2));
-    let files: Vec<_> = files.into_iter().chain(copies).collect();
+    let examples = ["ferry", "ferry-2", "ferry-old", "harbour"];
+    let examples = examples.map(|name| format!("Developer/{name}/examples/hello_world.rs"));
+    let examples = examples.iter().map(|path| (path.as_str(), false, 200));
+    let files: Vec<_> = files.into_iter().chain(copies).chain(examples).collect();
     let words: Vec<_> = words.split_whitespace().map(str::to_lowercase).collect();
     let fits = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
@@ -1140,6 +1143,7 @@ fn made_files(words: &str) -> zephium_system::files::Read {
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             folder: *folder,
             used: Some(*used),
+            theirs: !path.contains("/parts/") && !path.contains("/examples/"),
         })
         .collect();
     zephium_system::files::Read { files, all: true }

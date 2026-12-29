@@ -105,13 +105,13 @@ fn day(at: i64) -> Option<Date> {
     Date::new(at.year() as u16, at.month() as u8, at.day() as u8)
 }
 
-/// "Now", "5 min", "14:20", "Yesterday", "Mon", "14 Mar".
+/// "Now", "5 min ago", "14:20", "Yesterday", "Mon", "14 Mar".
 pub(super) fn when(at: i64) -> String {
     let ago = (jiff::Timestamp::now().as_millisecond() - at) / 60_000;
     if ago < 1 {
         return "Now".into();
     } else if ago < 60 {
-        return format!("{ago} min");
+        return format!("{ago} min ago");
     }
     match (day(at), local(at)) {
         (Some(day), Some(at)) if day == today() => at.strftime("%H:%M").to_string(),

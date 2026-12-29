@@ -17,8 +17,8 @@ pub enum What {
     App(String),
     /// A file or folder, by its path.
     File(String),
-    /// All files with this name.
-    Files(String),
+    /// All files that fit the words.
+    Files,
     /// Something that was copied, by its number.
     Copied(u64),
     /// A page that isn't open.
@@ -67,7 +67,7 @@ impl What {
             Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
             Self::Card(..)
             | Self::Copied(_)
-            | Self::Files(_)
+            | Self::Files
             | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }
@@ -418,8 +418,12 @@ impl Sources<'_> {
                 begins = true;
             }
             let place = thing.what.is_place();
-            let leads =
-                learned >= 40. || sure > Sure::No || if place { fit >= 60. } else { fit >= 82. };
+            let leads = learned >= 40.
+                || match thing.what {
+                    // One they never opened is not what a search was for.
+                    What::File(_) => sure == Sure::Whole || fit >= 82. && thing.worth > 0.,
+                    _ => sure > Sure::No || if place { fit >= 60. } else { fit >= 82. },
+                };
             let at = found.partition_point(|f| f.score >= score);
             if at < many {
                 found.insert(at, self.thing(thing, score, leads));

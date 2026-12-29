@@ -97,18 +97,44 @@ fn plate(tint: Option<Hsla>, look: &Look) -> Div {
         )
 }
 
+/// A page begins at its top left, and that is where one knows it by. What
+/// doesn't fit is cut at the foot and the right.
+fn page(picture: Arc<RenderImage>, look: &Look) -> Div {
+    let drawn = gpui::canvas(
+        |_, _, _| (),
+        move |slot, (), window, _| {
+            let own = picture.size(0);
+            let (wide, high) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
+            let grown = (slot.size.width / wide).max(slot.size.height / high);
+            let whole = gpui::size(grown * wide, grown * high);
+            let _ = window.paint_image(
+                slot,
+                gpui::Bounds::new(slot.origin, whole),
+                gpui::Corners::all(inner()),
+                picture,
+                0,
+                false,
+            );
+        },
+    );
+    covered(drawn.size_full(), look)
+}
+
 pub(super) fn covering(picture: Arc<RenderImage>, look: &Look) -> Div {
+    let picture = img(picture)
+        .size_full()
+        .object_fit(ObjectFit::Cover)
+        .rounded(inner());
+    covered(picture, look)
+}
+
+fn covered(picture: impl IntoElement, look: &Look) -> Div {
     div()
         .absolute()
         .inset_0()
         .rounded(inner())
         .overflow_hidden()
-        .child(
-            img(picture)
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .rounded(inner()),
-        )
+        .child(picture)
         .child(
             div()
                 .absolute()
@@ -126,7 +152,7 @@ impl RenderOnce for Face {
                 came,
                 under,
             } => {
-                let shown = covering(picture, &look);
+                let shown = page(picture, &look);
                 let (wide, high) = size::launcher_face();
                 let own = div().relative().flex_none().w(wide).h(high);
                 match came.filter(|_| !look.reduce_motion) {

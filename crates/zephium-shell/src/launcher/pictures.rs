@@ -662,6 +662,7 @@ fn few() -> anyhow::Result<()> {
             ("g-file", "annual", &[]),
             ("h-note", "questions for", &[]),
             ("i-command", "dark mode", &[]),
+            ("k-library", "hello wor", &[]),
             ("j-nothing", "zqxv", &[]),
         ] {
             shots.words(words)?;
@@ -673,7 +674,10 @@ fn few() -> anyhow::Result<()> {
         shots.words("timetable")?;
         shots.take("p-alike")?;
         for (name, keys) in [
-            ("p-alike-all", &["down", "down", "enter"][..]),
+            (
+                "p-alike-all",
+                &["down", "down", "down", "down", "down", "enter"][..],
+            ),
             ("p-alike-typed", &["o", "l", "d"]),
             ("p-alike-one", &["tab"]),
         ] {
