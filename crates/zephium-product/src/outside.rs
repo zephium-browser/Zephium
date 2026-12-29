@@ -292,6 +292,7 @@ impl Connection {
 pub mod asks;
 mod conversation;
 mod copies;
+mod looks;
 #[cfg(test)]
 mod tests;
 mod waiting;
@@ -328,6 +329,8 @@ struct Live {
     folder: PathBuf,
     /// Nobody edits freely in this folder.
     guarded: bool,
+    /// How much it may do without asking.
+    mode: agent::ModeId,
     staging: PathBuf,
     _scratch: Option<tempfile::TempDir>,
     last_entry: Option<u64>,
@@ -1421,6 +1424,7 @@ impl Sessions {
             id.clone(),
             Live {
                 place,
+                mode: spec.mode.clone(),
                 terminals: tokio::sync::watch::channel(()).0,
                 folder: spec.folder.clone(),
                 guarded,
@@ -1758,6 +1762,11 @@ impl Sessions {
             if guarded {
                 narrow(&mut event);
             }
+            if let SessionEvent::RequestOpened(request) = &event
+                && self.let_look(&id, request).await
+            {
+                continue;
+            }
             match self.receive(&id, key, &event).await {
                 Ok(()) => return Ok(Ok((key, event))),
                 Err(error) => {
@@ -1778,6 +1787,23 @@ impl Sessions {
                 }
             }
         }
+    }
+
+    /// Where the person is asked first, what only looks at the folder goes on
+    /// without them. It stands among the steps like everything else.
+    async fn let_look(&self, id: &SessionId, request: &agent::Request) -> bool {
+        let Some(live) = self.live.get(id) else {
+            return false;
+        };
+        if live.guarded || live.mode.0 != "ask" {
+            return false;
+        }
+        let (asked, folder) = (request.clone(), live.folder.clone());
+        let yes = move || looks::answer(&asked, &folder);
+        let Ok(Some(yes)) = tokio::task::spawn_blocking(yes).await else {
+            return false;
+        };
+        self.host.answer(id, &request.id, yes).is_ok()
     }
 
     async fn receive(
@@ -1948,10 +1974,9 @@ impl Sessions {
                 Some((TaskState::NeedsYou, request.summary()))
             }
             SessionEvent::RequestSettled { id, .. } => {
+                let asked = live.pending.contains(id);
                 live.pending.retain(|p| p != id);
-                live.pending
-                    .is_empty()
-                    .then_some((TaskState::Running, "Continued"))
+                (asked && live.pending.is_empty()).then_some((TaskState::Running, "Continued"))
             }
             SessionEvent::Item(item) if item.status != agent::ItemStatus::Running => {
                 let current = live.turn.as_ref() == Some(&item.turn);

@@ -622,6 +622,30 @@ pub(crate) fn scope_edit(request: &mut Request, d: &Driver, history: &crate::his
             .retain(|o| matches!(o.kind, OptionKind::Deny | OptionKind::Cancel));
     }
 }
+/// Whether a question is about its command and nothing else: no way out to the
+/// network, no more rights, and nothing that is not known here.
+fn alone(p: &V) -> bool {
+    let known = [
+        "availableDecisions",
+        "command",
+        "commandActions",
+        "cwd",
+        "itemId",
+        "proposedExecpolicyAmendment",
+        "reason",
+        "startedAtMs",
+        "threadId",
+        "turnId",
+    ];
+    p.as_object().is_some_and(|all| {
+        all.iter().all(|(key, value)| match key.as_str() {
+            "kind" => value == "command",
+            // Elsewhere than on this computer the folder is another one.
+            "environmentId" => value.is_null() || value == "local",
+            key => value.is_null() || known.contains(&key),
+        })
+    })
+}
 async fn request(
     d: &mut Driver,
     link: &mut Link,
@@ -657,6 +681,7 @@ async fn request(
                     command: field(&p["command"], TEXT),
                     cwd: field(&p["cwd"], 4096),
                     reason,
+                    alone: alone(p),
                 },
                 opts,
             )
@@ -762,6 +787,35 @@ pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_that_carries_more_than_its_command_is_not_alone() {
+        let asks = |more: V| {
+            let mut p = json!({
+                "threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1,
+                "command": "ls", "cwd": "/a", "commandActions": [], "reason": "To look",
+                "approvalId": null, "environmentId": null, "networkApprovalContext": null,
+                "proposedExecpolicyAmendment": ["ls"], "proposedNetworkPolicyAmendments": null,
+            });
+            for (key, value) in more.as_object().unwrap() {
+                p[key] = value.clone();
+            }
+            alone(&p)
+        };
+        assert!(asks(json!({})));
+        assert!(asks(json!({"kind": "command", "environmentId": "local"})));
+        for more in [
+            json!({"kind": "stdin"}),
+            json!({"approvalId": "a"}),
+            json!({"environmentId": "far"}),
+            json!({"networkApprovalContext": {"host": "a.example", "protocol": "https"}}),
+            json!({"proposedNetworkPolicyAmendments": []}),
+            json!({"additionalPermissions": {"fileSystem": {"read": ["/"]}}}),
+            json!({"whatComesLater": false}),
+        ] {
+            assert!(!asks(more.clone()), "{more}");
+        }
+    }
 
     #[test]
     fn what_goes_along_is_not_shown_as_said() {

@@ -583,7 +583,7 @@ impl Sessions {
         }) || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
     }
 
-    pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
+    pub fn configure(&mut self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
@@ -591,7 +591,17 @@ impl Sessions {
         if !self.allows(key, &change) {
             return Err(Error::Invalid);
         }
-        self.host.configure(&id, change).map_err(|_| Error::Invalid)
+        let mode = match &change {
+            agent::ConfigChange::Mode(mode) => Some(mode.clone()),
+            _ => None,
+        };
+        self.host
+            .configure(&id, change)
+            .map_err(|_| Error::Invalid)?;
+        if let Some((live, mode)) = self.live.get_mut(&id).zip(mode) {
+            live.mode = mode;
+        }
+        Ok(())
     }
     pub async fn message(
         &mut self,

@@ -452,6 +452,7 @@ mod tests {
                 command: command.into(),
                 cwd: HERE.into(),
                 reason: None,
+                alone: true,
             },
             options: vec![
                 option("once", OptionKind::AllowOnce),

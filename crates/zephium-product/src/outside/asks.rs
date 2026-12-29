@@ -140,6 +140,7 @@ pub fn read(request: &Request, project: &Path) -> Asks {
             command,
             cwd,
             reason,
+            alone: _,
         } => {
             asks.about = About::Command;
             asks.exact = inner(command).unwrap_or_else(|| command.clone());
@@ -368,18 +369,30 @@ fn facts(command: &str, here: &Path, project: &Path) -> Vec<Fact> {
     if !project.as_os_str().is_empty() && !settled(here, here).starts_with(project) {
         note(Fact::Outside);
     }
-    look(command, here, project, 0, &mut note);
+    look(command, here, project, (0, false), &mut note);
     found
 }
 
-fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl FnMut(Fact)) {
-    let (all, hidden) = split(command);
+/// `given_on` says that something around it may run what comes out of it.
+fn look(
+    command: &str,
+    here: &Path,
+    project: &Path,
+    (deep, given_on): (u8, bool),
+    note: &mut impl FnMut(Fact),
+) {
+    let short = without_texts(command);
+    let (all, hidden) = split(short.as_deref().unwrap_or(command));
     if hidden {
         note(Fact::Hidden);
     }
+    let running: Vec<_> = all.iter().map(|words| runs(words)).collect();
     let mut here = here.to_owned();
-    for words in all {
+    for (n, words) in all.iter().enumerate() {
         let mut words = words.as_slice();
+        // Another part of the line may run what this one prints.
+        let others = running.iter().enumerate().any(|(i, runs)| i != n && *runs);
+        let handed = given_on || others;
         // What only carries another command.
         let name = loop {
             let Some((first, rest)) = words.split_first() else {
@@ -419,7 +432,9 @@ fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl Fn
                         || w.eq_ignore_ascii_case("-command")
                 });
                 match runs.and_then(|at| given.get(at + 1)) {
-                    Some(inner) if deep < 4 => look(inner, &here, project, deep + 1, note),
+                    Some(inner) if deep < 4 => {
+                        look(inner, &here, project, (deep + 1, handed), note)
+                    }
                     _ => note(Fact::Hidden),
                 }
                 continue;
@@ -483,7 +498,10 @@ fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl Fn
             "docker" | "podman" => matches!(sub, "pull" | "push" | "login"),
             _ => false,
         };
-        if online || given.iter().any(|w| far(w)) {
+        let told = words.iter().any(|w| far(w)) && (handed || !only_words(&name, given));
+        // A shell takes this for a way out, whatever writes to it.
+        let opens = |w: &String| w.contains("/dev/tcp/") || w.contains("/dev/udp/");
+        if online || told || given.iter().any(opens) {
             note(Fact::Network);
         }
         if given.iter().any(|w| outside(w, &here, project)) {
@@ -493,6 +511,121 @@ fn look(command: &str, here: &Path, project: &Path, deep: u8, note: &mut impl Fn
             here = settled(Path::new(sub), &here);
         }
     }
+}
+
+/// Whether a program takes an address only as words: it prints them, looks
+/// for them or writes them down, and has no way to go there. Of any other it
+/// is not known.
+fn only_words(name: &str, given: &[String]) -> bool {
+    /// `s|this|that|g`, and nothing after it.
+    fn swaps(word: &str) -> bool {
+        let Some(sign) = word.strip_prefix('s').and_then(|w| w.chars().next()) else {
+            return false;
+        };
+        let parts: Vec<_> = word.split(sign).collect();
+        let [_, _, _, how] = parts.as_slice() else {
+            return false;
+        };
+        sign.is_ascii_punctuation() && how.chars().all(|c| "gIip".contains(c))
+    }
+    match name {
+        "echo" | "printf" | "cat" | "tee" | "grep" | "egrep" | "fgrep" | "rg" | "jq" | "test"
+        | "[" | "write-output" | "write-host" | "set-content" | "add-content" | "select-string" => {
+            true
+        }
+        "sed" => given.iter().filter(|w| far(w)).all(|w| swaps(w)),
+        "git" => given
+            .iter()
+            .find(|w| !w.starts_with('-'))
+            .is_some_and(|sub| matches!(&**sub, "commit" | "grep" | "log" | "tag")),
+        _ => false,
+    }
+}
+
+/// Whether one of these runs what it is given to read, or what lies in a file.
+fn runs(words: &[String]) -> bool {
+    const RUN: [&str; 21] = [
+        "awk",
+        "bash",
+        "bun",
+        "cmd",
+        "dash",
+        "deno",
+        "eval",
+        "fish",
+        "gawk",
+        "iex",
+        "ksh",
+        "lua",
+        "node",
+        "osascript",
+        "perl",
+        "php",
+        "python",
+        "ruby",
+        "sh",
+        "source",
+        "zsh",
+    ];
+    words.first().is_some_and(|w| w == ".")
+        || words.iter().any(|word| {
+            let name = program(word);
+            let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+            RUN.contains(&bare) || matches!(&*name, "powershell" | "pwsh" | "xargs" | "tsx")
+        })
+}
+
+/// A command without the words it writes down from its own lines, as in
+/// `cat > page.html <<'END'`. None where there are no such words, where they
+/// may be more than words, or where it isn't certain that they end.
+fn without_texts(command: &str) -> Option<String> {
+    const STRANGE: [char; 7] = ['\'', '"', '`', '\\', '#', '(', '$'];
+    let (command, mut out, mut found) = (format!("{command}\n"), String::new(), false);
+    let mut rest = command.as_str();
+    while let Some((line, below)) = rest.split_once('\n') {
+        rest = below;
+        let (before, after) = line.split_once("<<").unwrap_or((line, ""));
+        if before.contains(STRANGE) {
+            return None;
+        }
+        if before.len() == line.len() {
+            out.extend([line, "\n"]);
+            continue;
+        }
+        let after = after.strip_prefix('-').unwrap_or(after).trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '\'' | '"'));
+        let after = after.strip_prefix(['\'', '"']).unwrap_or(after);
+        let end = after.find(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+        let (mark, mut after) = after.split_at(end.unwrap_or(after.len()));
+        if let Some(quote) = quote {
+            after = after.strip_prefix(quote)?;
+        }
+        if mark.is_empty() || after.contains(STRANGE) || after.contains('<') {
+            return None;
+        }
+        let line = format!("{before} {after}\n");
+        let writes = |words: &Vec<String>| {
+            let name = words.first().map(|w| program(w)).unwrap_or_default();
+            matches!(&*name, "cat" | "tee" | "mkdir" | "cd")
+        };
+        if !split(&line).0.iter().all(writes) {
+            return None;
+        }
+        let mut at = 0;
+        let (words, next) = rest.split_inclusive('\n').find_map(|l| {
+            let from = at;
+            at += l.len();
+            (l.trim_end_matches('\n').trim_start_matches('\t') == mark).then_some((from, at))
+        })?;
+        if quote.is_none() && rest[..words].contains(['`', '$']) {
+            return None;
+        }
+        out.push_str(&line);
+        rest = &rest[next..];
+        found = true;
+    }
+    // Something that runs them later in the same line makes them more.
+    (found && !split(&out).0.iter().any(|words| runs(words))).then_some(out)
 }
 
 /// Whether this is one program with its arguments and nothing else. Only what
@@ -824,7 +957,7 @@ fn outside(word: &str, here: &Path, project: &Path) -> bool {
 }
 
 /// A path without its steps back.
-fn settled(path: &Path, here: &Path) -> PathBuf {
+pub(super) fn settled(path: &Path, here: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in here.join(path).components() {
         match part {
@@ -979,6 +1112,70 @@ mod tests {
     }
 
     #[test]
+    fn an_address_in_words_is_no_way_to_the_network() {
+        for command in [
+            "echo https://a.example/b",
+            "printf 'see %s' https://a.example",
+            "echo 'https://a.example' > links.txt",
+            "echo https://a.example | tee -a links.txt",
+            "grep -rn https://a.example .",
+            "/bin/zsh -lc 'rg -n https://a.example src'",
+            "sed -i '' 's|https://a.example|https://b.example|g' index.html",
+            "git commit -m 'See https://a.example/1'",
+            "cat > index.html <<'END'\n<script src=\"https://a.example/x.js\">\nrm -rf it's here\nEND",
+            "mkdir -p site\ncat > site/a.html <<END\nhttps://a.example\nEND\ncat > b <<-END\ncurl it\n\tEND\nls",
+        ] {
+            assert_eq!(known(command), vec![], "{command}");
+        }
+        for command in [
+            "curl https://a.example",
+            "node fetch.js https://a.example",
+            "python3 -c 'open(\"https://a.example\")'",
+            "open https://a.example",
+            "./run.sh https://a.example",
+            "git clone https://a.example/b",
+            "git -c x=y remote add o https://a.example/b",
+            // It is printed for something that runs it, or goes on from there.
+            "echo 'curl https://a.example' | sh",
+            "echo 'fetch(\"https://a.example\")' | node",
+            "echo https://a.example | xargs curl",
+            "echo 'curl https://a.example' > a && bash a",
+            "bash -c 'echo https://a.example' | node",
+            "echo https://a.example && npm install",
+            "echo https://a.example > /dev/tcp/b.example/80",
+            "echo a > /dev/tcp/b.example/80",
+            "sed -n '1e curl https://a.example' a",
+            "sed 's|a|curl https://a.example|e' a",
+            "sed 's|a|b|;1e curl https://a.example|g' a",
+            "awk 'BEGIN { print > \"https://a.example\" }'",
+            // The words go to a program that may use them.
+            "node <<'END'\nfetch('https://a.example')\nEND",
+            "cat > a.js <<'END'\nfetch('https://a.example')\nEND\nnode a.js",
+            "bash <<END\ncurl https://a.example\nEND",
+            // These are no texts but commands.
+            "cat > a <<END\n$(curl https://a.example)\nEND",
+            "cat > a <<END\nEND\ncurl https://a.example",
+            "# <<END\ncurl https://a.example\nEND",
+            "echo '<<END'\ncurl https://a.example\nEND",
+            "cat a; ssh b <<END\nrm -rf c\nEND",
+        ] {
+            assert!(known(command).contains(&Fact::Network), "{command}");
+        }
+        // What deletes is never taken for a text.
+        for command in [
+            "# <<END\nrm -rf a\nEND",
+            "cat a; sh -s <<END\nrm -rf a\nEND",
+            "echo \"\n<<END\"\nrm -rf a\nEND",
+            "cat <<END\nEND\nrm -rf a",
+            "cat <<END\nrm -rf a",
+            "cat \\<<END\nrm -rf a\nEND",
+            "cat <<<END\nrm -rf a\nEND",
+        ] {
+            assert!(known(command).contains(&Fact::Deletes), "{command}");
+        }
+    }
+
+    #[test]
     fn a_lasting_yes_is_only_for_one_plain_command() {
         for command in [
             "npm test",
@@ -1072,6 +1269,7 @@ mod tests {
             command: command.into(),
             cwd: place.into(),
             reason: None,
+            alone: true,
         };
         let lasting = vec![
             ("Allow once", OptionKind::AllowOnce),
@@ -1185,6 +1383,7 @@ mod tests {
             command,
             cwd: "/Users/ada/site".into(),
             reason: None,
+            alone: true,
         };
         let project = Path::new("/Users/ada/site");
         let asks = read(

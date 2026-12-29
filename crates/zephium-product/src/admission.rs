@@ -67,29 +67,30 @@ fn guarded_from(folder: &Path, home: Option<PathBuf>) -> bool {
     };
     for (n, entry) in entries.enumerate() {
         let Ok(entry) = entry else { return true };
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let ends = |end: &&str| name.ends_with(end);
-        if n >= 20_000
-            || [".ssh", ".gnupg", ".aws", ".kube", "keychains"].contains(&&*name)
-            || (name.starts_with("id_") && !name.contains('.'))
-            || [
-                ".pem",
-                ".key",
-                ".p8",
-                ".p12",
-                ".pfx",
-                ".ppk",
-                ".jks",
-                ".keystore",
-                ".kdbx",
-            ]
-            .iter()
-            .any(ends)
-        {
+        if n >= 20_000 || keys(&entry.file_name().to_string_lossy()) {
             return true;
         }
     }
     false
+}
+
+/// Whether somebody's keys lie under this name.
+pub fn keys(name: &str) -> bool {
+    const KEYS: [&str; 9] = [
+        ".pem",
+        ".key",
+        ".p8",
+        ".p12",
+        ".pfx",
+        ".ppk",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+    ];
+    let name = name.to_lowercase();
+    [".ssh", ".gnupg", ".aws", ".kube", "keychains"].contains(&&*name)
+        || (name.starts_with("id_") && !name.contains('.'))
+        || KEYS.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether another disk begins here.
