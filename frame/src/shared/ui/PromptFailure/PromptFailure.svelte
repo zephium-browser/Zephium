@@ -28,6 +28,17 @@
     if (!inline) cancel?.focus();
   });
 
+  // Disabling a focused button can move focus to the document body.
+  let restoreFocus = false;
+  $effect.pre(() => {
+    if (busy) restoreFocus = document.activeElement === cancel || document.activeElement === again;
+  });
+  $effect(() => {
+    if (busy || !restoreFocus) return;
+    restoreFocus = false;
+    if (document.activeElement === document.body) cancel?.focus();
+  });
+
   function onkeydown(event: KeyboardEvent) {
     if (busy) return;
     if (inline && document.activeElement !== cancel && document.activeElement !== again) return;

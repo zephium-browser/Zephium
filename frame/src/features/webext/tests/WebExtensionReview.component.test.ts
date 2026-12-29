@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { fromStore, writable } from "svelte/store";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { WebExtensionReview as Review } from "$shared/ipc/bindings";
@@ -31,15 +32,18 @@ const actions = vi.hoisted(() => ({
   confirm: vi.fn(async () => {}),
   cancel: vi.fn(),
   answerAccess: vi.fn(async () => {}),
-  accessError: vi.fn<() => string | null>(() => null),
 }));
+
+const answer = writable({ busy: false, error: null as string | null });
+const response = fromStore(answer);
 
 vi.mock("$domain/webext", () => ({
   webext: {
     ...actions,
     isConfirming: () => false,
     error: () => null,
-    isAnswering: () => false,
+    isAnswering: () => response.current.busy,
+    accessError: () => response.current.error,
     named: () => null,
   },
 }));
@@ -52,7 +56,7 @@ vi.mock("$session/sidebar-mode.svelte", () => ({
 
 afterEach(() => {
   vi.clearAllMocks();
-  actions.accessError.mockReturnValue(null);
+  answer.set({ busy: false, error: null });
   copy.localized = false;
 });
 
@@ -113,7 +117,7 @@ test("no limitations adds no section", async () => {
 });
 
 test("failed access answers show an alert with retry and denial still available", async () => {
-  actions.accessError.mockReturnValue("Could not save access.");
+  answer.set({ busy: false, error: "Could not save access." });
   render(WebExtensionAccessPrompt, { request: access });
   await expect.element(page.getByRole("alert")).toHaveTextContent("Could not save access.");
   await expect.element(page.getByRole("button", { name: "Deny", exact: true })).toBeEnabled();
@@ -190,11 +194,20 @@ test("a failed access prompt can only deny the displayed request", async () => {
 test("a failed denial leaves its message and Deny in the fallback", async () => {
   vi.mocked(loadAccess).mockRejectedValueOnce(new Error("load failed"));
   actions.accessRequest.mockReturnValue(access);
-  actions.accessError.mockReturnValue("Could not deny this request");
   await render(ExtensionPrompt, { review: null, access });
-  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not deny this request");
-  await page.getByRole("button", { name: "Deny" }).click();
+  const deny = page.getByRole("button", { name: "Deny" });
+  await expect.element(deny).toHaveFocus();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
   expect(actions.answerAccess.mock.calls).toEqual([[false]]);
+  answer.set({ busy: true, error: null });
+  await expect.element(deny).toBeDisabled();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  answer.set({ busy: false, error: "Could not deny this request" });
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not deny this request");
+  await expect.element(deny).toBeEnabled();
+  await expect.element(deny).toHaveFocus();
 });
 
 test("a late review failure leaves the next access prompt alone", async () => {

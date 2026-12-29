@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { fromStore, writable } from "svelte/store";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
@@ -12,15 +13,17 @@ vi.mock("../components/prompt", { spy: true });
 const native = vi.hoisted(() => ({
   prompt: null as PagePermissionPromptEntryView | null,
   respond: vi.fn(),
-  failure: null as string | null,
   release: vi.fn(),
   host: vi.fn(),
 }));
+const dismissal = writable({ busy: false, failure: null as string | null });
+const response = fromStore(dismissal);
+
 vi.mock("$domain/permissions", () => ({
   pagePermissions: {
     prompt: () => native.prompt,
-    busy: () => false,
-    failure: () => native.failure,
+    busy: () => response.current.busy,
+    failure: () => response.current.failure,
     respond: native.respond,
     hostInSidebar: () => {
       native.host();
@@ -31,7 +34,7 @@ vi.mock("$domain/permissions", () => ({
 afterEach(() => {
   vi.clearAllMocks();
   native.prompt = null;
-  native.failure = null;
+  dismissal.set({ busy: false, failure: null });
 });
 
 const prompt = (in_sidebar: boolean): PagePermissionPromptEntryView => ({
@@ -87,12 +90,47 @@ test("a failed sheet can be retried without deciding the request", async () => {
   expect(native.respond).not.toHaveBeenCalled();
 });
 
-test("a failed dismissal leaves its message and Cancel in the fallback", async () => {
+test("a failed sidebar dismissal returns focus to Cancel", async () => {
   vi.mocked(loadPrompt).mockRejectedValueOnce(new Error("load failed"));
-  native.failure = "Could not dismiss this request";
-  const request = prompt(false);
-  const screen = await render(DeferredPagePermission, { prompt: request });
-  await expect.element(screen.getByRole("alert")).toHaveTextContent(native.failure);
-  await screen.getByRole("button", { name: "Cancel" }).click();
-  expect(native.respond.mock.calls).toEqual([[request, "dismiss"]]);
+  native.prompt = prompt(true);
+  const screen = await render(SidebarPagePermission);
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  await expect.element(cancel).toBeVisible();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  cancel.element().focus();
+  await userEvent.keyboard("{Enter}");
+  expect(native.respond.mock.calls).toEqual([[native.prompt, "dismiss"]]);
+  dismissal.set({ busy: true, failure: null });
+  await expect.element(cancel).toBeDisabled();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  dismissal.set({ busy: false, failure: "Could not dismiss this request" });
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not dismiss this request");
+  await expect.element(cancel).toBeEnabled();
+  await expect.element(cancel).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  expect(native.respond).toHaveBeenCalledTimes(2);
+});
+
+test("an error in the sidebar leaves focus outside the prompt if the user moved on", async () => {
+  vi.mocked(loadPrompt).mockRejectedValueOnce(new Error("load failed"));
+  native.prompt = prompt(true);
+  const screen = await render(SidebarPagePermission);
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  await expect.element(cancel).toBeVisible();
+  cancel.element().focus();
+  await userEvent.keyboard("{Escape}");
+  dismissal.set({ busy: true, failure: null });
+  await expect.element(cancel).toBeDisabled();
+
+  const outside = document.createElement("button");
+  screen.container.append(outside);
+  outside.focus();
+  dismissal.set({ busy: false, failure: "Could not dismiss this request" });
+  await expect.element(cancel).toBeEnabled();
+  expect(document.activeElement).toBe(outside);
+  await userEvent.keyboard("{Escape}");
+  expect(native.respond.mock.calls).toEqual([[native.prompt, "dismiss"]]);
 });
