@@ -1334,7 +1334,8 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // Only the real questions, for work on the agent itself.
-    if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
+    let made = std::env::var("ZEPHIUM_CHECK_TALKS").is_ok_and(|s| ["made", "back"].contains(&&*s));
+    if (made || std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some())
         && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()
     {
         live(&mut check).await;

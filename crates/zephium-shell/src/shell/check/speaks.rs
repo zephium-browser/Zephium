@@ -31,8 +31,10 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn speaks(&mut self, stage: &str) -> Result<()> {
         match stage {
             "first" => self.speaks_first().await,
-            "canvas" => self.speaks_canvas().await,
-            "look" => self.looks_again().await,
+            "canvas" => self.speaks_canvas(false).await,
+            "made" => self.speaks_canvas(true).await,
+            "look" => self.looks_again(1).await,
+            "back" => self.looks_again(0).await,
             _ => self.speaks_again().await,
         }
     }
@@ -277,17 +279,29 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// One question alone, of three pages chosen on the canvas, with
-    /// something said meanwhile.
-    async fn speaks_canvas(&mut self) -> Result<()> {
+    /// something said meanwhile. With a made up answer it costs nothing, and
+    /// one more is asked and stopped.
+    async fn speaks_canvas(&mut self, made: bool) -> Result<()> {
         self.fresh().await?;
         let mut cards = vec![];
         for url in [OTHERS[0], OTHERS[1], PAGE] {
             cards.push(self.enter(url).await?);
             self.pause(2500).await;
         }
+        if made {
+            let script = crate::pages::runs::replay::Scripted::lumps(1).ok();
+            self.update(|s, _, _| s.connected.agent.script = script)?;
+            self.talk_out().await?;
+            self.page_known().await?;
+            self.say_here("Is it worth a morning with small children?")?;
+            let ok = self.hears("page", true, Until::Over).await?;
+            record("a page is told in full", ok);
+            self.picture("03-page-said", None).await?;
+        }
         self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
-        self.update(|s, _, cx| {
+        self.update(|s, w, cx| {
+            s.talk_of(None, w, cx);
             s.canvas.update(cx, |c, cx| {
                 c.selection.ids = cards.iter().map(|id| canvas_id(*id)).collect();
                 cx.notify();
@@ -297,17 +311,32 @@ impl<H: Capture> Check<'_, H> {
         self.picture("06-canvas-begins", None).await?;
         self.say_here("Which one should I take?")?;
         self.hears("asks", false, Until::After(1200)).await?;
-        self.say_here("We have two small children and only a morning.")?;
+        if !made {
+            self.say_here("We have two small children and only a morning.")?;
+        }
         self.pause(300).await;
         self.picture("07-canvas-told", None).await?;
         let ok = self.hears("canvas", true, Until::Over).await?;
         record("three pages held against each other", ok);
         self.pause(2500).await;
         self.picture("08-canvas-said", None).await?;
+        if made {
+            self.say_here(crate::pages::runs::replay::ENDLESS)?;
+            self.hears("rain", false, Until::Shown(60)).await?;
+            self.picture("09-canvas-writes", None).await?;
+            self.update(|s, w, cx| {
+                let id = s.running.as_ref().map_or(0, |r| r.view.id);
+                s.run_intent(RunIntent::Stop(id), w, cx);
+            })?;
+            let over = self.wait("stopped", |s| !s.connected.agent.live).await?;
+            record("it stops when it is told to", over);
+            self.pause(1000).await;
+            self.picture("10-canvas-stopped", None).await?;
+        }
         Ok(())
     }
 
-    async fn looks_again(&mut self) -> Result<()> {
+    async fn looks_again(&mut self, meanwhile: usize) -> Result<()> {
         self.pause(2500).await;
         self.talk_out().await?;
         self.pause(1500).await;
@@ -318,7 +347,10 @@ impl<H: Capture> Check<'_, H> {
             let came = run.and_then(|run| dialogue.came(run));
             came.map(|(_, came)| came.said.len())
         })?;
-        record("what was said meanwhile is there again", said == Some(1));
+        record(
+            "what was said meanwhile is there again",
+            said == Some(meanwhile),
+        );
         Ok(())
     }
 
