@@ -859,19 +859,19 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
         PagePermissionKind as Kind, PagePermissionRequestKind as Asked,
     };
     let site = |origin: &zephium_core::permissions::PageOrigin| host(origin.as_ref());
+    let access = |kind| {
+        ask::Question::Access(match kind {
+            Asked::CameraAndMicrophone => ask::Access::CameraAndMicrophone,
+            Asked::Single(Kind::Camera) => ask::Access::Camera,
+            Asked::Single(Kind::Microphone) => ask::Access::Microphone,
+            Asked::Single(Kind::Geolocation) => ask::Access::Location,
+            Asked::Single(Kind::Notifications) => ask::Access::Notifications,
+            Asked::Single(Kind::ClipboardRead) => ask::Access::Clipboard,
+        })
+    };
     match question {
         From::Permission(r) if r.blocked_by_system => (site(&r.origin), ask::Question::LocationOff),
-        From::Permission(r) => (
-            site(&r.origin),
-            ask::Question::Access(match r.kind {
-                Asked::CameraAndMicrophone => ask::Access::CameraAndMicrophone,
-                Asked::Single(Kind::Camera) => ask::Access::Camera,
-                Asked::Single(Kind::Microphone) => ask::Access::Microphone,
-                Asked::Single(Kind::Geolocation) => ask::Access::Location,
-                Asked::Single(Kind::Notifications) => ask::Access::Notifications,
-                Asked::Single(Kind::ClipboardRead) => ask::Access::Clipboard,
-            }),
-        ),
+        From::Permission(r) => (site(&r.origin), access(r.kind)),
         From::Download(r) => (
             site(&r.site),
             ask::Question::Download {
@@ -898,14 +898,7 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             },
         ),
         #[cfg(windows)]
-        From::Panel(Panel::Device { origin, camera, .. }) => (
-            site(&origin),
-            ask::Question::Access(if camera {
-                ask::Access::Camera
-            } else {
-                ask::Access::Microphone
-            }),
-        ),
+        From::Panel(Panel::Device { origin, kind, .. }) => (site(&origin), access(kind)),
         #[cfg(windows)]
         From::Panel(Panel::Location { origin }) => {
             (site(&origin), ask::Question::Access(ask::Access::Location))
@@ -961,4 +954,21 @@ fn host(origin: &str) -> String {
         .split_once("://")
         .map_or(origin, |(_, host)| host)
         .to_owned()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_paired_frame_request_names_the_requesting_site_and_both_devices() {
+    use zephium_core::permissions::{PageOrigin, PagePermissionRequestKind};
+    let panel = crate::pages::Panel::Device {
+        origin: PageOrigin::parse_exact("http://127.0.0.1:8000").unwrap(),
+        kind: PagePermissionRequestKind::CameraAndMicrophone,
+        require_prompt: false,
+    };
+    let (site, question) = plain(crate::pages::Question::Panel(panel));
+    assert_eq!(site, "127.0.0.1:8000");
+    assert_eq!(
+        question,
+        ask::Question::Access(ask::Access::CameraAndMicrophone)
+    );
 }

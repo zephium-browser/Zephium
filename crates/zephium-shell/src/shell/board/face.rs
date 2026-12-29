@@ -576,7 +576,9 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
     let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
     let devices = board.devices.get(&id);
+    let interrupted = board.interruptions.get(&id);
     if devices.is_none()
+        && interrupted.is_none()
         && watching.is_none()
         && maker.is_none()
         && !loads
@@ -597,6 +599,17 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
+        .children(interrupted.map(|line| {
+            div()
+                .min_w_0()
+                .one_line()
+                .bg(look.tone.raised)
+                .px(space::s4())
+                .step(text::small())
+                .text_size(plan.text(text::small()))
+                .text_color(look.ink.secondary)
+                .child(line.words)
+        }))
         .children(
             devices
                 .and_then(|signs| signs.draw(plan.mark(), &look))
@@ -656,7 +669,23 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                     plan.mark() * (size::icon_l() / size::icon_m()),
                 ))
         }));
-    Some(div().id("over").size_full().child(line).into_any_element())
+    Some(overlay_root(frame.id).child(line).into_any_element())
+}
+
+// Overlays are prepainted as sibling roots, outside the card's own id scope.
+fn overlay_root(id: u128) -> gpui::Stateful<gpui::Div> {
+    let mut key = [0; 20];
+    key[..4].copy_from_slice(b"over");
+    key[4..].copy_from_slice(&id.to_be_bytes());
+    div().id(key).size_full()
+}
+
+#[test]
+fn identical_device_marks_on_different_cards_have_distinct_parents() {
+    let parent = |id| gpui::Element::id(&overlay_root(id)).unwrap();
+    assert_ne!(parent(7), parent((1 << 96) | 7));
+    assert_ne!(parent(7), parent(8));
+    assert_eq!(parent(7), parent(7));
 }
 
 /// Using the page where it lies, or opening it whole.

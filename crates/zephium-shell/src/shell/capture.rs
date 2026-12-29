@@ -17,8 +17,75 @@ use zephium_ui::{
     tokens::{size, space, ActiveLook as _},
 };
 
-type Key = (CardId, ItemId, Navigation);
+type Key = (CardId, ItemId, Navigation, u16);
 pub(super) type Stops = std::collections::HashMap<Key, Option<gpui::Task<()>>>;
+pub(super) type Shown = std::collections::HashMap<Key, Devices>;
+
+pub(super) struct Interruption {
+    key: Key,
+    before: Devices,
+    pub(super) words: &'static str,
+    _expiry: gpui::Task<()>,
+}
+
+fn interruption(before: Devices, now: Devices) -> Option<&'static str> {
+    let ended = |was, is, outside| {
+        matches!(was, State::Active | State::Muted) && is == State::None && outside
+    };
+    match (
+        ended(before.camera, now.camera, now.interrupted[0]),
+        ended(before.microphone, now.microphone, now.interrupted[1]),
+    ) {
+        (true, true) => Some("The camera and microphone stopped by themselves"),
+        (true, false) => Some("The camera stopped by itself"),
+        (false, true) => Some("The microphone stopped by itself"),
+        _ => None,
+    }
+}
+
+#[test]
+fn only_the_missing_devices_that_were_shown_live_are_announced() {
+    let both = Devices {
+        camera: State::Active,
+        microphone: State::Muted,
+        ..Default::default()
+    };
+    let gone = Devices {
+        interrupted: [true, true],
+        ..Default::default()
+    };
+    assert_eq!(
+        interruption(both, gone),
+        Some("The camera and microphone stopped by themselves")
+    );
+    assert_eq!(interruption(gone, gone), None);
+    assert_eq!(interruption(both, Devices::default()), None);
+    assert_eq!(interruption(Devices::default(), gone), None);
+    let renewed = Devices {
+        microphone: State::Active,
+        ..gone
+    };
+    assert_eq!(
+        interruption(both, renewed),
+        Some("The camera stopped by itself")
+    );
+    assert_eq!(
+        interruption(renewed, gone),
+        Some("The microphone stopped by itself")
+    );
+    for camera in [State::Unknown, State::Unverified] {
+        assert_eq!(
+            interruption(
+                Devices {
+                    camera,
+                    ..Default::default()
+                },
+                gone
+            ),
+            None
+        );
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Entry {
@@ -73,6 +140,66 @@ pub(super) fn signs(d: Devices) -> Indicators {
 }
 
 impl Shell {
+    pub(super) fn dismiss_interruption(&mut self, card: CardId, cx: &mut Context<Self>) {
+        let line = self.board.borrow_mut().interruptions.remove(&card);
+        if line.is_some() {
+            gpui::App::notify(cx, self.side.layer.entity_id());
+            gpui::App::notify(cx, self.canvas.entity_id());
+            cx.notify();
+        }
+    }
+
+    // Consume only signs drawn last frame. Several reports (including a
+    // renewal) can arrive between that frame and this one.
+    pub(super) fn capture_changes(&mut self, cx: &mut Context<Self>) {
+        let shown = &mut self.services.shown;
+        let mut board = self.board.borrow_mut();
+        if shown.is_empty() && board.interruptions.is_empty() {
+            return;
+        }
+        let pages = self.pages.borrow();
+        let main = pages.main.as_ref().map(|m| m.borrow());
+        let current = |(card, item, nav, generation): Key| {
+            let p = main.as_ref()?.resident(card)?;
+            let now = p.devices();
+            (p.item == item
+                && p.state_navigation() == Some(nav)
+                && p.capture_navigation() == Some(nav)
+                && now.stop_generation == generation)
+                .then_some(now)
+        };
+        board.interruptions.retain(|_, line| {
+            current(line.key).and_then(|now| interruption(line.before, now)) == Some(line.words)
+        });
+        shown.retain(|&key, &mut before| {
+            let Some(now) = current(key) else {
+                return false;
+            };
+            if now == before {
+                return true; // The layer holding the sign can be cached.
+            }
+            let Some(words) = interruption(before, now) else {
+                return false;
+            };
+            let card = key.0;
+            let expiry = cx.spawn(async move |shell, cx| {
+                cx.background_executor().timer(super::notices::STAYS).await;
+                let _ = shell.update(cx, |s, cx| s.dismiss_interruption(card, cx));
+            });
+            self.heard.announcer.say(words);
+            board.interruptions.insert(
+                card,
+                Interruption {
+                    key,
+                    before,
+                    words,
+                    _expiry: expiry,
+                },
+            );
+            false
+        });
+    }
+
     // A window can replace its current workspace snapshot while the same
     // resident page is still capturing (including the transition to full view).
     pub(super) fn page_devices(&self, id: CardId) -> Devices {
@@ -96,7 +223,7 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    fn capturing(&self, (card, item, nav): Key) -> Option<Devices> {
+    fn capturing(&self, (card, item, nav, generation): Key) -> Option<Devices> {
         self.pages
             .borrow()
             .main
@@ -107,6 +234,7 @@ impl Shell {
                 *id == card
                     && p.item == item
                     && p.capture_navigation() == Some(nav)
+                    && p.devices().stop_generation == generation
                     && p.devices().is_capturing()
             })
             .map(|(_, p)| p.devices())
@@ -128,7 +256,7 @@ impl Shell {
         let Some(main) = self.pages.borrow().main.clone() else {
             return;
         };
-        let (_, item, nav) = key;
+        let (_, item, nav, _) = key;
         if let Some((device, mute)) = change {
             let expected = if mute { State::Active } else { State::Muted };
             if devices(current).any(|(d, state, ..)| device == d && state == expected)
@@ -139,6 +267,8 @@ impl Shell {
             }
             return;
         }
+        self.services.shown.remove(&key);
+        self.dismiss_interruption(key.0, cx);
         let sent = main.borrow_mut().stop_capture(key.0, item, nav);
         let check = cx.spawn(async move |weak, cx| {
             if sent {
@@ -208,7 +338,7 @@ impl Shell {
                 site,
                 devices: state,
             } = entry;
-            let key = (card, item, navigation);
+            let key = (card, item, navigation, state.stop_generation);
             all.push(key);
             let mut controls = div()
                 .flex()

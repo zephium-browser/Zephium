@@ -3763,7 +3763,14 @@ mod tests {
     #[cfg(feature = "official-https")]
     #[test]
     fn a_quit_that_leaves_a_list_compiling_does_not_mark_it_as_crashed() {
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        // The cache wants a folder nobody else can write to. On Windows a
+        // checkout may lie where everybody can, the person's own never does.
+        let at = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            std::env::current_dir().unwrap()
+        };
+        let root = tempfile::tempdir_in(at).unwrap();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;

@@ -48,6 +48,11 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &stroke.modifiers;
+        // Every key is for the thing that gets one, also those that would
+        // go to the text or to the system below.
+        if self.gives.is_some() && !self.input.read(cx).is_composing() {
+            return self.key_give(stroke, window, cx);
+        }
         #[cfg(windows)]
         {
             // AltGr writes text. Alt+Enter is the only launcher command
@@ -93,9 +98,6 @@ impl Launcher {
             if stroke.key != "w" {
                 return true;
             }
-        }
-        if self.gives.is_some() {
-            return self.key_give(stroke, window, cx);
         }
         let words = self.typed.trim().to_owned();
         let some = !words.is_empty();
