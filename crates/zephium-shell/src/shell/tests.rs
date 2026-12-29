@@ -3198,19 +3198,41 @@ fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
 #[test]
 fn a_save_settles_without_drawing() -> anyhow::Result<()> {
     run(|b| {
+        let mut pending = b.read(|s| s.store.link.feeds().pending.clone());
         b.update(|s, _, _| s.new_note("Behind".into()))?;
-        let start = std::time::Instant::now();
-        loop {
+        // A single database busy wait can take five seconds. Give the real
+        // writer the bench's budget, shared by the save and any follow-up edits.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let first = |s: &Shell| s.waiting_edits.borrow().first().map(|e| e.asked.ticket);
+        b.cx.run_until_parked();
+        while let Some(ticket) = b.read(first) {
+            let result = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout_at(
+                    deadline,
+                    pending.wait_for(|p| !p.entries.iter().any(|e| e.ticket == ticket)),
+                )
+                .await
+                .map(|state| state.map(drop))
+            });
+            result.map_err(|_| {
+                let state = pending.borrow();
+                let edit = state.entries.iter().find(|e| e.ticket == ticket);
+                let phase = edit.map(|e| &e.state);
+                anyhow::anyhow!("writer stalled on {ticket:?} ({phase:?})")
+            })??;
+
+            // The pending feed changes just before the reply is sent. Reading
+            // under the publication lock waits for both the reply and its wake,
+            // without advancing the shell or consuming its receipt.
+            b.read(|s| drop(s.store.link.latest()));
             b.cx.run_until_parked();
-            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
-                return Ok(());
-            }
             anyhow::ensure!(
-                start.elapsed() < Duration::from_secs(5),
-                "save still pending"
+                b.read(first) != Some(ticket),
+                "writer finished {ticket:?} but the shell missed the reply without drawing"
             );
-            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
         }
+        assert_eq!(b.read(|s| s.cards().len()), 1);
+        Ok(())
     })
 }
 
