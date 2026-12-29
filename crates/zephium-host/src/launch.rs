@@ -127,7 +127,11 @@ const WAIT: Duration = Duration::from_secs(5);
 const LIMIT: usize = 1024 * 1024;
 
 impl Instance {
-    pub async fn start(temporary: bool, version: &'static str) -> Result<Option<Self>> {
+    pub async fn start(
+        temporary: bool,
+        version: &'static str,
+        #[cfg(windows)] notice: impl AsyncFn(),
+    ) -> Result<Option<Self>> {
         let _ = VERSION.set(version);
         let check = temporary
             .then(|| std::env::var("ZEPHIUM_BUNDLE_CHECK").ok())
@@ -199,6 +203,8 @@ impl Instance {
                 send.clone(),
                 check.is_some(),
                 if quit { None } else { Some(&inputs) },
+                #[cfg(windows)]
+                notice,
             )
             .await?
             else {
@@ -244,6 +250,7 @@ async fn admit(
     id: Identity,
     files: &ControlFiles,
     inputs: Option<&[String]>,
+    #[cfg(windows)] notice: impl AsyncFn(),
 ) -> Result<Option<Listener>> {
     let end = tokio::time::Instant::now() + crate::cards::MAX_SHUTDOWN + WAIT;
     loop {
@@ -307,9 +314,15 @@ async fn admit(
             Admission::Closing(stream) => stream,
         };
         let mut byte = [0];
-        let released = tokio::time::timeout_at(end, stream.read(&mut byte))
-            .await
-            .context("the previous window did not finish closing")?;
+        let release = tokio::time::timeout_at(end, stream.read(&mut byte));
+        #[cfg(windows)]
+        let Some(released) = while_closing(release, &notice).await
+        else {
+            return Ok(None);
+        };
+        #[cfg(not(windows))]
+        let released = release.await;
+        let released = released.context("the previous window did not finish closing")?;
         match released {
             Ok(0) => (),
             #[cfg(windows)]
@@ -325,6 +338,20 @@ async fn admit(
             tokio::time::Instant::now() < end,
             "the previous window did not finish closing"
         );
+    }
+}
+
+// Only a confirmed CLOSING owns a notice. Drop it before attempting to bind
+// or forward, while the request is still ours to cancel without ambiguity.
+#[cfg(windows)]
+async fn while_closing<T>(release: impl Future<Output = T>, notice: impl AsyncFn()) -> Option<T> {
+    tokio::select! {
+        biased;
+        result = release => Some(result),
+        () = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            notice().await
+        } => None,
     }
 }
 
@@ -351,9 +378,18 @@ async fn listen(
     send: Sender<Request>,
     check: bool,
     inputs: Option<&[String]>,
+    #[cfg(windows)] notice: impl AsyncFn(),
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let files = ControlFiles::open(root.join("launch"), true)?;
-    let Some(mut listener) = admit(id, &files, inputs).await? else {
+    let Some(mut listener) = admit(
+        id,
+        &files,
+        inputs,
+        #[cfg(windows)]
+        notice,
+    )
+    .await?
+    else {
         return Ok(None);
     };
     #[cfg(windows)]
@@ -483,6 +519,27 @@ pub fn read_file(path: &Path) -> Result<(String, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn listen(
+        id: Identity,
+        root: &Path,
+        version: &str,
+        send: Sender<Request>,
+        check: bool,
+        inputs: Option<&[String]>,
+    ) -> Result<Option<tokio::task::JoinHandle<()>>> {
+        super::listen(
+            id,
+            root,
+            version,
+            send,
+            check,
+            inputs,
+            #[cfg(windows)]
+            std::future::pending,
+        )
+        .await
+    }
+
     type Owner = (
         tokio::task::JoinHandle<()>,
         async_channel::Receiver<Request>,
@@ -493,6 +550,8 @@ mod tests {
         id: Identity,
         #[cfg(windows)]
         files: ControlFiles,
+        #[cfg(windows)]
+        notices: tokio::sync::watch::Sender<()>,
     }
 
     impl Launches {
@@ -507,6 +566,8 @@ mod tests {
                 id,
                 #[cfg(windows)]
                 files,
+                #[cfg(windows)]
+                notices: tokio::sync::watch::channel(()).0,
             }
         }
 
@@ -531,12 +592,26 @@ mod tests {
         fn launch(&self, address: &'static str) -> tokio::task::JoinHandle<Result<Option<Owner>>> {
             let id = self.id.clone();
             let root = self.dir.path().to_owned();
+            #[cfg(windows)]
+            let notices = self.notices.clone();
             tokio::spawn(async move {
                 let (send, requests) = async_channel::bounded(4);
                 let inputs = [address.to_owned()];
-                Ok(listen(id, &root, "test", send, true, Some(&inputs))
-                    .await?
-                    .map(|task| (task, requests)))
+                Ok(super::listen(
+                    id,
+                    &root,
+                    "test",
+                    send,
+                    true,
+                    Some(&inputs),
+                    #[cfg(windows)]
+                    async || {
+                        let _visible = notices.subscribe();
+                        std::future::pending().await
+                    },
+                )
+                .await?
+                .map(|task| (task, requests)))
             })
         }
 
@@ -588,6 +663,10 @@ mod tests {
         }
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
+        #[cfg(windows)]
+        tokio::task::yield_now().await;
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), addresses.len());
         tokio::time::resume();
         assert!(
             waiters.iter().all(|w| !w.is_finished()),
@@ -602,6 +681,8 @@ mod tests {
             }
         }
         let (owner, requests) = winner.unwrap();
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), 0);
         let mut received = Vec::new();
         while let Ok(request) = requests.try_recv() {
             let Request::Show(items) = request else {
@@ -814,8 +895,25 @@ mod tests {
         assert!(!waiter.is_finished());
         tokio::time::advance(Duration::from_secs(6)).await;
         assert!(matches!(waiter.await, Ok(Err(_))));
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), 0);
         owner.abort();
         let _ = owner.await;
+    }
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn a_fast_release_never_shows_and_closing_the_notice_cancels_the_wait() {
+        let short = tokio::time::sleep(Duration::from_millis(1999));
+        assert_eq!(
+            while_closing(short, async || panic!("early notice")).await,
+            Some(())
+        );
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            while_closing(std::future::pending::<()>(), async || {}).await,
+            None
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
     }
 
     #[tokio::test]

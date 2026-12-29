@@ -1,6 +1,8 @@
 //! Zephium 2.0's window: the shell over live pages, with platform launch and shutdown.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod closing_notice;
 mod host;
 mod windows;
 use windows::Desktop;
@@ -138,7 +140,12 @@ fn main() -> Result<()> {
         || flags().any(|arg| {
             arg == "--temporary" || unseen || (cfg!(debug_assertions) && arg == "--agent-replay")
         });
-    let instance = runtime.block_on(Instance::start(temporary, env!("CARGO_PKG_VERSION")));
+    let instance = runtime.block_on(Instance::start(
+        temporary,
+        env!("CARGO_PKG_VERSION"),
+        #[cfg(windows)]
+        closing_notice::show,
+    ));
     #[cfg(windows)]
     if !temporary && instance.is_err() {
         host::platform::startup_error(
