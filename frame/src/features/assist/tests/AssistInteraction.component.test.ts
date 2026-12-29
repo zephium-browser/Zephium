@@ -2,7 +2,11 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import type { PageAssistPickResponseV1, PageAssistStatusV1 } from "$shared/ipc/bindings";
+import type {
+  PageAssistAskResponseV1,
+  PageAssistPickResponseV1,
+  PageAssistStatusV1,
+} from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PanelStage from "./PanelStage.svelte";
@@ -24,7 +28,7 @@ import {
 const native = vi.hoisted(() => ({
   status: null as PageAssistStatusV1 | null,
   statusCalls: 0,
-  ask: vi.fn(async () => ({ reply: 2, fault: null })),
+  ask: vi.fn(async (): Promise<PageAssistAskResponseV1> => ({ reply: 2, fault: null })),
   stop: vi.fn(async () => true),
   focus: vi.fn(async () => true),
   decide: vi.fn(async () => true),
@@ -142,6 +146,32 @@ test("words typed while a question is on its way stay in the field", async () =>
   await expect.poll(() => native.ask.mock.results[0]?.type).toBe("return");
   await new Promise(requestAnimationFrame);
   await expect.element(field).toHaveValue("A follow-up");
+});
+
+test("a reply to an old Space cannot clear the current draft or disable its Send button", async () => {
+  let accept!: (value: { reply: number; fault: null }) => void;
+  native.ask.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+  const { field, screen } = await open(status());
+  await field.fill("Read this");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.ask.mock.calls.length).toBe(1);
+
+  const other = status([], { space: "next" });
+  other.conversation.id = "c2";
+  native.status = other;
+  const before = native.statusCalls;
+  setTabs({ space: other.space });
+  await expect.poll(() => native.statusCalls).toBeGreaterThan(before);
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  await expect.element(send).toBeEnabled();
+  accept({ reply: 2, fault: null });
+  await new Promise(requestAnimationFrame);
+  await expect.element(field).toHaveValue("Read this");
+  await send.click();
+  await expect.poll(() => native.ask.mock.calls.length).toBe(2);
+  expect(native.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({ space: "next", conversation: "c2" }),
+  );
 });
 
 test("a suggestion sends itself with the page", async () => {
@@ -280,6 +310,46 @@ test("+ attaches another tab of the Space alongside the page in front", async ()
     .not.toBeInTheDocument();
 });
 
+test("a full message keeps its attachments removable and stops offering a seventh", async () => {
+  setTabs({
+    tabs: [
+      tab(TAB, "https://news.ycombinator.com/", "Hacker News"),
+      ...["a", "b", "c"].map((id) => tab(id, "https://" + id + ".test/", "Page " + id)),
+    ],
+  });
+  const { screen } = await open(status([], { selection: "A few words" }));
+  const add = screen.getByRole("button", { name: "Add" });
+  const pick = page.getByRole("menuitem", { name: "Pick an element" });
+  const other = page.getByRole("menuitem", { name: "Attach another tab" });
+  for (const id of ["1", "2", "3"]) {
+    native.pick.mockResolvedValueOnce({
+      pick: { tab: TAB, pick: id, label: "Heading " + id, host: "news.ycombinator.com" },
+      fault: null,
+    });
+    await add.click();
+    await pick.click();
+    await expect.element(screen.getByText("Heading " + id)).toBeVisible();
+  }
+  for (const id of ["a", "b"]) {
+    await add.click();
+    await other.click();
+    await page.getByRole("menuitem", { name: "Page " + id }).click();
+  }
+  const selection = screen.getByRole("button", { name: "Selection" });
+  await expect.element(selection).toBeDisabled();
+  await add.click();
+  await expect.element(pick).toHaveAttribute("aria-disabled", "true");
+  await other.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Page c" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Page a" }).click();
+  await expect.element(selection).toBeEnabled();
+  await selection.click();
+  await expect.element(selection).toHaveAttribute("aria-pressed", "true");
+  await expect.element(selection).toBeEnabled();
+});
+
 test("an item's card points at its mark while hovered; ⌘-click opens it in a new tab", async () => {
   const { screen } = await open(status([person(1, "Picks?"), reply(2, [text("Three."), ITEMS])]));
   const first = screen.getByRole("button", { name: /eMudhra to exit/u });
@@ -360,13 +430,51 @@ test("Continue in Work starts it; once started, Open in Work goes to Work", asyn
     event(2, { type: "block", block: 1, value: HANDOFF({ state: "started", work: "w1" }) }),
   );
   await screen.getByRole("button", { name: "Open in Work" }).click();
+  const { environmentSession } = await import("$domain/work-environment");
   await expect.poll(() => native.surface.mock.calls.at(-1)).toEqual(["work"]);
+  expect(environmentSession(PROFILE, SPACE)?.selected).toBe("w1");
 });
 
 test("Not now declines the handoff on its block", async () => {
   const { screen } = await open(status([person(1, "Set it up"), reply(2, [HANDOFF()])]));
   await screen.getByRole("button", { name: "Not now" }).click();
   await expect.poll(() => native.decide.mock.calls.at(-1)).toEqual([CONVERSATION, 2, 0, "decline"]);
+});
+
+test("a page change drops the old element and leaves the question ready to send", async () => {
+  const { screen, field } = await open(status());
+  async function pick(id: string) {
+    native.pick.mockResolvedValueOnce({
+      pick: { tab: TAB, pick: id, label: "Story list", host: "news.ycombinator.com" },
+      fault: null,
+    });
+    await screen.getByRole("button", { name: "Add" }).click();
+    await page.getByRole("menuitem", { name: "Pick an element" }).click();
+    await expect.element(screen.getByText("Story list")).toBeVisible();
+  }
+  await pick("7");
+  native.ask.mockResolvedValueOnce({ reply: null, fault: { reason: "page_changed" } });
+  await field.fill("Read this list");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByText("The page changed while Zephium was reading it."))
+    .toBeVisible();
+  await expect.element(field).toHaveValue("Read this list");
+  await expect.element(screen.getByText("Story list")).not.toBeInTheDocument();
+
+  await pick("8");
+  await field.click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).toHaveValue("");
+  expect(native.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      text: "Read this list",
+      attachments: [
+        { kind: "page", tab: TAB },
+        { kind: "element", tab: TAB, pick: "8" },
+      ],
+    }),
+  );
 });
 
 test("the picker attaches what was picked; × detaches it; Escape cancels a pick", async () => {
@@ -441,6 +549,30 @@ test("history lists past conversations, opens one and deletes one", async () => 
   await screen.getByRole("button", { name: /^Pricing on the Pro plan/u }).click();
   await expect.poll(() => native.open.mock.calls.at(-1)).toEqual([SPACE, "c0"]);
   await expect.element(screen.getByRole("log")).toBeVisible();
+});
+
+test("a late open updates the selected chat without closing a reopened history", async () => {
+  let finish!: (opened: boolean) => void;
+  native.open.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const { screen } = await open(status());
+  const history = async () => {
+    await screen.getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "History" }).click();
+  };
+  await history();
+  const row = screen.getByRole("button", { name: /^Pricing on the Pro plan/u });
+  await row.click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith(SPACE, "c0");
+  await screen.getByRole("button", { name: "History" }).click();
+  await history();
+  await expect.element(row).toBeVisible();
+
+  native.status = status([person(1, "Earlier question")]);
+  native.status.conversation.id = "c0";
+  finish(true);
+  await expect.poll(() => row.element().closest("li")?.dataset.current).toBe("true");
+  await screen.getByRole("button", { name: "History" }).click();
+  await expect.element(screen.getByText("Earlier question")).toBeVisible();
 });
 
 test("a gap in the events reads the conversation again; closing the panel lets the page go", async () => {

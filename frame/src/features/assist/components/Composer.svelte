@@ -179,6 +179,7 @@
             type="button"
             class="chip toggle"
             aria-pressed={session.selectionOn}
+            disabled={!session.selectionOn && session.attachmentsFull}
             title={selection}
             onclick={() => (session.selectionOn = !session.selectionOn)}
           >
@@ -354,6 +355,10 @@
 
   .toggle:hover {
     color: var(--color-text);
+  }
+
+  .toggle:disabled {
+    color: var(--color-faint);
   }
 
   .toggle[aria-pressed="true"] {
