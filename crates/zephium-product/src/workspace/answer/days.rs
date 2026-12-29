@@ -66,6 +66,15 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
     let (name, why) = named(text)
         .or_else(|| text.split_once(". "))
         .unwrap_or((text, ""));
+    // "Lunch @ Alfama, then back for the bags" goes on after the place.
+    let goes_on = |rest: &str| rest.starts_with(char::is_lowercase);
+    let (name, why) = match name.split_once(", ") {
+        Some((name, rest)) if why.is_empty() && name.contains("@ ") && goes_on(rest) => {
+            (name, rest)
+        }
+        _ => (name, why),
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
     let (name, place) = match name.strip_prefix("@ ") {
         // Only where it is was given, and that is what it is called.
         Some(place) => (place.split(',').next().unwrap_or(place), place),
@@ -215,7 +224,8 @@ fn times(said: &str) -> (u32, &str) {
 /// The "852 zł" of "Fare (852 zł each)", where that is not the money counted in.
 pub(super) fn other_money<'a>(name: &'a str, unit: &str) -> Option<&'a str> {
     let (_, inner) = name.split_once('(')?;
-    let inner = inner.split([')', ',', ';']).next()?;
+    let inner = inner.split([')', ';']).next()?.split(", ").next()?;
+    let (_, inner) = times(inner);
     let amount = Amount::of(inner)?;
     (amount.unit != unit && super::super::money::currency(&amount.unit)).then_some(inner)
 }
@@ -398,6 +408,16 @@ mod tests {
             (&starka.name[..], &starka.place[..]),
             ("Starka", "Starka, Józefa 14")
         );
+        let on = read(
+            "Saturday\nLunch @ Alfama, then back for the bags.\nDinner @ Time Out Market.",
+            &of,
+        );
+        let [lunch, dinner] = &on[0].stops[..] else {
+            panic!("{on:?}")
+        };
+        assert_eq!((&lunch.name[..], &lunch.place[..]), ("Alfama", "Alfama"));
+        assert_eq!(spoken(&lunch.why), "then back for the bags.");
+        assert_eq!(dinner.name, "Time Out Market");
 
         let costs = Costs::read(
             "€900",
@@ -433,6 +453,7 @@ mod tests {
             costs.unwrap().items[0].page
         };
         assert_eq!(kept("Fare (852 zł each), 4 to 8 March"), 1);
+        assert_eq!(kept("Fare for two (2 x 852 PLN)"), 1);
         assert_eq!(kept("Fare (850 zł each)"), 0);
         assert_eq!(kept("Fare (4 March)"), 0);
 
