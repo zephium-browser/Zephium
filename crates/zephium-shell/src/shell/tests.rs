@@ -1929,6 +1929,42 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn everything_on_the_canvas_is_chosen_with_one_key() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let key = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        b.cx.update(|cx| {
+            let all = gpui_component::input::SelectAll;
+            cx.bind_keys([gpui::KeyBinding::new(key, all, Some("Shell"))]);
+        });
+        let all = |b: &mut Bench| {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))
+        };
+        b.update(|s, w, cx| {
+            s.front.beside = None;
+            s.place = Place::Canvas;
+            s.canvas.read(cx).focus_handle(cx).focus(w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas_selection(cx), [first, second]))?;
+        // In the field it means the words there.
+        b.update(|s, w, cx| {
+            s.canvas.update(cx, |c, cx| c.choose([], cx));
+            s.type_in_field("plums", w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert!(s.canvas_selection(cx).is_empty()))
+    })
+}
+
+#[test]
 fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
     run(|b| {
         let size = |b: &mut Bench, wide: f32, high: f32| {

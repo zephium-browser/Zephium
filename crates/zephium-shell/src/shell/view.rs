@@ -678,6 +678,13 @@ impl Render for Shell {
                     cx.propagate()
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &gpui_component::input::SelectAll, _, cx| {
+                    if !this.choose_all(cx) {
+                        cx.propagate()
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))

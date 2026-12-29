@@ -224,6 +224,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         // An open menu closes itself.
         KeyBinding::new("escape", gpui::NoAction {}, Some("Flyout")),
         KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
+        KeyBinding::new(key!("a"), gpui_component::input::SelectAll, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
         KeyBinding::new("tab", TurnField, Some("Field")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
@@ -1332,6 +1333,16 @@ impl Shell {
         self.store.state.canvas.scope.workspace
     }
 
+    /// Everything that lies on the canvas, whether it is in sight or not.
+    fn choose_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.place != Place::Canvas {
+            return false;
+        }
+        let all = self.cards().iter().filter(|c| self.laid(c));
+        let all: Vec<_> = all.map(|c| canvas_id(c.id)).collect();
+        self.canvas.update(cx, |c, cx| c.choose(all, cx));
+        true
+    }
     fn canvas_selection(&self, cx: &gpui::App) -> Vec<CardId> {
         let selected = &self.canvas.read(cx).selection.ids;
         self.cards()

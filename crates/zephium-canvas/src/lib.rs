@@ -386,6 +386,14 @@ impl Canvas {
         }
     }
 
+    /// Chooses these in place of what was chosen before.
+    pub fn choose(&mut self, ids: impl IntoIterator<Item = Id>, cx: &mut Context<Self>) {
+        let there = |id: &Id| self.scene.cards.rect(*id).is_some();
+        self.selection.ids = ids.into_iter().filter(there).collect();
+        self.selection.focus = None;
+        cx.notify();
+    }
+
     pub fn set_scene(&mut self, scene: Scene, cx: &mut Context<Self>) {
         self.cancel();
         self.selection

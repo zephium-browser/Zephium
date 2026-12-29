@@ -102,9 +102,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let words = written::whole(&self.state.chat.page, 32 * 1024);
         let pages = self.paper().settled();
         let mut parts = written::read(words, &pages);
-        // They asked for the table of what they know already. What stands in
-        // it without a page holds no figure.
-        if self.goes_on() && has_table(self.parts()) && !has_table(parts.iter()) {
+        // It says anew what they know already. What stands in it without a page
+        // holds no figure, and a table of it with holes says less than it did.
+        if self.goes_on() && !pages.left().unproven.is_empty() {
             parts = written::read(words, &self.paper());
         }
         turned::settle(&mut parts, self.state.chat.took.as_deref());

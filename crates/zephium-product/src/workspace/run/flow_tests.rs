@@ -1994,6 +1994,30 @@ async fn a_table_of_the_last_answer_is_written_once() {
     service.product.close().await.unwrap();
 }
 
+/// What the last answer said in words stays words, and leaves no hole.
+#[tokio::test]
+async fn a_table_of_the_last_answer_keeps_what_no_page_says() {
+    let table = "| Hedge plant | Work |\n|---|---|\n| Privet [1] | Two or three trims |\n| Beech [1] | Less than that |";
+    let (_dir, service, mut run, lead, _) = asked_on(
+        TRIMS,
+        "make a small table of it",
+        vec![(0, vec![("say", json!(table))])],
+    )
+    .await;
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    let Part::Written {
+        section: answer::Section::Grid { rows, .. },
+    } = &run.answer().blocks()[0].part
+    else {
+        panic!("no table")
+    };
+    let said: Vec<_> = rows.iter().map(|r| answer::spoken(&r.cells[1])).collect();
+    assert_eq!(said, ["Two or three trims", "Less than that"]);
+    service.product.close().await.unwrap();
+}
+
 /// It wrote the same table over and over, for as long as it may look at all.
 #[tokio::test]
 async fn what_cannot_be_shown_is_not_asked_for_again_and_again() {
