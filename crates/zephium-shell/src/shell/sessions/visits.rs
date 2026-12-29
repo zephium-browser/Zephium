@@ -170,6 +170,7 @@ impl Working {
         let live = self.live.get(&card).map(|l| l.key);
         live.or_else(|| self.visits.get(&card).map(|v| v.told.key))
     }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn run_of(&self, card: CardId) -> Option<ResourceId> {
         self.key_of(card).map(|k| k.run)
     }
