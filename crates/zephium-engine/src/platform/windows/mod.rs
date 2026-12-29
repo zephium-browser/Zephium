@@ -1204,6 +1204,10 @@ impl BrowserProcess {
         if !self.has_exited() || !leftover_processes::children_gone(self.id, &self.handle) {
             return None;
         }
+        self.normal_exit()
+    }
+
+    fn normal_exit(&self) -> Option<bool> {
         let mut code = 0;
         // SAFETY: this is the same retained process handle with query access.
         unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.ok()?;
@@ -1587,7 +1591,9 @@ impl BrowserProcessExitProof {
         let data = self.shared.data.lock().unwrap_or_else(|p| p.into_inner());
         match data.state {
             BrowserProcessExitProofState::Invalid => None,
-            BrowserProcessExitProofState::Exited => Some(!data.failed && !data.forced),
+            BrowserProcessExitProofState::Exited => {
+                Some(!data.failed && !data.forced && data.drained_cleanly != Some(false))
+            }
             BrowserProcessExitProofState::Pending => {
                 data.drained_cleanly.map(|clean| clean && !data.forced)
             }
@@ -2128,7 +2134,7 @@ fn spawn_erasure(
                     completion.deadline,
                     completion.private_window,
                     |deadline| {
-                        obligation.wait_for_group(deadline)
+                        obligation.wait_for_group(deadline, None)
                             && obligation.process.wait_for_exit(deadline)
                             && (!completion.private_window
                                 || obligation.process.wait_for_children(deadline))
@@ -2326,7 +2332,10 @@ impl BrowserProcessShutdownObligation {
         })
     }
 
-    fn poll_group(&self) -> Option<bool> {
+    fn poll_group(
+        &self,
+        children: Option<&mut leftover_processes::ShutdownChildren>,
+    ) -> Option<bool> {
         let proof = &self.exit_proof;
         {
             let data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
@@ -2339,20 +2348,31 @@ impl BrowserProcessShutdownObligation {
                 BrowserProcessExitProofState::Pending => {}
             }
         }
-        let clean = self.process.drained_without_event()?;
+        let clean = if let Some(children) = children {
+            if !self.process.has_exited() || !children.drained(&self.process) {
+                return None;
+            }
+            self.process.normal_exit()?
+        } else {
+            self.process.drained_without_event()?
+        };
         // The event may have arrived during enumeration. It remains
         // authoritative, including a failed or malformed callback.
         let mut data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
-        if data.state == BrowserProcessExitProofState::Pending {
+        if data.state == BrowserProcessExitProofState::Pending || !clean {
             data.drained_cleanly = Some(clean);
         }
         Some(data.state != BrowserProcessExitProofState::Invalid)
     }
 
-    fn wait_for_group(&self, deadline: std::time::Instant) -> bool {
+    fn wait_for_group(
+        &self,
+        deadline: std::time::Instant,
+        mut children: Option<&mut leftover_processes::ShutdownChildren>,
+    ) -> bool {
         use std::time::{Duration, Instant};
         loop {
-            if let Some(proven) = self.poll_group() {
+            if let Some(proven) = self.poll_group(children.as_deref_mut()) {
                 return proven;
             }
             let now = Instant::now();
@@ -2376,8 +2396,9 @@ pub(crate) fn wait_for_browser_process_shutdown(
     waiting_for_handles: impl FnOnce(),
 ) -> (bool, bool) {
     let deadline = std::time::Instant::now() + timeout;
-    for obligation in &obligations {
-        let proven = obligation.wait_for_group(deadline);
+    let mut watches = leftover_processes::watch_children(&obligations);
+    for (obligation, children) in obligations.iter().zip(&mut watches) {
+        let proven = obligation.wait_for_group(deadline, Some(children));
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         cookie_storage_diagnostic::shutdown_wait(
             obligation.process.id(),
@@ -2392,7 +2413,8 @@ pub(crate) fn wait_for_browser_process_shutdown(
     waiting_for_handles();
     if !obligations
         .iter()
-        .all(|o| o.process.wait_for_exit(deadline))
+        .zip(&watches)
+        .all(|(o, children)| o.process.wait_for_exit(deadline) && children.wait(deadline))
     {
         return (false, false);
     }
@@ -2931,6 +2953,19 @@ mod process_exit_tests {
         });
         assert_eq!(proof.drain_result(), Some(false));
         assert!(!proof.exited_cleanly());
+    }
+
+    #[test]
+    fn a_late_normal_event_cannot_clear_a_failed_exit_code() {
+        let proof = proof(41);
+        proof.shared.data.lock().unwrap().drained_cleanly = Some(false);
+        proof.record(BrowserProcessExitEvent::Exited {
+            expected_process_id: 41,
+            generation: proof.generation(),
+            observed_process_id: 41,
+            failed: false,
+        });
+        assert_eq!(proof.drain_result(), Some(false));
     }
 
     #[test]

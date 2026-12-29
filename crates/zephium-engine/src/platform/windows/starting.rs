@@ -143,7 +143,7 @@ impl StartingBrowser {
                 };
                 return wait_for_exact_exit_with_pump(
                     deadline,
-                    || match group.poll_group() {
+                    || match group.poll_group(None) {
                         Some(false) => Some(false),
                         Some(true) if process.has_exited() => Some(true),
                         _ => None,
