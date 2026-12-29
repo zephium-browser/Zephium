@@ -1334,7 +1334,7 @@ mod tests {
             b.cx.advance_clock(Duration::from_secs(1));
             press(b, "b")?;
             b.read(|s| assert_eq!(s.places.books.note.doc.as_ref().unwrap().undo.len(), 1));
-            b.cx.advance_clock(Duration::from_millis(1001));
+            b.cx.advance_clock(Duration::from_secs_f32(1.001));
             press(b, "z")?;
             b.read(|s| assert_eq!(s.places.books.note.doc.as_ref().unwrap().undo.len(), 2));
             #[cfg(windows)]

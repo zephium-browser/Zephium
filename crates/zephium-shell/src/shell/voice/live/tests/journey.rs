@@ -151,7 +151,7 @@ fn line(to: u16, cut: Arc<AtomicBool>) -> anyhow::Result<u16> {
                     _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
                     _ = async {
                         while !cut.swap(false, Ordering::AcqRel) {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            tokio::time::sleep(Duration::from_secs(1) / 50).await;
                         }
                     } => {}
                 }
@@ -391,7 +391,7 @@ fn spoken() -> anyhow::Result<()> {
                     talk.usage - before
                 );
                 missed += usize::from(heard || !came.calls.is_empty());
-                let _ = ends.recv_timeout(Duration::from_millis(1));
+                let _ = ends.recv_timeout(Duration::from_secs(1) / 1000);
                 continue;
             }
             if !step.select.is_empty() {
@@ -411,7 +411,7 @@ fn spoken() -> anyhow::Result<()> {
             let samples = samples.map(|p| (f32::from(i16::from_le_bytes(*p)) * part) as i16);
             start.send(samples.collect())?;
             if !step.late.is_empty() {
-                talk.until(&mut came, Duration::from_millis(900), |_| false)?;
+                talk.until(&mut came, Duration::from_secs(1), |_| false)?;
                 let late = step.late.clone();
                 talk.b.update(|s, _, _| {
                     if let Some(live) = &s.voice.live {
@@ -465,7 +465,7 @@ fn spoken() -> anyhow::Result<()> {
                 ms(came.thinking),
                 ms(came.words),
                 ms(came.drawn),
-                ms(sounds.recv_timeout(Duration::from_millis(200)).ok()),
+                ms(sounds.recv_timeout(Duration::from_secs(1) / 5).ok()),
                 talk.usage as f64 / 1e6,
                 if early { ", spoke before the end" } else { "" },
                 if calls > 0 { ", acted before the end" } else { "" },

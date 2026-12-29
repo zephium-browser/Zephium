@@ -383,10 +383,10 @@ fn settings_that_are_left_give_everything_back() -> anyhow::Result<()> {
         b.cx.update(|cx| drop(pretend(cx, Vec::new(), |_, _| {})));
         b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
         b.settle(|_| true, |s| s.everyday.view.is_some())?;
+        const SMALL: f32 = 200.;
+        let small = gpui::px(SMALL);
         let other =
-            b.cx.open_window(gpui::size(gpui::px(200.), gpui::px(200.)), |_, cx| {
-                cx.new(|_| gpui::Empty)
-            })?;
+            b.cx.open_window(gpui::size(small, small), |_, cx| cx.new(|_| gpui::Empty))?;
         let held = gpui::Modifiers {
             platform: true,
             alt: true,

@@ -23,6 +23,8 @@ use crate::tokens::{motion, size, space, text};
 
 const WIDE: f32 = 200.;
 const INSIDE: f32 = 160.;
+const LOW: f32 = 120.;
+const HIGH: f32 = 400.;
 const LEFT: MouseButton = MouseButton::Left;
 const RIGHT: MouseButton = MouseButton::Right;
 
@@ -98,10 +100,10 @@ impl Render for Opener {
         let open = self.told.open.clone();
         let body = match &self.panel {
             Some(panel) if self.beside => {
-                let inside = div().relative().h(px(120.)).child(panel.target());
-                Body::Fits(area(px(WIDE), px(400.)), inside.into_any_element())
+                let inside = div().relative().h(px(LOW)).child(panel.target());
+                Body::Fits(area(px(WIDE), px(HIGH)), inside.into_any_element())
             }
-            Some(panel) => Body::Panel(area(px(WIDE), px(120.)), panel.target().into_any_element()),
+            Some(panel) => Body::Panel(area(px(WIDE), px(LOW)), panel.target().into_any_element()),
             None => Body::Menu(self.told.menu(self.lines, self.inside)),
         };
         div()
