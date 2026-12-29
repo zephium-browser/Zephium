@@ -1164,12 +1164,16 @@ impl Made {
     }
 }
 
-/// The upper part of a page on the desk stands for what is in a document.
+/// The upper part of a page on the desk stands for what is in a document, or
+/// an empty one where there is no desk.
 fn made_document(path: &std::path::Path, _: u32) -> Option<image::RgbaImage> {
-    let desk = std::path::PathBuf::from(std::env::var("ZEPHIUM_DESK").ok()?);
     if path.extension()? != "pdf" {
         return None;
     }
+    let Ok(desk) = std::env::var("ZEPHIUM_DESK") else {
+        return Some(image::RgbaImage::new(300, 400));
+    };
+    let desk = std::path::PathBuf::from(desk);
     let page = image::open(desk.join("docs.png")).ok()?.to_rgba8();
     let (wide, high) = (page.height() * 3 / 4, page.height());
     let from = page.width() * 7 / 32;

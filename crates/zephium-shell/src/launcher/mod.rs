@@ -9,6 +9,7 @@ mod deeds;
 mod draw;
 mod find;
 mod first;
+pub(crate) mod folders;
 mod foot;
 mod front;
 mod give;
@@ -62,6 +63,8 @@ pub use crate::shell::over::{
     commands, due as due_today, reader, task as task_of, today, told as told_of, waiting, wear,
     work as work_of,
 };
+pub use folders::remember;
+pub(crate) use folders::Stand;
 pub(crate) use key::{
     again, all as all_keys, give, hear, key_of, left, look_after, may_give, seen_to_work,
     shown_with, stands, take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,

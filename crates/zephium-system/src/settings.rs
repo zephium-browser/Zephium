@@ -36,6 +36,8 @@ pub enum Allows {
     Clipboard,
     /// Pressing keys in other apps.
     Keys,
+    /// Reading what is in Desktop, Documents and Downloads.
+    Folders,
 }
 
 /// Opens where the person allows it, or takes it back.
@@ -48,9 +50,23 @@ pub fn open_allows(what: Allows) {
         Allows::Keys => {
             "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
         }
+        Allows::Folders => {
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"
+        }
     });
     #[cfg(not(target_os = "macos"))]
     let _ = what;
+}
+
+/// Whether the files in a folder may be read, or nothing where it isn't there.
+/// A Mac asks the person when somebody looks into some of theirs for the first
+/// time, and this waits for the answer.
+pub fn may_look_into(folder: &std::path::Path) -> Option<bool> {
+    let first = std::fs::read_dir(folder).and_then(|mut all| all.next().transpose());
+    match first {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        first => Some(first.is_ok()),
+    }
 }
 
 /// Puts the computer to sleep, and says whether the system took that.
@@ -66,6 +82,27 @@ pub fn lock() -> bool {
 /// Turns the screens dark; a key or the pointer wakes them.
 pub fn display_off() -> bool {
     system::display_off()
+}
+
+#[test]
+fn a_folder_is_open_shut_or_not_there() {
+    let folder = tempfile::tempdir().unwrap();
+    assert_eq!(may_look_into(folder.path()), Some(true));
+    std::fs::write(folder.path().join("a"), "").unwrap();
+    assert_eq!(may_look_into(folder.path()), Some(true));
+    assert_eq!(may_look_into(&folder.path().join("b")), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(folder.path(), mode).unwrap();
+        };
+        allow(0o000);
+        let shut = may_look_into(folder.path());
+        allow(0o700);
+        assert_eq!(shut, Some(false));
+    }
 }
 
 #[cfg(target_os = "macos")]

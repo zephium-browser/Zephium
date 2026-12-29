@@ -160,6 +160,59 @@ fn a_picture_waits_for_the_next_one() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whatever is typed, nobody looks into the folders a Mac asks for. What is in
+/// those the person allowed is seen, and in the others there is only the icon.
+#[cfg(target_os = "macos")]
+#[test]
+fn documents_are_seen_where_the_person_allowed_it() -> anyhow::Result<()> {
+    use super::folders::{stand, turn_on, Stand};
+    use std::os::unix::fs::PermissionsExt as _;
+    use zephium_host::folders::{Answers, Folder};
+
+    let home = tempfile::tempdir()?;
+    for folder in Folder::ALL {
+        std::fs::create_dir(home.path().join(folder.name()))?;
+    }
+    let shut = home.path().join("Downloads");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000))?;
+    let made = Made::new(&PathBuf::new(), false, false);
+    let (none, at) = (PathBuf::new(), home.path().to_owned());
+    let mut shots = staged(Appearance::Dark, made, none, String::new(), move |cx| {
+        remember(cx, Some(at), Answers::default(), |_| true);
+    })?;
+    crate::outside::done();
+    let seen = |shots: &mut Shots, words: &str| -> anyhow::Result<(bool, bool)> {
+        shots.words(words)?;
+        settled(shots)?;
+        let launcher = shots.launcher.clone();
+        Ok(shots.cx.update(|cx| {
+            let this = launcher.read(cx);
+            let chosen = this.chosen().map(|row| &row.what);
+            let file = matches!(chosen, Some(What::File(_)));
+            (file, file && this.seen.what() == chosen)
+        }))
+    };
+    assert_eq!(seen(&mut shots, "coast tickets")?, (true, false));
+    assert_eq!(seen(&mut shots, "annual report")?, (true, false));
+    assert_eq!(seen(&mut shots, "lease for the boat")?, (true, true));
+    assert!(crate::outside::done().is_empty());
+
+    shots.cx.update(turn_on);
+    assert_eq!(shots.cx.update(|cx| stand(cx)), Some(Stand::Asks));
+    shots.cx.run_until_parked();
+    assert_eq!(crate::outside::done().len(), 3);
+    let not = Stand::On(vec![Folder::Downloads]);
+    assert_eq!(shots.cx.update(|cx| stand(cx)), Some(not));
+    assert_eq!(seen(&mut shots, "coast tickets")?, (true, true));
+    assert_eq!(seen(&mut shots, "annual report")?, (true, false));
+
+    shots.cx.update(super::folders::turn_off);
+    assert_eq!(seen(&mut shots, "coast tickets")?, (true, false));
+    assert!(crate::outside::done().is_empty());
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 fn tick(shots: &mut Shots) -> anyhow::Result<()> {
     shots.cx.advance_clock(Duration::from_micros(16_667));
     shots.cx.run_until_parked();

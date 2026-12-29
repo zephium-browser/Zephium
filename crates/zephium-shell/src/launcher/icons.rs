@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Hsla, RenderImage};
 use zephium_find::{Found, What};
+use zephium_host::folders::Folder;
 use zephium_ui::parts::launcher::Face;
 use zephium_ui::tokens::ActiveLook as _;
 
-use super::Launcher;
+use super::{folders, Launcher};
 
 /// How large an icon is read: twice the largest it is drawn.
 const SIDE: u32 = 128;
@@ -110,9 +111,9 @@ fn read(kind: &Kind, path: &str) -> Option<Arc<RenderImage>> {
 }
 
 /// Whether a file can be looked at without a question of the system. A Mac asks
-/// the person before an app may look into these folders, and nobody who only
-/// types a name wants to be asked.
-fn may_be_seen(path: &str, home: Option<&Path>) -> bool {
+/// the person before an app may look into some folders, and nobody who only
+/// types a name wants to be asked: those are left alone until they allowed it.
+fn may_be_seen(path: &str, home: Option<&Path>, allowed: &[Folder]) -> bool {
     if cfg!(not(target_os = "macos")) {
         // A file of another computer may be a long way off.
         return !path.starts_with(r"\\");
@@ -121,10 +122,10 @@ fn may_be_seen(path: &str, home: Option<&Path>) -> bool {
     let first = within.and_then(|within| within.components().next());
     let first = first.map(|first| first.as_os_str().to_string_lossy().into_owned());
     first.is_some_and(|first| {
-        !matches!(
-            first.as_str(),
-            "Desktop" | "Documents" | "Downloads" | "Library" | ".Trash"
-        )
+        let asks = Folder::ALL.into_iter().find(|asks| asks.name() == first);
+        asks.map_or(!matches!(first.as_str(), "Library" | ".Trash"), |asks| {
+            allowed.contains(&asks)
+        })
     })
 }
 
@@ -218,13 +219,13 @@ impl Launcher {
     /// The first page of a document, or a picture as it is. Nothing while the
     /// system still draws it, and nothing in that where it has none.
     pub(super) fn document(&mut self, path: &str, cx: &mut Context<Self>) -> Document {
+        let (home, allowed) = (self.computer.home.as_deref(), folders::allowed(cx));
+        if self.folders.contains(path) || !may_be_seen(path, home, allowed) {
+            return Some(None);
+        }
         let known = |(of, _): &(String, Document)| of == path;
         if let Some((_, document)) = self.icons.documents.iter().find(|one| known(one)) {
             return document.clone();
-        }
-        let home = self.computer.home.as_deref();
-        if self.folders.contains(path) || !may_be_seen(path, home) {
-            return Some(None);
         }
         if self.icons.documents.len() == DOCUMENTS {
             let (_, old) = self.icons.documents.remove(0);
@@ -346,7 +347,7 @@ impl Launcher {
 #[cfg(target_os = "macos")]
 fn no_name_that_is_typed_makes_the_system_ask() {
     let home = Some(Path::new("/Users/maya"));
-    let may = |path| may_be_seen(path, home);
+    let may = |path| may_be_seen(path, home, &[]);
     assert!(may("/Users/maya/Boat/Lease.pdf"));
     for path in [
         "/Users/maya/Documents/Lease.pdf",
@@ -358,5 +359,10 @@ fn no_name_that_is_typed_makes_the_system_ask() {
     ] {
         assert!(!may(path), "{path}");
     }
-    assert!(!may_be_seen("/Users/maya/Boat/Lease.pdf", None));
+    assert!(!may_be_seen("/Users/maya/Boat/Lease.pdf", None, &[]));
+    // What was allowed is one folder, and no other.
+    let may = |path| may_be_seen(path, home, &[Folder::Documents]);
+    assert!(may("/Users/maya/Documents/Lease.pdf"));
+    assert!(!may("/Users/maya/Downloads/a/Lease.pdf"));
+    assert!(!may("/Users/tom/Documents/Lease.pdf"));
 }

@@ -22,7 +22,9 @@ pub use big::Big;
 pub use clipboard::Clipboard;
 pub use files::File;
 pub use helper::{look, Looked};
-pub use settings::{display_off, lock, open_allows, open_pane, panes, sleep, Allows, Pane};
+pub use settings::{
+    display_off, lock, may_look_into, open_allows, open_pane, panes, sleep, Allows, Pane,
+};
 
 #[cfg(target_os = "windows")]
 use self::windows as system;
