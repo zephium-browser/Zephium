@@ -24,6 +24,9 @@ struct Web {
     enters: Mutex<Vec<String>>,
     /// Pages a browser may open, and what they say in it.
     opens: Mutex<Vec<(String, &'static str)>>,
+    /// What else goes on here, and what was said to it.
+    works: Mutex<Vec<ResourceId>>,
+    told: Mutex<Vec<String>>,
 }
 
 impl Checkpoints for Web {
@@ -36,6 +39,21 @@ impl Checkpoints for Web {
 }
 
 impl Host for Web {
+    fn at_work(&self, _: Key) -> Vec<(ResourceId, String)> {
+        let works = self.works.lock().unwrap();
+        works
+            .iter()
+            .map(|id| (*id, "a trip in May".into()))
+            .collect()
+    }
+    fn tell(&self, _: Key, run: ResourceId, words: String) -> Result<()> {
+        // It is told once and done then.
+        let mut works = self.works.lock().unwrap();
+        let at = works.iter().position(|id| *id == run);
+        works.remove(at.ok_or(Error::Stale)?);
+        self.told.lock().unwrap().push(words);
+        Ok(())
+    }
     fn enters(&self, site: &str) -> bool {
         self.enters.lock().unwrap().iter().any(|s| s == site)
     }
@@ -265,6 +283,8 @@ async fn run(
             turns: Mutex::default(),
             enters: Mutex::default(),
             opens: Mutex::default(),
+            works: Mutex::default(),
+            told: Mutex::default(),
         }),
     );
     let request = Request {
@@ -1373,6 +1393,151 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
     assert!(listed(put.key().run).await);
     through(&mut put, &lead).await;
     assert!(!listed(put.key().run).await && listed(hello.key().run).await);
+    service.product.close().await.unwrap();
+}
+
+fn talk(words: &str) -> Request {
+    Request {
+        words: words.into(),
+        typed: true,
+        selected: vec![],
+        beside: false,
+        workspace: false,
+        workflows: vec![],
+        before: vec![],
+        aside: true,
+        after: None,
+    }
+}
+
+/// What is said while something else is worked on goes there where it is
+/// about that, in their own words, and is answered on its own otherwise.
+#[tokio::test]
+async fn words_about_other_work_reach_it_as_they_were_said() {
+    let (_dir, service, run, lead, script) = run(vec![]).await;
+    let scope = run.key().scope();
+    drop(run);
+    let trip = ResourceId::generate();
+    service.host.works.lock().unwrap().push(trip);
+    script.0.lock().unwrap().extend([
+        (0, vec![("tell_work", json!({"work":1}))]),
+        (0, vec![("say", json!("It looks for June now."))]),
+    ]);
+    let mut june = service.start(scope, talk("rather in June")).await.unwrap();
+    through(&mut june, &lead).await;
+    assert_eq!(*service.host.told.lock().unwrap(), ["rather in June"]);
+    let asked = |n: usize| serde_json::to_string(&script.1.lock().unwrap()[n].messages).unwrap();
+    let offered = |n: usize| {
+        let tools = &script.1.lock().unwrap()[n].tools;
+        tools.iter().any(|t| t.name == "tell_work")
+    };
+    assert!(asked(0).contains("a trip in May") && offered(0));
+
+    // Nothing else goes on by now, so there is nobody to tell.
+    script
+        .0
+        .lock()
+        .unwrap()
+        .extend([(0, vec![("say", json!("**12**"))])]);
+    let mut sum = service.start(scope, talk("7 + 5")).await.unwrap();
+    through(&mut sum, &lead).await;
+    assert!(!asked(2).contains("at_work") && !offered(2));
+
+    // Once it has read something of its own, a page may have led it there.
+    service.host.works.lock().unwrap().push(trip);
+    script.0.lock().unwrap().extend([
+        look(),
+        (0, vec![("tell_work", json!({"work":1}))]),
+        (0, vec![("say", json!("# Take the second kettle [2]"))]),
+    ]);
+    let mut kettle = service.start(scope, talk("a kettle")).await.unwrap();
+    through(&mut kettle, &lead).await;
+    assert_eq!(service.host.told.lock().unwrap().len(), 1);
+    service.product.close().await.unwrap();
+}
+
+/// Three questions about the same card at once, while the person moves it and
+/// one of them.
+#[tokio::test]
+async fn three_at_once_from_one_card_each_keep_their_own() {
+    let (_dir, service, first, ..) = run(vec![]).await;
+    let scope = first.key().scope();
+    let product = &service.product;
+    let note = CanvasEdit::Note {
+        note: None,
+        text: "Tea at five".into(),
+    };
+    let base = product.snapshot(scope).await.unwrap().revision;
+    let op = product.edit(scope, base, note).await.unwrap();
+    let note = card(product, scope, super::opened(&op).unwrap())
+        .await
+        .unwrap();
+    let of_note = |words: &str, aside| Request {
+        selected: vec![Selection {
+            card: note.id,
+            changed: note.changed,
+            quote: None,
+        }],
+        aside,
+        ..talk(words)
+    };
+    let (one, two, three) = tokio::join!(
+        service.start(scope, of_note("one", false)),
+        service.start(scope, of_note("two", true)),
+        service.start(scope, of_note("three", false)),
+    );
+    let mut runs = [one.unwrap(), two.unwrap(), three.unwrap()];
+    // The person moves something, again and again.
+    let moves = async |id| {
+        let item = card(product, scope, id).await.unwrap();
+        let base = product.snapshot(scope).await.unwrap().revision;
+        let moved = Intent::Place {
+            card: item.id,
+            bounds: Bounds {
+                x: item.bounds.x + 90,
+                ..item.bounds
+            },
+            by: PlacedBy::Person,
+        };
+        // Another one of them may have been quicker here too.
+        let _ = product.submit(scope, base, moved).await;
+    };
+    moves(note.id).await;
+
+    let [one, two, three] = &mut runs;
+    let go = async |run: &mut Run<Web>, kettle: &str| {
+        let table = format!("# Take the {kettle}\n\nIt boils in {kettle} minutes. [2]");
+        let replies = vec![look(), (40, vec![("say", json!(table))])];
+        let lead = model(Arc::new(Script(Mutex::new(replies), Mutex::default())));
+        let agent = run.state.agent;
+        let drags = async {
+            loop {
+                moves(agent).await;
+                tokio::time::sleep(Duration::from_micros(300)).await;
+            }
+        };
+        tokio::select! {
+            () = through(run, &lead) => {}
+            () = drags => {}
+        }
+    };
+    tokio::join!(go(one, "first"), go(two, "second"), go(three, "third"));
+
+    let mut stands = vec![];
+    for (run, kettle) in runs.iter().zip(["first", "second", "third"]) {
+        assert_eq!(run.state.status, TaskState::Done);
+        let (answer, _) = run.state.card.unwrap();
+        let document = service.document(scope, answer).await.unwrap();
+        let says = serde_json::to_string(document.answer.blocks()).unwrap();
+        assert!(says.contains(&format!("Take the {kettle}")), "{says}");
+        let at = card(product, scope, run.state.agent).await.unwrap().bounds;
+        stands.push((at.x, at.y));
+    }
+    stands.sort_unstable();
+    stands.dedup();
+    assert_eq!(stands.len(), 3, "each has its own place");
+    let note = card(product, scope, note.id).await.unwrap();
+    assert_eq!(note.placed_by, PlacedBy::Person);
     service.product.close().await.unwrap();
 }
 

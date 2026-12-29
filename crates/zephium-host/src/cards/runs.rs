@@ -1,7 +1,7 @@
 //! Profile-scoped runs. Only the product worker writes checkpoints.
 mod owner;
-pub(super) use owner::recover;
 pub(crate) use owner::Book;
+pub(super) use owner::{recover, AtWork};
 pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
 mod browser;
 mod guest;

@@ -37,6 +37,10 @@ const ONLY_OURS: &[(&str, &str)] = &[
         "ask_person",
         "another program asks where the person talks to it",
     ),
+    (
+        "tell_work",
+        "what the person says to another program never reaches our agent",
+    ),
     ("aim", "what it sets out for itself"),
     ("lean", "it speaks to the person about its own answer"),
     (
@@ -105,6 +109,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         results: true,
         unnamed: true,
         memories: true,
+        others: true,
         acts: true,
         last: false,
         stronger: false,

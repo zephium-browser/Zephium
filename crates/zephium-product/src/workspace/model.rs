@@ -65,6 +65,9 @@ pub(super) enum Tool {
         answers: Vec<String>,
     },
     PutOnCanvas {},
+    TellWork {
+        work: usize,
+    },
     ProposeWatch {
         source: Citation,
         below: Option<i64>,
@@ -97,6 +100,7 @@ impl Tool {
             Self::ProposePlan { .. } => "propose_plan",
             Self::AskPerson { .. } => "ask_person",
             Self::PutOnCanvas {} => "put_on_canvas",
+            Self::TellWork { .. } => "tell_work",
             Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
             Self::Finish {} => "finish",
@@ -111,6 +115,8 @@ pub(super) struct Offered {
     pub results: bool,
     pub unnamed: bool,
     pub memories: bool,
+    /// Other work of theirs goes on beside this.
+    pub others: bool,
     /// A page that was read offers something to press or fill in.
     pub acts: bool,
     pub last: bool,
@@ -164,6 +170,13 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             "ask_person",
             "Ask them one thing, alone and before anything else. Everything waits until they answer. Only where each answer would give them something else, and neither their words nor their canvas say it. Never for a day, a number of people, a budget or a taste: take the likeliest yourself. Never beside another call, and never a second time. question: short, as you would say it. answers: the two to four likeliest, one to six words each, each a whole answer you could go on with. They can also say it in their own words.",
             json!({"question":string,"answers":{"type":"array","minItems":2,"maxItems":4,"items":string}}),
+        );
+    }
+    if offered.others {
+        add(
+            "tell_work",
+            "Something else they asked is still being worked on (at_work), and nothing of it is done yet. Where what they say now only makes sense about that work, because it changes it, narrows it or adds to it, call this first and alone, with its number: it hears their words as they said them. Where they ask for something of its own, leave it alone and answer them yourself.",
+            json!({"work":integer}),
         );
     }
     if request.aside && !request.beside {

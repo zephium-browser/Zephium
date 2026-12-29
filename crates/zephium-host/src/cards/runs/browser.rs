@@ -704,6 +704,12 @@ impl w::Host for Host {
     fn uses_skill(&self, name: &str) -> bool {
         self.runs.rules().skill(name)
     }
+    fn at_work(&self, key: Key) -> Vec<(ResourceId, String)> {
+        self.runs.jobs.at_work.beside(key)
+    }
+    fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        self.runs.jobs.at_work.tell(key, run, words)
+    }
     fn enters(&self, site: &str) -> bool {
         matches!(self.runs.partition, Partition::Persistent(_)) && self.runs.rules().enters(site)
     }

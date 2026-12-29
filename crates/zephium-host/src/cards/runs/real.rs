@@ -16,8 +16,9 @@ use zephium_product::sites::site_of;
 use zephium_public_fetch::{self as fetch, PageRefusal, PublicReader, ReadRefusal, StatusRefusal};
 use zephium_workflows::{Browser, Error as FlowError, Reason};
 
-/// Open at once, whoever asks.
-static OPEN: Semaphore = Semaphore::const_new(2);
+/// Open at once, whoever asks, and for one run.
+static OPEN: Semaphore = Semaphore::const_new(3);
+pub(super) const FOR_ONE: usize = 2;
 /// From one page of a site to the next.
 const PACE: Duration = Duration::from_secs(3);
 /// How long a site is left alone that turned somebody away.

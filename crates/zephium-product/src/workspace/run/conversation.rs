@@ -35,6 +35,9 @@ pub(super) struct Conversation {
     #[serde(default)]
     pub page: String,
     pub memories: Vec<ResourceId>,
+    /// What else went on in this workspace when they asked.
+    #[serde(default)]
+    pub others: Vec<ResourceId>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -138,6 +141,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let boundary = PageDataBoundary::for_run(self.key().run.bytes());
         if self.state.chat.messages.is_empty() {
             let mut outline = self.outline(canvas).await?;
+            let talks = self.state.request.aside || self.state.request.beside;
+            let others = talks.then(|| self.host.at_work(self.key()));
+            let others = others.into_iter().flatten().take(8);
+            let (others, asked): (Vec<_>, Vec<_>) = others.unzip();
             let chat = &mut self.state.chat;
             if let Some(cards) = outline["cards"].as_array_mut() {
                 for item in cards {
@@ -147,6 +154,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                 }
             }
+            chat.others = others;
             chat.unnamed = outline["unnamed"] == true;
             chat.skills = outline["skills"]
                 .as_array()
@@ -168,6 +176,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 context["pays_in"] = json!(home.currency);
             }
             let mut parts = vec![Text(boundary.evidence(context.to_string()))];
+            if !asked.is_empty() {
+                let asked = asked.iter().enumerate();
+                let asked: Vec<_> = asked
+                    .map(|(n, words)| json!({"work":n+1,"asked":truncate(words, 240).0}))
+                    .collect();
+                let at_work = json!({ "at_work": asked });
+                parts.push(Text(boundary.evidence(at_work.to_string())));
+            }
             if !self.state.request.before.is_empty() {
                 let before = json!({"earlier_steps":self.state.request.before});
                 parts.push(Text(boundary.evidence(before.to_string())));

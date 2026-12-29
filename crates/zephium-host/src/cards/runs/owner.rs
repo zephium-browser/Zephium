@@ -3,7 +3,7 @@ use super::*;
 use crate::cards::schedules::{Playback, WorkflowAsk, WorkflowView};
 use crate::contract::Refusal;
 use indexmap::IndexMap;
-use p::{TaskState, WorkspaceId};
+use p::TaskState;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
@@ -212,13 +212,48 @@ struct Driver {
     approval: Option<ResourceId>,
     workflow: Option<(ResourceId, workflows::Pause)>,
 }
+/// Who works for the person now: what each was asked, and its ear.
+#[derive(Default)]
+pub(in crate::cards) struct AtWork(Mutex<Vec<(Key, String, w::Control)>>);
+
+impl AtWork {
+    pub fn begins(&self, key: Key, asked: &str, control: w::Control) {
+        if let Ok(mut all) = self.0.lock() {
+            all.retain(|(at, ..)| *at != key);
+            all.push((key, asked.to_owned(), control));
+        }
+    }
+    pub fn ended(&self, key: Key) {
+        if let Ok(mut all) = self.0.lock() {
+            all.retain(|(at, ..)| *at != key);
+        }
+    }
+    /// The others in the workspace of this one, the first begun first.
+    pub fn beside(&self, key: Key) -> Vec<(ResourceId, String)> {
+        let all = self.0.lock();
+        let all = all.iter().flat_map(|all| all.iter());
+        let beside = |at: &Key| *at != key && at.scope() == key.scope();
+        all.filter(|(at, _, control)| beside(at) && !control.stopping())
+            .map(|(at, asked, _)| (at.run, asked.clone()))
+            .collect()
+    }
+    pub fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        let all = self.0.lock().map_err(|_| Error::Unavailable)?;
+        let other = all
+            .iter()
+            .find(|(at, ..)| at.run == run && at.scope() == key.scope() && *at != key);
+        other.ok_or(Error::Stale)?.2.correct(words)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Book {
     pub(in crate::cards) playback: Playback,
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
-    starting: Mutex<HashSet<WorkspaceId>>,
+    /// Going on from where they stopped. Each does so once at a time.
+    starting: Mutex<HashSet<ResourceId>>,
 }
 type Admission<T> = std::result::Result<T, Refusal>;
 fn refusal(error: Error) -> Refusal {
@@ -365,7 +400,7 @@ impl Book {
         if let Some(token) = token {
             runs.product = runs.product.assigned(token);
         }
-        let workspace = scope.workspace.ok_or(Refusal::Scope)?;
+        scope.workspace.ok_or(Refusal::Scope)?;
         let asked = ask.key().and_then(|k| self.waits_for(k));
         let ask = match (ask, asked) {
             // Whatever they say to a question is their answer to it.
@@ -487,15 +522,7 @@ impl Book {
                 return result.map(|()| Some(k)).map_err(refusal);
             }
         }
-        if !self
-            .starting
-            .lock()
-            .map_err(|_| Refusal::Busy)?
-            .insert(workspace)
-        {
-            return Err(Refusal::Busy);
-        }
-        struct Starting<'a>(&'a Book, WorkspaceId);
+        struct Starting<'a>(&'a Book, ResourceId);
         impl Drop for Starting<'_> {
             fn drop(&mut self) {
                 if let Ok(mut busy) = self.0.starting.lock() {
@@ -503,7 +530,16 @@ impl Book {
                 }
             }
         }
-        let _starting = Starting(&self, workspace);
+        let _starting = match ask.key().map(|key| key.run) {
+            Some(run) => {
+                let mut starting = self.starting.lock().map_err(|_| Refusal::Busy)?;
+                if !starting.insert(run) {
+                    return Err(Refusal::Busy);
+                }
+                Some(Starting(&self, run))
+            }
+            None => None,
+        };
         if !ready.load(Ordering::Acquire)
             || self
                 .views
@@ -586,6 +622,8 @@ impl Book {
             .lock()
             .map_err(|_| Refusal::Busy)?
             .insert(row.key.run, driver);
+        let at_work = &runs.jobs.at_work;
+        at_work.begins(row.key, &row.words, session.control.clone());
         self.publish(row.clone());
         let key = session.key;
         send.send((session, row)).map_err(|_| Refusal::Busy)?;
@@ -722,6 +760,7 @@ impl Book {
                 if let Ok(mut d) = self.drivers.lock() {
                     d.remove(&row.key.run);
                 }
+                runs.jobs.at_work.ended(row.key);
                 self.publish(row);
                 return;
             }
@@ -730,6 +769,14 @@ impl Book {
     }
 }
 impl RunView {
+    /// What it cost so far by itself, in millionths of a dollar.
+    pub fn spent(&self) -> u64 {
+        let cost = |step: &Activity| match step {
+            Activity::Model(usage) => u64::from(usage.cost_micro_usd),
+            _ => 0,
+        };
+        self.activity.iter().map(cost).sum()
+    }
     /// What it waits for them to say.
     pub fn waits_for(&self) -> Option<&w::Asks> {
         self.asks.as_ref().filter(|asks| !self.live && asks.waits())

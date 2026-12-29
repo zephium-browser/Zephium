@@ -962,6 +962,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 results: self.host.reads_results(),
                 unnamed: self.state.chat.unnamed,
                 memories: !self.state.chat.memories.is_empty(),
+                others: !self.state.chat.others.is_empty(),
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
@@ -1121,7 +1122,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // What was written so far was a word on the way to it.
         let named = matches!(
             call.name.as_str(),
-            "name_workspace" | "ask_person" | "put_on_canvas"
+            "name_workspace" | "ask_person" | "put_on_canvas" | "tell_work"
         );
         turn.gathers |= !(shows || named || self.stands);
         let complete = shows
@@ -1204,6 +1205,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::PutOnCanvas {} => {
                 r.body = json!("Your answer stands on their canvas, and the chat points to it.");
+            }
+            Tool::TellWork { .. } => {
+                r.body = json!("It has heard them and takes it in. Say so in one short sentence, in their language, and end.");
             }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {

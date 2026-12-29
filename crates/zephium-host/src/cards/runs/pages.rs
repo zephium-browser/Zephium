@@ -31,6 +31,8 @@ pub(super) struct Web {
     pub held: Held,
     /// Pages the reader was at that may be opened as well.
     opens: std::sync::Mutex<HashSet<String>>,
+    /// A run opens so many at once, and leaves room for the others.
+    turns: tokio::sync::Semaphore,
 }
 
 /// The page whose offers the run may still take up. No other page comes into
@@ -154,6 +156,7 @@ impl Web {
             wanted: Arc::default(),
             held,
             opens: Default::default(),
+            turns: tokio::sync::Semaphore::new(real::FOR_ONE),
         }
     }
 
@@ -167,6 +170,7 @@ impl Web {
         if !asked.unwrap_or_default() {
             return Err(Error::Unavailable);
         }
+        let _turn = self.turns.acquire().await;
         let real = real::Real {
             engine: &runs.engine,
             partition: runs.search.partition(),

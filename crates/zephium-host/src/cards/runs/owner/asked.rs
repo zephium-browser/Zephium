@@ -811,7 +811,7 @@ fn pages() {
         let key = Key {
             profile: zephium_core::ids::ProfileId::generate(),
             space: p::SpaceId::generate(),
-            workspace: WorkspaceId::generate(),
+            workspace: p::WorkspaceId::generate(),
             run: ResourceId::generate(),
         };
         let mut reads = tokio::task::JoinSet::new();

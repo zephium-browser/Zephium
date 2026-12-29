@@ -278,6 +278,14 @@ pub trait Host: Send + Sync {
         async { Vec::new() }
     }
     fn responding(&self) {}
+    /// What else goes on in this workspace for the person, as they asked it.
+    fn at_work(&self, _key: Key) -> Vec<(ResourceId, String)> {
+        vec![]
+    }
+    /// Gives their own words to another one that is still at work here.
+    fn tell(&self, _key: Key, _run: ResourceId, _words: String) -> Result<()> {
+        Err(Error::Missing)
+    }
     fn uses_memory(&self) -> bool {
         true
     }
@@ -665,6 +673,7 @@ impl LeadModel {
             results: false,
             unnamed: false,
             memories: false,
+            others: false,
             acts: false,
             last: true,
             stronger: false,

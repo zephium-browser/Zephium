@@ -976,6 +976,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.state.request.aside = false;
                 self.events.push(Event::Placed);
             }
+            Tool::TellWork { work } => {
+                let others = &self.state.chat.others;
+                let other = work.checked_sub(1).and_then(|n| others.get(n)).copied();
+                let other = other.ok_or_else(|| why("There is no such work".into()))?;
+                // Whatever a page said may have led to this from there on.
+                if !self.may_ask() {
+                    return Err(why("You have begun yourself, so answer them".into()));
+                }
+                // Their own words, never what was made of them.
+                let words = self.state.request.words.clone();
+                (self.host.tell(key, other, words))
+                    .map_err(|_| why("It is done by now, so answer them yourself".into()))?;
+            }
             Tool::ProposeWatch {
                 source,
                 below,
