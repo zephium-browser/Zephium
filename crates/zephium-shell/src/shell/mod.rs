@@ -460,6 +460,9 @@ pub struct Shell {
     side_aside: bool,
     /// What the view went along to last, and from how near at least.
     followed: Option<(Rect, f32)>,
+    /// The view is where it was left, and whether anything lies there is not
+    /// known yet.
+    unsure: bool,
     /// Where the view came to rest at what was asked last.
     rests: Option<rest::Rests>,
     /// Looks again once nothing in it moves any more.
@@ -872,6 +875,7 @@ impl Shell {
             island_bounds: None,
             side_aside: false,
             followed: None,
+            unsure: false,
             rests: None,
             looks_again: None,
             cleared: gpui::px(0.),

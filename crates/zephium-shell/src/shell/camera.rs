@@ -53,6 +53,20 @@ pub fn reveal(camera: Camera, world: Rect, area: Area) -> Camera {
     Camera::new(camera.center - Point::new(dx, dy).scaled(1. / z), z)
 }
 
+/// Where to look instead when nothing of `all` is in sight: at the nearest of
+/// them, at a size that can be read.
+pub fn found(camera: Camera, all: &[Rect], area: Area) -> Option<Camera> {
+    let apart = |world: &Rect| {
+        let (r, f) = (camera.project(*world, area.view), area.free);
+        let gap = |lo: f32, hi: f32, a: f32, b: f32| (a - hi).max(lo - b).max(0.);
+        let dx = gap(r.origin.x, r.end().x, f.origin.x, f.end().x);
+        dx.hypot(gap(r.origin.y, r.end().y, f.origin.y, f.end().y))
+    };
+    let near = all.iter().min_by(|a, b| apart(a).total_cmp(&apart(b)))?;
+    let away = apart(near) > 0.;
+    away.then(|| fit(near.expand(Point::new(40., 40.)), area, 0.4, 1.))
+}
+
 /// Where to land after leaving `card`: the view from before when it still
 /// shows the card and its neighbours, else the nearest view that does.
 pub fn landing(before: Camera, card: Rect, near: Rect, area: Area) -> Camera {
@@ -81,6 +95,18 @@ mod tests {
             view: Rect::new(232., 0., 1048., 820.),
             free: Rect::new(260., 20., 992., 716.),
         }
+    }
+
+    #[test]
+    fn an_empty_view_finds_what_is_nearest_and_any_other_stays() {
+        let near = Rect::new(4000., 0., 400., 300.);
+        let all = [Rect::new(-9000., 0., 400., 300.), near];
+        let empty = Camera::new(Point::new(1000., 0.), 1.);
+        let to = found(empty, &all, area());
+        assert!(to.is_some_and(|to| shows(to, near, area())));
+        let part = Camera::new(Point::new(3700., 0.), 1.);
+        assert!(found(part, &all, area()).is_none());
+        assert!(found(empty, &[], area()).is_none());
     }
 
     #[test]

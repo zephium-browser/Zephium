@@ -356,6 +356,14 @@ impl Shell {
                 self.converse(None, w, cx);
             }
             T::Help(intent) => self.run_intent(intent.clone(), w, cx),
+            T::GoOn(run) => {
+                let row = self.store.state.runs.entries.get(run);
+                let Some((key, words)) = row.map(|row| (row.key, row.words.clone())) else {
+                    return;
+                };
+                self.view_agent(*run, w, cx);
+                self.start_agent(words, Some(key), w, cx);
+            }
             T::Change(run) => {
                 let asked = self.dialogue.read(cx).came(*run).map(|(asked, _)| asked);
                 let Some(asked) = asked.map(ToString::to_string) else {

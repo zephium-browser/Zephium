@@ -423,6 +423,37 @@ impl Shell {
             .filter(|_| self.cards().is_empty() && !covered);
         let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
+        self.unsure = true;
+    }
+
+    /// Goes to what is nearest once where the view was left turns out to be
+    /// empty. Answers come after the cards, so it waits for them.
+    pub(super) fn find_sight(&mut self, cx: &mut Context<Self>) {
+        if !self.unsure || self.place != Place::Canvas {
+            return;
+        }
+        if self.canvas.read(cx).touched() {
+            self.unsure = false;
+            return;
+        }
+        if self.looks_for_answer() {
+            return;
+        }
+        self.unsure = false;
+        let search = self.search.read(cx);
+        let all: Vec<Rect> = (self.cards().iter())
+            .filter(|c| self.laid(c))
+            .map(|c| self.surroundings(c.id).map_or(c.bounds.rect(), |s| s.1))
+            .chain(self.answer_layer.read(cx).span(cx))
+            .chain(self.connected.workflow.rect)
+            .chain(search.bounds())
+            .chain(search.open_bounds())
+            .chain(self.day_rect())
+            .collect();
+        let now = self.canvas.read(cx).camera();
+        if let Some(to) = camera::found(now, &all, self.area()) {
+            self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+        }
     }
 
     /// A workspace comes in from where it stands in the list, seen from the

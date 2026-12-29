@@ -49,9 +49,12 @@ impl PartialEq for Seen {
     }
 }
 
-/// The run each answer on the canvas came from.
+/// The run each question and each answer on the canvas belongs to.
 fn answers(cards: &Cards) -> HashMap<CardId, ResourceId> {
     let of = |card: &p::Card| {
+        if let p::CardKind::AgentSession(run) = card.kind {
+            return Some((card.id, run));
+        }
         let (p::CardKind::Answer(_), p::Origin::Agent(session)) = (&card.kind, card.origin) else {
             return None;
         };
@@ -93,6 +96,21 @@ fn shortly(view: &AnswerView) -> Option<Section> {
     }
     // Back to the end of a sentence, or of a word where there is none.
     pace::cut(&said, SHORT, true).or_else(|| pace::cut(&said, SHORT, false))
+}
+
+/// What takes a question up again where it stopped.
+fn goes_on(row: &RunView) -> Option<SharedString> {
+    use runs::Error as E;
+    use zephium_core::work::model::WorkModelError as M;
+    if row.live || row.by.is_some() || row.state.closed() {
+        return None;
+    }
+    match row.error {
+        // Nobody knows what came of the last thing it did.
+        Some(E::Unknown) => None,
+        None | Some(E::Capacity | E::Model(M::ContextTooLong)) => Some("Continue".into()),
+        Some(_) => Some("Try again".into()),
+    }
 }
 
 /// The answer is said in full already.
@@ -241,8 +259,8 @@ impl Shell {
         Some(Fault { what, helps })
     }
 
-    /// The run whose answer was at hand when this was asked: this goes on
-    /// from it.
+    /// The run this was asked after, or whose answer was at hand then: this
+    /// goes on from it.
     fn goes_on_from(
         &self,
         run: ResourceId,
@@ -259,7 +277,7 @@ impl Shell {
         let of = |id: CardId| answers.get(&id).copied();
         with.chain(from)
             .filter_map(of)
-            .filter(|of| *of != run)
+            .filter(|of| *of != run && !self.works_outside(*of))
             .max()
     }
 
@@ -299,6 +317,7 @@ impl Shell {
             let name = head.map(SharedString::from).or_else(|| view.title_of());
             let read = view.pages();
             Lies {
+                seen: view.has_to_be_seen(),
                 name: name.unwrap_or_else(|| row.words.clone().into()),
                 line: match read {
                     0 => self.tr("On the canvas").into(),
@@ -330,6 +349,7 @@ impl Shell {
             lies,
             streaming: row.streaming.clone(),
             asks: back.or(asks).map(|words| Section::Text { words }),
+            goes_on: goes_on(row),
             ended: (over || row.error.is_some()).then(|| match row.error {
                 Some(_) => said_of(row),
                 None => "Stopped".into(),
