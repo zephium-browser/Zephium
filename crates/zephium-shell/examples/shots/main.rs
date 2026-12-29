@@ -1097,7 +1097,7 @@ fn render(
             act(&mut cx, &|s, w, cx| {
                 s.pretend_watch(rows.clone(), name == "sheet", w, cx);
                 if matches!(name, "found" | "many") {
-                    s.show_panel(Some(places::Panel::Needs), cx);
+                    s.show_bell(cx);
                 }
             })?;
         }
@@ -2049,13 +2049,10 @@ fn render(
                 if shot == Shot::Needs(0) {
                     s.stop_before(Some(stop_view(1)), cx);
                 }
-                s.show_panel(
-                    Some(match shot {
-                        Shot::Needs(_) => places::Panel::Needs,
-                        _ => places::Panel::Knows,
-                    }),
-                    cx,
-                );
+                match shot {
+                    Shot::Needs(_) => s.show_bell(cx),
+                    _ => s.show_panel(Some(places::Panel::Knows), cx),
+                }
                 if shot == Shot::Knows(1) {
                     s.correct_fact(1.into(), w, cx);
                 }

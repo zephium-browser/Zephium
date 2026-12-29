@@ -461,14 +461,17 @@ impl Shell {
         let card = div()
             .id("opened-task")
             .w_full()
-            .bg(look.tone.raised)
-            // In a list a wide shadow would be cut by its edge.
-            .shadow(look.shadow(if self.places.planner.lies_over() {
-                Depth::Overlay
-            } else {
-                Depth::Control
-            }))
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+            // In a list it is the row itself, grown. Only what lies over
+            // something else is a piece of its own.
+            .map(|el| {
+                if self.places.planner.lies_over() {
+                    el.bg(look.tone.raised)
+                        .shadow(look.shadow(Depth::Overlay))
+                        .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+                } else {
+                    el.bg(look.fill.quiet).rounded(radius::groove())
+                }
+            })
             // Not before the press ends: what is pressed would move away.
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 let menu = s.menu_subject(cx).is_some();

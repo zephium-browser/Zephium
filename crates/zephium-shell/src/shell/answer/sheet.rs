@@ -720,7 +720,7 @@ impl AnswerLayer {
         part: f32,
         sight: &Sight,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let s = sight.scale;
         let question = self.question.take();
         let work = question
@@ -730,7 +730,7 @@ impl AnswerLayer {
         self.question = question;
         let high = self.fold_high.clone();
         let whole = high.get();
-        div()
+        let body = div()
             .relative()
             .overflow_hidden()
             .h(s.at(whole * part))
@@ -761,7 +761,8 @@ impl AnswerLayer {
                         .left_0()
                         .size_full(),
                     ),
-            )
+            );
+        zephium_ui::movement::pointer_when(self.fold.heads_open(), body)
     }
 
     /// The sheet's foot: where the run stands while there is more to come,

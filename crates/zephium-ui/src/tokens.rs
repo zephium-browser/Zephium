@@ -83,7 +83,7 @@ colours! {
     /// The main button: the strongest thing in its place, in ink.
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
     /// The sidebar's own pieces while they lie on it.
-    Raised { tile, tile_hover, tile_pressed, slip, }
+    Raised { tile, tile_hover, tile_pressed, tile_on, slip, }
     /// What a person can be told by. The order is kept with each profile.
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
@@ -689,6 +689,8 @@ numbers! {
         menu_wide: Pixels,
         menu_max: Pixels,
         peek: Pixels,
+        notices: Pixels,
+        notices_high: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),
         pad_m: (Pixels, Pixels),

@@ -189,7 +189,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.go_in(cx);
     })?;
     shots.film("08-turning-b", 4)?;
-    tell(shots, |s, w, cx| s.show_tool(Tool::Bell, w, cx))?;
+    tell(shots, |s, _, cx| s.show_bell(cx))?;
     shots.take("09-bell-over-page")?;
     tell(shots, |s, _, cx| s.keep_card(true, cx))?;
     shots.film("10-keeping", 6)?;

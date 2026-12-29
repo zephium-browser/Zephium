@@ -731,14 +731,13 @@ impl RenderOnce for ListRow {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().step(text::label()).one_line().child(self.name))
+                    .child(div().step(text::label()).child(Name::new(self.name)))
                     .when_some(self.detail.filter(|d| !d.is_empty()), |el, detail| {
                         el.child(
                             div()
                                 .step(text::small())
-                                .one_line()
                                 .text_color(look.ink.secondary)
-                                .child(detail),
+                                .child(Name::new(detail)),
                         )
                     })
             } else {
@@ -759,9 +758,8 @@ impl RenderOnce for ListRow {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .one_line()
                                 .text_color(look.ink.tertiary)
-                                .child(detail),
+                                .child(Name::new(detail)),
                         )
                     })
             })

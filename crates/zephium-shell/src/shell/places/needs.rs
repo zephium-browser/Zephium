@@ -8,7 +8,7 @@ use zephium_host::watching::{Key as WatchKey, WatchAsk};
 use zephium_ui::parts::{ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
 
-use super::{Panel, PlaceIntent, TaskState};
+use super::{PlaceIntent, TaskState};
 use crate::model::{CardId, ResourceId, SpaceId, WorkspaceId};
 use crate::shell::ask::{self, Question};
 use crate::shell::connect::agent;
@@ -61,6 +61,22 @@ pub(in crate::shell) enum Act {
     Notification(u64, crate::shell::page_notices::Response),
 }
 
+impl Act {
+    /// Whether it leads somewhere else, and is not dealt with on the spot.
+    pub(super) fn goes(&self) -> bool {
+        use crate::shell::page_notices::Response;
+        matches!(
+            self,
+            Self::Open(_)
+                | Self::Page(_)
+                | Self::Task(_)
+                | Self::Space(_)
+                | Self::Finding(_, _, true)
+                | Self::Notification(_, Response::Open)
+        )
+    }
+}
+
 /// One line of the bell.
 pub(in crate::shell) struct Need {
     pub key: SharedString,
@@ -71,6 +87,8 @@ pub(in crate::shell) struct Need {
     /// The run it is about.
     pub run: Option<ResourceId>,
     pub asks: SharedString,
+    /// Who asks and where, over a question that stands for itself.
+    pub over: SharedString,
     pub means: SharedString,
     pub facts: Vec<(&'static str, SharedString)>,
     /// When it was and what it belongs to.
@@ -99,6 +117,7 @@ impl Need {
             by: None,
             run: None,
             asks: asks.into(),
+            over: "".into(),
             means: "".into(),
             facts: vec![],
             about: "".into(),
@@ -248,7 +267,7 @@ impl Shell {
         if let Some(card) = page.next() {
             self.need_act(&Act::Page(card), window, cx);
         } else if self.answers_here(run) {
-            self.bring(Panel::Needs, cx);
+            self.show_bell(cx);
         } else {
             self.place_intent(PlaceIntent::OpenTask(run), window, cx);
         }
@@ -378,22 +397,23 @@ impl Shell {
             if let Some(q) = self.asked_by_program(task.id) {
                 // Two rows for a task and its run would ask the same twice.
                 if task.id == q.run && !q.answered {
-                    let who = self.program_name(q.client);
+                    let given = self.work.given.iter().find(|i| i.run == Some(q.run));
+                    let home = named(
+                        task.workspace.as_ref().map(|(_, name)| name.clone()),
+                        task.space.clone(),
+                    );
                     needs.push(Need {
                         place: Some(q.workspace),
                         tone: Tone::Wait,
                         by: Some(RunState::Waiting),
                         run: Some(q.run),
                         asked: Some(q.run),
-                        about: named(
-                            task.workspace.as_ref().map(|(_, name)| name.clone()),
-                            task.space.clone(),
-                        ),
-                        ..Need::new(
-                            format!("asked-{}", q.id),
-                            Sign::Agent,
-                            format!("{who} asks about “{}”", task.title),
-                        )
+                        over: named(Some(home), Some(self.program_name(q.client))),
+                        // Its words are written in the row itself.
+                        opens: given
+                            .filter(|_| !self.writes_answer(q.id))
+                            .map(|item| Act::Task(item.task)),
+                        ..Need::new(format!("asked-{}", q.id), Sign::Agent, q.words.clone())
                     });
                 }
                 continue;

@@ -17,8 +17,8 @@ use zephium_ui::{
         answer::{site_mark, Scale},
         place::{self, Empty, GroupHead},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, ListRow, RunState, Segment, Segmented, Stand, StandButton,
-        StandMark, Typed as _, Weight,
+        Button, ButtonKind, ButtonSize, ListRow, Name, RunState, Segment, Segmented, Stand,
+        StandButton, StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -290,7 +290,6 @@ impl Shell {
         self.load_list(cx);
         if !cx.has_active_drag() {
             self.places.planner.gap = None;
-            self.places.planner.leaf = None;
         }
         let folded = side || place::narrow(room);
         let nav = !folded && !apart;
@@ -341,12 +340,8 @@ impl Shell {
         let outside = open
             .filter(|e| !on_board && !plan.visible().contains(&e.task.id))
             .map(|e| self.render_opened(e, two_lines, window, cx));
-        // The days ahead take the place of what the list folds away for later.
-        let ahead = !on_board && plan.days_ahead(self.today());
-        let free = ahead && plan.lines.is_empty();
-        let after = (ahead && !free).then(|| self.days_ahead("", wide, cx));
-        let body = if free || plan.rows().is_empty() {
-            self.no_tasks(wide, cx)
+        let body = if plan.rows().is_empty() {
+            self.no_tasks(cx)
         } else if on_board {
             self.task_board(wide, cx)
         } else {
@@ -387,7 +382,6 @@ impl Shell {
                     .child(body),
             )
             .children(self.list_foot(cx))
-            .children(after)
             .children(over);
         self.place_frame(At::Tasks, "tasks-place", cx)
             .flex_row()
@@ -579,7 +573,7 @@ impl Shell {
         })
     }
 
-    fn no_tasks(&self, room: Pixels, cx: &Context<Self>) -> AnyElement {
+    fn no_tasks(&self, cx: &Context<Self>) -> AnyElement {
         let plan = &self.places.planner;
         if plan.page.is_none() {
             // It is read in a moment, which needs no words.
@@ -613,8 +607,17 @@ impl Shell {
             ),
             List::Project(_) => ("An empty project", "Write its first task above."),
         };
-        if matches!(plan.list, List::Today | List::All) {
-            return self.days_ahead(name, room, cx);
+        if about.is_empty() {
+            // A day with nothing in it needs no more than a word, where the
+            // first task will stand.
+            return div()
+                .id("no-tasks")
+                .px(space::s16())
+                .pt(space::s12())
+                .step(text::body())
+                .text_color(cx.look().ink.tertiary)
+                .child(name)
+                .into_any_element();
         }
         Empty::new(name, about).into_any_element()
     }
@@ -761,7 +764,7 @@ impl Shell {
                     .text_color(cx.look().ink.primary)
                     .child("Tasks"),
             )
-            .child(self.task_nav(true, cx).flex_1().min_h_0())
+            .child(self.task_nav(true, cx).flex_1().min_h_0().pt(space::s8()))
             .into_any_element()
     }
 
@@ -978,7 +981,6 @@ impl Shell {
         let (when, late) = self.say_when(t);
         let title = div()
             .min_w_0()
-            .one_line()
             .step(if two_lines {
                 text::label()
             } else {
@@ -989,7 +991,14 @@ impl Shell {
             } else {
                 look.ink.primary
             })
-            .child(t.title.clone());
+            .map(|el| {
+                // Beside a page a long name may take a second line.
+                if two_lines {
+                    el.line_clamp(2).text_ellipsis().child(t.title.clone())
+                } else {
+                    el.child(Name::new(t.title.clone()))
+                }
+            });
         let has = self.who_has(id, cx).filter(|_| !closed);
         let (has, doing) = match has {
             Some((at, words, mark)) => {
@@ -1093,6 +1102,11 @@ impl Shell {
                     })),
                 )
             });
+        let first = |el: gpui::Div| {
+            el.when(two_lines, |el| el.h(text::label().line))
+                .flex()
+                .items_center()
+        };
         let row = div()
             .id(key("task"))
             .role(gpui::Role::ListItem)
@@ -1106,15 +1120,20 @@ impl Shell {
             .items_center()
             .min_h(row_height(two_lines))
             .py(space::s6())
+            // What stands beside the name keeps to its first line.
+            .when(two_lines, |el| {
+                el.items_start()
+                    .py((row_height(true) - text::label().line) / 2.)
+            })
             .gap(space::s12())
             .px(space::s8())
             .rounded(radius::row())
             .cursor_pointer()
             .when(marked, |el| el.bg(look.fill.quiet))
             .when(!marked, |el| el.hover(|el| el.bg(look.fill.quiet_hover)))
-            .child(mark)
+            .child(first(div().flex_none()).child(mark))
             .child(words)
-            .children(ends.then_some(end))
+            .children(ends.then(|| first(end)))
             .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, cx| {
                 s.places.hands.tasks.cursor = Some(id);
                 if event.modifiers().shift || event.modifiers().secondary(cx) {
@@ -1136,8 +1155,6 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             );
-        #[cfg(all(debug_assertions, feature = "check-app"))]
-        let row = crate::shell::check::locate(row, self.places.row.clone());
         let row = if self.places.hands.tasks.cursor == Some(id) {
             self.spot("row", row.into_any_element()).into_any_element()
         } else {

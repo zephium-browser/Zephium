@@ -343,7 +343,12 @@ impl Shell {
     }
 
     fn standing_need(&self, i: usize, need: &Need, look: &Look, cx: &mut Context<Self>) -> Div {
-        let answers = need.answers.iter().enumerate().rev();
+        // What a program asks is answered where its task is.
+        let there = need.opens.clone().filter(|_| need.asked.is_some());
+        let mut answers = need.answers.clone();
+        answers
+            .extend(there.map(|act| ("Answer".into(), zephium_ui::parts::ButtonKind::Usual, act)));
+        let answers = answers.iter().enumerate().rev();
         let answers: Vec<_> = answers
             .map(|(j, (name, kind, act))| {
                 let (shell, act) = (cx.weak_entity(), act.clone());
@@ -358,11 +363,9 @@ impl Shell {
         let words = |words: SharedString, step, ink| {
             div().step(step).text_color(ink).line_clamp(2).child(words)
         };
-        let about = if need.about.is_empty() {
-            "Waits for you".into()
-        } else {
-            need.about.clone()
-        };
+        let about = [&need.about, &need.over];
+        let about = about.into_iter().find(|about| !about.is_empty());
+        let about = about.cloned().unwrap_or_else(|| "Waits for you".into());
         div()
             .flex()
             .flex_col()

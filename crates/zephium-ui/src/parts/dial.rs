@@ -198,6 +198,9 @@ impl RenderOnce for Dial {
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
         let turned = window.use_keyed_state((self.id.clone(), "turn"), cx, |_, _| None::<Turn>);
+        if !crate::movement::takes_pointer(window) && turned.read(cx).is_some() {
+            turned.update(cx, |turn, _| *turn = None);
+        }
         let tracking = turned.clone();
         let turns = self.change.clone();
         let sets = turns.is_some();
