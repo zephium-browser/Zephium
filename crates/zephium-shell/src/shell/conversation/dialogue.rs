@@ -189,6 +189,8 @@ pub struct Dialogue {
     front: Front,
     /// The last one in front.
     last: Option<ResourceId>,
+    /// The last that has an answer, which may stand before it.
+    answered: Option<ResourceId>,
     /// What is said now goes on from this one.
     from: Option<ResourceId>,
     /// What went on from what, before the canvas says so.
@@ -314,6 +316,7 @@ impl Dialogue {
             turns: IndexMap::new(),
             front: Front::default(),
             last: None,
+            answered: None,
             from: None,
             joined: HashMap::new(),
             again: false,
@@ -608,6 +611,7 @@ impl Dialogue {
         let mut rows = vec![];
         let last = self.runs().next();
         self.last = last;
+        self.answered = None;
         for (&run, turn) in self.turns.iter().filter(|(_, t)| Some(t.first) == first) {
             rows.push(Row::Asked(run));
             let came = &turn.came;
@@ -650,6 +654,7 @@ impl Dialogue {
             }
             if all && !came.live && came.view.as_ref().is_some_and(|v| !v.blocks.is_empty()) {
                 rows.push(Row::After(run));
+                self.answered = Some(run);
             }
         }
         if self.sending.is_some() {
@@ -865,8 +870,16 @@ impl Dialogue {
                 let page = self.page(run, n, cx);
                 let said = came.short.as_ref()?;
                 let (whole, into) = turn.flow.at();
-                match whole {
-                    0 => page.said(&pace::cut(said, into, turn.flow.is_calm())?)?,
+                let cut = match whole {
+                    0 => Some(pace::cut(said, into, turn.flow.is_calm())?),
+                    _ => None,
+                };
+                let said = cut.as_ref().unwrap_or(said);
+                match (said, &came.view) {
+                    // It stands nowhere else, so it leads to its pages here.
+                    (Section::Text { words }, Some(view)) if came.brief => {
+                        page.told(self.answers.read(cx).margin_words(view, words, cx))
+                    }
                     _ => page.said(said)?,
                 }
             }
@@ -1096,7 +1109,7 @@ impl Dialogue {
     /// What can be done with an answer. Under the last one it is seen at
     /// once, under the others when one points at them.
     fn after(&self, run: ResourceId, came: &Came, cx: &Context<Self>) -> AnyElement {
-        let last = self.last == Some(run);
+        let last = self.answered == Some(run);
         let icon = |id: &'static str, sign, name: &'static str, intent| {
             Button::icon(id, sign, name)
                 .size(ButtonSize::Small)

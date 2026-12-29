@@ -553,6 +553,26 @@ impl Pages<'_> {
             )
     }
 
+    pub(super) fn is_answer(&self, n: Citation) -> bool {
+        let source = self.sources.get(usize::from(n).wrapping_sub(1));
+        source.is_some_and(|s| s.page.is_none() && matches!(s.kind, CardKind::Answer(_)))
+    }
+
+    /// The page an answer from before had the figures of this sentence from:
+    /// the shortest passage that has them all. Without a figure nobody knows.
+    pub(super) fn stated_on(&self, sentence: &str) -> Option<Citation> {
+        let sought = sought(sentence);
+        let all = (!sought.is_empty()).then(|| self.figures())?;
+        let pages = (1..).zip(self.sources).filter(|(_, s)| s.page.is_some());
+        pages
+            .filter(|(n, _)| {
+                let told = all.page(*n);
+                told.is_some_and(|told| sought.iter().all(|v| told.holds(v)))
+            })
+            .min_by_key(|(_, s)| s.text.len())
+            .map(|(n, _)| n)
+    }
+
     /// Whether an answer from before says all of these.
     fn said_before(&self, sought: &[Figure]) -> bool {
         let all = self.figures();
@@ -655,6 +675,33 @@ mod tests {
         }
         // How far, how much of it, and what only bears a number.
         assert_eq!(told("10m deep, 3 M5 chips, 48 MP"), ["10", "3", "5", "48"]);
+    }
+
+    /// A question that goes on from an answer may name that answer. What a
+    /// person wants to see is the page, at the words themselves.
+    #[test]
+    fn a_mark_of_the_answer_before_leads_to_its_page() {
+        let line = "product: A7C II | resolution: 33 MP | body only";
+        let mut before = page("https://camera.example", "33 MP [1], and light", false);
+        before.page = None;
+        before.kind = CardKind::Answer(ResourceId::generate());
+        let whole = format!("{line}\nWhat others say of it");
+        let sources = [
+            before,
+            page("https://camera.example", &whole, false),
+            page("https://camera.example", line, false),
+        ];
+        let pages = Pages::new(&sources, "What resolution does it have?");
+        let marks = |answer: &str| match &read(answer, &pages)[..] {
+            [Part::Written {
+                section: Section::Text { words },
+                ..
+            }] => words.iter().filter_map(Span::page).collect::<Vec<_>>(),
+            _ => panic!("no words"),
+        };
+        assert_eq!(marks("It has 33 MP [1]."), [3]);
+        assert!(marks("It has 45 MP [1].").is_empty());
+        assert!(marks("It is light [1].").is_empty());
     }
 
     #[test]

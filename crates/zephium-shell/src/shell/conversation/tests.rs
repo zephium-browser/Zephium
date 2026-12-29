@@ -227,3 +227,53 @@ fn a_restart_brings_the_last_answer_of_the_canvas_back() -> anyhow::Result<()> {
         })
     })
 }
+
+/// A sentence that stands nowhere else says itself which page it is from, and
+/// leads to that page's own words.
+#[test]
+fn a_short_answer_keeps_the_mark_of_its_page() -> anyhow::Result<()> {
+    use zephium_host::cards::runs::{Section, Span};
+    use zephium_ui::parts::answer::Run;
+
+    use crate::shell::answer::{AnswerView, Block, Part, Source};
+
+    let words = vec![
+        Span::Plain("The body has 33 MP.".into()),
+        Span::Says {
+            page: 1,
+            words: "resolution: 33 MP".into(),
+        },
+    ];
+    let part = Part::Written(Section::Text {
+        words: words.clone(),
+    });
+    let page = Source {
+        card: None,
+        site: "cameras.example.org".into(),
+        icon: None,
+        title: "A7C II body".into(),
+        url: None,
+        live: false,
+        entered: false,
+        picture: None,
+    };
+    let view = AnswerView {
+        card: crate::model::CardId::generate(),
+        asked: "".into(),
+        blocks: vec![Block { id: 0, part }],
+        sources: vec![page],
+        next: None,
+        said: None,
+        stands: None,
+        road: None,
+    };
+    assert_eq!(view.own_words(1), Some("resolution: 33 MP"));
+    assert_eq!(view.own_words(2), None);
+    run(|b| {
+        b.update(|s, _, cx| {
+            let runs = s.answers().read(cx).margin_words(&view, &words, cx);
+            assert!(matches!(&runs[..], [Run::Plain(_), Run::Mark(mark)]
+                if mark.source == 1 && mark.site == "cameras.example.org"));
+        })
+    })
+}

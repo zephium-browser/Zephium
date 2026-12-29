@@ -201,7 +201,8 @@ impl Panel {
                 }
                 _ => row.name.clone(),
             };
-            launcher.rows.iter().map(named).collect()
+            let all = launcher.rows.iter().chain(&launcher.late);
+            all.map(named).collect()
         })
     }
 

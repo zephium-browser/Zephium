@@ -85,23 +85,31 @@ impl Page {
         self.section(0, section, text::reading())
     }
 
+    /// The same, where the words are set already.
+    pub fn told(&self, runs: Vec<Run>) -> AnyElement {
+        self.prose(0, runs, text::reading()).into_any_element()
+    }
+
+    fn prose(&self, id: u16, runs: Vec<Run>, step: Step) -> Prose {
+        Prose {
+            id: format!("said-{id}").into(),
+            runs,
+            step,
+            ink: self.look.ink.primary,
+            lines: None,
+            trace: self.trace.clone(),
+            open: self.open.clone(),
+            scale: self.scale,
+        }
+    }
+
     fn section(&self, id: u16, section: &Section, step: Step) -> Option<AnyElement> {
         let (look, s) = (&self.look, self.scale);
         Some(match section {
             Section::Title { text: words } | Section::Heading { text: words } => {
                 look::words(words.clone(), text::title(), 3, look.ink.primary, s).into_any_element()
             }
-            Section::Text { words } => Prose {
-                id: format!("said-{id}").into(),
-                runs: runs(words),
-                step,
-                ink: look.ink.primary,
-                lines: None,
-                trace: self.trace.clone(),
-                open: self.open.clone(),
-                scale: s,
-            }
-            .into_any_element(),
+            Section::Text { words } => self.prose(id, runs(words), step).into_any_element(),
             Section::List { style, items } => gpui::div()
                 .pl(s.at(4.))
                 .child(Lines {

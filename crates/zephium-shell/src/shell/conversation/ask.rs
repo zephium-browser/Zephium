@@ -1150,17 +1150,19 @@ impl Shell {
     ) {
         let i = usize::from(n).wrapping_sub(1);
         let row = self.store.state.runs.entries.get(&run);
+        let view = (self.dialogue.read(cx).came(run)).and_then(|(_, came)| came.view.clone());
         let found = row.and_then(|row| row.document.as_ref()).and_then(|doc| {
             let source = doc.sources.get(i)?;
             let (url, _) = source.page.as_ref()?;
-            let words = &source.text;
+            // Of a page it read as a whole only its own words can be found.
+            let says = view.as_ref().and_then(|view| view.own_words(n));
+            let words = says.unwrap_or(&source.text);
             let quote = words[..words.floor_char_boundary(2048)].to_owned();
             Some((source.card, url.clone(), quote))
         });
         // One that is no longer held says at least where it was.
         let found = found.or_else(|| {
-            let (_, came) = self.dialogue.read(cx).came(run)?;
-            let source = came.view.as_ref()?.sources.get(i)?;
+            let source = view.as_ref()?.sources.get(i)?;
             Some((source.card?, source.url.clone()?.to_string(), String::new()))
         });
         let Some((card, url, quote)) = found else {

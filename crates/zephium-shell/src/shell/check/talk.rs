@@ -104,15 +104,18 @@ impl<H: Capture> Check<'_, H> {
         }
     }
 
-    /// Goes over the answer with the pointer, line by line as an eye does,
-    /// until it is on the mark of the page. A mark stands within the words.
+    /// Goes over the last answer with the pointer, from its buttons upwards,
+    /// until it is on the mark of the page. A mark stands within the words,
+    /// and those of earlier answers stand above.
     fn citation(&mut self) -> Result<gpui::Point<gpui::Pixels>> {
         let keep = self
             .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
             .context("answer")?;
         let right = self.cx.update(|w, _| w.viewport_size().width)?;
-        let mut at = gpui::point(keep.x, size::field_bar() + space::s8());
-        while at.y < keep.y {
+        self.update(|s, _, cx| s.dialogue.update(cx, |d, _| d.cited.set(None)))?;
+        let top = size::field_bar() + space::s8();
+        let mut at = gpui::point(keep.x, keep.y);
+        while at.y > top {
             self.cx.update(|w, cx| {
                 w.dispatch_event(
                     PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -130,7 +133,7 @@ impl<H: Capture> Check<'_, H> {
             // Closer steps than a mark is wide or high.
             at.x += space::s6();
             if at.x >= right {
-                at = gpui::point(keep.x, at.y + space::s6());
+                at = gpui::point(keep.x, at.y - space::s6());
             }
         }
         anyhow::bail!("no mark of the page in the answer")
@@ -157,6 +160,7 @@ impl<H: Capture> Check<'_, H> {
                 .is_some_and(|t| t.keep.get().is_some())
         })
         .await?;
+        self.picture("talk-answered", Some(id)).await?;
         let at = self.citation()?;
         println!("SEEN the mark of the page at {at:?}");
         self.talk_step("passage lit", "hover matched the passage", |s| {

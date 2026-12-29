@@ -194,6 +194,16 @@ impl Sight {
 }
 
 impl AnswerLayer {
+    /// The words of an answer that is only told, with the pages they rest on.
+    pub(in crate::shell) fn margin_words(
+        &self,
+        doc: &AnswerView,
+        words: &[zephium_host::cards::runs::Span],
+        cx: &gpui::App,
+    ) -> Vec<zephium_ui::parts::answer::Run> {
+        self.runs(doc, words, &Sight::still(0., Scale(1.), cx.look()))
+    }
+
     pub(in crate::shell) fn margin(
         &mut self,
         doc: &AnswerView,

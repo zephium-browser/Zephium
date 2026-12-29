@@ -655,7 +655,8 @@ impl Tools {
                         state.passage_id = None;
                         state.passage = Some(if !found {
                             if scroll {
-                                state.error = Some("This passage is no longer on the page.");
+                                state.error =
+                                    Some("These words can’t be found on the page as it is now.");
                             }
                             PassageResult::Missing
                         } else if scroll {

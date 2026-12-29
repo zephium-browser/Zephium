@@ -87,6 +87,21 @@ impl AnswerView {
         self.blocks.iter().any(Block::written)
     }
 
+    /// The page's own words that a mark of it carries.
+    pub(in crate::shell) fn own_words(&self, n: Cite) -> Option<&str> {
+        let told = self.stands.iter().flat_map(|layout| &layout.words);
+        let sections = self.blocks.iter().filter_map(section);
+        let written = sections.flat_map(|section| match section {
+            Section::Text { words } | Section::Turned { words } => std::slice::from_ref(words),
+            Section::List { items, .. } => items,
+            _ => &[],
+        });
+        told.chain(written).flatten().find_map(|span| match span {
+            Span::Says { page, words } if *page == n => Some(words.as_str()),
+            _ => None,
+        })
+    }
+
     /// What could be asked next, in the words of the answer.
     pub(super) fn next_asks(&self) -> Vec<SharedString> {
         let next = self.blocks.iter().filter_map(|b| match section(b)? {
