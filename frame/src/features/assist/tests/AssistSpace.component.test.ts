@@ -6,6 +6,7 @@ import { PROFILE } from "$shared/testing/work-models";
 
 const native = vi.hoisted(() => ({
   status: vi.fn(),
+  environment: vi.fn(),
   pick: vi.fn(),
   styles: vi.fn(),
   toggle: vi.fn(),
@@ -17,6 +18,9 @@ const native = vi.hoisted(() => ({
   open: vi.fn(),
   new: vi.fn(),
   delete: vi.fn(async () => true),
+}));
+vi.mock("$domain/work-environment", () => ({
+  environmentSession: native.environment,
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -53,6 +57,33 @@ beforeEach(async () => {
   await follow(SPACE);
 });
 afterEach(() => session.dispose());
+
+test.each(["return to the same Space", "change chat", "close the panel"])(
+  "a pending Work selection stops when you %s",
+  async (change) => {
+    const original = session.conversation;
+    const pending = session.selectWork("w1");
+    if (change === "return to the same Space") {
+      session.follow("next", TAB);
+      session.follow(SPACE, TAB);
+      session.conversation = original;
+    } else if (change === "change chat") {
+      session.conversation = { ...session.conversation, id: "c2" };
+    } else {
+      session.dispose();
+    }
+    expect(await pending).toBe(false);
+    expect(native.environment).not.toHaveBeenCalled();
+    expect(session.notice).toBeNull();
+  },
+);
+
+test("Work stays closed when no environment can show the requested item", async () => {
+  native.environment.mockReturnValueOnce(null);
+  expect(await session.selectWork("w1")).toBe(false);
+  expect(native.environment).toHaveBeenCalledWith(PROFILE, SPACE);
+  expect(session.notice).toEqual({ reason: "unavailable" });
+});
 
 function pause<T>() {
   let resume!: (value: T) => void;

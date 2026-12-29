@@ -426,7 +426,9 @@ test("Continue in Work starts it; once started, Open in Work goes to Work", asyn
     event(2, { type: "block", block: 1, value: HANDOFF({ state: "started", work: "w1" }) }),
   );
   await screen.getByRole("button", { name: "Open in Work" }).click();
+  const { environmentSession } = await import("$domain/work-environment");
   await expect.poll(() => native.surface.mock.calls.at(-1)).toEqual(["work"]);
+  expect(environmentSession(PROFILE, SPACE)?.selected).toBe("w1");
 });
 
 test("Not now declines the handoff on its block", async () => {

@@ -89,12 +89,7 @@
 
   /** A started Work opens in Work mode, on that Work. */
   async function openWork(work: string) {
-    const current = session?.space;
-    if (current) {
-      const { environmentSession } = await import("$domain/work-environment");
-      environmentSession(viewProps.profile, current)?.show(work);
-    }
-    void surface.open("work");
+    if (await session?.selectWork(work)) void surface.open("work");
   }
 
   const empty = $derived(!session?.conversation.messages.length);

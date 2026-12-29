@@ -413,6 +413,22 @@ export class AssistSession {
     return result.work;
   }
 
+  async selectWork(work: string): Promise<boolean> {
+    const space = this.space;
+    if (!space) return false;
+    const version = this.spaceVersion;
+    const conversation = this.conversation.id;
+    const environment = await quietly(import("$domain/work-environment"), null);
+    if (version !== this.spaceVersion || conversation !== this.conversation.id) return false;
+    const target = environment?.environmentSession(this.profile, space);
+    if (!target) {
+      this.notice = { reason: "unavailable" };
+      return false;
+    }
+    target.show(work);
+    return true;
+  }
+
   /** The person points at a part of the page; it joins the next message. */
   async pick(url: string | null): Promise<void> {
     const space = this.space;
