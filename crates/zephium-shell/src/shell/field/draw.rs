@@ -20,6 +20,7 @@ use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
 
 use super::{card_sign, Pick, Row, Target};
 use crate::model::CardKind;
+use crate::shell::actions::TurnField;
 use crate::shell::island::Voice;
 use crate::shell::search::Mode;
 use crate::shell::{creature, view, Place, Shell};
@@ -212,6 +213,9 @@ impl Shell {
                 .size_0()
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
+                .on_action(
+                    cx.listener(|this, _: &TurnField, window, cx| this.field_tab(window, cx)),
+                )
                 .children(under)
                 .child(field)
                 .into_any_element(),

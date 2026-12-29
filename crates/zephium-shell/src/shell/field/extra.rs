@@ -130,7 +130,7 @@ impl Shell {
             && row.is_some_and(|row| matches!(row.pick, Pick::Search { .. }))
     }
 
-    /// What Return costs now, and what there is of it.
+    /// What Return can cost now. What there is of it stands in the menu.
     pub(in crate::shell) fn price(&self) -> Option<SharedString> {
         let Depth::With(extra) = self.field_depth() else {
             return None;
@@ -139,14 +139,8 @@ impl Shell {
         if offers.is_free(extra) || !self.searches() {
             return None;
         }
-        Some(
-            format!(
-                "Up to {} of {} credits",
-                regional(&offers.price(extra)?),
-                regional(&offers.left())
-            )
-            .into(),
-        )
+        let most = credits(&regional(&offers.price(extra)?));
+        Some(format!("Up to {most}").into())
     }
 
     /// Why the chosen source is not in this search.

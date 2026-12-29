@@ -120,6 +120,7 @@ pub mod actions {
             PreviousRecent,
             NextSlot,
             PreviousSlot,
+            TurnField,
             Reload,
             GoBack,
             GoForward,
@@ -224,6 +225,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("escape", gpui::NoAction {}, Some("Flyout")),
         KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
+        KeyBinding::new("tab", TurnField, Some("Field")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
     cx.bind_keys([

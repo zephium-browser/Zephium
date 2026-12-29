@@ -1245,6 +1245,29 @@ impl Shell {
         cx.notify();
     }
 
+    /// After a site's name Tab goes there; else it turns between searching
+    /// and the agent. A binding, as the window's own Tab comes before keys.
+    pub(super) fn field_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing(window, cx) || !self.field.focused(window, cx) {
+            return cx.propagate();
+        }
+        if self.field.waits {
+            self.focus_canvas(window, cx);
+            self.walk_offers("down", window, cx);
+            return;
+        }
+        let words = self.field.text(cx);
+        if self.field.folded {
+            cx.propagate();
+        } else if let Some(site) = self.site_named(&words) {
+            self.field.clear(window, cx);
+            self.turn_site(Some(site), window, cx);
+            self.field.typed_for = Some(words);
+        } else if self.can_turn() {
+            self.turn_agent(!self.agent_first(), window, cx);
+        }
+    }
+
     pub(super) fn field_key(
         &mut self,
         e: &KeyDownEvent,
@@ -1262,7 +1285,7 @@ impl Shell {
         }
         if self.field.waits {
             // Nothing is under the line: these keys are for what lies here.
-            if matches!(key, "up" | "down" | "tab" | "escape") {
+            if matches!(key, "up" | "down" | "escape") {
                 self.focus_canvas(window, cx);
                 if key != "escape" {
                     self.walk_offers("down", window, cx);
@@ -1273,20 +1296,6 @@ impl Shell {
             return;
         }
         let words = self.field.text(cx);
-        if key == "tab" && !self.field.folded {
-            // After a site's name it goes there; else Tab turns between
-            // searching and the agent.
-            if let Some(site) = self.site_named(&words) {
-                self.field.clear(window, cx);
-                self.turn_site(Some(site), window, cx);
-                self.field.typed_for = Some(words);
-            } else if self.can_turn() {
-                self.turn_agent(!self.agent_first(), window, cx);
-            }
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
         if key == "backspace" && words.is_empty() && self.field.against.is_some() {
             self.compare_no_more(window, cx);
             cx.stop_propagation();

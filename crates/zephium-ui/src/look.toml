@@ -96,6 +96,9 @@ groove = "white 0.1"
 # The piece that slides in a groove.
 slab = "grey 62"
 slab_hover = "grey 72"
+# The same on the window's material, whose brightness is not ours.
+slab_bare = "white 0.15"
+slab_bare_hover = "white 0.19"
 # The same in a switch, whose groove turns from empty to ink.
 slab_off = "grey 196"
 slab_on = "grey 26"
@@ -204,6 +207,8 @@ paper = "white 1"
 groove = "black 0.15"
 slab = "grey 255"
 slab_hover = "grey 255"
+slab_bare = "grey 255"
+slab_bare_hover = "grey 255"
 slab_off = "grey 255"
 slab_on = "grey 255"
 

@@ -208,10 +208,15 @@ impl RenderOnce for Segmented {
                     bounds.origin + gpui::point(at.left(), inset),
                     gpui::size(at.width(), bounds.size.height - inset * 2.),
                 );
+                let tones = if bare {
+                    [look.fill.slab_bare, look.fill.slab_bare_hover]
+                } else {
+                    [look.fill.slab, look.fill.slab_hover]
+                };
                 paint_slab(
                     &Piece {
-                        shade: if disabled {
-                            // It would show through the faded piece.
+                        shade: if disabled || tones[0].a < 1. {
+                            // It would show through the piece.
                             Bounds::default()
                         } else {
                             bounds
@@ -225,7 +230,7 @@ impl RenderOnce for Segmented {
                             },
                             Warm::from,
                         ),
-                        tones: [look.fill.slab, look.fill.slab_hover],
+                        tones,
                         lean: at.lean(),
                     },
                     &look,

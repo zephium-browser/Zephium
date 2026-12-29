@@ -3625,7 +3625,7 @@ fn a_source_of_the_service_is_added_to_one_search() -> anyhow::Result<()> {
             assert_eq!(s.field.text(cx), "products");
             s.turn_extra(Some(Extra::Products), w, cx);
             s.type_in_field("quiet headphones", w, cx);
-            assert_eq!(s.price().as_deref(), Some("Up to 15 of 412 credits"));
+            assert_eq!(s.price().as_deref(), Some("Up to 15 credits"));
             assert_eq!(s.field_depth(), Depth::With(Extra::Products));
             // An address costs nothing, and neither does the agent here.
             s.type_in_field("https://example.org/", w, cx);
@@ -3654,6 +3654,37 @@ fn a_source_of_the_service_is_added_to_one_search() -> anyhow::Result<()> {
             assert_eq!(s.extra(), None);
             assert_eq!(s.field_depth(), Depth::Engine);
         })
+    })
+}
+
+/// Tab turns between searching and the agent, and the words stay in hand.
+#[test]
+fn tab_turns_the_field_to_the_agent_and_back() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        let (first, _) = pages(b)?;
+        for page in [false, true] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.type_in_field("who wrote this", w, cx);
+            })?;
+            for asks in [true, false] {
+                b.settle(|_| true, |_| true)?;
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx)
+                })?;
+                b.update(|s, w, cx| {
+                    assert_eq!(s.field.agent, Some(asks), "over a page: {page}");
+                    assert!(s.field.focused(w, cx));
+                    assert_eq!(s.field.text(cx), "who wrote this");
+                })?;
+            }
+            b.update(|s, w, cx| s.field.close(w, cx))?;
+        }
+        Ok(())
     })
 }
 
