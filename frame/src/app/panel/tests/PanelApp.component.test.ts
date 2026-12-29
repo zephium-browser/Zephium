@@ -6,9 +6,13 @@ import PanelApp from "../PanelApp.svelte";
 
 const native = vi.hoisted(() => ({
   load: Promise.resolve(),
-  loading: vi.fn(),
+  launcher: vi.fn<typeof import("$features/search").loadLauncherPanel>(),
   loaded: vi.fn(),
-  read: vi.fn(async (key: string) => (key === "ui.reduce-motion" ? "false" : null)),
+  read: vi.fn(async (key: string) => {
+    if (key === "ui.reduce-motion") return "false";
+    if (key === "ui.code-font") return "system";
+    return null;
+  }),
   shortcuts: vi.fn(async () => []),
   uiInfo: vi.fn(async () => ({ material: "none" as const })),
   ready: vi.fn<() => Promise<PanelState>>(),
@@ -18,13 +22,12 @@ vi.mock("$features/search", async (original) => {
   const search = await original<typeof import("$features/search")>();
   return {
     ...search,
-    loadLauncherPanel: async () => {
-      native.loading();
+    loadLauncherPanel: native.launcher.mockImplementation(async () => {
       await native.load;
       const module = await search.loadLauncherPanel();
       native.loaded();
       return module;
-    },
+    }),
   };
 });
 vi.mock("$shared/ipc/bindings", async () => {
@@ -39,21 +42,28 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-let finishLoading: () => void;
+let release: () => void;
+
+async function finishLoading() {
+  release();
+  await native.launcher.mock.results[0]!.value;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  native.load = new Promise<void>((resolve) => (finishLoading = resolve));
+  native.load = new Promise<void>((resolve) => (release = resolve));
 });
 
 afterEach(async () => {
   await cleanup();
-  finishLoading();
+  release();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.material;
   delete document.documentElement.dataset.reduceMotion;
+  delete document.documentElement.dataset.codeFont;
 });
 
-test("loads the launcher before startup IPC and preserves a live setting during the import", async () => {
+test("loads the launcher before startup IPC and preserves live settings during the import", async () => {
   const screen = await render(PanelApp);
   let inputAtReady: HTMLInputElement | null = null;
   native.ready.mockImplementation(async () => {
@@ -74,15 +84,19 @@ test("loads the launcher before startup IPC and preserves a live setting during 
       mini: false,
     };
   });
-  await expect.poll(() => native.loading.mock.calls.length).toBe(1);
+  await expect.poll(() => native.launcher.mock.calls.length).toBe(1);
   emitNativeEvent("uiCommand", "preference.ui.reduce-motion=true");
+  emitNativeEvent("uiCommand", "preference.ui.code-font=jetbrains-mono");
+  emitNativeEvent("uiCommand", "preference.notes.enabled=false");
+  emitNativeEvent("uiCommand", "preference.tasks.enabled=false");
   expect(document.documentElement.dataset.reduceMotion).toBe("true");
+  expect(document.documentElement.dataset.codeFont).toBe("jetbrains-mono");
   expect(native.uiInfo).not.toHaveBeenCalled();
   expect(native.read).not.toHaveBeenCalled();
   expect(native.shortcuts).not.toHaveBeenCalled();
   expect(native.ready).not.toHaveBeenCalled();
 
-  finishLoading();
+  await finishLoading();
   await expect.poll(() => native.ready.mock.calls.length).toBe(1);
   for (const command of [native.uiInfo, native.read, native.shortcuts]) {
     expect(command.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -91,14 +105,25 @@ test("loads the launcher before startup IPC and preserves a live setting during 
   }
   expect(inputAtReady).toBeInstanceOf(HTMLInputElement);
   expect(document.documentElement.dataset.reduceMotion).toBe("true");
+  expect(document.documentElement.dataset.codeFont).toBe("jetbrains-mono");
+
+  const notes = screen.getByRole("button", { name: "Notes" });
+  const tasks = screen.getByRole("button", { name: "Tasks" });
+  await expect.element(notes).not.toBeInTheDocument();
+  await expect.element(tasks).not.toBeInTheDocument();
+  emitNativeEvent("uiCommand", "preference.notes.enabled=true");
+  await expect.element(notes).toBeInTheDocument();
+  await expect.element(tasks).not.toBeInTheDocument();
+  emitNativeEvent("uiCommand", "preference.tasks.enabled=true");
+  await expect.element(tasks).toBeInTheDocument();
 });
 
 test("unmount during launcher import never starts bootstrap IPC", async () => {
   await render(PanelApp);
-  await expect.poll(() => native.loading.mock.calls.length).toBe(1);
+  await expect.poll(() => native.launcher.mock.calls.length).toBe(1);
   await cleanup();
-  finishLoading();
-  await expect.poll(() => native.loaded.mock.calls.length).toBe(1);
+  await finishLoading();
+  expect(native.loaded).toHaveBeenCalledOnce();
   expect(native.uiInfo).not.toHaveBeenCalled();
   expect(native.read).not.toHaveBeenCalled();
   expect(native.shortcuts).not.toHaveBeenCalled();
