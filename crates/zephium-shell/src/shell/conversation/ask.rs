@@ -256,11 +256,11 @@ impl Shell {
     }
 
     /// What works in the conversation in front, the one asked last first.
-    fn works_here(&self, cx: &gpui::App) -> Option<runs::Key> {
+    fn works_here(&self, cx: &gpui::App) -> impl Iterator<Item = runs::Key> {
         let entries = &self.store.state.runs.entries;
-        let mut all = self.dialogue.read(cx).runs();
-        let works = all.find_map(|run| entries.get(&run).filter(|row| row.live));
-        works.map(|row| row.key)
+        let all = self.dialogue.read(cx).runs();
+        all.filter_map(|run| entries.get(&run).filter(|row| row.live))
+            .map(|row| row.key)
     }
 
     /// Stops one of them. The others go on.
@@ -755,7 +755,11 @@ impl Shell {
         let words = line.read(cx).value().trim().to_owned();
         let agent = &self.connected.agent;
         let begins = agent.aside && agent.start.is_some();
-        let works = self.works_here(cx);
+        // Of several, each is stopped where it stands.
+        let works = {
+            let mut here = self.works_here(cx);
+            here.next().filter(|_| here.next().is_none())
+        };
         let end = if !words.is_empty() {
             Button::icon("talk-send", Sign::Send, "Send")
                 .kind(ButtonKind::Main)
@@ -867,7 +871,7 @@ impl Shell {
     /// Known from the thing itself, without asking anybody.
     fn begins_with(&self, cx: &gpui::App) -> Option<Begins> {
         let begins = self.connected.agent.start.is_some();
-        if begins || self.works_here(cx).is_some() || !self.typed_here(cx).is_empty() {
+        if begins || self.works_here(cx).next().is_some() || !self.typed_here(cx).is_empty() {
             return None;
         }
         let site = |card: CardId| {
