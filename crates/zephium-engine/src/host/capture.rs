@@ -174,7 +174,7 @@ impl Tracks {
         before.camera = State::None;
         before.microphone = State::None;
         if before.screen == State::None {
-            now.stop_generation += 1;
+            now.stop_generation = now.stop_generation.saturating_add(1);
         }
         self.stopping.set(before);
         self.reported.set(now);
@@ -598,7 +598,7 @@ fn repeated_camera_stops_require_the_full_document_count_and_a_live_original() {
     tracks.reported.set(tracks.report(b"100").unwrap());
     tracks.reported.set(tracks.report(b"000").unwrap());
     assert!(tracks.granted(CAMERA));
-    for n in 2_u64..=4 {
+    for n in 2_u16..=4 {
         tracks.grant(CAMERA);
         tracks.reported.set(tracks.report(b"100").unwrap());
         tracks.revoke();

@@ -60,7 +60,7 @@ pub struct MediaCaptureState {
     pub screen: CaptureDeviceState,
     /// Advances only when a Stop is accounted for in this document. The
     /// window can receive a new capture before it draws the intervening end.
-    pub stop_generation: u64,
+    pub stop_generation: u16,
 }
 
 impl MediaCaptureState {
