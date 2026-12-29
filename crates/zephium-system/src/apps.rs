@@ -69,7 +69,9 @@ impl Apps {
         let mut all = system::read(&folders, self.whole);
         all.truncate(MOST);
         all.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-        // Two copies of one app are two apps.
+        let mut there = std::collections::HashSet::new();
+        all.retain(|app| app.id.is_empty() || there.insert((app.id.clone(), app.name.clone())));
+        // Two of one maker's with names of their own are two apps.
         let mut ids = std::collections::HashSet::new();
         for app in &mut all {
             if app.id.is_empty() || !ids.insert(app.id.clone()) {
@@ -99,4 +101,38 @@ fn inner(place: &Path) -> Vec<PathBuf> {
         .filter(|path| path.extension().is_none_or(|e| e != "app"))
         .take(200)
         .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_that_stands_in_two_folders_is_one() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = home.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let app = |at: &str, called: &str| {
+            let info = format!(
+                "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key>\
+                 <string>example.paper-boat</string><key>CFBundleName</key>\
+                 <string>{called}</string></dict></plist>"
+            );
+            let inside = folder(&format!("{at}/{called}.app/Contents"));
+            std::fs::write(inside.join("Info.plist"), info).unwrap();
+        };
+        app("system", "Paper Boat");
+        app("own", "Paper Boat Beta");
+        let own = folder("own");
+        std::os::unix::fs::symlink("../system/Paper Boat.app", own.join("Paper Boat.app")).unwrap();
+        let mut apps = Apps::within(vec![own, folder("system")]);
+        assert!(apps.refresh());
+        let names: Vec<_> = apps.all().iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Paper Boat", "Paper Boat Beta"]);
+        assert_eq!(apps.all()[0].id, "example.paper-boat");
+        assert!(apps.all()[0].path.contains("/system/"));
+    }
 }

@@ -89,8 +89,9 @@ const LIKELY: usize = zephium_ui::parts::launcher::Apps::MANY;
 const MANY_LIKELY: usize = LIKELY * 2;
 /// Habits that are looked through for them.
 const HABITS: usize = 64;
-/// How many files are remembered between two letters.
-const FILES: usize = 160;
+/// How many files are remembered between two letters. On Windows each is a
+/// question of its own.
+const FILES: usize = if cfg!(windows) { 160 } else { 1000 };
 
 /// What the launcher has around it: the person's own things, and what does
 /// with them as it is asked.
@@ -134,10 +135,10 @@ pub trait Around {
     /// Changes it, and answers whether that was done. Nothing when it takes
     /// the person to a window.
     fn change(&self, change: Change, cx: &mut App) -> Option<Task<bool>>;
-    /// A page as it was seen last.
+    /// The top of a page, by which one knows it.
     fn picture(&self, page: &Found, cx: &App) -> Option<Arc<RenderImage>>;
     /// Looks for a kept picture of this page. The answer is `true` when
-    /// [`Self::picture`] has one from now on.
+    /// [`Self::picture`] may have one from now on.
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool>;
     /// It is closed: nothing that is only looked at is held any longer.
     fn left(&self);
@@ -456,6 +457,9 @@ pub struct Launcher {
     /// The words files are being looked for with, and the ones to go on with.
     looks_for: Option<(String, Option<String>)>,
     coming: Option<Task<()>>,
+    /// Files that come in after the phrases, and how long they wait for them.
+    after: Option<Vec<Found>>,
+    waiting: Option<Task<()>>,
     /// Runs until the words rest. Pictures and phrases are asked for only then,
     /// so that nobody sees them come and go while they type.
     rests: Option<Task<()>>,
@@ -556,6 +560,8 @@ impl Launcher {
             looking: None,
             looks_for: None,
             coming: None,
+            after: None,
+            waiting: None,
             doing: None,
             rests: None,
             settles: None,
@@ -886,7 +892,7 @@ impl Launcher {
                 return;
             }
             What::Copied(id) => return self.paste(id, false, window, cx),
-            What::Files(_) => return self.about(found, window, cx),
+            What::Files => return self.about(found, window, cx),
             What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
             What::Run(_) => return self.open_talk(&found, window, cx),
             What::NewNote(words) => return self.begin_note(&words, window, cx),

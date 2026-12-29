@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::Context;
-use zephium_find::{everywhere, files, steady, Files, Found, Sources, Thing, What};
+use zephium_find::{everywhere, steady, Files, Found, Sources, Thing, What};
 use zephium_search::Quick;
 
 use super::meaning::Meaning;
@@ -17,12 +17,15 @@ const MOST: usize = 12;
 /// So many of them come before the ways the words can go from here, so that
 /// everything that matters is in sight.
 const FIRST: usize = 4;
-/// Phrases of the search engine, below everything else.
-const PHRASES: usize = 5;
+/// Phrases of the search engine. One row less than are in sight, so that the
+/// way to the files is seen below them.
+const PHRASES: usize = 4;
 /// Files are looked for from this many letters on.
 const FILES_FROM: usize = 2;
 /// The words rest when no letter came for so long.
 pub(super) const RESTS: Duration = Duration::from_millis(240);
+/// Files wait for the phrases, which come above them, but not for longer.
+const WAITS: Duration = Duration::from_millis(700);
 
 impl Launcher {
     /// The words changed: the whole list is worked out before the next frame.
@@ -40,7 +43,8 @@ impl Launcher {
         } else {
             list.rows
         };
-        let rows = files::last(self.files.put(std::mem::take(&mut self.rows)));
+        let mut rows = std::mem::take(&mut self.rows);
+        let files = self.files.part(&words, &mut rows);
         self.rows = self.sources(|s| s.beside(rows));
         let exchanged = self.exchange(cx) || self.explain(cx);
         self.web = list.web;
@@ -54,6 +58,12 @@ impl Launcher {
             let fits = late.name.to_lowercase().starts_with(&words);
             is_phrase && searches && goes_on && fits
         });
+        self.after = None;
+        if searches {
+            self.after = Some(files);
+        } else if !exchanged {
+            self.late.extend(files);
+        }
         self.before = words;
         self.at = At::Row(0);
         self.by_keys = true;
@@ -222,6 +232,17 @@ impl Launcher {
         self.looking = None;
         self.looks_for = None;
         self.coming = None;
+        self.after = None;
+        self.waiting = None;
+    }
+
+    /// Nothing comes above them any more.
+    fn let_files_in(&mut self, cx: &mut Context<Self>) {
+        self.waiting = None;
+        if let Some(files) = self.after.take() {
+            self.late.extend(files);
+            cx.notify();
+        }
     }
 
     /// One look at a time; the last words are looked for after it.
@@ -270,7 +291,7 @@ impl Launcher {
     }
 
     /// Files for these words, or for the ones before them. They come in below
-    /// what is there, so nothing moves; the next letter puts them in order.
+    /// what is there, so nothing moves.
     fn files_came(
         &mut self,
         (files, folders): (Files, HashSet<String>),
@@ -290,14 +311,21 @@ impl Launcher {
             };
             only.own(words, MOST)
         });
-        let new = self.files.below(&mut self.rows, found);
-        let there = |new: &Found| {
-            let mut all = self.under.iter().chain(&self.late);
-            all.any(|row| row.what == new.what)
-        };
-        let new: Vec<_> = new.into_iter().filter(|new| !there(new)).collect();
-        let room = MOST.saturating_sub(self.rows.len() + self.late.len());
-        self.late.extend(new.into_iter().take(room));
+        if self.after.is_some() {
+            self.after = Some(self.files.beside(words, &self.rows, found));
+            return;
+        }
+        let is_all = |row: &Found| row.what == What::Files;
+        let there: Vec<_> = self.rows.iter().chain(&self.late).cloned().collect();
+        let mut new = self.files.beside(words, &there, found);
+        // The way to all of them stays where it is, and nothing comes there.
+        if let Some(all) = self.late.iter_mut().find(|row| is_all(row)) {
+            if let Some(now) = new.pop().filter(is_all) {
+                *all = now;
+            }
+        } else {
+            self.late.extend(new);
+        }
         cx.notify();
     }
 
@@ -312,12 +340,23 @@ impl Launcher {
         };
         let phrase = |row: &Found| matches!(row.what, What::Search { .. });
         let known = !self.is_search() && self.late.iter().any(phrase);
-        if !search || known || self.rests.is_some() || self.is_listed() || self.around.private() {
+        if self.rests.is_some() || self.is_listed() {
             return;
         }
-        let Some(phrases) = self.around.phrases(&words, cx) else {
-            return;
+        let phrases = if !search || known || self.around.private() {
+            None
+        } else {
+            self.around.phrases(&words, cx)
         };
+        let Some(phrases) = phrases else {
+            return self.let_files_in(cx);
+        };
+        if self.after.is_some() {
+            self.waiting = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WAITS).await;
+                let _ = this.update(cx, |this, cx| this.let_files_in(cx));
+            }));
+        }
         self.coming = Some(cx.spawn(async move |this, cx| {
             let phrases = phrases.await;
             let _ = this.update(cx, |this, cx| this.phrases_came(phrases, &words, cx));
@@ -352,6 +391,7 @@ impl Launcher {
         let new = |phrase: &&Found| !self.late.contains(phrase);
         let new: Vec<_> = phrases.iter().filter(new).cloned().collect();
         self.late.extend(new);
+        self.let_files_in(cx);
         cx.notify();
     }
 }
@@ -370,7 +410,7 @@ fn money(code: &str, quick: Option<Quick>) -> Found {
     Found::from(&row.detail(value))
 }
 
-fn file(file: zephium_system::File) -> Thing {
+fn file(file: zephium_system::File) -> (Thing, bool) {
     let lately = match file.used {
         Some(0..=2) => 20.,
         Some(3..=14) => 12.,
@@ -378,5 +418,6 @@ fn file(file: zephium_system::File) -> Thing {
         _ => -6.,
     };
     let folder = zephium_find::list::folder(&file.path);
-    Thing::new(What::File(file.path), file.name, lately).detail(folder)
+    let thing = Thing::new(What::File(file.path), file.name, lately).detail(folder);
+    (thing, file.theirs)
 }

@@ -409,7 +409,7 @@ impl Launcher {
                 }),
             );
         } else if entry.dressed {
-            let name = "Without its style";
+            let name = "As plain text";
             let keys = keys("⇧↩", "Shift ↩");
             does.push(
                 self.deed_for("piece-plain", name, keys, cx, move |this, window, cx| {

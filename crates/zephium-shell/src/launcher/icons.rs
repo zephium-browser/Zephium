@@ -283,8 +283,10 @@ impl Launcher {
             return Some(picture);
         }
         let url = page.url.clone()?;
-        // Nobody looks yet at what a word that is still typed leads to.
-        if self.rests.is_some() && self.with.is_none() {
+        // Nobody looks yet at what a word that is still typed leads to. What
+        // is open is only a few.
+        let open = matches!(page.what, What::Card(..));
+        if !open && self.rests.is_some() && self.with.is_none() {
             return None;
         }
         if self.icons.pages.insert(url.clone()) {

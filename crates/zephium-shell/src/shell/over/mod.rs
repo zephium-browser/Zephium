@@ -390,7 +390,7 @@ impl Shell {
                 What::App(_)
                 | What::Copied(_)
                 | What::File(_)
-                | What::Files(_)
+                | What::Files
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)

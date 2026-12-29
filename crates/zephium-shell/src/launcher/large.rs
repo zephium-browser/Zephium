@@ -86,9 +86,9 @@ impl Launcher {
                     stage.lines = vec!["Running".into()];
                 }
             }
-            What::File(_) | What::Files(_) => {
+            What::File(_) | What::Files => {
                 let one = match &found.what {
-                    What::Files(name) => self.files.of(name, "").into_iter().next(),
+                    What::Files => self.files.of(self.led_by(), "").into_iter().next(),
                     _ => None,
                 };
                 let what = one.map_or_else(|| found.what.clone(), |one| one.what);
@@ -440,7 +440,7 @@ impl Launcher {
             does.push(self.first_deed(verb, found, cx));
         }
         let is_command = matches!(found.what, What::Command(_) | What::Turn(..));
-        if self.has_more(found) && !is_command && !matches!(found.what, What::Files(_)) {
+        if self.has_more(found) && !is_command && found.what != What::Files {
             let most = if matches!(found.what, What::App(_)) {
                 2
             } else {

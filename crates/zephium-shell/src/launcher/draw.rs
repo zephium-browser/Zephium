@@ -26,7 +26,7 @@ const HELD: std::time::Duration = std::time::Duration::from_millis(350);
 pub(super) fn sign_of(what: &What) -> Sign {
     match what {
         What::App(_) => Sign::Monitor,
-        What::File(_) | What::Files(_) => Sign::File,
+        What::File(_) | What::Files => Sign::File,
         What::Page(_) | What::Card(..) | What::Own(_) | What::Site(_) => Sign::Page,
         What::Workspace(_) => Sign::Canvas,
         What::Note(_) | What::NewNote(_) => Sign::Note,
@@ -144,10 +144,6 @@ impl Launcher {
         }
         let picture = match &found.what {
             What::App(_) | What::File(_) => self.icon(&found.what, cx),
-            What::Files(name) => {
-                let one = self.files.of(name, "").into_iter().next();
-                one.and_then(|one| self.icon(&one.what, cx))
-            }
             _ => None,
         };
         if let Some(picture) = picture {
