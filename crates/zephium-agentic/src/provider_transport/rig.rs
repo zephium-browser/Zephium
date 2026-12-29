@@ -91,3 +91,6 @@ pub(super) fn public_search_request(
     object.insert("background".into(), json!(false));
     Ok(body)
 }
+
+#[cfg(test)]
+mod tests;
