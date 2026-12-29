@@ -54,7 +54,14 @@ afterEach(() => {
 
 /** Stands in for the native shapes, which a browser test has no way to draw,
  *  at exactly the rectangles the launcher reported. */
-function glass(layout: PanelLayout) {
+async function glass() {
+  const sheet = document.querySelector<HTMLElement>(".launcher .sheet")!;
+  const layout = await vi.waitFor(() => {
+    expect(document.querySelector(".launcher.entering")).toBeNull();
+    const current = native.layout.mock.calls.at(-1)?.[0];
+    expect(current?.sheet?.height).toBe(Math.ceil(sheet.getBoundingClientRect().height));
+    return current!;
+  });
   document.querySelector("#glass")?.remove();
   const layer = document.createElement("div");
   layer.id = "glass";
@@ -230,8 +237,9 @@ test("home offers recent tabs and destinations, growing only as results need spa
   await expect.element(screen.getByText("History", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Ownership, borrowing and lifetimes")).toBeVisible();
   const row = screen.container.querySelector<HTMLElement>(".row")!;
-  expect(row.getBoundingClientRect().height).toBe(44);
   await vi.waitFor(() => {
+    // The launcher scales in, which also scales the row's bounding box.
+    expect(row.getBoundingClientRect().height).toBe(44);
     const height = native.layout.mock.calls.at(-1)![0].height;
     expect(height).toBeGreaterThan(home.height ?? 0);
     if (IS_WINDOWS) expect(screen.container.querySelector(".launcher.entering")).toBeNull();
@@ -288,8 +296,7 @@ test("renders as two glass objects where native draws the material", async () =>
   ]);
   for (const theme of ["dark", "light"]) {
     document.documentElement.dataset.theme = theme;
-    await new Promise((done) => setTimeout(done, 320));
-    glass(native.layout.mock.calls.at(-1)![0]);
+    await glass();
     await page.screenshot({ path: `../../../../../target/search-launcher-home-${theme}.png` });
   }
   document.documentElement.dataset.theme = "dark";
@@ -312,8 +319,7 @@ test("renders as two glass objects where native draws the material", async () =>
       action: { type: "RunCommand", id: "tab.reopen" },
     },
   ]);
-  await new Promise((done) => setTimeout(done, 320));
-  glass(native.layout.mock.calls.at(-1)![0]);
+  await glass();
   await page.screenshot({ path: "../../../../../target/search-launcher-dark.png" });
   document.body.style.cssText = "";
 });
@@ -361,8 +367,7 @@ test("arithmetic is answered in place, and Enter copies the answer", async () =>
   const answer = screen.getByRole("option", { name: /Calculator/u });
   await expect.element(answer).toHaveTextContent("1,656");
   await reply("1200 * 1.2 + 15%", [search("1200 * 1.2 + 15%")]);
-  await new Promise((done) => setTimeout(done, 320));
-  glass(native.layout.mock.calls.at(-1)![0]);
+  await glass();
   await page.screenshot({ path: "../../../../../target/search-launcher-calculator.png" });
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(written).toEqual(["1656"]));

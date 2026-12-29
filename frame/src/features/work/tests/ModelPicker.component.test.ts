@@ -774,8 +774,8 @@ test("a model menu opened in a right-to-left layout reads and anchors that way",
     expect(getComputedStyle(panel).direction).toBe("rtl");
     // `align="end"` is the inline end, which in RTL is the trigger's left edge.
     // The panel springs in with a transform; measure once it has landed.
-    await new Promise((done) => setTimeout(done, 600));
     const menu = document.querySelector<HTMLElement>(".model-menu")!;
+    await Promise.all(menu.getAnimations().map((animation) => animation.finished));
     const chip = trigger.element().getBoundingClientRect();
     const box = menu.getBoundingClientRect();
     expect(Math.abs(box.left - chip.left)).toBeLessThan(2);

@@ -228,6 +228,8 @@ test("with extensions, they join the blocking in its group; the label opens the 
   const manage = panel.getByRole("button", { name: "Manage extensions" });
   await expect.element(manage).toBeVisible();
   await expect.element(panel.getByRole("button", { name: "Hide elements…" })).toBeVisible();
+  // The divider belongs to the lazily loaded details section.
+  await expect.element(panel.getByRole("group", { name: "Page zoom" })).toBeVisible();
 
   const body = panel.element().querySelector<HTMLElement>("[data-tray-body]")!;
   const ruled = [...body.children].filter(
