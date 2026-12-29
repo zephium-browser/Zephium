@@ -777,9 +777,8 @@ impl Shell {
                 }
             },
         ));
-        let dialogue = cx.new(|cx| {
-            conversation::dialogue::Dialogue::new(answer_layer.clone(), canvas.clone(), cx)
-        });
+        let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone());
+        let dialogue = cx.new(|_| dialogue);
         subs.push(cx.subscribe_in(
             &dialogue,
             window,
@@ -1084,7 +1083,7 @@ impl Shell {
     /// Where little more than folded searches is left, it is shown at a size
     /// that can be read. Among other things the view stays as it was.
     fn show_folded(&mut self, cx: &mut Context<Self>) {
-        let is_alone = self.run_cards().is_empty()
+        let is_alone = !self.has_answers()
             && self.answer_layer.read(cx).is_empty()
             && self.flow_layer.read(cx).is_empty();
         if self.place != Place::Canvas || !is_alone {

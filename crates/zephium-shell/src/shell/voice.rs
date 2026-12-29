@@ -374,6 +374,11 @@ impl Shell {
         else {
             return;
         };
+        self.speak_words(id, words, cx);
+    }
+
+    /// Says it aloud where that is waited for.
+    pub(super) fn speak_words(&mut self, id: u64, words: String, cx: &mut Context<Self>) {
         if words.is_empty() {
             return;
         }

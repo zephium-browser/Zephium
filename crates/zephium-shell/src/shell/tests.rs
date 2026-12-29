@@ -2875,9 +2875,8 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
         use answer::{AnswerView, Block, Part, QuestionCard};
         let asked = QuestionCard {
             hits: vec![],
-            early: None,
-            leans: None,
             asks: None,
+            given: None,
             threads: vec![],
             pages: vec![],
             shows: None,

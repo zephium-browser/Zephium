@@ -11,6 +11,8 @@ pub enum Now {
     /// Working: what it does right now, in words.
     Working(SharedString),
     NeedsPage(CardId),
+    /// It asked them something and waits until they say it.
+    Asks(SharedString),
     /// Asked to stop; the host has not said it has.
     Stopping,
     /// Stopped by the person: what it finished and kept. It can go on from
@@ -196,7 +198,9 @@ impl Shell {
             }
             (_, Some(v)) => {
                 // The view goes along with a new run from its start.
-                self.lead_view(cx);
+                if !self.connected.agent.aside {
+                    self.lead_view(cx);
+                }
                 let say = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Tell it what should change")
                 });
@@ -207,9 +211,12 @@ impl Shell {
                 })
             }
         };
-        let now = self.running.as_ref();
-        let now = now.map(|r| (r.view.id, r.view.now.clone()));
-        self.answer_layer.update(cx, |l, cx| l.set_now(now, cx));
+        // What is said in the chat is nothing the canvas hears of.
+        if !self.connected.agent.aside {
+            let now = self.running.as_ref();
+            let now = now.map(|r| (r.view.id, r.view.now.clone()));
+            self.answer_layer.update(cx, |l, cx| l.set_now(now, cx));
+        }
         cx.notify();
     }
 
@@ -256,7 +263,7 @@ impl Shell {
     pub(crate) fn settle_dock(&mut self, empty: bool, cx: &gpui::App) {
         let empty = empty
             && self.place == crate::shell::Place::Canvas
-            && self.run_cards().is_empty()
+            && !self.has_answers()
             && self.answer_layer.read(cx).whole().is_none();
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
     }

@@ -113,7 +113,7 @@ impl Shell {
     pub(super) fn only_day(&self, cx: &Context<Self>) -> bool {
         self.is_today()
             && self.cards().is_empty()
-            && self.run_cards().is_empty()
+            && !self.has_answers()
             && !self.search.read(cx).is_shown()
             && self.answer_layer.read(cx).is_empty()
             && self.flow_layer.read(cx).is_empty()

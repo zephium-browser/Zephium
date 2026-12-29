@@ -321,6 +321,9 @@ impl Shell {
             .filter(|id| !self.working.away.contains(id))
             .filter_map(|&id| {
                 let card = canvas.run_cards.get(&id);
+                if card.is_some_and(|card| self.is_of_chat(card)) {
+                    return None;
+                }
                 let card = card.or_else(|| cards.get(&id).copied())?;
                 // A program that only looked has nothing to show. What it left
                 // stands for itself.
@@ -1068,7 +1071,7 @@ pub(super) fn run_state(now: &super::answer::Now) -> RunState {
         Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
         Now::Stopped(_) => RunState::Stopped,
         Now::Failed { .. } => RunState::Failed,
-        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
+        Now::NotSetUp | Now::NeedsPage(_) | Now::Asks(_) => RunState::Waiting,
         Now::Done(_) => RunState::Done,
     }
 }

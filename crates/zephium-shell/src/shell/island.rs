@@ -248,7 +248,10 @@ impl Shell {
         }
         if (!over_page || self.focus_status().is_some())
             && self.show_agents()
-            && !matches!(self.run_line(), Some(RunLine::Asking { .. }))
+            && !matches!(
+                self.run_line(),
+                Some(RunLine::Asking { .. } | RunLine::Question { .. })
+            )
         {
             return if self.island.open {
                 (Over::Agents, Some(self.agents_part(wide, cx)))
@@ -272,7 +275,14 @@ impl Shell {
                 page: Some(page), ..
             } => Some(*page) == self.front_card(),
             RunLine::Asking { .. } => false,
-            _ if self.connected.agent.page.is_some() => self.talking_here(),
+            // What was said in the chat is answered there. Only while it works
+            // with the chat closed is there something to say of it here.
+            line if self.connected.agent.aside => !matches!(
+                line,
+                RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Stopping
+            ),
+            // It stands on the canvas with its answers.
+            RunLine::Question { .. } => !over_page,
             _ => over_page && self.focus_status().is_none(),
         };
         if quiet {
@@ -286,10 +296,6 @@ impl Shell {
         }
         let says = match &line {
             RunLine::Done { .. } => self.island.result.clone().unwrap_or_else(|| line.step()),
-            // What it is at stands under the question already.
-            RunLine::Starting { .. } | RunLine::Working { .. } if self.answer_in_sight(cx) => {
-                "At work".into()
-            }
             line => line.step(),
         };
         let acts = self.run_actions(&line, cx);
@@ -764,6 +770,9 @@ impl Shell {
                             this.open_card(card, window, cx)
                         })),
                 );
+            }
+            RunLine::Question { .. } => {
+                actions.push(button("run-answer", "Answer".into(), RunIntent::Result, cx));
             }
             RunLine::Asking { page: None, .. } | RunLine::Stopping => {}
             RunLine::Stopped { id, .. } => {

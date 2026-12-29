@@ -277,3 +277,71 @@ fn a_short_answer_keeps_the_mark_of_its_page() -> anyhow::Result<()> {
         })
     })
 }
+
+/// While the chat has the agent, the canvas keeps what it had, and has it
+/// again once that is over or they ask there.
+#[cfg(debug_assertions)]
+#[test]
+fn the_chat_leaves_the_canvas_as_it_was() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use zephium_core::product as p;
+    use zephium_host::cards::runs::Asks;
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (drawn, said) = (made(b)?.0, made(b)?.0);
+        let known = move |s: &Shell| {
+            let runs = &s.store.state.runs.entries;
+            runs.contains_key(&drawn.run) && runs.contains_key(&said.run)
+        };
+        b.settle(|_| true, known)?;
+        let is = |s: &mut Shell, run, aside, live| {
+            let runs = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).runs);
+            let row = runs.entries.get_mut(&run).map(Arc::make_mut);
+            let row = row.unwrap_or_else(|| panic!("no run"));
+            (row.aside, row.live, row.asks) = (aside, live, None);
+            row.state = match live {
+                true => p::TaskState::Running,
+                false => p::TaskState::Done,
+            };
+        };
+        b.update(|s, w, cx| {
+            is(s, drawn.run, false, false);
+            is(s, said.run, true, true);
+            s.connected.agent.key = Some(drawn);
+            s.restore_agent(w, cx);
+            let at_hand = |s: &Shell| (s.connected.agent.aside, s.connected.agent.key);
+            assert_eq!(at_hand(s), (true, Some(said)));
+            assert!(s.is_talk(said.run) && !s.is_talk(drawn.run));
+            is(s, said.run, true, false);
+            s.restore_agent(w, cx);
+            assert_eq!(at_hand(s), (false, Some(drawn)));
+            assert!(s.connected.agent.done);
+
+            // It waits for an answer, and the agent is free until then.
+            is(s, said.run, true, true);
+            s.restore_agent(w, cx);
+            assert_eq!(at_hand(s), (true, Some(said)));
+            is(s, said.run, true, false);
+            let runs = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).runs);
+            if let Some(row) = runs.entries.get_mut(&said.run) {
+                let row = Arc::make_mut(row);
+                row.state = p::TaskState::NeedsYou;
+                row.asks = Some(Asks {
+                    question: "Where to?".into(),
+                    answers: vec!["The sea".into(), "Mountains".into()],
+                    said: None,
+                });
+            }
+            s.restore_agent(w, cx);
+            assert_eq!(at_hand(s), (false, Some(drawn)));
+
+            // Their answer goes to it, and not to what stands on the canvas.
+            s.reply_to(said, "The sea".into(), w, cx);
+            assert_eq!(at_hand(s), (true, Some(said)));
+            assert!(s.connected.agent.start.is_some());
+        })
+    })
+}

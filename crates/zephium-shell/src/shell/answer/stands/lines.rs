@@ -1,7 +1,6 @@
-//! The lines of a table that is still being filled in: each has its place from
-//! the first moment, and one that nobody could answer goes quietly at the end.
+//! The lines of a table: one that comes or goes once they replied to the answer
+//! does so where it stands.
 
-use zephium_host::cards::runs::Lacking;
 use zephium_ui::parts::answer::{Heights, Settling};
 
 use super::*;
@@ -103,30 +102,5 @@ impl Line {
             (self.gone, self.since) = (true, Some(now));
         }
         (!still && self.moves()).then_some(self)
-    }
-}
-
-impl AnswerLayer {
-    /// What stands in a place as long as it has no value: that it is still
-    /// looked up, or, while the line is being written, only that one comes.
-    pub(super) fn due(due: &Lacking, (step, rows): (Step, usize), on: On) -> AnyElement {
-        let (s, look) = (on.sight.scale, on.sight.look);
-        let line = || div().h(s.of(step.line)).flex().items_center();
-        let says = match due {
-            Lacking::Sought => "Looking it up",
-            Lacking::Checked(_) => "Checking",
-            Lacking::Written => {
-                let bar = |i: usize| {
-                    let part = if i + 1 == rows { 0.45 } else { 0.92 };
-                    let bar = div().h(s.of(space::s8())).w(gpui::relative(part));
-                    line().child(bar.rounded_full().bg(look.fill.quiet))
-                };
-                let bars = div().w_full().flex().flex_col();
-                return bars.children((0..rows).map(bar)).into_any_element();
-            }
-        };
-        line()
-            .child(look::words(says, text::body(), 1, look.ink.tertiary, s))
-            .into_any_element()
     }
 }

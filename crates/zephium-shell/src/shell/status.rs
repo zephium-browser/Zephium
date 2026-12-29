@@ -24,6 +24,10 @@ pub(super) enum RunLine {
         what: SharedString,
         page: Option<CardId>,
     },
+    /// What it has to know from them before it begins.
+    Question {
+        what: SharedString,
+    },
     Stopping,
     Stopped {
         id: u64,
@@ -49,7 +53,9 @@ impl RunLine {
         match self {
             Self::Starting { .. } => RunState::Starting,
             Self::Working { .. } | Self::Stopping => RunState::Working(Turning::Going),
-            Self::Asking { .. } | Self::NotSetUp { .. } => RunState::Waiting,
+            Self::Asking { .. } | Self::Question { .. } | Self::NotSetUp { .. } => {
+                RunState::Waiting
+            }
             Self::Stopped { .. } => RunState::Stopped,
             Self::Failed { .. } => RunState::Failed,
             Self::Done { .. } => RunState::Done,
@@ -70,6 +76,7 @@ impl RunLine {
             Self::Starting { asked, .. } => asked.clone(),
             Self::Working { what, .. }
             | Self::Asking { what, .. }
+            | Self::Question { what, .. }
             | Self::Stopped { what, .. }
             | Self::Failed { what, .. }
             | Self::Done { what, .. } => what.clone(),
@@ -81,7 +88,7 @@ impl RunLine {
     /// Whether the line opens into the run. A page's question is answered on
     /// the page.
     pub(super) fn opens(&self) -> bool {
-        !matches!(self, Self::Asking { .. })
+        !matches!(self, Self::Asking { .. } | Self::Question { .. })
     }
 }
 
@@ -135,6 +142,7 @@ impl Shell {
                 what: "Open the page to continue".into(),
                 page: Some(*card),
             },
+            Now::Asks(what) => RunLine::Question { what: what.clone() },
             Now::Stopped(what) => RunLine::Stopped {
                 id,
                 what: what.clone(),

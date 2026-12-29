@@ -277,6 +277,7 @@ fn read(
     match query {
             Query::ClosedPages => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|window::closed(db,w)).map(View::ClosedPages),
             Query::Outline => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::outline(db,w)).map(View::Outline),
+            Query::Talks => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::talks(db,w)).map(View::Talks),
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),
             Query::Card(id)=>scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|canvas::card(db,w,id)).map(View::Card),
@@ -551,7 +552,9 @@ impl Edit<'_> {
                 owner,
                 title,
                 cards,
-            } => self.start_run(owner, title, cards),
+            } => self.start_run(owner, title, cards, false),
+            Intent::StartTalk { title, cards } => self.start_run(Owner::Agent, title, cards, true),
+            Intent::PlaceTalk(id) => self.place_talk(id),
             Intent::SetRun { run, state, result } => self.set_run(run, state, result),
             Intent::Reviewed(id) => self.reviewed(id),
             Intent::Learn {

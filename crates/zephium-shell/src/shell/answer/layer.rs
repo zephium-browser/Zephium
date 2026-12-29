@@ -110,6 +110,8 @@ pub struct AnswerLayer {
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
     /// Where they answer what it asks while it works.
     pub(super) reply: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// What of that the answer went by they put something else in place of.
+    pub(super) changed: Option<String>,
     /// The place in it that is written in.
     pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
@@ -349,6 +351,7 @@ impl AnswerLayer {
             seen: false,
             further: None,
             reply: None,
+            changed: None,
             writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -386,9 +389,8 @@ impl AnswerLayer {
             self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
-                early: None,
-                leans: None,
                 asks: None,
+                given: None,
                 threads: vec![],
                 pages: vec![],
                 shows: None,

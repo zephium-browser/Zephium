@@ -54,11 +54,6 @@ impl AnswerLayer {
     ) -> Vec<AnyElement> {
         let (s, look) = (sight.scale, sight.look);
         let mut out = Vec::new();
-        if doc.is_none()
-            && let Some(step) = self.step_now()
-        {
-            out.push(words(step, text::body(), 1, look.ink.secondary, s).into_any_element());
-        }
         let mut seen = HashSet::new();
         let mut rows: Vec<_> = q
             .hits

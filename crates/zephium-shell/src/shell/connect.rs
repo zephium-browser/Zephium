@@ -19,6 +19,8 @@ mod workflows;
 pub(super) struct Connected {
     pub(super) watch: super::watch::Watches,
     pub(super) agent: agent::Agent,
+    /// What the canvas had at hand while the chat has the agent.
+    behind: Option<agent::Behind>,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
     together: kept::Together,
@@ -99,6 +101,7 @@ impl Shell {
         self.cancel_voice(cx);
         self.quiet(cx);
         self.connected.agent = Default::default();
+        self.connected.behind = None;
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
         self.connected.watch = Default::default();

@@ -2,7 +2,11 @@
 use crate::cards::{runs, Profile};
 use crate::door::Product;
 use indexmap::IndexMap;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
@@ -189,6 +193,8 @@ pub struct CanvasView {
     // The existing run and search owners still consume these in move 6.
     pub bindings: Arc<runs::Window>,
     pub run_cards: Arc<IndexMap<CardId, Card>>,
+    /// The runs among them that were asked in the chat and are answered there.
+    pub talks: Arc<BTreeSet<ResourceId>>,
     pub boards: Arc<IndexMap<CardId, ResultBoard>>,
     pub pieces: Arc<IndexMap<CardId, Piece>>,
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,

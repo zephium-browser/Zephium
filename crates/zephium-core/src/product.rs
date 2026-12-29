@@ -619,6 +619,13 @@ pub enum Intent {
         title: String,
         cards: Vec<CardId>,
     },
+    /// A question of the chat, answered there. No list of work holds it.
+    StartTalk {
+        title: String,
+        cards: Vec<CardId>,
+    },
+    /// What was answered in the chat stands on the canvas from now on.
+    PlaceTalk(ResourceId),
     SetRun {
         run: ResourceId,
         state: TaskState,
@@ -675,6 +682,8 @@ pub enum Query {
     TaskProjects,
     ClosedPages,
     Outline,
+    /// The runs of a workspace that are answered in the chat.
+    Talks,
     WindowTasks,
     Visits,
     Snapshot,
@@ -687,7 +696,9 @@ pub enum Query {
     Piece(ResourceId),
     Page(ItemId),
     Search(SearchId),
-    Tasks { after: Option<ResourceId> },
+    Tasks {
+        after: Option<ResourceId>,
+    },
     Task(ResourceId),
     NeedsMe,
     Workflows,
@@ -704,6 +715,7 @@ pub enum View {
     TaskProjects(Vec<TaskProject>),
     ClosedPages(Vec<ClosedPage>),
     Outline(Vec<CardId>),
+    Talks(Vec<ResourceId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
     Snapshot(Box<Snapshot>),

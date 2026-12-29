@@ -122,11 +122,16 @@ pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$
 pub(super) const BEGAN: &str = "(c.kind ->> '$.Search' IS NOT NULL AND c.id=(
     SELECT f.card FROM placements f WHERE f.workspace=p.workspace AND f.removed=0
     ORDER BY f.ordinal,f.card LIMIT 1))";
+/// What was asked in the chat, and what came of it. A workspace is called after
+/// it only where nothing else lies in it.
+pub(super) const TALKED: &str = "EXISTS (SELECT 1 FROM cards s JOIN runs r
+    ON r.id=s.kind ->> '$.AgentSession'
+    WHERE s.id=coalesce(c.origin ->> '$.Agent',c.id) AND r.context ->> '$.aside' IS NOT NULL)";
 /// Work that goes on or waits. What has ended is told by the bell, and stands
 /// here only once its answer was kept. What a coding agent did stays, whoever
 /// started it.
 pub(super) const RUN: &str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
-    AND r.state IN ('running','waiting','needs_you')
+    AND r.state IN ('running','waiting','needs_you') AND r.context ->> '$.aside' IS NULL
     AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'
         AND page.kind ->> '$.Page' IS NOT NULL))
     OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession')
@@ -138,6 +143,16 @@ pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
         "SELECT c.id FROM placements p JOIN cards c ON p.card=c.id
         WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {RUN}) ORDER BY p.ordinal,c.id"
     ))?
+    .query_map([w.to_string()], |r| parse(r.get(0)?))?
+    .collect()
+}
+
+pub(super) fn talks(db: &Connection, w: WorkspaceId) -> Result<Vec<ResourceId>> {
+    db.prepare_cached(
+        "SELECT r.id FROM placements p JOIN cards c ON c.id=p.card
+        JOIN runs r ON r.id=c.kind ->> '$.AgentSession'
+        WHERE p.workspace=?1 AND p.removed=0 AND r.context ->> '$.aside' IS NOT NULL",
+    )?
     .query_map([w.to_string()], |r| parse(r.get(0)?))?
     .collect()
 }

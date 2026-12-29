@@ -33,7 +33,7 @@ impl Edit<'_> {
                 "SELECT u.task_context->>'$.workspace',u.title,u.status,a.state,a.line,0,u.trashed
                  FROM user_resources u LEFT JOIN assignments a ON a.task=u.id WHERE u.kind='task' AND u.id=?1
                  UNION ALL SELECT context->>'$.workspace',title,state,NULL,coalesce((SELECT line FROM remote_work WHERE run=r.id),substr(result->>'$.summary',1,360)),1,0 FROM runs r
-                 WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)")?
+                 WHERE id=?1 AND context->>'$.aside' IS NULL AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)")?
                 .query_row([id.to_string()],|r|{
                     let run=r.get::<_,bool>(5)?;
                     let state=if r.get::<_,bool>(6)?{Cancelled}else if let Some(s)=r.get::<_,Option<String>>(3)? {parse(s)?}else{state_of(parse(r.get(2)?)?)};
@@ -153,6 +153,7 @@ fn standing(db: &Connection, workspace: WorkspaceId, since: i64) -> Result<Stand
         UNION ALL SELECT r.id,r.title,r.state,NULL,coalesce((SELECT line FROM remote_work WHERE run=r.id),substr(r.result->>'$.summary',1,360)),coalesce((SELECT updated FROM remote_work WHERE run=r.id),r.finished,r.started),1,r.review,NULL,r.workflow,
         EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id) OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id),NULL,0,0,NULL,NULL
         FROM runs r INDEXED BY run_active WHERE r.context->>'$.workspace'=?1 AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
+        AND r.context->>'$.aside' IS NULL
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id) ORDER BY pending,scheduled,batch DESC,position,6 DESC LIMIT 257")?;
     for row in query.query_map([w], |r| {
         let id = parse(r.get(0)?)?;
@@ -229,7 +230,7 @@ fn time(db: &Connection, scope: Scope, from: i64, until: i64) -> Result<Vec<Work
             EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id) OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id),
             coalesce(nullif(a.line,''),(SELECT line FROM remote_work WHERE run=r.id),substr(r.result->>'$.summary',1,360),'')
             FROM runs r INDEXED BY {index} JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
-            WHERE w.space_id=?1 AND {filter} ORDER BY r.started LIMIT 257"))?;
+            WHERE w.space_id=?1 AND r.context->>'$.aside' IS NULL AND {filter} ORDER BY r.started LIMIT 257"))?;
         for row in stmt.query_map(args, |r| {
             let id = parse(r.get(1)?)?;
             let doer = if let Some(spec) = r.get::<_, Option<String>>(6)? {

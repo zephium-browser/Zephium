@@ -118,7 +118,7 @@ fn workspaces() -> String {
             FROM placements p JOIN cards c ON c.id=p.card
             LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
             WHERE p.workspace=w.id AND p.removed=0
-            ORDER BY {1} DESC,({0}) DESC,p.ordinal,c.id LIMIT 1
+            ORDER BY {1} DESC,({0}) DESC,{2},p.ordinal,c.id LIMIT 1
         ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
@@ -130,7 +130,8 @@ fn workspaces() -> String {
              AND trim(c.title)<>''
            ORDER BY p.ordinal,c.id LIMIT 4)) FROM live_workspaces w",
         home::KEPT,
-        home::BEGAN
+        home::BEGAN,
+        home::TALKED
     )
 }
 
@@ -292,6 +293,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let tasks_changed_since_open = db
         .prepare_cached(
             "SELECT id FROM runs WHERE changed>?2 AND json_extract(context,'$.workspace')=?1
+             AND context ->> '$.aside' IS NULL
          UNION ALL SELECT id FROM user_resources WHERE kind='task' AND task_changed>?2
              AND json_extract(task_context,'$.workspace')=?1 AND trashed=0 ORDER BY id",
         )?

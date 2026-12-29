@@ -145,6 +145,7 @@ fn make_task(
 pub(super) fn attention(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<Attention>> {
     db.prepare_cached("SELECT id,CASE WHEN state='needs_you' THEN 0 WHEN review THEN 1 ELSE 2 END AS reason,day_due
         FROM task_index WHERE (state='needs_you' OR review OR (state NOT IN ('done','cancelled') AND day_due<=?1)) AND id NOT IN (SELECT r.id FROM runs r JOIN workflows w ON r.workflow=w.id WHERE w.space IS NOT ?2)
+          AND id NOT IN (SELECT id FROM runs WHERE state='needs_you' AND context ->> '$.aside' IS NOT NULL)
         UNION ALL SELECT id,3,NULL FROM inbox_items i WHERE i.state='open' AND i.kind IN ('needs_you','result')
           AND NOT EXISTS(SELECT 1 FROM task_index t WHERE t.id=i.task AND (t.state='needs_you' OR t.review))
         ORDER BY 2,3,1")?.query_map([today.to_string(),space.to_string()],|r|{

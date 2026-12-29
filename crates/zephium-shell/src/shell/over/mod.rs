@@ -317,6 +317,7 @@ impl Shell {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            aside: false,
             after: None,
         };
         let asked = self.store.link.ask(Ask::Run(RunAsk::Start(request)));

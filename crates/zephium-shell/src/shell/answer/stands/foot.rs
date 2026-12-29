@@ -262,8 +262,8 @@ impl AnswerLayer {
                 return ROW;
             }
             (None, Some(_)) => match &on.doc.said {
-                Some(words) => said(words) + ROW,
-                None => ROW,
+                Some(words) => said(words),
+                None => return 0.,
             },
             (None, None) => {
                 let asks = Self::asks_back(on)
@@ -299,22 +299,24 @@ impl AnswerLayer {
         edge_layer(corner, look.edge(Relief::Raised, Reach::Control))
     }
 
-    /// The one who answered: what it does while more comes, and then the way
-    /// on: a question, what it would do next, and how it came to this.
+    /// The one who answered, with the way on: a question, what it would do
+    /// next, and how it came to this. While it goes through the answer again,
+    /// what they said to it stands here.
     fn own(&mut self, on: On, lined: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (s, look, doc) = (on.sight.scale, on.sight.look, on.doc);
         let state = self.question.as_ref().and_then(|q| self.state(q, on.sight));
         if let Some(state) = state {
             return div().flex().items_center().child(state);
         }
+        if doc.next.is_some() && doc.said.is_none() {
+            return div();
+        }
         let card = self.own_card(on);
         let card = match &doc.next {
-            Some(step) => {
-                let said = doc.said.clone().map(|said| {
-                    let words = look::words(said, text::reading(), ASKS, look.ink.primary, s);
-                    words.px(s.of(space::s8())).py(s.at(5.))
-                });
-                card.children(said).child(self.doing(step.clone(), on))
+            Some(_) => {
+                let said = doc.said.clone().unwrap_or_default();
+                let words = look::words(said, text::reading(), ASKS, look.ink.primary, s);
+                card.child(words.px(s.of(space::s8())).py(s.at(5.)))
             }
             None => {
                 let (field, acts) = self.asking(doc, on.sight, window, cx);
@@ -435,16 +437,6 @@ impl AnswerLayer {
             .justify_center()
             .size(s.at(ROW))
             .child(small(state, s.of(size::control_s())))
-    }
-
-    pub(super) fn doing(&self, step: SharedString, on: On) -> Div {
-        let (s, look) = (on.sight.scale, on.sight.look);
-        div()
-            .flex()
-            .items_center()
-            .gap(s.of(space::s8()))
-            .child(self.face(State::Reads, on))
-            .child(look::words(step, text::reading(), 2, look.ink.secondary, s))
     }
 
     /// What it could do next, each a line that is pressed.

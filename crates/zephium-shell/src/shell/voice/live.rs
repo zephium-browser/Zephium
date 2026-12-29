@@ -749,7 +749,10 @@ impl Shell {
                     }
                 }
                 let serial = self.question_serial;
-                self.begin_agent(text.to_owned(), None, (turn.selected, false), w, cx);
+                if !self.replies(text, w, cx) {
+                    let about = (turn.selected, false, self.aside_out());
+                    self.begin_agent(text.to_owned(), None, about, w, cx);
+                }
                 if self.question_serial == serial {
                     return Status::Unavailable;
                 }
@@ -790,7 +793,9 @@ impl Shell {
                 return match self.run_line() {
                     Some(RunLine::Starting { .. } | RunLine::Working { .. }) => Status::Running,
                     Some(RunLine::Done { .. }) => Status::Finished,
-                    Some(RunLine::Asking { .. }) => Status::NeedsPermission,
+                    Some(RunLine::Asking { .. } | RunLine::Question { .. }) => {
+                        Status::NeedsPermission
+                    }
                     Some(_) => Status::Stopped,
                     None => Status::Idle,
                 };

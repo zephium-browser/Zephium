@@ -406,7 +406,7 @@ impl Edit<'_> {
                         run
                     }
                     None => {
-                        self.start_run(Owner::Agent, line.clone(), vec![])?;
+                        self.start_run(Owner::Agent, line.clone(), vec![], false)?;
                         let Some(Change::Task(run)) = self.changes.first() else {
                             return Err(DbError::InvalidQuery);
                         };
@@ -510,7 +510,7 @@ impl Edit<'_> {
         };
         limit(room(db)?)?;
         let (task, owner, title, cards) = start;
-        self.start_run(owner, title, cards)?;
+        self.start_run(owner, title, cards, false)?;
         let run = self
             .changes
             .iter()
@@ -615,12 +615,16 @@ impl ProductEdit<'_> {
                 .execute("DELETE FROM stop_requests", [])
                 .map_err(error)?;
         }
+        // Neither has one that asked something and waits for the answer.
         // A saved conversation waiting to start has no interrupted process.
         // Its fifth field is the conversation, absent on older records.
         let sql = if startup {
             "SELECT w.id,w.space_id,r.id,r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id) OR a.client IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id)
             FROM runs r JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
-            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions))
+            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions)
+                   AND NOT (r.state='needs_you' AND EXISTS(SELECT 1 FROM run_checkpoints k
+                       WHERE k.run=r.id AND json_type(CAST(k.body AS TEXT),'$.asks')='object'
+                       AND json_type(CAST(k.body AS TEXT),'$.asks.said') IS NULL)))
                OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(
                    SELECT 1 FROM outside_runs WHERE id=r.id
                    AND json_type(body,'$[4].waiting') IS NOT 'object'
