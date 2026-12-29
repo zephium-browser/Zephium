@@ -2644,6 +2644,7 @@ const LAUNCHER_THEME_KEYS: &[&str] = &[
     "ui.contrast=",
     "ui.font=",
     "ui.font-size=",
+    "ui.code-font=",
 ];
 
 fn launcher_follows_ui_command(id: &str) -> bool {
@@ -2651,6 +2652,8 @@ fn launcher_follows_ui_command(id: &str) -> bool {
         || id.starts_with("preference.search.shortcuts=")
         || id.starts_with("preference.ui.reduce-motion=")
         || id.starts_with("preference.ui.language=")
+        || id.starts_with("preference.notes.enabled=")
+        || id.starts_with("preference.tasks.enabled=")
         || LAUNCHER_THEME_KEYS.iter().any(|key| {
             id.strip_prefix("preference.")
                 .is_some_and(|rest| rest.starts_with(key))
@@ -9401,6 +9404,15 @@ mod tests {
         assert!(super::launcher_follows_ui_command("theme.dark"));
         assert!(super::launcher_follows_ui_command(
             "preference.ui.font=system"
+        ));
+        assert!(super::launcher_follows_ui_command(
+            "preference.ui.code-font=jetbrains-mono"
+        ));
+        assert!(super::launcher_follows_ui_command(
+            "preference.notes.enabled=false"
+        ));
+        assert!(super::launcher_follows_ui_command(
+            "preference.tasks.enabled=false"
         ));
         assert!(!super::launcher_follows_ui_command(
             "preference.search.history=false"
