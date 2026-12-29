@@ -365,6 +365,7 @@ fn wire(value: serde_json::Value) -> Message {
 struct Held {
     call: Option<(Action, String, String)>,
     sound: Vec<u8>,
+    cut: audio::Cut,
 }
 impl Driver {
     fn emit(&self, event: Event) -> Result<(), Failure> {
@@ -560,6 +561,10 @@ impl Driver {
                         last = Instant::now();
                     }
                     if ready && !muted {
+                        if device.follow(self.audio.clone())? {
+                            speech = audio::Speech::default();
+                            gate = audio::Gate::default();
+                        }
                         device.check()?;
                         if speaking && listening && device.empty() {
                             speaking = false;
@@ -595,10 +600,13 @@ impl Driver {
                         continue;
                     }
                     let over = gate.over(speaking && !device.empty());
-                    match speech.observe(samples.peak, over) {
+                    let edge = speech.observe(samples.peak, over);
+                    gate.learn(samples.peak, speech.room(), device.sounding(), edge);
+                    match edge {
                         Some(true) if local.is_none() && !remote => {
                             self.current.fetch_add(1, Ordering::AcqRel);
-                            local = Some((device.interrupt(), Instant::now()));
+                            held.cut = device.interrupt();
+                            local = Some((held.cut.ms(), Instant::now()));
                             if speaking {
                                 self.emit(Event::Interrupted)?;
                             }
@@ -618,10 +626,11 @@ impl Driver {
                     {
                         // A cough or a door. What it held up goes on.
                         local = None;
-                        let Held { call, sound } = std::mem::take(&mut held);
-                        listening = sound.is_empty();
+                        let Held { call, sound, cut } = std::mem::take(&mut held);
+                        listening = sound.is_empty() && cut.is_empty();
                         speaking = !listening;
                         if speaking {
+                            device.resume(cut);
                             device.enqueue(&sound)?;
                             self.emit(Event::Speaking)?;
                         } else if call.is_none() {
@@ -729,7 +738,7 @@ impl Driver {
                                     }
                                     speaking = false;
                                     listening = true;
-                                    device.interrupt()
+                                    device.interrupt().ms()
                                 };
                                 send(ws, wire(json!({"type":"played", "ms":ms}))).await?;
                             }

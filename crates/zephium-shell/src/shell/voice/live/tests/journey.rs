@@ -14,9 +14,42 @@ fn frame_time() -> Duration {
     Duration::from_secs(1) * FRAME as u32 / 24_000
 }
 
+/// How Zephium's own voice comes back into the microphone.
+#[derive(Clone, Copy, Debug)]
+enum Room {
+    Headphones,
+    /// The system's canceller, which needs a moment to learn the room.
+    Cancelled,
+    /// Speakers, and nothing that takes them out.
+    Speakers,
+}
+impl Room {
+    fn named(name: &str) -> Self {
+        match name {
+            "headphones" => Self::Headphones,
+            "speakers" => Self::Speakers,
+            _ => Self::Cancelled,
+        }
+    }
+    /// The way over the desk and two walls: the delay in samples, the loudness.
+    fn paths(self, heard: usize) -> [(usize, f32); 3] {
+        let gain = match self {
+            Self::Headphones => 0.,
+            Self::Cancelled if heard > 12_000 => 0.006,
+            Self::Cancelled | Self::Speakers => 0.25,
+        };
+        [(2_880, gain), (3_650, gain * 0.5), (5_300, gain * -0.3)]
+    }
+}
+
 /// Speaks the files into the session as a microphone in a room would: with a
-/// little noise, and with a rest of what the speakers play.
+/// little noise, and with what comes back of the speakers.
 struct Files {
+    room: Room,
+    /// Headphones are put on or taken off.
+    change: Arc<AtomicBool>,
+    /// How long it went on speaking after somebody began to.
+    stopped: mpsc::Sender<Duration>,
     requests: Mutex<mpsc::Receiver<Vec<i16>>>,
     ended: mpsc::Sender<(Instant, Instant)>,
     sound: mpsc::Sender<Instant>,
@@ -28,19 +61,30 @@ impl Audio for Files {
         let mut waiting = false;
         let mut next = Instant::now();
         let mut started = next;
-        let mut echo: VecDeque<i16> = std::iter::repeat_n(0, FRAME * 3).collect();
+        const REACH: usize = 6_000;
+        let mut played: VecDeque<f32> = std::iter::repeat_n(0., REACH).collect();
+        let mut heard = 0;
+        let mut sounding = Instant::now() - Duration::from_secs(1);
+        let mut into: Option<Instant> = None;
         let mut noise = 1_u32;
         let requests = self.requests.lock().map_err(|_| Fault::DeviceLost)?;
         while port.active() {
+            if self.change.swap(false, Ordering::AcqRel) {
+                port.moved();
+                return Ok(());
+            }
             if let Ok(samples) = requests.try_recv() {
                 started = Instant::now();
+                into = (sounding.elapsed() < frame_time() * 3).then_some(started);
                 input = samples.into_iter();
             }
             let before = input.len();
-            let frame = std::array::from_fn(|_| {
+            let paths = self.room.paths(heard);
+            let frame = std::array::from_fn(|i| {
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let room = (noise >> 24) as i16 / 2 - 64;
-                let back = echo.pop_front().unwrap_or_default();
+                let back: f32 = paths.iter().map(|(d, g)| played[REACH + i - d] * g).sum();
+                let back = (back * 32767.) as i16;
                 let said: i16 = input.next().unwrap_or_default();
                 said.saturating_add(back).saturating_add(room)
             });
@@ -53,7 +97,16 @@ impl Audio for Files {
             }
             let mut output = [0.; FRAME];
             port.render(&mut output);
-            echo.extend(output.map(|v| (v * 0.04 * 32767.) as i16));
+            played.extend(output);
+            played.drain(..FRAME);
+            if output.iter().any(|v| v.abs() > 0.001) {
+                heard += FRAME;
+                sounding = Instant::now();
+            } else if sounding.elapsed() > frame_time() * 8
+                && let Some(at) = into.take()
+            {
+                let _ = self.stopped.send(sounding.duration_since(at));
+            }
             if waiting && input.len() == 0 && output.iter().any(|v| v.abs() > 0.001) {
                 let _ = self.sound.send(Instant::now());
                 waiting = false;
@@ -100,6 +153,9 @@ struct Step {
     want: String,
     select: String,
     over: bool,
+    softly: bool,
+    listen: u64,
+    moves: bool,
     results: bool,
     silence: u64,
     click: bool,
@@ -120,6 +176,9 @@ impl From<&serde_json::Value> for Step {
             want: word("want"),
             select: word("select"),
             over: is("over"),
+            softly: is("softly"),
+            listen: v["listen"].as_u64().unwrap_or_default(),
+            moves: is("moves"),
             results: is("results"),
             silence: v["silence"].as_u64().unwrap_or_default(),
             click: is("click"),
@@ -144,6 +203,7 @@ struct Came {
     drawn: Option<Instant>,
     speaking: bool,
     settled: bool,
+    interrupted: bool,
     ended: Option<Failure>,
     calls: Vec<(String, String, String)>,
 }
@@ -174,6 +234,7 @@ impl Talk<'_> {
             }
             Event::Usage(micros) => self.usage = *micros,
             Event::Speaking => came.speaking = true,
+            Event::Interrupted => came.interrupted = true,
             Event::Waiting => came.settled = true,
             Event::Ended(e) => came.ended = Some(*e),
             _ => {}
@@ -231,11 +292,18 @@ fn spoken() -> anyhow::Result<()> {
         let (start, requests) = mpsc::channel();
         let (ended, ends) = mpsc::channel();
         let (sound, sounds) = mpsc::channel();
+        let (stopped, stops) = mpsc::channel();
+        let change = Arc::new(AtomicBool::new(false));
+        let room = Room::named(&std::env::var("VOICE_ROOM").unwrap_or_default());
+        println!("{room:?}");
         let (session, events) = Session::with_audio(
             port,
             m::ResourceId::generate().to_string(),
             Arc::default(),
             Arc::new(Files {
+                room,
+                change: change.clone(),
+                stopped,
                 requests: Mutex::new(requests),
                 ended,
                 sound,
@@ -314,7 +382,10 @@ fn spoken() -> anyhow::Result<()> {
             anyhow::ensure!(!bytes.is_empty() && bytes.len() < 720_000);
             while sounds.try_recv().is_ok() {}
             let samples = bytes.as_chunks::<2>().0.iter();
-            start.send(samples.map(|p| i16::from_le_bytes(*p)).collect())?;
+            let part = if step.softly { 0.1 } else { 1. };
+            while stops.try_recv().is_ok() {}
+            let samples = samples.map(|p| (f32::from(i16::from_le_bytes(*p)) * part) as i16);
+            start.send(samples.collect())?;
             let (_, end) = loop {
                 if let Ok(at) = ends.try_recv() {
                     break at;
@@ -374,6 +445,23 @@ fn spoken() -> anyhow::Result<()> {
                 let task = places::words::read(&words, today);
                 println!("     task “{}” due {:?}", task.title, task.due);
                 missed += usize::from(task.due != today.add_days(1));
+            }
+            if step.over {
+                let after = stops.recv_timeout(Duration::from_secs(1));
+                println!("     stopped after {after:?}");
+                missed += usize::from(after.is_err());
+            }
+            if step.listen > 0 && came.ended.is_none() {
+                came.interrupted = false;
+                change.store(step.moves, Ordering::Release);
+                let most = Duration::from_secs(step.listen);
+                let broke = talk.until(&mut came, most, |c| c.interrupted || c.settled)?;
+                println!(
+                    "     spoke on for {} s: {}",
+                    step.listen,
+                    if broke { "NO" } else { "yes" }
+                );
+                missed += usize::from(broke);
             }
             if let Some(why) = came.ended {
                 anyhow::bail!("ended {why:?}");

@@ -21,6 +21,22 @@ struct Output {
     queue: VecDeque<i16>,
     submitted: usize,
     played: usize,
+    /// When something was last played that a microphone nearby would hear.
+    loud: Option<Instant>,
+}
+/// What was not heard yet when somebody spoke into it.
+#[derive(Default)]
+pub(super) struct Cut {
+    rest: VecDeque<i16>,
+    played: usize,
+}
+impl Cut {
+    pub fn ms(&self) -> usize {
+        self.played / 24
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
 }
 impl Output {
     fn take(&mut self, out: &mut [f32]) -> usize {
@@ -29,6 +45,9 @@ impl Output {
             *dst = f32::from(sample) / 32768.;
         }
         self.submitted += count;
+        if out[..count].iter().any(|x| x.abs() > 0.05) {
+            self.loud = Some(Instant::now());
+        }
         count
     }
 }
@@ -66,10 +85,17 @@ pub(super) const LONGEST: usize = 24000 * 60;
 pub struct Link {
     owner: Arc<Control>,
     stop: AtomicBool,
+    /// The speakers or the microphone are others now.
+    moved: AtomicBool,
     output: Mutex<Output>,
     input: Input,
 }
 impl Link {
+    /// Ends this epoch. The conversation goes on with the device now in use.
+    pub fn moved(&self) {
+        self.moved.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::Release);
+    }
     pub fn capture(&self, pcm: &[i16; 480]) -> bool {
         let peak = pcm
             .iter()
@@ -106,6 +132,8 @@ pub(super) struct Device {
     last: Instant,
     meter: Instant,
     received: bool,
+    began: Instant,
+    moves: u8,
 }
 impl Drop for Device {
     fn drop(&mut self) {
@@ -121,19 +149,52 @@ impl Device {
             last: Instant::now(),
             meter: Instant::now(),
             received: false,
+            began: Instant::now(),
+            moves: 0,
         }
     }
     pub fn start(&mut self, audio: Arc<dyn Audio>) -> Result<(), Failure> {
+        self.moves = 0;
+        self.open(audio, Output::default())
+    }
+    /// Goes on with other speakers or another microphone, and with what is
+    /// still to be said. True once it did.
+    pub fn follow(&mut self, audio: Arc<dyn Audio>) -> Result<bool, Failure> {
+        let Some(link) = self.link.as_ref() else {
+            return Ok(false);
+        };
+        if !link.moved.load(Ordering::Acquire) || self.began.elapsed() < Self::SETTLE {
+            return Ok(false);
+        }
+        if self.began.elapsed() > Duration::from_secs(10) {
+            self.moves = 0;
+        }
+        self.moves += 1;
+        if self.moves > 8 {
+            return Err(Failure::Device(Fault::DeviceLost));
+        }
+        let mut output = std::mem::take(&mut *link.output.lock().map_err(|_| Failure::Stopped)?);
+        output.submitted = output.played;
+        output.loud = None;
+        self.open(audio, output)?;
+        Ok(true)
+    }
+    /// Headphones that connect need a moment.
+    const SETTLE: Duration = Duration::from_millis(400);
+    fn open(&mut self, audio: Arc<dyn Audio>, output: Output) -> Result<(), Failure> {
         self.stop();
         // Two seconds, for a computer that is busy.
         let (input, rx) = mpsc::channel(100);
         self.input = rx;
         self.last = Instant::now();
+        self.began = self.last;
         self.received = false;
+        let following = self.moves > 0;
         let link = Arc::new(Link {
             owner: self.owner.clone(),
             stop: AtomicBool::new(false),
-            output: Mutex::default(),
+            moved: AtomicBool::new(false),
+            output: Mutex::new(output),
             input,
         });
         self.link = Some(link.clone());
@@ -141,6 +202,9 @@ impl Device {
             .name("live-audio".into())
             .spawn(move || {
                 if let Err(fault) = audio.run(&link) {
+                    if following && fault != Fault::MicrophoneDenied {
+                        return link.moved();
+                    }
                     let _ = link.input.try_send(Err(fault));
                     link.stop.store(true, Ordering::Release);
                 }
@@ -154,6 +218,13 @@ impl Device {
         }
     }
     pub fn check(&self) -> Result<(), Failure> {
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|l| l.moved.load(Ordering::Acquire))
+        {
+            return Ok(());
+        }
         if self.link.as_ref().is_none_or(|l| !l.active())
             || self.last.elapsed() > Duration::from_secs(if self.received { 2 } else { 30 })
         {
@@ -177,16 +248,37 @@ impl Device {
                 .is_ok_and(|o| o.queue.is_empty() && o.played == o.submitted)
         })
     }
-    pub fn interrupt(&self) -> usize {
+    pub fn sounding(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| {
+            l.output
+                .lock()
+                .is_ok_and(|o| o.loud.is_some_and(|at| at.elapsed() < Gate::TAIL))
+        })
+    }
+    pub fn interrupt(&self) -> Cut {
         let Some(mut out) = self.link.as_ref().and_then(|l| l.output.lock().ok()) else {
-            return 0;
+            return Cut::default();
         };
-        let ms = out.played / 24;
-        out.generation += 1;
-        out.queue.clear();
-        out.played = 0;
-        out.submitted = 0;
-        ms
+        let generation = out.generation + 1;
+        let old = std::mem::replace(
+            &mut *out,
+            Output {
+                generation,
+                ..Default::default()
+            },
+        );
+        Cut {
+            rest: old.queue,
+            played: old.played,
+        }
+    }
+    /// Says what an interruption cut that was none.
+    pub fn resume(&self, cut: Cut) {
+        if let Some(mut out) = self.link.as_ref().and_then(|l| l.output.lock().ok()) {
+            out.queue = cut.rest;
+            out.played = cut.played;
+            out.submitted = cut.played;
+        }
     }
     pub fn enqueue(&self, data: &[u8]) -> Result<(), Failure> {
         let mut out = self
@@ -262,8 +354,8 @@ const PAUSE: u8 = 12;
 
 /// Low latency hints only. The remote turn detector still owns commitment.
 /// Peaks are square-root scaled. Track the room while quiet. A click is shorter
-/// than three frames of 20 ms. While Zephium speaks, what is left of its own
-/// voice in the microphone must not count: it takes a voice above that.
+/// than three frames of 20 ms. While Zephium's own voice comes back into the
+/// microphone it must not count: it takes a voice above that.
 pub(super) struct Speech {
     floor: f32,
     echo: f32,
@@ -286,6 +378,9 @@ impl Default for Speech {
 impl Speech {
     pub fn talking(&self) -> bool {
         self.active
+    }
+    pub fn room(&self) -> f32 {
+        self.floor
     }
     pub fn observe(&mut self, peak: f32, over: bool) -> Option<bool> {
         if !self.active {
@@ -326,26 +421,63 @@ impl Speech {
     }
 }
 
-/// Keeps Zephium's own voice from the service while it speaks, which would
-/// take it for the person and answer itself. The start of what they say into it
-/// is kept and handed on once it is known to be theirs.
+/// Keeps Zephium's own voice from the service, which would take it for the
+/// person and answer itself. That is the work of the system's echo canceller, or
+/// of headphones. Whether one of them does it is measured and not assumed:
+/// closed until Zephium was heard to speak without coming back, then open. The
+/// start of what is said into a closed gate is kept, and handed on once it is
+/// known to be a person's.
 #[derive(Default)]
 pub(super) struct Gate {
     before: VecDeque<Vec<u8>>,
     until: Option<Instant>,
+    open: bool,
+    /// Frames in a row in which Zephium sounded and nothing came back.
+    clean: u32,
+    failed: u32,
+    spoken: Option<u32>,
 }
 impl Gate {
     /// How long a room goes on sounding.
     const TAIL: Duration = Duration::from_millis(300);
     /// A third of a second.
     const KEPT: usize = 16;
+    /// Half a second of its own voice. More after each time it was wrong.
+    const PROOF: u32 = 25;
+    /// Under this the service hears no speech. Square-root scaled, as peaks are.
+    const FAINT: f32 = 0.1;
+    /// A person who speaks into an answer goes on for longer than an echo of
+    /// what was just stopped, with the pause that ends it.
+    const ECHO: u32 = PAUSE as u32 + 15;
 
+    /// Whether its own voice may be in what the microphone hears now.
     pub fn over(&mut self, playing: bool) -> bool {
         let now = Instant::now();
         if playing {
             self.until = Some(now + Self::TAIL);
         }
-        self.until.is_some_and(|until| now < until)
+        self.until.is_some_and(|until| now < until) && !self.open
+    }
+    /// Watches what comes back. `edge` is what the speech detector said.
+    pub fn learn(&mut self, peak: f32, room: f32, sounding: bool, edge: Option<bool>) {
+        if self.open {
+            match edge {
+                Some(true) => self.spoken = sounding.then_some(0),
+                Some(false) if self.spoken.take().is_some_and(|n| n < Self::ECHO) => {
+                    self.open = false;
+                    self.clean = 0;
+                    self.failed = (self.failed + 1).min(5);
+                }
+                _ => {}
+            }
+            if let Some(n) = &mut self.spoken {
+                *n += 1;
+            }
+        } else if sounding {
+            let faint = peak < Self::FAINT.max(room * 1.25);
+            self.clean = if faint { self.clean + 1 } else { 0 };
+            self.open = self.clean >= Self::PROOF << (2 * self.failed);
+        }
     }
     /// What the service may hear of this frame.
     pub fn pass(&mut self, frame: Vec<u8>, over: bool, talking: bool) -> Vec<u8> {
@@ -406,12 +538,36 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_opens_where_nothing_comes_back_and_closes_where_it_does() {
+        let mut gate = Gate::default();
+        let play = |gate: &mut Gate, peak, frames| {
+            for _ in 0..frames {
+                gate.learn(peak, 0.05, true, None);
+            }
+            !gate.over(true)
+        };
+        assert!(!play(&mut gate, 0.3, 200), "speakers and no canceller");
+        assert!(!play(&mut gate, 0.05, Gate::PROOF - 1));
+        assert!(play(&mut gate, 0.05, 1), "headphones");
+        gate.learn(0.4, 0.05, true, Some(true));
+        assert!(play(&mut gate, 0.4, Gate::ECHO));
+        gate.learn(0., 0.05, false, Some(false));
+        assert!(!gate.over(true), "a person");
+        gate.learn(0.4, 0.05, true, Some(true));
+        gate.learn(0., 0.05, false, Some(false));
+        assert!(gate.over(true), "it stopped as soon as Zephium did");
+        assert!(!play(&mut gate, 0.05, Gate::PROOF));
+        assert!(play(&mut gate, 0.05, Gate::PROOF * 3));
+    }
+
+    #[test]
     fn interruption_discards_unplayed_samples_and_stopping_revokes_capture() {
         let mut device = Device::new(Arc::default());
         let (input, _rx) = mpsc::channel(2);
         let port = Arc::new(Link {
             owner: device.owner.clone(),
             stop: AtomicBool::new(false),
+            moved: AtomicBool::new(false),
             output: Mutex::default(),
             input,
         });
@@ -420,9 +576,13 @@ mod tests {
         device.enqueue(&[1; 1920]).unwrap();
         let mut frame = [0.; 480];
         assert_eq!(port.render(&mut frame), 480);
-        assert_eq!(device.interrupt(), 20);
+        let cut = device.interrupt();
+        assert_eq!(cut.ms(), 20);
         assert_eq!(port.render(&mut frame), 0);
         assert_eq!(frame, [0.; 480]);
+        device.resume(cut);
+        assert_eq!(port.render(&mut frame), 480, "a cough costs no words");
+        assert_eq!(device.interrupt().ms(), 40);
         assert!(port.capture(&[1; 480]));
         device.stop();
         assert!(!port.capture(&[1; 480]));
