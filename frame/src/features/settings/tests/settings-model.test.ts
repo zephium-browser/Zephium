@@ -14,6 +14,42 @@ describe("settings discovery", () => {
   });
 });
 
+it("only finds Work privacy controls that the active profile can use", async () => {
+  let profile: { kind: string } | null = { kind: "regular" };
+  let ai = true;
+  vi.resetModules();
+  vi.doMock("$domain/tabs", () => ({ tabs: { profile: () => profile } }));
+  vi.doMock("$domain/preferences", () => ({
+    preferences: { enabled: () => true, aiEnabled: () => ai },
+  }));
+  try {
+    const { searchSettings, searchSections } = await import("../lib/settings-model");
+    const check = (query: string, target: string, visible: boolean) => {
+      expect(searchSettings(query).some((row) => row.target === target)).toBe(visible);
+    };
+    const checkRows = (regular: boolean) => {
+      check("Let Work look at pages", "work.screenshots", ai);
+      check("Sites Work may look at", "work.screenshot-sites", ai && regular);
+      check("Work's website data", "work.website-data", ai && regular);
+      expect(searchSections("send pictures").some((section) => section.id === "work")).toBe(
+        ai && regular,
+      );
+    };
+    checkRows(true);
+    profile = { kind: "incognito" };
+    checkRows(false);
+    profile = null;
+    checkRows(false);
+    profile = { kind: "regular" };
+    ai = false;
+    checkRows(true);
+  } finally {
+    vi.doUnmock("$domain/tabs");
+    vi.doUnmock("$domain/preferences");
+    vi.resetModules();
+  }
+});
+
 it("finds the agent destinations without exposing unimplemented controls", async () => {
   const { searchSettings, searchSections, sections } = await import("../lib/settings-model");
   expect(sections.some((section) => String(section.id) === "plugins")).toBe(false);
