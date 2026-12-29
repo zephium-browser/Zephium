@@ -15,7 +15,13 @@ import { agentDoing, isLive, type AgentDoing } from "./agent-steps";
 import { subjectFacts, subjectKey, subjectsOf } from "./subjects";
 import { firstRequest, type WorkStage } from "./project-environment-thread";
 import { host, observedTitle } from "./project-environment-stage";
-import { BOARD_PIN, laneElement, partShape, searchPart } from "./project-environment-board";
+import {
+  BOARD_PIN,
+  laneElement,
+  objectiveElementIds,
+  partShape,
+  searchPart,
+} from "./project-environment-board";
 import type { RunPart } from "./run/parts";
 import { hostOf, siteName } from "./run/site";
 import type { SourceRow } from "./project-environment-stage";
@@ -167,14 +173,19 @@ function elementItems(
   owned?: OwnedLookup,
 ): CanvasItem[] {
   const pictures = subjectPictures(snapshot);
+  const objectiveIds = objectiveElementIds(snapshot);
+  const areasById = new Map(snapshot.areas.map((area) => [area.id, area.title]));
+  const tabsById = new Map(tabs.map((tab) => [tab.id, tab]));
+  const notesById = new Map(notes.map((note) => [note.id, note]));
   return snapshot.elements.flatMap((element) => {
     if (pictures.has(element.id)) return [];
     // What a request's runs placed is drawn by its board, not as a card of its own.
-    if (element.reference.kind !== "objective" && laneElement(snapshot, element)) return [];
-    const area = snapshot.areas.find((area) => area.id === element.area)?.title ?? "";
+    if (element.reference.kind !== "objective" && laneElement(snapshot, element, objectiveIds))
+      return [];
+    const area = (element.area ? areasById.get(element.area) : undefined) ?? "";
     if (element.reference.kind === "browser") {
       const tabId = element.reference.tab;
-      const tab = tabs.find((tab) => tab.id === tabId);
+      const tab = tabsById.get(tabId);
       // A tab the work held that has since closed says nothing: it drops out, never a blank card.
       if (!tab) return [];
       let origin = "";
@@ -231,7 +242,7 @@ function elementItems(
           owned: resourceId,
           object: { view, live: false },
         };
-      const note = notes.find((note) => note.id === resourceId);
+      const note = notesById.get(resourceId);
       // Not a note: the person's own object, drawn once it has been read.
       if (!note && owned && !owned.read(resourceId)) return [];
       return {
@@ -385,8 +396,11 @@ export function fileEvidence(
  * lane, so only the person's own elements bring a position and a size.
  */
 export function environmentView(snapshot: WorkEnvironmentSnapshot): CanvasView {
+  const objectiveIds = objectiveElementIds(snapshot);
   const lane = new Set(
-    snapshot.elements.flatMap((element) => (laneElement(snapshot, element) ? [element.id] : [])),
+    snapshot.elements.flatMap((element) =>
+      laneElement(snapshot, element, objectiveIds) ? [element.id] : [],
+    ),
   );
   const own = snapshot.view.placements.filter((place) => !lane.has(place.element));
   return {
@@ -438,14 +452,18 @@ export function viewPlacements(
     for (const block of stage.board.blocks) boards.set(block.id, stage);
     for (const object of stage.objects) boards.set(object.id, stage);
   }
+  const objectiveIds = objectiveElementIds(snapshot);
+  const placementsByElement = new Map(
+    snapshot.view.placements.map((place) => [place.element, place]),
+  );
   return snapshot.elements.map((element) => {
-    const previous = snapshot.view.placements.find((place) => place.element === element.id);
+    const previous = placementsByElement.get(element.id);
     const point = view.positions[element.id];
     const size = {
       width: view.sizes?.[element.id]?.width ?? previous?.width ?? 280,
       height: view.sizes?.[element.id]?.height ?? previous?.height ?? 160,
     };
-    if (!laneElement(snapshot, element))
+    if (!laneElement(snapshot, element, objectiveIds))
       return contractPlacement({
         element: element.id,
         x: point?.x ?? previous?.x ?? 0,
@@ -486,11 +504,12 @@ const relationLabels: Record<Exclude<CanvasLink["kind"], "thread" | "flow">, () 
 /** Relations between the person's own cards; a lane already says how its parts belong. */
 export function environmentLinks(snapshot: WorkEnvironmentSnapshot): CanvasLink[] {
   const pictures = subjectPictures(snapshot);
+  const objectiveIds = objectiveElementIds(snapshot);
   const ids = new Set(
     snapshot.elements.flatMap((element) =>
       pictures.has(element.id) ||
       element.reference.kind === "source" ||
-      laneElement(snapshot, element)
+      laneElement(snapshot, element, objectiveIds)
         ? []
         : [element.id],
     ),

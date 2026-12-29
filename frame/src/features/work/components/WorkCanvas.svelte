@@ -505,19 +505,14 @@
     });
   });
   let publishedPositions = "";
-  const positionKey = (list: WorkNode[]) =>
-    JSON.stringify(
-      list
-        .filter((node) => isItemNode(node) || isAreaNode(node))
-        .map((node) => [
-          node.id,
-          node.parentId ?? "",
-          node.position.x,
-          node.position.y,
-          node.width,
-          node.height,
-        ]),
-    );
+  const positionKey = (list: WorkNode[]) => {
+    let key = "";
+    for (const node of list) {
+      if (!isItemNode(node) && !isAreaNode(node)) continue;
+      key += `${node.id}\0${node.parentId ?? ""}\0${node.position.x},${node.position.y},${node.width ?? ""},${node.height ?? ""}\n`;
+    }
+    return key;
+  };
   let appliedRemote = 0;
   let deferredRemote: CanvasView | null = null;
   function applyRemote(view: CanvasView) {
@@ -556,9 +551,10 @@
     if (resizing || !host?.isConnected) return;
     const elements = nodes.filter(isItemNode);
     const areaNodes = nodes.filter(isAreaNode);
+    const areaById = new Map<string, WorkNode>(areaNodes.map((node) => [node.id, node]));
     onviewchange?.({
       positions: Object.fromEntries(
-        elements.map((node) => [node.id, absolutePosition(node, nodes)]),
+        elements.map((node) => [node.id, absolutePosition(node, areaById)]),
       ),
       viewport: { ...viewport },
       sizes: Object.fromEntries(

@@ -40,6 +40,15 @@ import * as m from "$shared/i18n/messages";
 export const BOARD_PIN = WORK_PLACEMENT_PIN;
 const REQUEST_TEXT = 512;
 
+/** Objective IDs present as objective elements in a snapshot. */
+export function objectiveElementIds(snapshot: WorkEnvironmentSnapshot): Set<string> {
+  const ids = new Set<string>();
+  for (const element of snapshot.elements) {
+    if (element.reference.kind === "objective") ids.add(element.reference.objective);
+  }
+  return ids;
+}
+
 /**
  * Whether an element is drawn by its request's lane: the request itself, or
  * what one of the canvas's works found or made. The person's own elements keep
@@ -48,11 +57,13 @@ const REQUEST_TEXT = 512;
 export function laneElement(
   snapshot: WorkEnvironmentSnapshot,
   element: WorkEnvironmentElement,
+  objectiveIds?: ReadonlySet<string>,
 ): boolean {
   const reference = element.reference;
   if (reference.kind === "objective") return true;
   if (reference.kind !== "subject" && reference.kind !== "finding" && reference.kind !== "artifact")
     return false;
+  if (objectiveIds) return objectiveIds.has(reference.objective);
   return snapshot.elements.some(
     (candidate) =>
       candidate.reference.kind === "objective" &&
