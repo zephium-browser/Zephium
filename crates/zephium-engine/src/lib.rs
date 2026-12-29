@@ -3055,7 +3055,14 @@ impl Engine for WebviewEngine {
             }
             NativeDispatch::from_scheduled(scheduled)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = first_url_after_reply;
+            NativeDispatch::from_scheduled(self.run(move || {
+                host::try_with(move |host| host.settle_worker_tab(profile, request, settlement));
+            }))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = (profile, request, settlement, first_url_after_reply);
             NativeDispatch::Unsupported

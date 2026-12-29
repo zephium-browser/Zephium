@@ -10,15 +10,16 @@ function event() {
     emit: (...args) => [...listeners].map(fn => fn(...args))};
 }
 const rescueQuery = {value: async () => []};
-function fixture() {
+function fixture(sendMessage, withoutGroups = false) {
   const calls = [], timers = new Set();
   rescueQuery.value = async () => [{id: 42, windowId: 7, url: 'https://example.com/', active: true}, {id: 99, windowId: 7, url: 'https://example.com/'}];
   const chrome = {
-    runtime: {id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
+    runtime: {sendMessage, getManifest: () => ({permissions: ['tabs', 'tabGroups']}), id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
     tabs: {onCreated: event(), create: (properties, callback) => calls.push({properties, callback}),
       get: async id => ({id, windowId: 7, url: 'https://example.com/'}),
       group: async () => 1,
       ungroup: async () => {},
+      update: async () => {},
       remove: async () => {},
       query: (...args) => rescueQuery.value(...args)},
     tabGroups: {
@@ -33,6 +34,7 @@ function fixture() {
     },
     action: {onClicked: event(), isEnabled: async () => true, getPopup: async () => ''}
   };
+  if (withoutGroups) delete chrome.tabGroups;
   const context = vm.createContext({chrome, URL, setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)});
   vm.runInContext(source, context);
   return {chrome, calls, timers, context};
@@ -266,4 +268,36 @@ test('windows.getLastFocused synthesizes a window from the active tab', async ()
   assert.equal(win.id, 7);
   assert.equal(win.tabs[0].id, 42);
   assert.equal(win.focused, true);
+});
+
+test('background creation uses only a new controller in the acknowledged window', async () => {
+  const ops = [];
+  const {chrome, calls} = fixture(async msg => {
+    ops.push([msg.op, msg.owner]);
+    return {windowId: 9, owner: 34};
+  });
+  const old = {id: 1, windowId: 7, url: 'https://example.com/'};
+  const tab = {id: 42, windowId: 9, url: 'about:blank'};
+  rescueQuery.value = async () => ops.length ? [old, tab, {...old, id: 8}] : [old];
+  assert.equal((await chrome.tabs.create({active: false, url: old.url, windowId: 7})).id, 42);
+  await chrome.tabs.update(42, {url: old.url});
+  await chrome.tabs.remove(42);
+  assert.deepEqual(ops, [['create', undefined], ['navigate', 34], ['close', 34]]);
+  assert.equal(calls.length, 0);
+});
+
+test('a refused Shell creation cannot claim a user tab or retry native create', async () => {
+  const {chrome, calls} = fixture(async () => null);
+  await assert.rejects(chrome.tabs.create({active: false}), /denied/);
+  assert.equal(calls.length, 0);
+});
+
+test('a worker with tabGroups permission can label its created tab without a native groups namespace', async () => {
+  const {chrome} = fixture(async () => ({windowId: 9, owner: 34}), true);
+  let queries = 0;
+  rescueQuery.value = async () => queries++ ? [{id: 42, windowId: 9}] : [];
+  const tab = await chrome.tabs.create({active: false});
+  const group = await chrome.tabs.group({tabIds: [tab.id], createProperties: {windowId: 9}});
+  await chrome.tabGroups.update(group, {title: 'Alma'});
+  assert.equal((await chrome.tabGroups.get((await chrome.tabs.get(tab.id)).groupId)).title, 'Alma');
 });

@@ -1,5 +1,5 @@
-// WebView2 creates native tabs but may omit the tabs.create result. Keep native
-// ownership and events; match URLs first, then FIFO when URLs are unavailable.
+// WebView2 lacks a browser window broker for worker-initiated background
+// creation. Resolve the Shell-created controller back to a real Chromium tab.
 (() => {
   // The worker's `chrome` global can be replaced later (Proton Pass does);
   // keep the native objects seen at load time.
@@ -82,11 +82,13 @@
   const groupResult = g => ({id: g.id, title: g.title, color: g.color,
     windowId: g.windowId, collapsed: false});
   const installTabGroups = () => {
+    const granted = runtime.getManifest?.().permissions?.includes('tabGroups');
+    if (!chrome.tabGroups && granted) chrome.tabGroups = {};
     const tg = chrome.tabGroups;
     if (!tg) return;
     const wrap = (obj, name, fn) => {
       const orig = obj?.[name];
-      if (typeof orig !== 'function') return;
+      if (typeof orig !== 'function' && !granted) return;
       obj[name] = function (...args) {
         const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
         let result, error;
@@ -224,6 +226,53 @@
       return r?.then ? r.then(() => undefined) : r;
     };
   }
+  const owned = new Map();
+  const canBroker = runtime.getManifest?.().permissions?.includes('tabs') && runtime.sendMessage;
+  const broker = async (op, url, owner) => {
+    const result = await runtime.sendMessage({__zephiumWorkerTab: true, op, url, owner});
+    if (!result || result.error) throw new Error(result?.error || 'Worker tab request denied');
+    return result;
+  };
+  const debuggerApi = chrome.debugger;
+  const createBackground = async url => {
+    const before = new Set((await origQuery.call(tabs, {})).map(t => t.id));
+    const {windowId, target, owner} = await broker('create', url);
+    if (!Number.isSafeInteger(owner)) throw new Error('Missing tab ownership');
+    try {
+      if (!Number.isInteger(windowId) && !target) throw new Error('Created tab has no WebView2 controller');
+      // WebView2 registers a controller asynchronously. Its CDP window id
+      // identifies the controller, even before an initial navigation commits.
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const list = await origQuery.call(tabs, {});
+        let matches = list.filter(t => Number.isInteger(windowId) && t.windowId === windowId);
+        if (target && debuggerApi?.getTargets && (matches.length !== 1 || before.has(matches[0].id))) {
+          const targets = await debuggerApi.getTargets();
+          const id = targets.find(t => t.id === target)?.tabId;
+          if (Number.isInteger(id) && !before.has(id)) matches = [await origGet.call(tabs, id)];
+        }
+        if (matches.length === 1 && Number.isInteger(matches[0]?.windowId) && Number.isInteger(matches[0].id) && !before.has(matches[0].id)) {
+          const tab = matches[0];
+          owned.set(tab.id, owner);
+          seenTabs.set(tab.id, {...tab, seenAt: Date.now(), seenVia: 'create'});
+          return tab;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('Shell window missing from native tabs.query');
+    } catch (error) {
+      await broker('close', undefined, owner).catch(() => {});
+      throw error;
+    }
+  };
+  const update = tabs.update;
+  if (typeof update === 'function') {
+    tabs.update = function (id, properties, callback) {
+      if (!owned.has(id) || !properties?.url || Object.keys(properties).some(k => k !== 'url'))
+        return Reflect.apply(update, this, arguments);
+      return deliver(broker('navigate', properties.url, owned.get(id)).then(() => tabs.get(id)), callback);
+    };
+  }
+  tabs.onRemoved?.addListener(id => owned.delete(id));
   const origRemove = tabs.remove;
   if (typeof origRemove === 'function') {
     tabs.remove = function (...args) {
@@ -231,6 +280,14 @@
         const gid = tabGroup.get(id);
         if (gid !== undefined) { groups.get(gid)?.tabIds.delete(id); tabGroup.delete(id); }
         seenTabs.delete(id);
+      }
+      const ids = [args[0]].flat();
+      if (ids.length && ids.every(id => owned.has(id))) {
+        const done = Promise.all(ids.map(async id => {
+          await broker('close', undefined, owned.get(id));
+          owned.delete(id);
+        })).then(() => undefined);
+        return deliver(done, args[1]);
       }
       return Reflect.apply(origRemove, this, args);
     };
@@ -275,7 +332,27 @@
       request.finish();
     }
   };
+  function deliver(promise, callback) {
+    if (typeof callback !== 'function') return promise;
+    promise.then(callback, error => {
+      // Match the callback API's synchronous lastError lifetime.
+      const descriptor = Object.getOwnPropertyDescriptor(runtime, 'lastError');
+      try {
+        Object.defineProperty(runtime, 'lastError', {configurable: true, value: {message: error.message}});
+        callback();
+      } finally {
+        if (descriptor) Object.defineProperty(runtime, 'lastError', descriptor);
+        else delete runtime.lastError;
+      }
+    });
+  }
   tabs.create = function (properties, callback) {
+    const target = properties?.url ?? 'about:blank';
+    if (canBroker && properties?.active === false &&
+        (target === 'about:blank' || /^https?:\/\//i.test(target)) &&
+        Object.keys(properties).every(key => ['active', 'url', 'windowId'].includes(key))) {
+      return deliver(createBackground(target), callback);
+    }
     const promise = new Promise((resolve, reject) => {
       const request = {url: normalize(properties?.url), tab: null, nativeDone: false, finish: null, settled: false, remove: null, reject: null};
       const remove = () => {
@@ -343,18 +420,7 @@
         }]);
       } catch (error) { remove(); reject(error); }
     });
-    if (typeof callback !== 'function') return promise;
-    promise.then(callback, error => {
-      // Match the callback API's synchronous lastError lifetime.
-      const descriptor = Object.getOwnPropertyDescriptor(runtime, 'lastError');
-      try {
-        Object.defineProperty(runtime, 'lastError', {configurable: true, value: {message: error.message}});
-        callback();
-      } finally {
-        if (descriptor) Object.defineProperty(runtime, 'lastError', descriptor);
-        else delete runtime.lastError;
-      }
-    });
+    return deliver(promise, callback);
   };
 })();
 

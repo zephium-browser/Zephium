@@ -90,7 +90,27 @@
     chrome.runtime.sendMessage({__zephiumActionClick: true, tabId})
       .then(() => refresh(), () => refresh());
   };
-  chrome.runtime.onMessage.addListener((message, sender) => {
+  // Only accept the extension's own MV3 worker. A content script shares
+  // runtime.id but has a tab and a different sender URL.
+  const worker = manifest.background?.service_worker;
+  const replies = new Map();
+  let sequence = 0;
+  window.__zephiumTabReply = (seq, result) => replies.get(seq)?.(result);
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (message?.__zephiumWorkerTab === true && worker && !sender.tab &&
+        sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL(worker)) {
+      if (replies.size >= 8) { respond(null); return; }
+      const seq = ++sequence;
+      const timer = setTimeout(() => replies.get(seq)?.({error: 'Shell tab reply timed out'}), 20000);
+      replies.set(seq, result => {
+        replies.delete(seq);
+        clearTimeout(timer);
+        respond(result);
+      });
+      const {op, url, owner} = message;
+      chrome.webview.postMessage(JSON.stringify({kind: 'workerTab', seq, op, url, owner}));
+      return true;
+    }
     if (sender.id === chrome.runtime.id && message?.__zephiumActionChanged === true) {
       iconDirty = true;
       void refresh();
