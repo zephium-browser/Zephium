@@ -4,7 +4,7 @@
 //!
 //! The desk directory holds `<name>-sharp.png` and `<name>-soft.png` of a
 //! desktop, and pictures of pages. Nothing of the person's own is read: apps
-//! are those that come with the system, everything else is written here.
+//! come from a test folder on Windows and the system folder on macOS.
 
 use std::path::PathBuf;
 
@@ -174,42 +174,14 @@ impl Shots {
                 key_char: Some(" ".into()),
                 ..Default::default()
             },
-            "cmd-shift-v" => Keystroke {
-                key: "v".into(),
-                modifiers: gpui::Modifiers {
-                    platform: cfg!(target_os = "macos"),
-                    control: cfg!(not(target_os = "macos")),
-                    shift: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            key if key.starts_with("shift-") => Keystroke {
-                key: key[6..].into(),
-                modifiers: gpui::Modifiers {
-                    shift: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            key if key.starts_with("cmd-") => Keystroke {
-                key: key[4..].into(),
-                modifiers: gpui::Modifiers {
-                    platform: cfg!(target_os = "macos"),
-                    control: cfg!(not(target_os = "macos")),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
             key if key.chars().count() == 1 => Keystroke {
                 key: key.to_lowercase(),
                 key_char: Some(key.into()),
                 ..Default::default()
             },
-            key => Keystroke {
-                key: key.to_owned(),
-                ..Default::default()
-            },
+            key => self
+                .cx
+                .update(|cx| Keystroke::parse_with_os(key, cx.platform_info().os))?,
         };
         self.cx.update_window(self.window, |_, w, cx| {
             w.dispatch_keystroke(key, cx);
@@ -288,7 +260,7 @@ pub(super) fn staged(
     let kept = there.clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(WIDE), px(HIGH)), |window, cx| {
-            let mut computer = made::computer();
+            let mut computer = around.computer();
             computer.meaning = Some(|word| {
                 let lull = "lull | lʌl | noun a time of quiet between two that are \
                             loud: there was a lull in the storm.";
@@ -372,7 +344,7 @@ fn own() -> anyhow::Result<()> {
         stage(false, true)?.take("a-start-bare")?;
 
         let mut shots = stage(false, false)?;
-        shots.press("cmd-t")?;
+        shots.press("secondary-t")?;
         shots.take("b-tasks")?;
         for key in ["down", "enter", "down", "enter"] {
             shots.press(key)?;
@@ -392,7 +364,7 @@ fn own() -> anyhow::Result<()> {
         }
         shots.take("b-back")?;
         let mut shots = stage(false, true)?;
-        shots.press("cmd-t")?;
+        shots.press("secondary-t")?;
         shots.take("b-none")?;
 
         // A program, our own place and files with the same name.
@@ -429,7 +401,7 @@ fn own() -> anyhow::Result<()> {
         shots.take("d-left")?;
         let mut shots = stage(false, false)?;
         shots.words("A shed by the water")?;
-        shots.press("cmd-n")?;
+        shots.press("secondary-n")?;
         shots.take("d-begun")?;
         shots.types("Two rooms, one stove.")?;
         shots.take("d-begun-more")?;
@@ -438,17 +410,17 @@ fn own() -> anyhow::Result<()> {
         }
         shots.take("d-go-on")?;
         let mut shots = stage(false, false)?;
-        shots.press("cmd-n")?;
+        shots.press("secondary-n")?;
         shots.take("d-blank")?;
         let mut shots = stage(false, true)?;
-        shots.press("cmd-n")?;
-        shots.press("cmd-f")?;
+        shots.press("secondary-n")?;
+        shots.press("secondary-f")?;
         shots.take("c-none")?;
 
         let mut shots = stage(false, false)?;
         shots.made.says(0.);
         shots.words("What does Pin really do?")?;
-        shots.press("cmd-enter")?;
+        shots.press("secondary-enter")?;
         shots.take("e-asked")?;
         shots.made.says(0.5);
         shots.news();
@@ -456,7 +428,7 @@ fn own() -> anyhow::Result<()> {
         shots.made.says(1.);
         shots.news();
         shots.take("e-answer")?;
-        shots.press("cmd-n")?;
+        shots.press("secondary-n")?;
         shots.take("e-kept")?;
     }
     Ok(())
@@ -483,7 +455,7 @@ fn copied() -> anyhow::Result<()> {
             })
         };
         let mut shots = stage(false)?;
-        shots.press("cmd-shift-v")?;
+        shots.press("secondary-shift-v")?;
         shots.take("a-off")?;
         let mut shots = stage(true)?;
         shots.take("b-empty")?;
@@ -536,7 +508,7 @@ fn copied() -> anyhow::Result<()> {
             shots.take(name)?;
         }
         let mut shots = level()?;
-        for key in ["cmd-enter", "down", "down", "cmd-enter"] {
+        for key in ["secondary-enter", "down", "down", "secondary-enter"] {
             shots.press(key)?;
         }
         shots.take("o-several")?;
@@ -610,7 +582,7 @@ fn launcher() -> anyhow::Result<()> {
         }
         shots.take("c-down")?;
         shots.words("ask Maya about the keys")?;
-        shots.press("cmd-n")?;
+        shots.press("secondary-n")?;
         shots.take("d-note")?;
         for (name, words) in [
             ("e-dark", "dark"),
@@ -791,15 +763,15 @@ fn film() -> anyhow::Result<()> {
         ("whole", "! . m e s s . down . down . down . up . up . up . escape . escape !"),
         (
             "clipboard",
-            ". cmd-shift-v . down . down . down . down . down . right . right . escape .",
+            ". secondary-shift-v . down . down . down . down . down . right . right . escape .",
         ),
         (
             "note",
-            ". cmd-n . T h e _ h a r b o u r enter T w o _ r o o m s . escape . cmd-n . cmd-f . down . down . enter . escape . escape .",
+            ". secondary-n . T h e _ h a r b o u r enter T w o _ r o o m s . escape . secondary-n . secondary-f . down . down . enter . escape . escape .",
         ),
         (
             "tasks",
-            ". cmd-t . down . enter . C a l l _ t h e _ h a r b o u r _ t o m o r r o w . enter . . down . enter . escape .",
+            ". secondary-t . down . enter . C a l l _ t h e _ h a r b o u r _ t o m o r r o w . enter . . down . enter . escape .",
         ),
     ];
     let which = std::env::var("ZEPHIUM_FILM").unwrap_or_default();

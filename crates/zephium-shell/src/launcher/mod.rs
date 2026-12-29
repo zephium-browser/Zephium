@@ -488,6 +488,9 @@ impl Launcher {
         let icons = icons::Icons::new(computer.icons.take());
         let (here, this) = (window.window_handle(), cx.weak_entity());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if cfg!(windows) && event.input_preference == gpui::InputPreference::CharacterInput {
+                return;
+            }
             if window.window_handle() == here
                 && this
                     .update(cx, |this, cx| this.key(&event.keystroke, window, cx))

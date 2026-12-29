@@ -263,19 +263,39 @@ impl Panel {
                 },
             );
             let left = this.clone();
+            let here = launcher.downgrade();
             let ground = gpui::transparent_black();
             let root = cx.new(|cx| Root::new(launcher.clone(), window, cx).bg(ground));
             // A press anywhere else is where the person goes on.
-            let was = std::cell::Cell::new(false);
+            // Windows can already have activated the popup before we subscribe.
+            let was = std::cell::Cell::new(cfg!(windows) && window.is_window_active());
             let leaves = root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     let active = window.is_window_active();
                     if was.replace(active) && !active {
                         let left = left.clone();
-                        cx.defer(move |cx| left.close(false, cx));
+                        let here = here.clone();
+                        cx.defer(move |cx| {
+                            if !cfg!(windows) || left.shows(&here) {
+                                left.close(false, cx);
+                            }
+                        });
                     }
                 })
             });
+            #[cfg(windows)]
+            {
+                // Alt+F4 and the system menu must put the note away before
+                // the native window releases its last reference to the editor.
+                let closing = this.clone();
+                let here = launcher.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    if closing.shows(&here) {
+                        let _ = closing.dismiss(cx);
+                    }
+                    true
+                });
+            }
             if let Some(shown) = state.shown.borrow_mut().as_mut() {
                 shown.launcher = launcher.downgrade();
                 shown.material = material;
@@ -320,16 +340,29 @@ impl Panel {
         .detach();
     }
 
-    /// `back` puts the person where they were. Without it they already are
-    /// somewhere else.
-    fn close(&self, back: bool, cx: &mut App) {
-        let Some(shown) = self.0.shown.take() else {
-            return;
-        };
+    fn shows(&self, launcher: &WeakEntity<Launcher>) -> bool {
+        self.0
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.launcher == *launcher)
+    }
+
+    fn dismiss(&self, cx: &mut App) -> Option<Shown> {
+        let shown = self.0.shown.take()?;
         self.private_clipboard(false, cx);
         if !self.0.around.private() {
             let _ = shown.launcher.update(cx, |launcher, cx| launcher.leave(cx));
         }
+        Some(shown)
+    }
+
+    /// `back` puts the person where they were. Without it they already are
+    /// somewhere else.
+    fn close(&self, back: bool, cx: &mut App) {
+        let Some(shown) = self.dismiss(cx) else {
+            return;
+        };
         if back {
             shown.front.give_back();
         }
