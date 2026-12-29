@@ -1814,6 +1814,47 @@ fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
     })
 }
 
+/// Two questions right after each other: the second waits for the first to
+/// begin, and is theirs again where that does not get through.
+#[test]
+fn what_is_asked_too_soon_comes_right_after() -> anyhow::Result<()> {
+    super::super::bench::run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.state.canvas.scope;
+            let talk = (vec![], true, true);
+            s.toggle_talk(w, cx);
+            s.keep_speaking(w, cx);
+            for words in ["The first question", "The second question"] {
+                s.begin_agent(words.into(), None, talk.clone(), w, cx);
+            }
+            assert_eq!(s.connected.agent.words, "The first question");
+            let first = s.connected.agent.start.expect("a question on its way");
+            let done = zephium_host::contract::Done {
+                #[cfg(feature = "measure")]
+                timing: None,
+                run: Some(runs::Key {
+                    profile: scope.profile,
+                    space: scope.space,
+                    workspace: scope.workspace.expect("a workspace"),
+                    run: p::ResourceId::generate(),
+                }),
+                revision: 1,
+                card: None,
+                workspace: None,
+                preview: None,
+            };
+            s.run_settled(first, &Outcome::Done(done), w, cx);
+            assert_eq!(s.connected.agent.words, "The second question");
+            let second = s.connected.agent.start.expect("the next one on its way");
+
+            s.begin_agent("The third question".into(), None, talk, w, cx);
+            s.run_settled(second, &Outcome::Refused(Refusal::NotSetUp), w, cx);
+            assert!(s.connected.later.is_empty() && s.connected.agent.start.is_none());
+            assert_eq!(s.typed_here(cx), "The third question");
+        })
+    })
+}
+
 /// What they pasted or the pages they gave are more than can be read.
 pub(in crate::shell) const TOO_LONG: &str =
     "This is too long to read at once. Shorten it, or ask about a part of it.";

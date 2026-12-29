@@ -144,6 +144,13 @@ impl Shell {
         self.connected.behind = Some(Behind(own, running));
     }
 
+    /// What the canvas follows while the chat has the agent.
+    #[cfg(all(test, debug_assertions))]
+    pub(in crate::shell) fn canvas_has(&self) -> Option<(runs::Key, &[String])> {
+        let Behind(own, _) = self.connected.behind.as_ref()?;
+        Some((own.key?, own.projected.as_ref()?.plan.as_slice()))
+    }
+
     /// Nothing they were asked may wait unseen because another one has the
     /// agent. One that asks nothing goes on without it.
     pub(super) fn turn_to_whoever_asks(&mut self, cx: &mut Context<Self>) {

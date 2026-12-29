@@ -51,11 +51,13 @@ fn system(usual: Person) -> Person {
 #[cfg(target_os = "macos")]
 fn home() -> Option<Home> {
     use objc2::AnyThread;
-    use objc2_foundation::{NSLocale, NSString};
+    use objc2_foundation::{NSLocale, NSLocaleCountryCode, NSString};
     use std::collections::BTreeSet;
 
     let here = NSLocale::currentLocale();
-    let country = here.countryCode()?;
+    // SAFETY: A constant of the framework, there as long as the program is.
+    let key = unsafe { NSLocaleCountryCode };
+    let country = here.objectForKey(key)?.downcast::<NSString>().ok()?;
     let of = |name: &str| {
         NSLocale::initWithLocaleIdentifier(NSLocale::alloc(), &NSString::from_str(name))
     };

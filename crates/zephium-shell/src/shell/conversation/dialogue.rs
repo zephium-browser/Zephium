@@ -411,11 +411,6 @@ impl Dialogue {
         self.turns.get(&run).map(|turn| turn.first)
     }
 
-    /// Whether this belongs to what is in front.
-    pub fn shows(&self, run: ResourceId) -> bool {
-        self.turns.get(&run).map(|t| t.first) == self.in_front()
-    }
-
     /// What is said next goes on here.
     pub fn go_on(&mut self) {
         let last = self.runs().next();

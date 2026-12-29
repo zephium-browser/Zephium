@@ -366,3 +366,107 @@ fn the_chat_leaves_the_canvas_as_it_was() -> anyhow::Result<()> {
         })
     })
 }
+
+/// One is drawn on the canvas and two are answered in the chat, all at once.
+/// Each goes on where it was asked, none is told what belongs to another, and
+/// the one that asks for something is the one at hand.
+#[cfg(debug_assertions)]
+#[test]
+fn three_go_on_side_by_side() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use zephium_core::product as p;
+    use zephium_host::cards::runs::{DecisionView, Effect, RunView};
+    run(|b| {
+        let mut keys = vec![];
+        for _ in 0..3 {
+            let run = b.read(|s| s.store.link.made_up_run());
+            keys.push(run.ok_or_else(|| anyhow::anyhow!("no run"))?.0);
+        }
+        let [drawn, first, second] = keys[..] else {
+            anyhow::bail!("not three")
+        };
+        let known = move |s: &Shell| {
+            let runs = &s.store.state.runs;
+            [drawn, first, second]
+                .iter()
+                .all(|key| runs.entries.contains_key(&key.run))
+        };
+        b.settle(|_| true, known)?;
+        let change = |s: &mut Shell, run, with: &dyn Fn(&mut RunView)| {
+            let runs = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).runs);
+            let row = runs.entries.get_mut(&run).map(Arc::make_mut);
+            with(row.unwrap_or_else(|| panic!("no run")));
+        };
+        open(b)?;
+        b.update(|s, w, cx| {
+            change(s, drawn.run, &|row| row.aside = false);
+            for key in [first, second] {
+                change(s, key.run, &|row| row.aside = true);
+            }
+            s.connected.agent.key = Some(drawn);
+            s.connected.agent.live = true;
+
+            // It works on the canvas, and what they say here is not for it.
+            line(s).update(cx, |l, cx| l.set_value("And in winter?", w, cx));
+            s.converse(None, w, cx);
+            let agent = &s.connected.agent;
+            assert!(agent.aside && agent.start.is_some() && agent.words == "And in winter?");
+
+            // The next one is said before that has begun.
+            line(s).update(cx, |l, cx| l.set_value("7 + 5", w, cx));
+            s.converse(None, w, cx);
+            assert_eq!(s.connected.agent.words, "And in winter?");
+            assert!(line(s).read(cx).value().is_empty());
+
+            // Both have begun. The later one is at hand, and what is drawn
+            // still goes on.
+            let agent = &mut s.connected.agent;
+            (agent.start, agent.key) = (None, Some(second));
+            change(s, drawn.run, &|row| {
+                row.plan = vec!["Read three pages".into()]
+            });
+            s.restore_agent(w, cx);
+            assert_eq!(s.connected.agent.key, Some(second));
+            let plan = |s: &Shell| s.canvas_has().map(|(key, plan)| (key, plan.to_vec()));
+            assert_eq!(plan(s), Some((drawn, vec!["Read three pages".to_owned()])));
+            assert_eq!(s.store.state.runs.active.len(), 3);
+
+            // What is drawn has to know something. That is shown at once, and
+            // the others go on without it.
+            let asks = DecisionView {
+                card: None,
+                id: ResourceId::generate(),
+                effect: Effect::Enter,
+                target: "https://example.com".into(),
+                preview: "https://example.com/orders".into(),
+                cost: None,
+                why: String::new(),
+            };
+            let asks = Arc::new(asks);
+            change(s, drawn.run, &|row| row.permission = Some(asks.clone()));
+            s.restore_agent(w, cx);
+            assert_eq!(s.connected.agent.key, Some(drawn));
+            assert!(s.flow.stop.is_some());
+
+            // It was answered and is done. One of the others is taken up, and
+            // the one that ends unseen is told of.
+            change(s, drawn.run, &|row| {
+                (row.permission, row.live) = (None, false);
+                row.state = p::TaskState::Done;
+            });
+            s.restore_agent(w, cx);
+            assert!(s.flow.stop.is_none() && s.connected.agent.aside);
+            s.show_aside(false, cx);
+            s.companion.found = false;
+            let other = match s.connected.agent.key == Some(first) {
+                true => second,
+                false => first,
+            };
+            change(s, other.run, &|row| {
+                (row.live, row.state) = (false, p::TaskState::Done);
+            });
+            s.restore_agent(w, cx);
+            assert!(s.companion.found);
+        })
+    })
+}

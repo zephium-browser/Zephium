@@ -131,7 +131,7 @@ impl Shell {
             || self.picks_beside() && self.choosing(w, cx)
     }
 
-    fn typed_here(&self, cx: &gpui::App) -> String {
+    pub(in crate::shell) fn typed_here(&self, cx: &gpui::App) -> String {
         let line = self.companion.line.as_ref();
         line.map_or_else(String::new, |(line, _)| {
             line.read(cx).value().trim().to_owned()
