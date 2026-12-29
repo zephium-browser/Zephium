@@ -525,6 +525,36 @@ async fn the_person_speaks_to_it_and_one_stop_holds() {
 }
 
 #[tokio::test]
+async fn what_a_program_writes_stands_among_the_notes_at_once() {
+    use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse};
+    let f = Fixture::new().await;
+    let program = f.program("Helper", f.grant(true), None).await;
+    call(
+        &program,
+        Name::Put,
+        json!({"text":"# Lamps\n\nThe second."}),
+    )
+    .await;
+    let query = NoteQuery {
+        search: String::new(),
+        trashed: false,
+        after: None,
+        limit: 10,
+    };
+    let list = Book::Call(NoteCall::List { query });
+    let list = f.product.book(f.scope, list).await.unwrap();
+    let NoteResponse::Page { items, .. } = list else {
+        panic!("{list:?}")
+    };
+    assert_eq!(items[0].title, "Lamps");
+    let get = NoteCall::Get {
+        id: items[0].id.clone(),
+    };
+    let note = f.product.book(f.scope, Book::Call(get)).await.unwrap();
+    assert!(matches!(note, NoteResponse::Record { record } if record.markdown.contains("second")));
+}
+
+#[tokio::test]
 async fn a_session_the_person_started_stays_in_its_workspace() {
     let mut f = Fixture::new().await;
     let workflow = ResourceId::generate();
