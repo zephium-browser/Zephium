@@ -1047,6 +1047,30 @@ async fn a_sum_is_a_line_and_no_table() {
     service.product.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn what_the_version_before_kept_still_opens() {
+    let (_dir, service, mut run, lead, _script) = run(vec![(
+        0,
+        vec![("say", json!("# Take the first\n\nIt is cheaper."))],
+    )])
+    .await;
+    through(&mut run, &lead).await;
+    let mut kept = serde_json::to_value(&run.state).unwrap();
+    assert!(kept.get("asked").is_none() && kept["request"].get("aside").is_none());
+    kept["asked"] = json!("Which platforms do you need?");
+    kept["chat"]["leans"] = json!("GPUI");
+    kept["chat"]["took"] = json!("GPUI");
+    kept["chat"]["aim"] = json!({"wanted": "an app", "decides": ["platforms"]});
+    kept["chat"]["standing"] = json!("Which platforms do you need?");
+    kept["answer"]["blocks"][1]["part"]["section"]["is"] = json!("turned");
+    let state: State = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap()).unwrap();
+    assert!(!state.request.aside && state.asks.is_none());
+    let layout = crate::workspace::Layout::of(state.answer.blocks(), &state.sources, "");
+    assert_eq!(layout.head.as_deref(), Some("Take the first"));
+    assert_eq!(spoken(&layout.words[0]), "It is cheaper.");
+    service.product.close().await.unwrap();
+}
+
 /// Every state of the answer that anyone saw while the run was at work.
 async fn seen(run: &mut Run<Web>, lead: &LeadModel) -> Vec<Vec<Block>> {
     let mut seen: Vec<Vec<Block>> = vec![];
