@@ -186,20 +186,21 @@ fn part(name: &str, typed: &Typed) -> Part {
 }
 
 /// What can be done stands below every app, page and file that has the words
-/// as well. Only what they did before for these words doesn't.
+/// as well. Only what they did before for these words doesn't, and what is
+/// called exactly that only stands below an own thing of the same name.
 fn commands_below(
     rows: &mut Vec<Found>,
     typed: &Typed,
     sources: &Sources,
     used: impl Fn(&Found) -> bool,
 ) {
-    let mut at = 0;
-    for _ in 0..rows.len() {
+    // From the last one up, so that they keep their order among each other.
+    for at in (0..rows.len()).rev() {
         let row = &rows[at];
         if !matches!(row.what, What::Command(_)) || used(row) {
-            at += 1;
             continue;
         }
+        let called = is_called(row, typed);
         let names = sources
             .names(&row.what)
             .iter()
@@ -212,6 +213,7 @@ fn commands_below(
         let counts = |other: &&Found| {
             !matches!(other.what, What::Command(_))
                 && other.leads
+                && (!called || is_called(other, typed))
                 && (!matches!(other.what, What::File(_)) || sources.worth(&other.what) > 0.)
                 && part(&fold(&other.name), typed) >= own
         };
@@ -220,7 +222,6 @@ fn commands_below(
             .rposition(|other| counts(&other))
             .filter(|i| *i > at)
         else {
-            at += 1;
             continue;
         };
         let mut row = rows.remove(at);

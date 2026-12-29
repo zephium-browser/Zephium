@@ -154,6 +154,11 @@ impl Week {
         }
     }
 
+    fn with(mut self, thing: Thing) -> Self {
+        self.named.0.push(thing);
+        self
+    }
+
     fn rows(&self, words: &str) -> Vec<Found> {
         let sources = Sources {
             memory: Some(&self.memory),
@@ -314,4 +319,26 @@ fn a_command_stands_below_what_has_the_same_words() {
         });
         assert!(command.is_none() || last < command, "{typed}: {rows:#?}");
     }
+}
+
+/// A place of ours comes before a file with the same name and below an app
+/// with it, and the order of what can be done stays as it is found.
+#[test]
+fn a_place_is_found_by_its_whole_name() {
+    let week = Week::new()
+        .with(Thing::new(
+            What::File("/x/ferry/clipboard".into()),
+            "clipboard",
+            20.,
+        ))
+        .with(Thing::new(
+            What::Command("copied.clear"),
+            "Clear the clipboard history",
+            20.,
+        ));
+    assert_eq!(week.first("clipboard"), ["Clipboard", "Clipboard"]);
+    let rows = week.rows("clipbo");
+    let at = |name: &str| rows.iter().position(|row| row.name == name);
+    assert!(at("Clipboard") < at("Clear the clipboard history"));
+    assert!(matches!(week.rows("notes")[0].what, What::App(_)));
 }
