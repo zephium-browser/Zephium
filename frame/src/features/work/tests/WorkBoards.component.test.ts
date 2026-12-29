@@ -122,16 +122,22 @@ async function settle(container: HTMLElement) {
   let still = 0;
   for (let round = 0; round < 60 && still < 3; round += 1) {
     await new Promise((resolve) => setTimeout(resolve, 150));
-    const now = [...container.querySelectorAll<HTMLElement>(".svelte-flow__node")]
+    const cards = [...container.querySelectorAll<HTMLElement>(".svelte-flow__node")];
+    // The inline transform is the destination. A card can still be gliding
+    // there, or start a new move as the board measures its neighbours.
+    const moving = cards.some((card) =>
+      card.getAnimations().some((move) => move.playState === "running"),
+    );
+    const now = cards
       .map(
         (node) =>
           `${node.dataset.id}:${node.style.transform}:${node.style.width}:${node.style.height}`,
       )
       .join("|");
-    still = now === last ? still + 1 : 0;
+    still = !moving && now === last ? still + 1 : 0;
     last = now;
   }
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(still).toBe(3);
 }
 
 /** Every card of a lane stands clear of every other: no two nodes overlap. */
@@ -154,6 +160,7 @@ function overlaps(container: HTMLElement): string[] {
 
 async function board(
   name: string,
+  theme: string,
   make: () => BoardScene,
   size: { width: number; height: number },
 ) {
@@ -174,45 +181,58 @@ async function board(
         } as Parameters<typeof layoutDiagram>[0]);
   await page.viewport(size.width, size.height);
   await marks();
-  for (const theme of ["dark", "light"] as const) {
-    document.documentElement.dataset.theme = theme;
-    const screen = await render(BoardCanvas, { scene });
-    screen.container.style.width = `${size.width}px`;
-    screen.container.style.height = `${size.height}px`;
-    await expect
-      .poll(() => screen.container.querySelectorAll(".block, .object").length)
-      .toBeGreaterThan(0);
-    await settle(screen.container);
-    expect(overlaps(screen.container)).toEqual([]);
-    await page.screenshot({ path: `${SHOTS}/${name}-${theme}.png` });
-    await screen.unmount();
-    screen.container.remove();
-  }
+  document.documentElement.dataset.theme = theme;
+  const screen = await render(BoardCanvas, { scene });
+  screen.container.style.width = `${size.width}px`;
+  screen.container.style.height = `${size.height}px`;
+  await expect
+    .poll(() => screen.container.querySelectorAll(".block, .object").length)
+    .toBeGreaterThan(0);
+  await settle(screen.container);
+  expect(overlaps(screen.container)).toEqual([]);
+  await page.screenshot({ path: `${SHOTS}/${name}-${theme}.png` });
+  await screen.unmount();
+  screen.container.remove();
 }
 
-test("the SaaS architecture reads as a board: the diagram leads, the prose and tables follow", async () => {
-  await board("saas", saasScene, { width: 2040, height: 2200 });
+test.each(["dark", "light"])(
+  "the SaaS architecture reads as a board: the diagram leads, the prose and tables follow (%s)",
+  async (theme) => {
+    await board("saas", theme, saasScene, { width: 2040, height: 2200 });
+  },
+);
+
+test.each(["dark", "light"])(
+  "the YC trip: stays and flights as galleries with pictures, the checklist, the sources (%s)",
+  async (theme) => {
+    await board("trip", theme, tripScene, { width: 1720, height: 1500 });
+  },
+);
+
+test.each(["dark", "light"])("the job search: eight roles from six sites (%s)", async (theme) => {
+  await board("jobs", theme, jobsScene, { width: 1720, height: 1300 });
 });
 
-test("the YC trip: stays and flights as galleries with pictures, the checklist, the sources", async () => {
-  await board("trip", tripScene, { width: 1720, height: 1500 });
-});
+test.each(["dark", "light"])(
+  "a Rust explanation pairs the prose with its example (%s)",
+  async (theme) => {
+    await board("rust", theme, rustScene, { width: 1720, height: 1100 });
+  },
+);
 
-test("the job search: eight roles from six sites", async () => {
-  await board("jobs", jobsScene, { width: 1720, height: 1300 });
-});
+test.each(["dark", "light"])(
+  "dinner: three places with pictures, what each page said on each (%s)",
+  async (theme) => {
+    await board("dinner", theme, dinnerScene, { width: 1600, height: 1000 });
+  },
+);
 
-test("a Rust explanation pairs the prose with its example", async () => {
-  await board("rust", rustScene, { width: 1720, height: 1100 });
-});
-
-test("dinner: three places with pictures, what each page said on each", async () => {
-  await board("dinner", dinnerScene, { width: 1600, height: 1000 });
-});
-
-test("a live run: the column shows its pages, the board waits for the answer", async () => {
-  await board("running", runningScene, { width: 1400, height: 900 });
-});
+test.each(["dark", "light"])(
+  "a live run: the column shows its pages, the board waits for the answer (%s)",
+  async (theme) => {
+    await board("running", theme, runningScene, { width: 1400, height: 900 });
+  },
+);
 
 test("surveyed at half size, every run makes room for what it shows: nothing overlaps", async () => {
   for (const make of [saasScene, tripScene, jobsScene]) {
