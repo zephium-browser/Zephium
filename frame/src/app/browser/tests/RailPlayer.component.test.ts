@@ -12,7 +12,7 @@ import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
 import * as sidebar from "$session/sidebar-mode.svelte";
 import Shell from "../Shell.svelte";
-import { paint, settle } from "./look-bench";
+import { paint } from "./look-bench";
 
 vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -69,9 +69,11 @@ async function rail() {
   await expect
     .poll(() => screen.container.querySelector(".media-disc"), { timeout: 5000 })
     .not.toBeNull();
-  await settle();
   const query = <T extends Element>(selector: string) =>
     screen.container.querySelector<T>(selector)!;
+  // The player slides in while the profile moves to the foot of the rail.
+  const motions = [query(".media-disc"), query(".shelf")].flatMap((node) => node.getAnimations());
+  await Promise.allSettled(motions.map((motion) => motion.finished));
   return { screen, query };
 }
 

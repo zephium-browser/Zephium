@@ -239,6 +239,13 @@ test("with extensions, they join the blocking in its group; the label opens the 
   const row = body.querySelector<HTMLElement>(".extensions .row")!;
   expect(row.offsetHeight).toBe(34);
   expect(row.querySelector(".ui-menu-icon")).toBeNull();
+  // Measure the label and icons after the panel has finished scaling in.
+  await Promise.allSettled(
+    panel
+      .element()
+      .getAnimations()
+      .map((motion) => motion.finished),
+  );
   const edge = body.getBoundingClientRect().left;
   expect(
     [...body.querySelectorAll<HTMLElement>(".ui-menu-icon")].every(

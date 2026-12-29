@@ -55,9 +55,16 @@ afterEach(() => {
 /** Stands in for the native shapes, which a browser test has no way to draw,
  *  at exactly the rectangles the launcher reported. */
 async function glass() {
-  const sheet = document.querySelector<HTMLElement>(".launcher .sheet")!;
+  const launcher = document.querySelector<HTMLElement>(".launcher")!;
+  const sheet = launcher.querySelector<HTMLElement>(".sheet")!;
+  await Promise.all(
+    launcher
+      .getAnimations({ subtree: true })
+      .filter((run) => run.effect?.getTiming().iterations !== Infinity)
+      .map((run) => run.finished.catch(() => undefined)),
+  );
   const layout = await vi.waitFor(() => {
-    expect(document.querySelector(".launcher.entering")).toBeNull();
+    expect(launcher.classList.contains("entering")).toBe(false);
     const current = native.layout.mock.calls.at(-1)?.[0];
     expect(current?.sheet?.height).toBe(Math.ceil(sheet.getBoundingClientRect().height));
     return current!;
