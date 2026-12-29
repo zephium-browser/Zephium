@@ -232,7 +232,7 @@ fn results(said: &str) -> Vec<String> {
         .collect()
 }
 
-struct Asked(Product, Arc<Web>);
+struct Asked(Product, Arc<Web>, Arc<AtWork>);
 impl Checkpoints for Asked {
     async fn load(&self, k: Key) -> Result<Vec<u8>> {
         self.0.load(k).await
@@ -290,6 +290,12 @@ impl w::Host for Asked {
     }
     async fn open_result(&self, key: Key, url: String) -> Result<Found> {
         found(&self.1.open(key, &url).await)
+    }
+    fn at_work(&self, key: Key) -> Vec<(ResourceId, String)> {
+        self.2.beside(key)
+    }
+    fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        self.2.tell(key, run, words)
     }
 }
 
@@ -582,141 +588,203 @@ fn keep(out: &std::path::Path, words: &str, says: &str, asks: Option<&w::Asks>, 
     write("pages.json", serde_json::to_string(&doc.sources).unwrap());
 }
 
-async fn once(lead: &LeadModel, web: Arc<Web>, index: usize, out: &std::path::Path) -> Value {
-    let (words, says) = ASKED[index];
-    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
-    let profile = Profile::prepare(dir).await.unwrap();
-    let (mut link, _writer) = Window::connect(&profile).await.unwrap();
-    let scope = link.advance().canvas.scope;
-    let began = Instant::now();
-    let meter = Arc::new(Meter {
-        lead: lead.clone(),
-        began,
-        calls: Mutex::default(),
-        cost: AtomicUsize::default(),
-    });
-    let through = |m: &LeadModel| LeadModel {
-        entry: m.entry.clone(),
-        client: meter.clone(),
-        page: None,
-    };
-    let lead = LeadModel {
-        page: lead.page.as_deref().map(|p| Arc::new(through(p))),
-        ..through(lead)
-    };
-    let host = Arc::new(Asked(profile.product(), web));
-    let service = profile.product().runs(host);
-    let request = Request {
-        words: words.into(),
-        typed: false,
-        selected: vec![],
-        beside: false,
-        workspace: false,
-        workflows: vec![],
-        before: vec![],
-        aside: words == "hello",
-        after: None,
-    };
-    let mut run = service.start(scope, request).await.unwrap();
-    let mut row = RunView::new(run.key(), words.into());
-    row.live = true;
-    let mut before = BTreeMap::<String, String>::new();
-    let mut story = vec![];
-    let (mut changes, mut changed, mut first) = (0, 0, None);
-    let mut asked = None;
-    let mut look =
-        |row: &RunView, story: &mut Vec<String>, before: &mut BTreeMap<String, String>| {
-            let now = stands(row);
-            let ms = began.elapsed().as_millis() as u64;
-            let mut here = 0;
-            for (at, was) in &*before {
-                match now.get(at) {
-                    Some(is) if is.starts_with(was.as_str()) => {}
-                    Some(is) => {
-                        here += 1;
-                        story.push(format!("{ms} CHANGED {at}: {was} => {is}"));
-                    }
-                    None => {
-                        here += 1;
-                        story.push(format!("{ms} GONE {at}: {was}"));
-                    }
-                }
-            }
-            for (at, is) in &now {
-                if before.contains_key(at) {
-                    continue;
-                }
-                // What comes above something else pushes it down.
-                let above = before.keys().any(|b| b > at && now.contains_key(b));
-                here += usize::from(above);
-                let how = if above { "ABOVE " } else { "" };
-                story.push(format!("{ms} {how}{at}: {is}"));
-            }
-            changes += usize::from(here > 0);
-            changed += here;
-            if !now.is_empty() {
-                first.get_or_insert(ms);
-            }
-            *before = now;
-        };
-    let ended = loop {
-        let state = run.status_now();
-        if run.waits() && asked.is_none() {
-            asked = Some(began.elapsed().as_millis() as u64);
-            story.push(format!("{} THEY SAY: {says}", asked.unwrap()));
-            let key = run.key();
-            drop(run);
-            run = service.reply(key, says.into()).await.unwrap();
-            before.remove("9 asks");
-            continue;
+/// Somebody at their canvas, and what they ask there.
+struct Person {
+    profile: Profile,
+    scope: Scope,
+    lead: LeadModel,
+    host: Arc<Asked>,
+    _link: Window,
+    _held: Box<dyn std::any::Any + Send + Sync>,
+}
+/// One thing they ask: the words, what they say where it asks back, whether
+/// they say it in the chat, and what they change once it is answered, by a
+/// word of what it went by.
+#[derive(Clone, Copy, Default)]
+struct Ask {
+    words: &'static str,
+    says: &'static str,
+    aside: bool,
+    then: Option<(&'static str, &'static str)>,
+}
+
+impl Person {
+    async fn new(lead: &LeadModel, web: Arc<Web>) -> Self {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        Self {
+            scope: link.advance().canvas.scope,
+            host: Arc::new(Asked(profile.product(), web, Arc::default())),
+            lead: lead.clone(),
+            profile,
+            _link: link,
+            _held: Box::new((temp, writer)),
         }
-        if state.closed() || matches!(state, TaskState::Waiting | TaskState::NeedsYou) {
-            break Ok(state);
-        }
-        let events = tokio::time::timeout(Duration::from_secs(240), run.advance(&lead)).await;
-        let events = match events {
-            Ok(Ok(events)) => events,
-            Ok(Err(e)) => break Err(format!("{e:?}")),
-            Err(_) => break Err("Too slow".into()),
-        };
-        for event in events {
-            if let Event::Step(step) = &event {
-                let ms = began.elapsed().as_millis();
-                if !matches!(step, Activity::Model(_)) {
-                    story.push(format!("{ms} ({})", step.words()));
-                }
-            }
-            let part = matches!(event, Event::Part(..));
-            row.fold(Update::Agent(event));
-            if let Some(id) = row.answer.filter(|_| part) {
-                let doc = service.document(scope, id).await.unwrap();
-                row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
-            }
-            look(&row, &mut story, &mut before);
-        }
-    };
-    let done = began.elapsed().as_millis() as u64;
-    row.fold(Update::End(ended.clone().map_err(|_| Error::Unavailable)));
-    if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
-        let doc = service.document(scope, id).await.unwrap();
-        let at = out.join(format!("{:02}", index + 1));
-        keep(&at, words, says, row.asks.as_ref(), &doc);
-        row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
     }
-    look(&row, &mut story, &mut before);
-    let searches = |a: &&Activity| matches!(a, Activity::Search(_));
-    let calls = meter.calls.lock().unwrap().clone();
-    let told = json!({
-        "asked": words, "ended": format!("{ended:?}"),
-        "first": first, "waited_at": asked, "done": done,
-        "changes": changes, "pieces_changed": changed,
-        "searches": row.activity.iter().filter(searches).count(),
-        "pages": row.pages, "cost": meter.cost.load(Ordering::Relaxed),
-        "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>(),
-        "story": story, "calls": calls,
-    });
-    profile.product().close().await.unwrap();
-    told
+
+    async fn asks(&self, ask: Ask, out: PathBuf) {
+        let Ask { words, says, .. } = ask;
+        let scope = self.scope;
+        let began = Instant::now();
+        let meter = Arc::new(Meter {
+            lead: self.lead.clone(),
+            began,
+            calls: Mutex::default(),
+            cost: AtomicUsize::default(),
+        });
+        let through = |m: &LeadModel| LeadModel {
+            entry: m.entry.clone(),
+            client: meter.clone(),
+            page: None,
+        };
+        let lead = LeadModel {
+            page: self.lead.page.as_deref().map(|p| Arc::new(through(p))),
+            ..through(&self.lead)
+        };
+        let service = self.profile.product().runs(self.host.clone());
+        let request = Request {
+            words: words.into(),
+            typed: false,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+            aside: ask.aside,
+            after: None,
+        };
+        let mut run = service.start(scope, request).await.unwrap();
+        let key = run.key();
+        self.host.2.begins(key, words, run.control());
+        let mut row = RunView::new(key, words.into());
+        row.live = true;
+        let mut before = BTreeMap::<String, String>::new();
+        let mut story = vec![];
+        let (mut changes, mut changed, mut first) = (0, 0, None);
+        let mut asked = None;
+        let mut then = ask.then;
+        let mut answered = None;
+        let mut look =
+            |row: &RunView, story: &mut Vec<String>, before: &mut BTreeMap<String, String>| {
+                let now = stands(row);
+                let ms = began.elapsed().as_millis() as u64;
+                let mut here = 0;
+                for (at, was) in &*before {
+                    match now.get(at) {
+                        Some(is) if is.starts_with(was.as_str()) => {}
+                        Some(is) => {
+                            here += 1;
+                            story.push(format!("{ms} CHANGED {at}: {was} => {is}"));
+                        }
+                        None => {
+                            here += 1;
+                            story.push(format!("{ms} GONE {at}: {was}"));
+                        }
+                    }
+                }
+                for (at, is) in &now {
+                    if before.contains_key(at) {
+                        continue;
+                    }
+                    // What comes above something else pushes it down.
+                    let above = before.keys().any(|b| b > at && now.contains_key(b));
+                    here += usize::from(above);
+                    let how = if above { "ABOVE " } else { "" };
+                    story.push(format!("{ms} {how}{at}: {is}"));
+                }
+                changes += usize::from(here > 0);
+                changed += here;
+                if !now.is_empty() {
+                    first.get_or_insert(ms);
+                }
+                *before = now;
+                changes
+            };
+        let ended = loop {
+            let state = run.status_now();
+            let ms = began.elapsed().as_millis() as u64;
+            if run.waits() && asked.is_none() {
+                asked = Some(ms);
+                story.push(format!("{ms} THEY SAY: {says}"));
+                drop(run);
+                run = service.reply(key, says.into()).await.unwrap();
+                self.host.2.begins(key, words, run.control());
+                before.remove("9 asks");
+                continue;
+            }
+            if state.closed() || matches!(state, TaskState::Waiting | TaskState::NeedsYou) {
+                let layout = row.document.as_ref().map(|doc| doc.layout());
+                let by = layout.map(|layout| layout.by).unwrap_or_default();
+                let change = then.take().and_then(|(word, is)| {
+                    let was = by.iter().find(|by| by.contains(word))?;
+                    Some(format!("Not “{was}”, but “{is}”."))
+                });
+                let Some(change) = change else {
+                    break Ok(state);
+                };
+                let moved = look(&row, &mut story, &mut before);
+                answered = Some(json!({"done": ms, "changes": moved,
+                    "cost": meter.cost.load(Ordering::Relaxed),
+                    "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>()}));
+                story.push(format!("{ms} THEY CHANGE: {change}"));
+                drop(run);
+                run = service.reply(key, change).await.unwrap();
+                self.host.2.begins(key, words, run.control());
+                continue;
+            }
+            let events = tokio::time::timeout(Duration::from_secs(240), run.advance(&lead)).await;
+            let events = match events {
+                Ok(Ok(events)) => events,
+                Ok(Err(e)) => break Err(format!("{e:?}")),
+                Err(_) => break Err("Too slow".into()),
+            };
+            for event in events {
+                if let Event::Step(step) = &event {
+                    let ms = began.elapsed().as_millis();
+                    if !matches!(step, Activity::Model(_)) {
+                        story.push(format!("{ms} ({})", step.words()));
+                    }
+                }
+                let part = matches!(event, Event::Part(..));
+                row.fold(Update::Agent(event));
+                if let Some(id) = row.answer.filter(|_| part) {
+                    let doc = service.document(scope, id).await.unwrap();
+                    row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+                }
+                look(&row, &mut story, &mut before);
+            }
+            if run.status_now().closed() {
+                self.host.2.ended(key);
+            }
+        };
+        self.host.2.ended(key);
+        let done = began.elapsed().as_millis() as u64;
+        row.fold(Update::End(ended.clone().map_err(|_| Error::Unavailable)));
+        if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
+            let doc = service.document(scope, id).await.unwrap();
+            keep(&out, words, says, row.asks.as_ref(), &doc);
+            row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+        }
+        look(&row, &mut story, &mut before);
+        let searches = |a: &&Activity| matches!(a, Activity::Search(_));
+        let calls = meter.calls.lock().unwrap().clone();
+        let told = json!({
+            "asked": words, "ended": format!("{ended:?}"),
+            "first": first, "waited_at": asked, "done": done, "before_the_change": answered,
+            "changes": changes, "pieces_changed": changed,
+            "searches": row.activity.iter().filter(searches).count(),
+            "pages": row.pages, "cost": meter.cost.load(Ordering::Relaxed),
+            "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>(),
+            "story": story, "calls": calls,
+        });
+        let file = out.with_extension("json");
+        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+    }
+
+    async fn leaves(self) {
+        self.profile.product().close().await.unwrap();
+    }
 }
 
 #[test]
@@ -728,7 +796,62 @@ fn twelve_everyday_questions() {
     questions();
 }
 
+/// A trip is drawn on the canvas. Meanwhile they ask something else in the
+/// chat, and say there what belongs to the trip. Then they change what the
+/// trip went by.
+#[test]
+#[ignore = "asks the live model of a local service, and the open web"]
+fn three_side_by_side() {
+    #[cfg(target_os = "macos")]
+    browser::alone("beside");
+    #[cfg(not(target_os = "macos"))]
+    beside();
+}
+
+fn beside() {
+    with(|web, out, _| async move {
+        let person = Person::new(&live().await, web).await;
+        let trip = Ask {
+            words: "plan a weekend in Kraków in January for me and my wife, from Warsaw by train, up to 1500 zł",
+            says: "decide yourself",
+            then: Some(("night", "two nights, Friday to Sunday")),
+            ..Ask::default()
+        };
+        let talk = |words| Ask {
+            words,
+            says: "decide yourself",
+            aside: true,
+            ..Ask::default()
+        };
+        let later = |after, ask, name: &str| {
+            let (person, out) = (&person, out.join(name));
+            async move {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                person.asks(ask, out).await;
+            }
+        };
+        tokio::join!(
+            later(0, trip, "trip"),
+            later(1_000, talk("how long is the Nile, look it up"), "river"),
+            later(
+                2_500,
+                talk("we don't eat meat, and only direct trains please"),
+                "told"
+            ),
+        );
+        person.leaves().await;
+    });
+}
+
 fn questions() {
+    with(|web, out, cases| ask(cases, out, web));
+}
+
+/// Runs it at home, with the pages that were kept.
+fn with<F>(it: impl FnOnce(Arc<Web>, PathBuf, Vec<usize>) -> F + Send + 'static)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     at_home();
     let folder = |name: &str| {
         let folder = PathBuf::from(std::env::var(name).unwrap());
@@ -743,9 +866,11 @@ fn questions() {
         .build()
         .unwrap();
     #[cfg(target_os = "macos")]
-    browser::with(&runtime, |pages| ask(cases, out, kept, pages));
+    browser::with(&runtime, |pages| async move {
+        it(Arc::new(Web::new(kept, pages)), out, cases).await
+    });
     #[cfg(not(target_os = "macos"))]
-    runtime.block_on(ask(cases, out, kept));
+    runtime.block_on(async { it(Arc::new(Web::new(kept)), out, cases).await });
     eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
 }
 
@@ -761,17 +886,7 @@ fn at_home() {
     .set();
 }
 
-async fn ask(
-    cases: Vec<usize>,
-    out: PathBuf,
-    kept: PathBuf,
-    #[cfg(target_os = "macos")] pages: Arc<browser::Pages>,
-) {
-    let web = Arc::new(Web::new(
-        kept,
-        #[cfg(target_os = "macos")]
-        pages,
-    ));
+async fn ask(cases: Vec<usize>, out: PathBuf, web: Arc<Web>) {
     let lead = live().await;
     let next = AtomicUsize::new(0);
     let worker = || async {
@@ -783,9 +898,18 @@ async fn ask(
             if !cases.is_empty() && !cases.contains(&(index + 1)) {
                 continue;
             }
-            let told = once(&lead, web.clone(), index, &out).await;
-            let file = out.join(format!("{:02}.json", index + 1));
-            std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+            let (words, says) = ASKED[index];
+            let ask = Ask {
+                words,
+                says,
+                aside: words == "hello",
+                then: None,
+            };
+            let person = Person::new(&lead, web.clone()).await;
+            person
+                .asks(ask, out.join(format!("{:02}", index + 1)))
+                .await;
+            person.leaves().await;
         }
     };
     tokio::join!(worker(), worker(), worker());

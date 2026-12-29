@@ -54,6 +54,7 @@ static FIRST: extern "C" fn() = {
     extern "C" fn first() {
         match std::env::var(ALONE).as_deref() {
             Ok("questions") => questions(),
+            Ok("beside") => beside(),
             Ok("pages") => pages(),
             _ => return,
         }
