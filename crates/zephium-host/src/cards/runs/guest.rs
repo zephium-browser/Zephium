@@ -41,12 +41,23 @@ impl Guests {
         runs.current()?;
         Ok(runs)
     }
+    /// For what the person hands on themselves. No program from outside has to
+    /// be let in for that.
+    fn hands(&self, scope: Scope) -> Result<Runs> {
+        let mut runs = self.book.template()?;
+        runs.scope = scope;
+        let gone = *runs.jobs.stopping.borrow();
+        if gone || scope.profile != runs.partition.profile() {
+            return Err(Error::Stale);
+        }
+        Ok(runs)
+    }
     /// What anyone can read at an address, for an agent that can't go there.
     /// None where a site shows it to the person alone, or shows something else
     /// than the page they mean.
     pub async fn plain(&self, scope: Scope, url: &str, title: &str) -> Option<String> {
         const LITTLE: usize = 200;
-        let runs = self.runs(scope).ok()?;
+        let runs = self.hands(scope).ok()?;
         let url = url::Url::parse(url).ok()?;
         if !pages::public_page(&url) || !runs.allowed_site(url.as_str()) {
             return None;
@@ -68,7 +79,7 @@ impl Guests {
     /// own press about this page, and only while it is still on `site`.
     pub async fn on_screen(&self, scope: Scope, card: CardId, site: &str) -> Option<String> {
         const PATIENCE: Duration = Duration::from_secs(12);
-        let runs = self.runs(scope).ok()?;
+        let runs = self.hands(scope).ok()?;
         let started = Instant::now();
         loop {
             if let Some(text) = self.reads_now(&runs, scope, card, site).await {
