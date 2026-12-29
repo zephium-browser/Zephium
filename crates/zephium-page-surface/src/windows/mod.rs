@@ -244,6 +244,22 @@ fn may_resume(hwnd: HWND, foreground: HWND, focus: HWND) -> bool {
     foreground == hwnd && (focus == hwnd || focus.0.is_null())
 }
 
+// GotFocus is mirrored on a later turn. SetFocus may already have handed
+// the keyboard to a shell editor while LostFocus is still in the queue.
+fn may_mirror_entry(owner: HWND, foreground: HWND, focus: HWND) -> bool {
+    foreground == owner && !focus.0.is_null() && focus != owner
+}
+
+#[test]
+fn delayed_page_entry_cannot_reclaim_the_composer() {
+    let owner = HWND(1usize as _);
+    let child = HWND(2usize as _);
+    assert!(may_mirror_entry(owner, owner, child));
+    assert!(!may_mirror_entry(owner, owner, owner));
+    assert!(!may_mirror_entry(owner, owner, HWND::default()));
+    assert!(!may_mirror_entry(owner, child, child));
+}
+
 #[test]
 fn reparenting_can_leave_focus_empty_but_must_not_steal_it() {
     let owner = HWND(1usize as _);
@@ -406,11 +422,15 @@ impl Page {
         self.focus_update
             .replace(Some(self.window.spawn(async move |cx| {
                 let Some(page) = weak.upgrade() else { return };
-                if page.live().is_none()
-                    || !page.keyboard.get()
-                    || FindFocus::held(page.hwnd)
-                    || unsafe { GetForegroundWindow() } != page.hwnd
-                {
+                if page.live().is_none() || !page.keyboard.get() || FindFocus::held(page.hwnd) {
+                    return;
+                }
+                let foreground = unsafe { GetForegroundWindow() };
+                if exit.is_none() {
+                    if !may_mirror_entry(page.hwnd, foreground, unsafe { GetFocus() }) {
+                        return;
+                    }
+                } else if foreground != page.hwnd {
                     return;
                 }
                 let returned = page
@@ -848,6 +868,9 @@ impl Host {
         }
     }
     pub fn blur(&self, _: &mut Window) {
+        if let Some(page) = &self.page {
+            page.focus_update.take();
+        }
         unsafe {
             // SetFocus would also activate this window. A background page
             // leaving its old window must not undo the switch to its new one.
