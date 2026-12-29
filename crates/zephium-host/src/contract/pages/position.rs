@@ -134,6 +134,11 @@ impl MainThread {
 
     pub fn final_positions(&mut self) -> impl Future<Output = ()> + use<> {
         self.save_positions();
+        self.finish_positions()
+    }
+
+    /// Seal and await the samples already requested before the windows hid.
+    pub fn finish_positions(&mut self) -> impl Future<Output = ()> + use<> {
         self.positions.writer = None;
         let reads = self.positions.reads.take();
         async move {

@@ -1668,6 +1668,9 @@ impl Desktop {
             let (deadline, _) = owner.begin_shutdown();
             if let Some(session) = &owner.0.borrow().session {
                 for link in &session.windows {
+                    // Queue every committed view before hiding any of them.
+                    // No window waits for another window's callbacks.
+                    link.host.borrow_mut().save_positions();
                     // SW_HIDE would otherwise abandon starting surfaces via
                     // the visibility observer while their constructors pump.
                     let _ = link.app.update(cx, |app, _| app.live = false);
@@ -1843,6 +1846,8 @@ impl Desktop {
         zephium_host::cards::stop_previews();
         let mut saved = Vec::new();
         let mut private = Vec::new();
+        #[cfg(windows)]
+        let missed = Rc::new(std::cell::Cell::new(false));
         for link in session.windows.drain(..) {
             let (writer, row, save) = link.save(cx, Some(session.rescues.clone()));
             if let Some(row) = row {
@@ -1857,13 +1862,21 @@ impl Desktop {
             } else {
                 None
             };
-            // Hiding on quit skips the visibility callback. Queue the last
-            // reads now so they can run during the saves. Controller closure
-            // still waits for both the writer barrier and these replies.
             #[cfg(windows)]
             let finish = {
-                let reads = link.host.borrow_mut().final_positions();
-                link.finish_with_reads(writer, reads)
+                let reads = link.host.borrow_mut().finish_positions();
+                let missed = missed.clone();
+                async move {
+                    // Share the view-settling cutoff. The remaining half is
+                    // for teardown, including entry into the process wait.
+                    let until = deadline - SHUTDOWN_WORK / 2;
+                    if tokio::time::timeout_at(until.into(), reads).await.is_err()
+                        && !missed.replace(true)
+                    {
+                        eprintln!("Browser shutdown incomplete: position not saved");
+                    }
+                    link.close_and_finish(writer).await
+                }
             };
             #[cfg(not(windows))]
             let finish = link.finish(writer);
@@ -1897,7 +1910,14 @@ impl Desktop {
         };
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(session.shutdown(private, record, deadline, progress));
+        let closing = Closing::new(session.shutdown(
+            private,
+            record,
+            deadline,
+            progress,
+            #[cfg(windows)]
+            missed,
+        ));
         state.closing = Some(closing.clone());
         Some(closing)
     }
@@ -2022,15 +2042,11 @@ impl Link {
     }
     async fn finish(self, writer: Option<Writer>) -> bool {
         let reads = self.host.borrow_mut().final_positions();
-        self.finish_with_reads(writer, reads).await
+        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
+        self.close_and_finish(writer).await && positions.is_ok()
     }
 
-    async fn finish_with_reads(
-        self,
-        writer: Option<Writer>,
-        reads: impl Future<Output = ()>,
-    ) -> bool {
-        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
+    async fn close_and_finish(self, writer: Option<Writer>) -> bool {
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
         if self.private && zephium_page_surface::erasure_check::suspend() {
             // Let the final position read finish before freezing the browser.
@@ -2063,7 +2079,7 @@ impl Link {
             zephium_page_surface::erasure_check::step("close queued");
         }
         match writer {
-            Some(w) => w.finish().await && positions.is_ok(),
+            Some(w) => w.finish().await,
             None => false,
         }
     }
@@ -2498,10 +2514,13 @@ impl Session {
         record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         deadline: Instant,
         progress: ShutdownProgress,
+        #[cfg(windows)] missed: Rc<std::cell::Cell<bool>>,
     ) -> bool {
         let drain = progress.clone();
         let private = Closing::new(Closing::drain_all(private));
         let barrier = private.clone();
+        #[cfg(windows)]
+        let positions_missed = &missed;
         let normal = Closing::after_saves(
             self.saves,
             record,
@@ -2521,6 +2540,12 @@ impl Session {
                 drain.enter(ShutdownStep::Pages);
                 clean &= drain.check(Closing::drain_all(self.retiring).await);
                 clean &= drain.check(barrier.wait().await);
+                // A missing sample affects the session marker and exit status,
+                // never the page, private erasure or pending-link receipts.
+                #[cfg(windows)]
+                {
+                    clean &= !positions_missed.get();
+                }
                 while let Some(mut profile) = self.profiles.pop() {
                     if !clean {
                         profile.marker.take();
@@ -2577,6 +2602,16 @@ impl Session {
             zephium_host::diagnostics::shutdown_timing(&progress, clean, true);
         }
         if !clean {
+            // A missed sample has its own line. Still report any other failure.
+            #[cfg(windows)]
+            if !missed.get()
+                || progress
+                    .steps()
+                    .is_some_and(|(_, failure)| failure.is_some())
+            {
+                report_incomplete(&progress);
+            }
+            #[cfg(not(windows))]
             report_incomplete(&progress);
         } else if flags().any(|a| a == "--check-app") {
             println!("PASS clean quit");
