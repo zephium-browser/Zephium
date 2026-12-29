@@ -182,7 +182,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
             cx,
         )
     })?;
-    shots.film("05-writes", 10)?;
+    shots.film("05-writes", 12)?;
     tell(shots, |s, _, cx| {
         s.dialogue.update(cx, |d, cx| d.open_all(cx));
         s.stop_before(

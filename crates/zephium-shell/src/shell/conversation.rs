@@ -8,3 +8,6 @@ pub(super) mod pace;
 pub(super) mod page;
 pub(super) mod rows;
 mod told;
+
+#[cfg(test)]
+mod tests;

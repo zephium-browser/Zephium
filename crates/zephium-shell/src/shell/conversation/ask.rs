@@ -40,6 +40,8 @@ pub(in crate::shell) struct Speech {
     pub(in crate::shell) mentions: Vec<(CardId, String)>,
     /// What is chosen or open and was left out.
     left_out: HashSet<CardId>,
+    /// What was typed last, to have it again.
+    last: String,
     /// They choose who answers, and began to here.
     picks: bool,
     /// There are no models to choose from.
@@ -47,6 +49,13 @@ pub(in crate::shell) struct Speech {
     /// What they asked is asked in other words. It follows what came before
     /// that, not what came of it.
     instead: Option<ResourceId>,
+}
+
+impl Speech {
+    #[cfg(test)]
+    pub(super) fn line(&self) -> Option<Entity<TextareaState>> {
+        self.line.as_ref().map(|(line, _)| line.clone())
+    }
 }
 
 impl Shell {
@@ -171,6 +180,9 @@ impl Shell {
         }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return self.notice("Finish the current run first.", cx);
+        }
+        if typed {
+            self.companion.last = words.clone();
         }
         self.dialogue.update(cx, |d, _| d.follow());
         if self.page_along().is_some() {
@@ -443,9 +455,13 @@ impl Shell {
             return cx.stop_propagation();
         }
         if key == "up" && words.is_empty() {
-            let dialogue = self.dialogue.read(cx);
-            let last = dialogue.runs().next().and_then(|run| dialogue.came(run));
-            if let Some(last) = last.map(|(asked, _)| asked.to_string()) {
+            let mut last = self.companion.last.clone();
+            if last.is_empty() {
+                let dialogue = self.dialogue.read(cx);
+                let said = dialogue.runs().next().and_then(|run| dialogue.came(run));
+                last = said.map_or(last, |(asked, _)| asked.to_string());
+            }
+            if !last.is_empty() {
                 self.write_here(&last, w, cx);
                 cx.stop_propagation();
             }

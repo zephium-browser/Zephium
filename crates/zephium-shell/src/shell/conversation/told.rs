@@ -79,7 +79,10 @@ impl Shell {
         let state = self.store.state.clone();
         let page = self.open_page_id();
         let agent = &self.connected.agent;
-        let starts = agent.start.is_some();
+        // It is on its way, or it did not get through and still stands here.
+        let shows = self.running.as_ref().map(|r| &r.view.asked);
+        let unheard = agent.key.is_none() && shows.is_some_and(|asked| **asked == agent.words);
+        let starts = agent.start.is_some() || unheard;
         #[cfg(debug_assertions)]
         let sample = self.front.talk.as_ref().and_then(|t| t.sample.clone());
         #[cfg(not(debug_assertions))]
@@ -139,7 +142,8 @@ impl Shell {
             })
             .collect();
         // Where the run has a card already it is one of those.
-        let sending = (starts && seen.current.is_none()).then_some(seen.said);
+        let sending =
+            (starts && seen.current.is_none() && !seen.said.is_empty()).then_some(seen.said);
         let ask = self.running.is_some().then_some(seen.current).flatten();
         self.dialogue.update(cx, |dialogue, cx| {
             if anew {
