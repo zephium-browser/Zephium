@@ -23,7 +23,7 @@ use zephium_ui::material::{edge_layer, Outline, Reach, Relief};
 use zephium_ui::parts::answer::{Act, Bar, Bars, Grid, GridCell};
 use zephium_ui::parts::card::pane_edge;
 use zephium_ui::parts::found::{cables, site_mark, Cable, Scale};
-use zephium_ui::parts::Typed as _;
+use zephium_ui::parts::{Stand, StandMark, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{text, ActiveLook as _, Depth, Look, Step};
 
@@ -41,6 +41,32 @@ thread_local! {
 
 fn dir() -> std::path::PathBuf {
     std::env::var("ZEPHIUM_FORM").unwrap_or_default().into()
+}
+
+/// What stands in the agent's place instead of the conversation.
+pub(in crate::shell) fn side(cx: &App) -> Option<AnyElement> {
+    let shown = SHOWN.with_borrow(Clone::clone)?;
+    let nodes = shown["side"].as_array()?;
+    let look = cx.look();
+    let kids: Vec<_> = nodes.iter().map(|n| piece(n, 1., &look)).collect();
+    let el = div().relative().size_full().overflow_hidden();
+    Some(el.children(kids).into_any_element())
+}
+
+/// How the face in the bar looks.
+pub(in crate::shell) fn state() -> Option<creature::State> {
+    let shown = SHOWN.with_borrow(Clone::clone)?;
+    Some(state_of(shown["face"].as_str()?))
+}
+
+fn state_of(name: &str) -> creature::State {
+    match name {
+        "reads" => creature::State::Reads,
+        "asks" => creature::State::Asks,
+        "found" => creature::State::Found,
+        "sleeps" => creature::State::Sleeps,
+        _ => creature::State::Rests,
+    }
 }
 
 /// What lies over the canvas while a drawing is shown.
@@ -173,6 +199,22 @@ fn sign(name: &str) -> Sign {
         "search" => Sign::Search,
         "tick" => Sign::Tick,
         "close" => Sign::Close,
+        "bell" => Sign::Bell,
+        "calendar" => Sign::Calendar,
+        "canvas" => Sign::Canvas,
+        "clock" => Sign::Clock,
+        "copy" => Sign::Copy,
+        "cup" => Sign::Cup,
+        "done" => Sign::Done,
+        "keyboard" => Sign::Keyboard,
+        "mail" => Sign::Mail,
+        "note" => Sign::Note,
+        "pin" => Sign::Pin,
+        "rename" => Sign::Rename,
+        "return" => Sign::Return,
+        "send" => Sign::Send,
+        "speak" => Sign::Speak,
+        "stop" => Sign::StopFilled,
         _ => Sign::Agent,
     }
 }
@@ -424,16 +466,24 @@ fn piece(v: &Value, z: f32, look: &Look) -> AnyElement {
                 .into_any_element()
         }
         "face" => {
-            let state = match v["state"].as_str() {
-                Some("reads") => creature::State::Reads,
-                Some("asks") => creature::State::Asks,
-                Some("found") => creature::State::Found,
-                _ => creature::State::Rests,
-            };
+            let state = state_of(v["state"].as_str().unwrap_or_default());
             let side = px(num(&v["side"]).unwrap_or(24.) * z);
             own()
                 .flex_none()
                 .child(creature::small(state, side))
+                .into_any_element()
+        }
+        "stand" => {
+            let side = num(&v["side"]).unwrap_or(16.) * z;
+            let stand = match v["stand"].as_str() {
+                Some("done") => Stand::Done,
+                Some("doing") => Stand::Doing,
+                Some("waiting") => Stand::Waiting,
+                _ => Stand::Todo,
+            };
+            own()
+                .flex_none()
+                .child(StandMark::new(stand).size(px(side)))
                 .into_any_element()
         }
         "act" => {
@@ -560,6 +610,18 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     if dir().as_os_str().is_empty() {
         return Ok(());
     }
+    // The agent's place as wide as it is asked for.
+    if let Ok(wide) = std::env::var("ZEPHIUM_SIDE") {
+        let look = std::fs::read_to_string(zephium_ui::dress::LOOK_FILE)?;
+        let look: String = look
+            .lines()
+            .map(|line| match line.starts_with("agent = ") {
+                true => format!("agent = {wide}\n"),
+                false => format!("{line}\n"),
+            })
+            .collect();
+        zephium_ui::tokens::File::read(&look)?.take_effect();
+    }
     let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
     let mut files: Vec<_> = std::fs::read_dir(dir())?
         .filter_map(|f| Some(f.ok()?.path()))
@@ -587,6 +649,12 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
             }
         }
         let zoom = num(&drawing["zoom"]).unwrap_or(1.);
+        let talks = drawing["side"].is_array();
+        shots.bench.update(|s, w, cx| {
+            if s.aside_out() != talks {
+                s.toggle_talk(w, cx);
+            }
+        })?;
         shots.bench.update(|s, _, cx| {
             let from = s.canvas.read(cx).camera().center;
             s.canvas.update(cx, |c, cx| {
