@@ -1200,6 +1200,27 @@ async fn rate_limits_stop_map_work_spread_and_render_on_the_responding_origin() 
 }
 
 #[tokio::test]
+async fn a_site_without_text_versions_gives_its_page() {
+    let server = Server::start(|seen| {
+        match seen.path() {
+        "/llms.txt" | "/gone.md" => Reply::Keep(response("404 Not Found", &[], b"")),
+        "/hint" => ok(
+            "text/html",
+            br#"<html><head><link rel="alternate" type="text/markdown" href="/gone.md"></head></html>"#,
+        ),
+        _ => ok("text/html", PAGE),
+    }
+    });
+    let (reader, _) = reader();
+    for path in ["/one", "/two", "/hint"] {
+        let read = reader.read(request(server.url(path), Expect::Document));
+        assert!(read.await.is_ok(), "{path}");
+    }
+    let seen = server.seen();
+    assert_eq!(seen.iter().filter(|s| s.path() == "/llms.txt").count(), 1);
+}
+
+#[tokio::test]
 async fn document_negotiation_uses_cached_index_and_preserves_html_on_miss() {
     let server = Server::start(|seen| match seen.path() {
         "/direct" | "/guide.md" | "/advertised.md" => ok("text/markdown", b"# Guide"),
