@@ -744,7 +744,8 @@ impl Worker<'_> {
     ) -> Result<Card, Error> {
         const GAP: i32 = 40;
         const PAGE: (u16, u16) = (480, 360);
-        const ROW: i32 = 3;
+        /// Two rows of two are read from nearer than one of four.
+        const ROW: i32 = 2;
         let scope = visit.scope;
         let guest = self
             .records

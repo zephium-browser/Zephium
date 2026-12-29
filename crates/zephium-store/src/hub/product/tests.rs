@@ -982,6 +982,28 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
 }
 
 #[test]
+fn a_note_is_as_high_as_its_words_take() {
+    let (_dir, mut store, scope) = setup();
+    let mut high = |text: String| {
+        let base = revision(&store.db, scope.profile).unwrap();
+        let note = CanvasEdit::Note { note: None, text };
+        let op = store.edit(scope, base, day(), 123, note).unwrap();
+        let mut made = op.changes.iter();
+        let id = made.find_map(|change| match change {
+            Change::Card(_, id) => Some(*id),
+            _ => None,
+        });
+        let card = canvas::card(&store.db, scope.workspace.unwrap(), id.unwrap());
+        card.unwrap().unwrap().bounds.height
+    };
+    let name = high("A name".into());
+    let sentence = high(format!("A name\n\n{}", "word ".repeat(20)));
+    assert!(sentence >= name + 4 * 22, "{name} {sentence}");
+    assert_eq!(high("word ".repeat(4000)), name);
+    assert!(high(format!("A name\n{}", "word\n".repeat(400))) <= 448);
+}
+
+#[test]
 fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     let (dir, mut store, scope) = setup();
     let edit = |store: &mut ProductStore, job| {

@@ -1573,6 +1573,9 @@ async fn what_a_program_says_it_does_is_one_piece_of_work() {
     )
     .await;
     assert!(f.control.visits.live().is_empty());
+    // It stays in the workspace's list as the work of any other agent does.
+    let canvas = f.product.snapshot(f.scope).await.unwrap().canvas.unwrap();
+    assert!(canvas.outline.contains(&work.id));
     let session = outside::Session {
         scope: f.scope,
         run: id,
