@@ -322,6 +322,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         workspace: group == "workspace",
         workflows: vec![],
         before: vec![],
+        after: None,
     };
     let mut run = service.start(scope, request).await.unwrap();
     if !prior.is_empty() {

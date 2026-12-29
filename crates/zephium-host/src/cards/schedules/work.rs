@@ -167,6 +167,7 @@ impl Schedules {
                     workspace: true,
                     workflows: vec![],
                     before: brief.before,
+                    after: None,
                 };
                 let base = brief.revision;
                 self.book

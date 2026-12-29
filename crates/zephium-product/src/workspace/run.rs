@@ -524,6 +524,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             }
         }
         earlier.sources = sources.len();
+        // One that is gone by now leaves this one to begin anew.
+        let after = request.after.filter(|id| {
+            let asked = |c: &&Card| matches!(c.kind, CardKind::AgentSession(_));
+            let there = canvas.cards.iter().filter(asked).any(|c| c.id == *id);
+            there && !cards.contains(id) && cards.len() < MAX_SELECTION
+        });
+        cards.extend(after);
         let title = truncate(&request.words, 256).0;
         let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
         let op = self
@@ -809,15 +816,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 && task.context.workspace == scope.workspace,
         )?;
         let state = self.load(key).await?;
-        require(
-            task.context.cards
-                == state
-                    .request
-                    .selected
-                    .iter()
-                    .map(|s| s.card)
-                    .collect::<Vec<_>>(),
-        )?;
+        // The question it follows may stand behind what it was asked of.
+        let asked = state.request.selected.iter().map(|s| s.card);
+        let asked = asked.collect::<Vec<_>>();
+        let behind = task.context.cards.strip_prefix(&asked[..]);
+        require(behind.is_some_and(|rest| match rest {
+            [] => true,
+            [one] => Some(*one) == state.request.after,
+            _ => false,
+        }))?;
         require(
             card(&self.product, scope, state.agent).await?.kind == CardKind::AgentSession(key.run),
         )?;

@@ -258,6 +258,7 @@ async fn run(
         workspace: false,
         workflows: vec![],
         before: vec![],
+        after: None,
     };
     let run = service.start(scope, request).await.unwrap();
     let script = Arc::new(Script(Mutex::new(replies), Mutex::default()));
@@ -428,6 +429,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                after: None,
             },
         )
         .await
@@ -1669,6 +1671,7 @@ fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
         workflows: vec![],
         typed: false,
         before: vec![],
+        after: None,
     };
     asked("word ".repeat(6000)).validate().unwrap();
     assert!(asked("w".repeat(MOST_WORDS + 1)).validate().is_err());
