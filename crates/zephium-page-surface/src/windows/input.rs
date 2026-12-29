@@ -132,6 +132,7 @@ impl Page {
         };
         let leave = matches!(event, PlatformInput::MouseExited(_));
         if leave || (self.buttons.get() == 0 && !self.hit(client)) {
+            self.pdf_press.clear();
             if self.hover.replace(false) {
                 send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE.0 as u32, 0)?;
             }
@@ -152,7 +153,7 @@ impl Page {
                 }
                 self.buttons.set(self.buttons.get() | mask);
                 self.pdf_press
-                    .down(native.filter(|_| self.hit(client)), client);
+                    .down(native.filter(|_| self.pdf_hit(&binding, client)), client);
                 if let Err(error) = send(kind, data) {
                     self.pdf_press.clear();
                     return Err(error.into());
@@ -163,7 +164,7 @@ impl Page {
                 // GPUI releases capture before dispatching up. The matching
                 // down on this page and the current hit test survive that.
                 self.pdf_press
-                    .up(native.filter(|_| self.hit(client)), client);
+                    .up(native.filter(|_| self.pdf_hit(&binding, client)), client);
                 self.buttons.set(self.buttons.get() & !mask);
                 let result = send(kind, data);
                 if result.is_err() {

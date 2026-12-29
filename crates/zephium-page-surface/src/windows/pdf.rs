@@ -60,7 +60,7 @@ impl Button {
 #[derive(Clone, Copy)]
 enum Gesture {
     Down(Button, POINT),
-    Ready(Button),
+    Ready { start: u64, end: Button },
 }
 
 #[derive(Default)]
@@ -74,7 +74,10 @@ impl Press {
             && down
             && let Some(key) = Button::from_message(msg.time, now)
         {
-            self.0.set(Some(Gesture::Ready(key)));
+            self.0.set(Some(Gesture::Ready {
+                start: key.at,
+                end: key,
+            }));
         }
     }
 
@@ -87,6 +90,7 @@ impl Press {
     }
 
     pub(super) fn moved(&self, point: POINT) {
+        // A hand rarely holds a pointer still. Beyond this it is a drag.
         if let Some(Gesture::Down(_, start)) = self.0.get()
             && (start.x.abs_diff(point.x) > 4 || start.y.abs_diff(point.y) > 4)
         {
@@ -95,28 +99,65 @@ impl Press {
     }
 
     pub(super) fn up(&self, button: Option<Button>, point: POINT) {
-        self.moved(point);
-        if let (Some(Gesture::Down(down, _)), Some(up)) = (self.0.take(), button)
+        if let (Some(Gesture::Down(down, start)), Some(up)) = (self.0.take(), button)
+            && start.x.abs_diff(point.x) <= 4
+            && start.y.abs_diff(point.y) <= 4
             && down.fresh(up.at, HOLD_MS)
         {
-            self.0.set(Some(Gesture::Ready(up)));
+            self.0.set(Some(Gesture::Ready {
+                start: down.at,
+                end: up,
+            }));
         }
     }
 
-    fn take(&self, now: u64, visible: bool) -> bool {
-        matches!(self.0.take(), Some(Gesture::Ready(b)) if visible && b.fresh(now, LINK_MS))
+    fn take(&self, now: u64, loaded_at: Option<u64>) -> bool {
+        // Use the original message time, including for input queued while
+        // loading. Ordering within a single system tick is unknowable.
+        matches!(self.0.take(), Some(Gesture::Ready { start, end })
+            if loaded_at.is_some_and(|loaded| start > loaded) && end.fresh(now, LINK_MS))
     }
 }
 
+// The native viewer exposes no toolbar or scrollbar hit test. Reserve
+// generous strips even when controls hide or zoom only affects the paper.
+fn document_area(visible: Rect, dpi: f64, scale: f64, zoom: f64, point: POINT) -> bool {
+    if !zoom.is_finite() || zoom <= 0. {
+        return false;
+    }
+    let unit = dpi * scale.max(1.) * zoom.max(1.);
+    let edge = 24. * unit;
+    let toolbar = 72. * unit;
+    let x = f64::from(point.x) - visible.x * dpi;
+    let y = f64::from(point.y) - visible.y * dpi;
+    x > edge && x < visible.width * dpi - edge && y > toolbar && y < visible.height * dpi - edge
+}
+
+fn single_click(button: MouseButton, count: usize, shift: bool) -> bool {
+    button == MouseButton::Left && count == 1 && !shift
+}
+
 impl Page {
+    pub(super) fn pdf_hit(&self, binding: &Binding, point: POINT) -> bool {
+        let Some((p, dpi)) = self.geometry.get() else {
+            return false;
+        };
+        let mut zoom = 0.;
+        // SAFETY: the live controller belongs to this UI thread.
+        unsafe { binding.controller.ZoomFactor(&mut zoom) }.is_ok()
+            && p.visible()
+                .is_some_and(|v| document_area(v, dpi, p.scale * p.stretch(), zoom, point))
+            && pointer::at(self.hwnd, point).is_some_and(|front| std::ptr::eq(self, front.as_ref()))
+    }
+
     // Sample in the native dispatch, before any controller call can pump messages.
     pub(super) fn pdf_button(&self, event: &PlatformInput) -> Option<Button> {
-        let button = match event {
-            PlatformInput::MouseDown(e) => e.button,
-            PlatformInput::MouseUp(e) => e.button,
+        let single = match event {
+            PlatformInput::MouseDown(e) => single_click(e.button, e.click_count, e.modifiers.shift),
+            PlatformInput::MouseUp(e) => single_click(e.button, e.click_count, e.modifiers.shift),
             _ => return None,
         };
-        if button != MouseButton::Left || self.pdf.try_borrow().ok()?.upgrade().is_none() {
+        if !single || self.pdf.try_borrow().ok()?.upgrade().is_none() {
             return None;
         }
         let mut source = INPUT_MESSAGE_SOURCE::default();
@@ -136,17 +177,19 @@ impl Page {
 }
 
 impl zephium_engine::PageVisual for Page {
-    fn take_pdf_press(&self) -> bool {
+    fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool {
         // SAFETY: these queries only sample this thread's native window state.
         let focused = unsafe {
             GetForegroundWindow() == self.hwnd && IsChild(self.hwnd, GetFocus()).as_bool()
         };
         self.pdf_press.take(
             unsafe { GetTickCount64() },
-            focused
-                && self.keyboard.get()
-                && self.showing()
-                && self.pdf.try_borrow().is_ok_and(|p| p.upgrade().is_some()),
+            loaded_at.filter(|_| {
+                focused
+                    && self.keyboard.get()
+                    && self.showing()
+                    && self.pdf.try_borrow().is_ok_and(|p| p.upgrade().is_some())
+            }),
         ) && self.live().is_some()
     }
 }
@@ -210,15 +253,16 @@ unsafe extern "system" fn message(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if matches!(msg.message, WM_CHAR | WM_KEYDOWN | WM_CUT | WM_PASTE) {
             // SAFETY: read-only focus and modifier queries on the dispatch thread.
             let (hwnd, focus) = unsafe { (GetForegroundWindow(), GetFocus()) };
+            let mut owners = pointer::pages(hwnd)
+                .into_iter()
+                .filter(|p| p.keyboard.get() && p.shown.get());
             if msg.hwnd == focus
                 && unsafe { IsChild(hwnd, focus) }.as_bool()
-                && let Some(page) = pointer::pages(hwnd)
-                    .into_iter()
-                    .find(|p| p.keyboard.get() && p.shown.get())
+                && let Some(page) = owners.next()
                 && let Ok(target) = page.pdf.try_borrow()
                 && let Some(input) = target.upgrade()
             {
-                if msg.message == WM_KEYDOWN && page.showing() {
+                if msg.message == WM_KEYDOWN && page.showing() && owners.next().is_none() {
                     let (down, now) =
                         unsafe { (GetKeyState(VK_RETURN.0.into()) < 0, GetTickCount64()) };
                     page.pdf_press.key(msg, down, now);
@@ -270,29 +314,70 @@ mod tests {
     fn a_completed_click_belongs_to_one_view_and_one_request() {
         let page = Press::default();
         let other = Press::default();
-        assert!(!page.take(1, true));
+        assert!(!page.take(1, Some(0)));
         click(&page);
-        assert!(!other.take(100, true));
-        assert!(page.take(100, true));
-        assert!(!page.take(101, true));
+        assert!(!other.take(100, Some(0)));
+        assert!(page.take(100, Some(0)));
+        assert!(!page.take(101, Some(0)));
         page.up(at(102), POINT::default());
-        assert!(!page.take(103, true));
+        assert!(!page.take(103, Some(0)));
+    }
+
+    #[test]
+    fn loading_never_promotes_an_earlier_press() {
+        let page = Press::default();
+        for loaded in [None, Some(10), Some(50), Some(90), Some(95)] {
+            click(&page);
+            assert!(!page.take(100, loaded));
+            assert!(!page.take(101, Some(1)));
+        }
+        click(&page);
+        assert!(page.take(100, Some(9)));
+    }
+
+    #[test]
+    fn selection_clicks_do_not_count() {
+        assert!(single_click(MouseButton::Left, 1, false));
+        assert!(!single_click(MouseButton::Left, 1, true));
+        for count in [2, 3] {
+            assert!(!single_click(MouseButton::Left, count, false));
+        }
+        assert!(!single_click(MouseButton::Right, 1, false));
+    }
+
+    #[test]
+    fn viewer_controls_are_excluded_inside_the_visible_clip() {
+        let visible = Rect::new(100., 50., 400., 400.);
+        // At double DPI the clip runs from (200, 100) to (1000, 900).
+        let paper = |x, y| document_area(visible, 2., 1.25, 1.2, POINT { x, y });
+        assert!(paper(500, 500));
+        assert!(!paper(500, 300));
+        assert!(!paper(940, 500));
+        assert!(!paper(260, 500));
+        assert!(!paper(500, 840));
+        assert!(!document_area(
+            visible,
+            2.,
+            0.5,
+            0.5,
+            POINT { x: 500, y: 210 }
+        ));
     }
 
     #[test]
     fn expired_hidden_and_interrupted_clicks_cannot_be_reused() {
         let page = Press::default();
         click(&page);
-        assert!(!page.take(90 + LINK_MS, true));
+        assert!(!page.take(90 + LINK_MS, Some(0)));
         click(&page);
-        assert!(!page.take(100, false));
-        assert!(!page.take(101, true));
+        assert!(!page.take(100, None));
+        assert!(!page.take(101, Some(0)));
         click(&page);
         observe_action(WM_MOUSEWHEEL);
-        assert!(!page.take(100, true));
+        assert!(!page.take(100, Some(0)));
         click(&page);
         observe_action(WM_LBUTTONDOWN);
-        assert!(!page.take(100, true));
+        assert!(!page.take(100, Some(0)));
     }
 
     #[test]
@@ -301,10 +386,10 @@ mod tests {
         let wrap = 1u64 << 32;
         page.down(at(wrap - 80), POINT::default());
         page.up(Button::from_message(u32::MAX, wrap + 90), POINT::default());
-        assert!(!page.take(wrap + 150, true));
+        assert!(!page.take(wrap + 150, Some(0)));
         page.down(at(wrap - 80), POINT::default());
         page.up(Button::from_message(u32::MAX, wrap + 90), POINT::default());
-        assert!(page.take(wrap + 100, true));
+        assert!(page.take(wrap + 100, Some(0)));
     }
 
     #[test]
@@ -317,13 +402,15 @@ mod tests {
             ..Default::default()
         };
         page.key(&msg, false, 110);
-        assert!(!page.take(120, true));
+        assert!(!page.take(120, Some(0)));
         page.key(&msg, true, 110);
-        assert!(page.take(120, true));
-        assert!(!page.take(121, true));
+        assert!(!page.take(120, Some(105)));
+        page.key(&msg, true, 110);
+        assert!(page.take(120, Some(0)));
+        assert!(!page.take(121, Some(0)));
         msg.lParam = LPARAM(1 << 30);
         page.key(&msg, true, 130);
-        assert!(!page.take(140, true));
+        assert!(!page.take(140, Some(0)));
     }
 
     #[test]
@@ -332,14 +419,17 @@ mod tests {
         page.down(at(10), POINT::default());
         page.moved(POINT { x: 30, y: 0 });
         page.up(at(80), POINT::default());
-        assert!(!page.take(100, true));
+        assert!(!page.take(100, Some(0)));
+        page.down(at(10), POINT::default());
+        page.up(at(80), POINT { x: 20, y: 0 });
+        assert!(!page.take(100, Some(0)));
         page.down(at(10), POINT::default());
         page.up(at(10 + HOLD_MS), POINT::default());
-        assert!(!page.take(11 + HOLD_MS, true));
+        assert!(!page.take(11 + HOLD_MS, Some(0)));
         page.down(at(10), POINT::default());
         page.up(None, POINT::default());
-        assert!(!page.take(100, true));
+        assert!(!page.take(100, Some(0)));
         page.down(at(10), POINT::default());
-        assert!(!page.take(30, true));
+        assert!(!page.take(30, Some(0)));
     }
 }

@@ -1,9 +1,18 @@
 //! Serve the main document to this controller alone. No virtual directory,
 //! file origin, listener, or data shared through the browser cache.
 use crate::host::permits::EventPermit;
-use std::{cell::Cell, ffi::c_void, os::windows::fs::FileExt, sync::Mutex};
+use std::{
+    cell::{Cell, OnceCell},
+    ffi::c_void,
+    os::windows::fs::FileExt,
+    rc::Rc,
+    sync::Mutex,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use windows::Win32::{Foundation::*, System::Com::*};
+use windows::Win32::{
+    Foundation::*,
+    System::{Com::*, SystemInformation::GetTickCount64},
+};
 use windows_core::{w, Interface, Result, HRESULT, HSTRING, PCWSTR, PWSTR};
 use wry::WebViewExtWindows;
 use zephium_core::ids::ItemId;
@@ -58,14 +67,16 @@ pub(crate) fn link_target(pressed: bool, visible: bool, target: Option<&str>) ->
     if !pressed || !visible {
         return None;
     }
-    zephium_core::navigation::external_target(target?)
+    let url = zephium_core::navigation::external_target(target?)?;
+    let host = url.host_str()?.trim_end_matches('.');
+    (!zephium_core::certificates::is_local_host(host) && !host.ends_with(".invalid")).then_some(url)
 }
 
 pub(crate) fn open(
     view: &wry::WebView,
     url: &str,
     permit: EventPermit,
-    link: impl Fn(Option<&str>) + 'static,
+    link: impl Fn(Option<u64>, Option<&str>) + 'static,
 ) -> Result<()> {
     if permit.document.is_none() || !permit.allows_navigation(url) {
         return Err(E_ACCESSDENIED.into());
@@ -85,27 +96,102 @@ pub(crate) fn open(
                 &HSTRING::from(first.headers()),
             )?;
         let policy = permit.clone();
+        // A cancelled link can complete before the document. Only the
+        // original navigation's successful response opens the input gate.
+        let initial_id = Rc::new(OnceCell::new());
+        let started = initial_id.clone();
+        let loaded = Rc::new(Cell::new(None));
+        let finished = loaded.clone();
+        let completed =
+            webview2_com::NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let mut id = 0;
+                let mut ok = Default::default();
+                let mut status = 0;
+                if let Some(args) = args
+                    && args.NavigationId(&mut id).is_ok()
+                    && initial_id.get() == Some(&id)
+                    && args.IsSuccess(&mut ok).is_ok()
+                    && ok.as_bool()
+                    && args
+                        .cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                        .and_then(|a| a.HttpStatusCode(&mut status))
+                        .is_ok()
+                    && status == 200
+                {
+                    finished.set(Some(GetTickCount64()));
+                }
+                Ok(())
+            }));
+        core.add_NavigationCompleted(&completed, &mut 0)?;
+        let link = Rc::new(move |target: Option<&str>| link(loaded.get(), target));
+        // Spend the same press on the first native request, even if its
+        // metadata is missing or it can never open a page.
+        let frame = link.clone();
+        core.add_FrameNavigationStarting(
+            &webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                frame(None);
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        let launch = link.clone();
+        core.cast::<ICoreWebView2_18>()?
+            .add_LaunchingExternalUriScheme(
+                &webview2_com::LaunchingExternalUriSchemeEventHandler::create(Box::new(
+                    move |_, _| {
+                        launch(None);
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
+        let popup = link.clone();
+        let new_window =
+            webview2_com::NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    popup(None);
+                    return Ok(());
+                };
+                let handled = args.SetHandled(true);
+                let mut value = PWSTR::null();
+                let mut user = Default::default();
+                let direct = handled.is_ok()
+                    && args.IsUserInitiated(&mut user).is_ok()
+                    && user.as_bool()
+                    && args.Uri(&mut value).is_ok();
+                let target = super::take_pwstr_bounded(value, 8192, 8192);
+                popup(target.as_deref().filter(|_| direct));
+                handled
+            }));
+        core.add_NewWindowRequested(&new_window, &mut 0)?;
         let navigation =
             webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
-                let mut value = PWSTR::null();
-                args.Uri(&mut value)?;
-                let target = super::take_pwstr_bounded(value, 8192, 8192);
-                if target
-                    .as_ref()
-                    .is_some_and(|url| policy.allows_navigation(url))
-                {
+                let Some(args) = args else {
                     link(None);
                     return Ok(());
-                }
-                args.SetCancel(true)?;
-                // The PDF viewer reports even a clicked link as automatic.
-                // Spend the surface press on the first attempt, including a
-                // redirect, an unreadable target or a refused scheme.
+                };
+                let mut value = PWSTR::null();
+                let read = args.Uri(&mut value);
+                let target = super::take_pwstr_bounded(value, 8192, 8192);
                 let mut redirect = Default::default();
-                let direct = args.IsRedirected(&mut redirect).is_ok() && !redirect.as_bool();
-                link(target.as_deref().filter(|_| direct));
-                Ok(())
+                let direct =
+                    read.is_ok() && args.IsRedirected(&mut redirect).is_ok() && !redirect.as_bool();
+                if direct
+                    && target
+                        .as_deref()
+                        .is_some_and(|url| policy.allows_navigation(url))
+                {
+                    link(None);
+                    let mut id = 0;
+                    if args.NavigationId(&mut id).is_ok() {
+                        let _ = started.set(id);
+                    }
+                    return Ok(());
+                }
+                // The PDF viewer reports even a clicked link as automatic.
+                let cancelled = args.SetCancel(true);
+                link(target.as_deref().filter(|_| direct && cancelled.is_ok()));
+                cancelled
             }));
         core.add_NavigationStarting(&navigation, &mut 0)?;
         let refused = env.CreateWebResourceResponse(
@@ -188,6 +274,11 @@ fn only_a_presented_press_can_open_a_web_target() {
     for refused in [
         "file:///private",
         "javascript:void(0)",
+        "http://localhost/",
+        "https://127.0.0.1/",
+        "https://[::1]/",
+        "https://asset.localhost/",
+        "https://viewer.invalid/document.pdf",
         "custom:open",
         "about:blank",
     ] {

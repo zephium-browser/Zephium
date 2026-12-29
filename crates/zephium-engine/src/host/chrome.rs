@@ -36,13 +36,13 @@ impl ChromeLayer for Composed {
 #[cfg(target_os = "windows")]
 impl Composed {
     /// Follow reparenting, but never a replacement destination with the same item id.
-    pub(super) fn pdf_press(&self, id: ItemId) -> impl Fn() -> bool + Clone + use<> {
+    pub(super) fn pdf_press(&self, id: ItemId) -> impl Fn(Option<u64>) -> bool + use<> {
         let place = self.pages.get(&id).map(Rc::downgrade);
-        move || {
+        move |loaded_at| {
             let Some(place) = place.as_ref().and_then(Weak::upgrade) else {
                 return false;
             };
-            matches!(place.page(), Drawn::By(page) if page.take_pdf_press() && place.presented.get())
+            matches!(place.page(), Drawn::By(page) if page.take_pdf_press(loaded_at) && place.presented.get())
         }
     }
 
@@ -211,7 +211,7 @@ fn presentation_waits_for_the_new_stage_on_each_move() {
     struct Visual(Cell<bool>);
 
     impl crate::PageVisual for Visual {
-        fn take_pdf_press(&self) -> bool {
+        fn take_pdf_press(&self, _: Option<u64>) -> bool {
             false
         }
     }

@@ -57,7 +57,8 @@ pub use wry::WebView2CompositionHost;
 /// Input belongs to the individual visual. Several visuals share one HWND.
 #[cfg(windows)]
 pub trait PageVisual: WebView2CompositionHost {
-    fn take_pdf_press(&self) -> bool;
+    /// Only input that began after the first successful load (system ticks).
+    fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool;
 }
 
 mod document;

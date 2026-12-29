@@ -883,8 +883,6 @@ impl EngineHost {
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let local_pdf = event_permit.document.is_some();
-        #[cfg(windows)]
-        let pdf_press = local_pdf.then(|| self.chrome.pdf_press(id.get()));
         let public_target = move |target: &str| {
             if local_pdf {
                 return crate::document::observed(target);
@@ -1871,6 +1869,11 @@ impl EngineHost {
                     )
                 });
             }
+        }
+        // Windows PDF requests must spend input in native event order.
+        // Installing the generic popup handler would defer them.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !(cfg!(windows) && local_pdf) {
             let source = id.clone();
             let permit = event_permit.clone();
             let tracker = navigation.clone();
@@ -1881,17 +1884,12 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            #[cfg(target_os = "macos")]
             let popup_visible = presentation_permit.clone();
-            #[cfg(windows)]
-            let popup_press = pdf_press.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                #[cfg(target_os = "macos")]
                 if local_pdf {
-                    #[cfg(windows)]
-                    let clicked =
-                        popup_press.as_ref().is_some_and(|take| take()) && features.user_initiated;
-                    #[cfg(target_os = "macos")]
-                    let clicked = features.user_initiated;
-                    if clicked
+                    if features.user_initiated
                         && popup_visible.load(Ordering::Acquire)
                         && let Some(url) = zephium_core::navigation::external_target(&url)
                     {
@@ -3597,10 +3595,10 @@ impl EngineHost {
             let sink = self.sink.clone();
             let visible = presentation_permit.clone();
             let item = id.get();
-            let take = pdf_press?;
-            let link = move |target: Option<&str>| {
+            let take = self.chrome.pdf_press(item);
+            let link = move |loaded_at, target: Option<&str>| {
                 if let Some(url) = crate::platform::imp::document::link_target(
-                    take(),
+                    take(loaded_at),
                     visible.load(Ordering::Acquire),
                     target,
                 ) {
