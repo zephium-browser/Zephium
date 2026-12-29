@@ -30,6 +30,8 @@ pub enum Relief {
     Sheet,
     Level,
     Sunken,
+    /// The field, hanging in the canvas.
+    Field,
 }
 
 /// How long the edge is. Long edges are quieter.
@@ -65,6 +67,7 @@ impl Look {
             Relief::Sheet => e.sheet,
             Relief::Level => e.level,
             Relief::Sunken => e.sunken,
+            Relief::Field => e.field,
         };
         self.edge_of(strength).gain(gain)
     }

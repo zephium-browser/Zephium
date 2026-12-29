@@ -38,17 +38,6 @@ impl Extra {
         }
     }
 
-    fn mode(self) -> Mode {
-        match self {
-            Self::Products => Mode::Shopping,
-            Self::Companies => Mode::Companies,
-            Self::People => Mode::People,
-            Self::Papers => Mode::Research,
-            Self::Filings => Mode::Finance,
-            Self::Media => Mode::Everything,
-        }
-    }
-
     pub fn parts(self) -> &'static [Kind] {
         match self {
             Self::Products => &[Kind::Product],
@@ -56,13 +45,7 @@ impl Extra {
             Self::People => &[Kind::Person],
             Self::Papers => &[Kind::Paper],
             Self::Filings => &[Kind::Filing],
-            Self::Media => &[
-                Kind::Image,
-                Kind::Video,
-                Kind::News,
-                Kind::Discussion,
-                Kind::Place,
-            ],
+            Self::Media => &[Kind::Image, Kind::Video, Kind::News, Kind::Discussion],
         }
     }
 }
@@ -77,7 +60,8 @@ impl Request {
         free.depth = Depth::Engine;
         let paid = Self {
             depth: Depth::Deeper,
-            mode: extra.mode(),
+            // The parts say it all; a mode would ask for more than was offered.
+            mode: Mode::Everything,
             parts: extra.parts().to_vec(),
             ..self.clone()
         };
@@ -182,12 +166,12 @@ impl Offers {
             };
             let extra = Extra::ALL.into_iter().find(|e| e.id() == source.id);
             // The price is that of these parts, so it says nothing of others.
-            let same = |extra: &Extra| {
-                let parts = extra.parts();
-                source.parts.len() == parts.len()
-                    && parts.iter().all(|part| source.parts.contains(part))
+            // One that doesn't run there now is not listed, nor paid for.
+            let known = |extra: &Extra| {
+                !source.parts.is_empty()
+                    && source.parts.iter().all(|part| extra.parts().contains(part))
             };
-            if let Some(extra) = extra.filter(same)
+            if let Some(extra) = extra.filter(known)
                 && let Some(units) = amount(&source.units)
                 && !offers.iter().any(|(there, _)| *there == extra)
             {
@@ -238,8 +222,16 @@ impl Offers {
         } else {
             units * 10 / unit
         };
-        match (tenths / 10, tenths % 10) {
-            (whole, 0) => whole.to_string(),
+        let digits = (tenths / 10).to_string();
+        let mut whole = String::new();
+        for (i, digit) in digits.char_indices() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                whole.push(',');
+            }
+            whole.push(digit);
+        }
+        match (whole, tenths % 10) {
+            (whole, 0) => whole,
             (whole, tenth) => format!("{whole}.{tenth}"),
         }
     }
@@ -272,6 +264,8 @@ mod tests {
         assert_eq!(offers.price(Extra::Papers).unwrap(), "0.2");
         assert!(offers.is_free(Extra::Filings) && !offers.is_free(Extra::Papers));
         assert_eq!(offers.left(), "412.9");
+        let rich = told("1000", "1250400000", serde_json::json!([])).unwrap();
+        assert_eq!(rich.left(), "1,250,400");
         let other = told(
             "10",
             "149",
@@ -329,7 +323,7 @@ mod tests {
         assert!(free.depth == Depth::Engine && free.parts.is_empty());
         assert_eq!(
             (paid.mode, &paid.parts[..]),
-            (Mode::Shopping, &[Kind::Product][..])
+            (Mode::Everything, &[Kind::Product][..])
         );
         let mut subject = found(free, "web", &["a", "b"]);
         subject.join(found(paid.clone(), "product", &["b", "c"]));
@@ -339,6 +333,19 @@ mod tests {
             .map(|h| h.first.item.id.as_str())
             .collect();
         assert_eq!(ids, ["a", "b", "c"]);
+        // It has a place of its own, and is no page like the others.
+        let sheet = crate::Sheet::new(&subject);
+        let names = |pages: &[crate::Page]| -> Vec<String> {
+            pages.iter().map(|page| page.title.clone()).collect()
+        };
+        assert_eq!(names(&sheet.pages), ["a", "b"]);
+        assert_eq!(sheet.brought_by, Some(Extra::Products));
+        assert_eq!(sheet.brought.len(), 1);
+        assert_eq!(sheet.brought[0].page.title, "c");
+        // Alone it is what was found.
+        let alone = crate::Sheet::new(&found(paid.clone(), "product", &["c"]));
+        assert_eq!(names(&alone.pages), ["c"]);
+        assert!(alone.brought_by.is_none());
         assert!(!subject.lacks(Extra::Products));
         subject.without(Extra::Products);
         assert!(subject.lacks(Extra::Products));

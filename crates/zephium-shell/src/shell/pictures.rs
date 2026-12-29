@@ -64,6 +64,8 @@ const SCENES: &[(&str, Play)] = &[
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("source-added", field::added),
+    ("asking-film", field::film),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
     ("time", tools::time),

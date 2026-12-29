@@ -408,6 +408,10 @@ impl SearchLayer {
                     let voice = kind.pages(sheet)?.get(i)?;
                     (key(&voice.id), &voice.url, voice.title.clone().into(), None)
                 }
+                Beside::Added(_) => {
+                    let page = &sheet.brought.get(i)?.page;
+                    (key(&page.id), &page.url, page.title.clone().into(), None)
+                }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     (key(&clip.id), &clip.url, clip.title.clone().into(), None)

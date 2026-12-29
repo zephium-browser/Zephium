@@ -4,6 +4,7 @@
 
 mod alike;
 mod asked;
+mod brought;
 mod film;
 mod good;
 mod guide;
@@ -16,6 +17,7 @@ mod seen;
 pub use alike::{alike, beyond, thing_name};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
+pub use brought::Brought;
 pub use film::{may_sharpen, still_of};
 pub use good::Good;
 pub use guide::guide;
@@ -300,6 +302,9 @@ pub struct Sheet {
     pub about_it: Vec<Page>,
     /// What is sold under these words, each with its price and no page.
     pub wares: Vec<Page>,
+    /// What the service added to the free results, and which source did.
+    pub brought: Vec<Brought>,
+    pub brought_by: Option<crate::Extra>,
     /// What was asked for itself, such as places near by or flights, before
     /// any page about it. So many of the pages are that.
     pub led: usize,
@@ -423,7 +428,11 @@ impl Sheet {
         });
         let official = official.map(|hit| hit.first.item.id.as_str());
         let mut nameless = Vec::new();
+        sheet.tell_brought(subject);
         for hit in subject.hits() {
+            if sheet.is_brought(&hit.first.item) {
+                continue;
+            }
             let picture = hit.first.item.picture.as_ref();
             // What the page shows without a link is read below.
             let shown = picture.is_some_and(|p| {

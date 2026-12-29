@@ -139,7 +139,6 @@ impl Launcher {
                 picture: self.seen(found, cx),
                 mark: self.mark(found, size::favicon(), cx),
                 large: self.mark(found, size::launcher_mark(), cx),
-                ticked: false,
             })
             .collect();
         let (over, press) = (cx.weak_entity(), cx.weak_entity());

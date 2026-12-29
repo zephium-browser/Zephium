@@ -127,10 +127,7 @@ impl Shell {
         let mut head = line();
         if beside > 0. {
             // An empty canvas says where you are in its middle.
-            // The open field is wider, and the name gives way to it.
-            let open = size::field_open().min(well.size.width - space::s32() * 2.);
-            let closed = size::field_closed();
-            let field = closed + (open - closed).max(px(0.)) * self.field_part();
+            let field = zephium_ui::parts::field::closed(well.size.width, self.beside());
             let room = (well.size.width - field) / 2. - left - space::s24();
             let room = room - private;
             // Less than this says nothing.
@@ -154,6 +151,17 @@ impl Shell {
                     stands = Some(div().flex_none().opacity(beside * quiet).child(el));
                 }
             }
+            // The name itself goes as the field comes over it.
+            let clear = name.as_ref().map_or(1., |name| {
+                let words = Name::seen(name, step, Pixels::MAX, cx)
+                    .1
+                    .min(across - pad * 2.);
+                let ends = well.left() + space::s8() + left + private + pad + words;
+                match self.field_bounds {
+                    field if field.is_empty() => 1.,
+                    field => ((field.left() - ends) / space::s8()).clamp(0., 1.),
+                }
+            });
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }
@@ -161,7 +169,7 @@ impl Shell {
             let mut names = div().flex().items_center().min_w_0().max_w(room);
             names = names.children(name.map(|name| {
                 div()
-                    .opacity(beside)
+                    .opacity(beside * clear)
                     .min_w_0()
                     .max_w(across)
                     .px(pad)

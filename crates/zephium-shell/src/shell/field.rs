@@ -2,6 +2,7 @@
 
 mod against;
 mod draw;
+pub(in crate::shell) mod extra;
 mod find;
 mod glance;
 mod local;
@@ -124,9 +125,8 @@ pub struct FieldState {
     pub agent: Option<bool>,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
-    /// How far the field is open, and how high.
+    /// How far the field is open.
     opening: Opening,
-    tall: Spring,
     /// What is under the line: how far it has come, how high it is, what it is
     /// and how much of that is seen.
     under: Opening,
@@ -140,6 +140,18 @@ pub struct FieldState {
     pub(super) frame: Option<zephium_page_surface::MaterialCard>,
     /// The one site the words go to.
     site: Option<String>,
+    /// What the service adds to this one search.
+    extra: Option<zephium_search::Extra>,
+    /// The word that chose the site or the source, as it was typed.
+    typed_for: Option<String>,
+    /// What the service offers, as it said last.
+    pub(super) offers: Option<zephium_search::Offers>,
+    pub(super) offers_at: Option<std::time::Instant>,
+    offering: Option<gpui::Task<()>>,
+    /// The page the words were for before they were turned to the agent.
+    turned: Option<CardId>,
+    /// The page in front does not come along with the question.
+    alone: bool,
     /// The answer that what is found is to stand beside.
     against: Option<CardId>,
     pub(super) models: models::Choice,
@@ -183,7 +195,6 @@ impl FieldState {
             agent: None,
             folded: false,
             opening: Opening::field(),
-            tall: Spring::at(0., motion::open()),
             under: Opening::field(),
             under_tall: Spring::at(0., motion::open()),
             shows: draw::Shows::Nothing,
@@ -193,6 +204,13 @@ impl FieldState {
             #[cfg(windows)]
             frame: None,
             site: None,
+            extra: None,
+            typed_for: None,
+            offers: None,
+            offers_at: None,
+            offering: None,
+            turned: None,
+            alone: false,
             against: None,
             models,
             attached: Vec::new(),
@@ -268,6 +286,10 @@ impl FieldState {
         self.mode = None;
         self.agent = None;
         self.site = None;
+        self.extra = None;
+        self.typed_for = None;
+        self.turned = None;
+        self.alone = false;
         self.against = None;
         self.attached.clear();
     }
@@ -371,7 +393,7 @@ impl Shell {
         if let Some(at) = self.field.glance.filter(|_| self.glancing(cx))
             && let Some(id) = self.glances().get(at).copied()
         {
-            return self.press_glance(id, window, cx);
+            return self.pick(Pick::Card(id), window, cx);
         }
         let pick = self
             .field
@@ -490,6 +512,7 @@ impl Shell {
             self.recall();
             if !self.field.open {
                 self.field.anew();
+                self.read_offers(cx);
             }
             self.field.target = Target::Page(id);
             self.field.open = true;
@@ -525,6 +548,7 @@ impl Shell {
         self.recall();
         if !self.field.open {
             self.field.anew();
+            self.read_offers(cx);
         }
         self.field.target = Target::New;
         self.field.open = true;
@@ -692,7 +716,7 @@ impl Shell {
             words if self.field.site.is_some() && words.len() <= 4096 => {
                 self.offer_site(words, here).unwrap_or_default()
             }
-            "" if here => self.offer_recent(),
+            "" if here && !self.agent_first() => self.offer_recent(),
             "" => Vec::new(),
             // The open page's own address, as the field was given it.
             words if !here && Some(words) == self.field.address.as_deref() => Vec::new(),
@@ -716,7 +740,7 @@ impl Shell {
                 at,
                 Row {
                     pick: Pick::Talk,
-                    lead: Lead::Sign(Sign::Agent),
+                    lead: super::creature::lead(),
                     name: "Ask about this page".into(),
                     detail: "Open beside the page".into(),
                     tag: None,
@@ -818,14 +842,17 @@ impl Shell {
 
     /// Whether the words can go to either, so there is something to switch.
     fn can_turn(&self) -> bool {
-        self.field.target == Target::New && !self.store.link.private && self.field.site.is_none()
+        !self.store.link.private
     }
 
     /// Searching, or asking the agent.
     pub(super) fn turn_agent(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.field.suggestions = None;
         self.field.site = None;
+        self.field.extra = None;
+        self.field.typed_for = None;
         self.field.against = None;
+        self.turn_target(asks, window, cx);
         self.field.agent = Some(asks);
         self.field.focus(window, cx);
         self.suggest(cx);
@@ -833,6 +860,36 @@ impl Shell {
             self.suggest_web(window, cx);
         }
         cx.notify();
+    }
+
+    /// Words typed over a page are for that page, but a question is not: they
+    /// go along to a new one, and back when the person turns back.
+    fn turn_target(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match (asks, self.field.target) {
+            (true, Target::Page(id)) => {
+                self.field.turned = Some(id);
+                Target::New
+            }
+            (false, Target::New) => match self.field.turned.take() {
+                Some(id) if self.open_page_id() == Some(id) => Target::Page(id),
+                _ => return,
+            },
+            _ => return,
+        };
+        let words = self.field.typed(cx).then(|| self.field.text(cx));
+        if words.is_some() {
+            self.field.clear(window, cx);
+            self.save_field(cx);
+        }
+        if to != Target::New && words.is_none() {
+            // Its own address again, as it was.
+            return self.edit_field(window, cx);
+        }
+        self.field.target = to;
+        self.sync_field(window, cx);
+        if let Some(words) = words {
+            self.write_in_field(&words, window, cx);
+        }
     }
 
     /// Whether the agent is first: the switch stands on Agent.
@@ -889,7 +946,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if spoken {
+        let depth = if spoken {
+            Default::default()
+        } else {
+            self.field_depth()
+        };
+        // What is added is drawn on the canvas, whatever page is open.
+        let target = if spoken || depth != Default::default() {
             Target::New
         } else {
             self.field.target
@@ -922,6 +985,10 @@ impl Shell {
                 self.field_mode(cx)
             };
             let query = words.clone();
+            // It is for this one search, and what is left changes with it.
+            if self.field.extra.take().is_some() {
+                self.field.offers_at = None;
+            }
             self.field.close(window, cx);
             if !spoken {
                 self.sent_field(at, &self.field.text(cx), window, cx);
@@ -939,11 +1006,7 @@ impl Shell {
                 },
                 cx,
             );
-            cx.emit(SearchAsked {
-                query,
-                mode,
-                depth: zephium_search::Depth::Engine,
-            });
+            cx.emit(SearchAsked { query, mode, depth });
             self.focus_canvas(window, cx);
             cx.notify();
             return;
@@ -1066,6 +1129,10 @@ impl Shell {
             (Pick::Agent(words), _) => {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));
+                if !spoken {
+                    // As the piece shows it.
+                    self.field.attached = self.comes_along();
+                }
                 let about = self.attached();
                 self.begin_agent(words, None, (about, true), window, cx)
             }
@@ -1212,6 +1279,7 @@ impl Shell {
             if let Some(site) = self.site_named(&words) {
                 self.field.clear(window, cx);
                 self.turn_site(Some(site), window, cx);
+                self.field.typed_for = Some(words);
             } else if self.can_turn() {
                 self.turn_agent(!self.agent_first(), window, cx);
             }
@@ -1224,9 +1292,9 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if key == "backspace" && words.is_empty() && self.field.site.is_some() {
-            self.turn_site(None, window, cx);
+        if key == "backspace" && words.is_empty() && self.give_back(window, cx) {
             cx.stop_propagation();
+            window.prevent_default();
             return;
         }
         if words.is_empty() && self.glancing(cx) && self.glance_key(key, window, cx) {

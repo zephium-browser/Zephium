@@ -125,6 +125,9 @@ pub struct Segmented {
     chosen: usize,
     /// The option the gallery draws the pointer on.
     over: Option<usize>,
+    /// It lies on a piece that holds nothing else like it, so it needs no
+    /// track.
+    bare: bool,
     held: Held,
     change: Option<Changed<usize>>,
 }
@@ -144,12 +147,18 @@ impl Segmented {
             segments,
             chosen,
             over: None,
+            bare: false,
             held: Held::default(),
             change: None,
         }
     }
     pub fn over(mut self, option: usize) -> Self {
         self.over = Some(option);
+        self
+    }
+    /// Without the track.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
     pub fn on_change(mut self, change: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -172,6 +181,7 @@ impl RenderOnce for Segmented {
         let count = self.segments.len();
         let held_pointer = self.held.pointer;
         let disabled = self.held.disabled;
+        let bare = self.bare;
         // Words not chosen, in the ink the pointer leaves them in.
         let inks: Rc<Vec<Cell<Hsla>>> = Rc::new(
             self.segments
@@ -186,7 +196,9 @@ impl RenderOnce for Segmented {
         let groove = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                window.paint_quad(fill(bounds, look.fill.quiet).corner_radii(corner));
+                if !bare {
+                    window.paint_quad(fill(bounds, look.fill.quiet).corner_radii(corner));
+                }
                 let Some(place) = seen.get(chosen).map(Cell::get) else {
                     return;
                 };

@@ -200,6 +200,14 @@ impl SearchLayer {
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
+                Beside::Added(_) => {
+                    let it = sheet.brought.get(i)?;
+                    let picture = self.picture(it.page.picture.as_ref());
+                    let mut row = Self::added_row(it, picture, shelf, scale);
+                    row.wide = words;
+                    let name = row.title.clone();
+                    (row.into_any_element(), name)
+                }
                 Beside::Wares => {
                     let ware = sheet.wares.get(i)?;
                     let picture = self.picture(ware.picture.as_ref());

@@ -718,6 +718,7 @@ pub struct Opens {
     body: Body,
     asked: usize,
     beside: Option<Align>,
+    gap: Pixels,
 }
 
 impl Opens {
@@ -735,7 +736,13 @@ impl Opens {
             body,
             asked: 0,
             beside: None,
+            gap: space::s4(),
         }
+    }
+    /// How far from the button it stands, where that lies on something.
+    pub fn gap(mut self, gap: Pixels) -> Self {
+        self.gap = gap;
+        self
     }
     /// Stands to the right of the button, their tops in one line, or their
     /// feet when the button is at the foot of the window.
@@ -845,7 +852,7 @@ impl RenderOnce for Opens {
                 let placed = Positioner::side(at)
                     .placement(wanted)
                     .align(align)
-                    .offset(space::s4())
+                    .offset(self.gap)
                     .margin(space::s8())
                     .on_position(move |position| side.set(position.placement))
                     .occlude()
