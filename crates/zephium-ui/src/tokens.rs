@@ -73,10 +73,10 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, name, secondary, tertiary, faint, on_ink, }
+    Ink { primary, name, secondary, tertiary, hint, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
-        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
+        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, launcher, plate,
         rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
@@ -220,6 +220,7 @@ pub struct Casts {
     pub card: [Cast; 2],
     pub field: [Cast; 2],
     pub overlay: [Cast; 2],
+    pub alone: [Cast; 2],
 }
 
 /// How the app tiles of the sidebar, or its chosen row, look.
@@ -392,6 +393,7 @@ impl Look {
             Depth::Card => &self.shadow.card,
             Depth::Field => &self.shadow.field,
             Depth::Overlay => &self.shadow.overlay,
+            Depth::Alone => &self.shadow.alone,
         };
         let shadows = casts.iter().map(|cast| BoxShadow {
             color: gpui::hsla(0., 0., 0., cast.dark),
@@ -415,6 +417,8 @@ pub enum Depth {
     /// The field at rest.
     Field,
     Overlay,
+    /// In a window of its own, which ends where the shadow does.
+    Alone,
 }
 
 pub trait ActiveLook {
@@ -660,8 +664,8 @@ numbers! {
         display: Step,
         lead: Step,
         typed: Step,
-        called: Step,
         about: Step,
+        named: Step,
         figure: Step,
         family: &'static str,
     }
@@ -773,15 +777,15 @@ numbers! {
         launcher_gap: Pixels,
         launcher_piece: Pixels,
         launcher_air: (Pixels, Pixels, Pixels),
+        launcher_in: Pixels,
         launcher_edge: Pixels,
         launcher_words: Pixels,
         launcher_face: (Pixels, Pixels),
-        launcher_beside: Pixels,
         launcher_row: Pixels,
         launcher_lead: Pixels,
-        launcher_icon: Pixels,
         launcher_mark: Pixels,
         launcher_app: Pixels,
+        launcher_place: (Pixels, Pixels),
         launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
         thinking: Pixels,
@@ -806,6 +810,7 @@ numbers! {
         trail: Duration,
         open: Duration,
         close: Duration,
+        foot: Duration,
         menu_open: Duration,
         menu_seen: Duration,
         to_rest: Duration,

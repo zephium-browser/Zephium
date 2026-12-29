@@ -50,8 +50,6 @@ pub enum What {
     Focus(u16),
     NewTask(String),
     NewNote(String),
-    /// Words that were typed before, to type them again.
-    Again(String),
 }
 
 impl What {
@@ -75,7 +73,6 @@ impl What {
             | Self::Answer(_)
             | Self::Ask(_)
             | Self::Focus(_)
-            | Self::Again(_)
             | Self::NewTask(_)
             | Self::NewNote(_)
             | Self::Run(_) => return None,

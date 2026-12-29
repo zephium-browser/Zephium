@@ -90,13 +90,13 @@ impl Launcher {
     /// The list as it was found, without what was put among it.
     fn tidy(&mut self) {
         let found = |row: &Found| {
-            use What::{Again, Answer, Ask, Search};
-            !matches!(row.what, Again(_) | Answer(_) | Ask(_) | Search { .. })
+            use What::{Answer, Ask, Search};
+            !matches!(row.what, Answer(_) | Ask(_) | Search { .. })
         };
         self.rows.extend(self.under.drain(..).filter(found));
     }
 
-    /// Nothing of theirs is meant: the words themselves stand large.
+    /// Nothing of theirs is meant: the words themselves come first.
     fn is_search(&self) -> bool {
         matches!(
             self.rows.first().map(|row| &row.what),
@@ -193,7 +193,6 @@ impl Launcher {
             .filter_map(|(code, words)| Some((code, self.around.exchanged(&words, cx)?)))
             .collect();
         self.under = others.iter().map(|(code, _)| money(code, None)).collect();
-        self.under.extend(self.ways_on());
         self.coming = Some(cx.spawn(async move |this, cx| {
             let amount = amount.await;
             // They are worked out with the same rates, so they are there too.
@@ -330,7 +329,7 @@ impl Launcher {
     }
 
     /// How the person's own engine goes on. The words leave the computer for
-    /// it, so only when a search is what stands large, and not for every
+    /// it, so only when a search is what is chosen, and not for every
     /// letter.
     pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
         let words = self.typed.trim().to_owned();

@@ -1,25 +1,24 @@
-//! What is there before anything is typed: a question that waits, or the two
-//! places where the person was, the apps of this hour, and what goes on.
+//! What is there before anything is typed: a question that waits, or the
+//! places where the person was, the apps of this hour, and what is next.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, AnyElement, Context, IntoElement, ParentElement, SharedString, Styled};
+use gpui::{div, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled};
 use zephium_find::{Found, What};
-use zephium_ui::parts::launcher::{Apps, Do, Place, Row, Stage};
+use zephium_ui::parts::launcher::{Apps, Do, Place, Row, Says};
 use zephium_ui::parts::{ButtonKind, Lead};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, ActiveLook as _};
 
+use super::draw::Page;
 use super::{commands, At, Deed, Launcher};
 use crate::shell::creature::State;
 
 /// Places that are seen at once.
-pub(super) const PLACES: usize = 2;
-/// The most that goes on, beside each other.
+pub(super) const PLACES: usize = Place::MANY;
+/// The most that is next, one below the other.
 const NEXT: usize = 2;
-/// Answers this long together have no room beside a picture.
-const LONG: usize = 36;
 
-/// Something that goes on, waits or comes, on one row.
+/// Something that waits, was just begun or comes, on one row.
 pub(super) enum Next {
     /// A question that waits behind the first one.
     Waits(usize),
@@ -37,15 +36,10 @@ impl Launcher {
             && self.around.mind().habits.is_empty()
     }
 
-    /// The two places have their pictures, so nothing stands large.
-    pub(super) fn is_at_rest(&self) -> bool {
-        self.waits.is_empty() && self.places.len() >= PLACES
-    }
-
-    /// What goes on, in the order somebody would want it.
+    /// What is next, in the order somebody would want it. What an agent does
+    /// or did isn't among it: only its question waits for the person.
     pub(super) fn see_next(&mut self, cx: &mut Context<Self>) {
         self.works = self.around.works(cx);
-        self.works.sort_by_key(|work| work.going);
         let mut next = Vec::with_capacity(NEXT);
         let waiting = !self.waits.is_empty();
         next.extend(
@@ -60,10 +54,6 @@ impl Launcher {
             None => {}
         }
         next.extend(self.note_to_go_on(cx).map(Next::Thing));
-        next.extend(self.works.iter().map(|work| {
-            let thing = zephium_find::Thing::new(What::Run(work.run), work.title.to_string(), 0.);
-            Next::Thing(Found::from(&thing.detail(work.line.to_string())))
-        }));
         let mut due = self.due.clone();
         due.sort_by_key(|task| task.detail.is_empty());
         next.extend(due.into_iter().map(Next::Thing));
@@ -104,77 +94,60 @@ impl Launcher {
         let Some(question) = self.waits.get(self.wait) else {
             return Vec::new();
         };
-        let mut all = question.answers.clone();
-        let next = all.pop();
-        all.splice(0..0, next);
-        all
+        question.answers.iter().rev().cloned().collect()
     }
 
-    fn question(&mut self, cx: &mut Context<Self>) -> Stage {
+    fn question(&mut self, cx: &mut Context<Self>) -> Says {
         let Some(question) = self.waits.get(self.wait).cloned() else {
-            return Stage::default();
+            return Says::default();
         };
         let see = question.key.clone();
         let see = move |this: &mut Self, window: &mut gpui::Window, cx: &mut Context<Self>| {
             this.deed(Deed::See(see.clone()), window, cx);
         };
         const IDS: [&str; 4] = ["answer-0", "answer-1", "answer-2", "answer-3"];
-        let answers = self.answers();
-        let long = answers.iter().map(|a| a.0.chars().count()).sum::<usize>() > LONG;
+        // None is filled until the keys are on it: Return says nothing by
+        // itself.
+        let kind = |i: usize, own: ButtonKind| match own {
+            ButtonKind::Danger if self.at == At::Answer(i) => ButtonKind::Danger,
+            _ if self.at == At::Answer(i) => ButtonKind::Main,
+            ButtonKind::Bare => ButtonKind::Bare,
+            _ => ButtonKind::Soft,
+        };
+        let answers = self.answers().into_iter().zip(IDS).enumerate();
         let mut does: Vec<_> = answers
-            .into_iter()
-            .zip(IDS)
-            .enumerate()
-            .map(|(i, ((words, kind), id))| {
-                let own = self.deed_for(id, words, "", cx, move |this, window, cx| {
+            .map(|(i, ((words, own), id))| Do {
+                kind: kind(i, own),
+                ..self.deed_for(id, words, "", cx, move |this, window, cx| {
                     this.give_answer(i, window, cx);
-                });
-                // None is filled until the keys are on it: Return says nothing
-                // by itself.
-                let kind = match kind {
-                    _ if self.at != At::Answer(i) => ButtonKind::Soft,
-                    ButtonKind::Danger => ButtonKind::Danger,
-                    _ => ButtonKind::Main,
-                };
-                Do { kind, ..own }
+                })
             })
             .collect();
         if does.is_empty() {
-            let own = self.deed_for("answer-see", "See it", "", cx, see.clone());
             does.push(Do {
-                kind: if self.at == At::Answer(0) {
-                    ButtonKind::Main
-                } else {
-                    ButtonKind::Soft
-                },
-                ..own
+                kind: kind(0, ButtonKind::Soft),
+                ..self.deed_for("answer-see", "See it", "", cx, see.clone())
             });
         }
         let agent = matches!(
             question.lead,
             Lead::Run(_) | Lead::By(..) | Lead::Sign(Sign::Agent)
         );
-        let who = if agent && !long {
-            self.who_large(State::Asks)
-        } else {
-            None
-        };
         let look = cx.look();
-        Stage {
+        Says {
             lead: Some(match question.lead {
                 _ if agent => self.who(State::Asks),
                 lead => lead.draw(look.ink.secondary, &look),
             }),
-            face: who,
             title: question.asks,
             lines: vec![question.means, question.about],
             does,
             press: Some(self.press(cx, see)),
-            ..Stage::default()
+            ..Says::default()
         }
     }
 
-    /// One that goes on, as a row.
+    /// One that is next, as a row.
     fn next_row(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
         let look = cx.look();
         let press = self.press(cx, move |this, window, cx| this.do_next(i, window, cx));
@@ -201,7 +174,10 @@ impl Launcher {
                     .over(over)
                     .map(|row| match task {
                         // When it is, where every other time stands.
-                        true => row.end((!detail.is_empty()).then(|| detail.into_any_element())),
+                        true => row.end(Some(match detail.is_empty() {
+                            true => "Today".into_any_element(),
+                            false => detail.into_any_element(),
+                        })),
                         false => row.about(detail),
                     })
             }
@@ -219,14 +195,9 @@ impl Launcher {
         let press = self.press(cx, move |this, window, cx| {
             this.pick(pick.clone(), window, cx);
         });
-        let site = found.url.as_deref().and_then(crate::media::site);
         Some(Place {
             id: ("launcher-place", i).into(),
             face: self.page_face(&found, cx),
-            about: site
-                .filter(|site| *site != found.name)
-                .unwrap_or_default()
-                .into(),
             name: found.name.into(),
             chosen: self.at == At::Place(i),
             over,
@@ -251,7 +222,6 @@ impl Launcher {
         let (over, press) = (cx.weak_entity(), cx.weak_entity());
         Apps {
             apps,
-            keys: self.held.then(|| super::draw::keys("⌘", "Ctrl ")),
             chosen: match self.at {
                 At::Likely(i) => Some(i),
                 _ => None,
@@ -269,8 +239,8 @@ impl Launcher {
         }
     }
 
-    /// What stands large where there are no two places to go back to.
-    fn begins_with(&mut self, cx: &mut Context<Self>) -> Stage {
+    /// What is said while there is nothing to go back to.
+    fn begins_with(&self, cx: &Context<Self>) -> Option<Says> {
         if self.is_first_day() {
             let mut does = vec![
                 self.deed_for(
@@ -289,39 +259,23 @@ impl Launcher {
                     does.kind = ButtonKind::Main;
                 }
             }
-            return Stage {
-                face: self.who_large(State::Rests),
+            return Some(Says {
+                lead: Some(self.who(State::Rests)),
                 title: "This fills up as you use it".into(),
                 lines: vec![
-                    "Your pages, your notes and what comes next".into(),
-                    "Until then: type an app or a question".into(),
+                    "Your pages, your notes and what comes next. Until then: type an app or a question."
+                        .into(),
                 ],
                 does,
-                ..Stage::default()
-            };
+                ..Says::default()
+            });
         }
-        let large = match self.chosen() {
-            Some(found) if !matches!(self.at, At::Next(_)) => Some(found.clone()),
-            _ => self.places.first().or(self.likely.first()).cloned(),
-        };
-        let Some(large) = large else {
-            return Stage {
-                face: self.who_large(State::Rests),
-                title: "Nothing is kept here".into(),
-                lines: vec!["What you open stays out of your history".into()],
-                ..Stage::default()
-            };
-        };
-        self.looks_at(&large.what);
-        let mut stage = self.large(&large, cx);
-        (stage.does, stage.more) = self.does_for(&large, cx);
-        if matches!(self.at, At::Next(_)) {
-            // Return means the row the keys are on.
-            for does in &mut stage.does {
-                does.kind = ButtonKind::Soft;
-            }
-        }
-        stage
+        self.around.private().then(|| Says {
+            lead: Some(self.sign_lead(Sign::Lock, cx)),
+            title: "Nothing is kept here".into(),
+            lines: vec!["What you open stays out of your history.".into()],
+            ..Says::default()
+        })
     }
 
     /// Two ways to begin on the first day.
@@ -332,65 +286,56 @@ impl Launcher {
         }
     }
 
-    pub(super) fn rest_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn rest_page(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> Page {
+        let rows = (0..self.next.len()).filter_map(|i| self.next_row(i, cx));
+        let rows: Vec<_> = rows.collect();
         if !self.waits.is_empty() {
-            let stage = self.question(cx);
-            let rows = (0..self.next.len())
-                .filter_map(|i| self.next_row(i, cx))
-                .collect();
-            return self.page(stage, self.below(rows));
+            let says = self.question(cx);
+            return self.says(says, rows, window);
         }
-        let mut next = Vec::with_capacity(NEXT);
-        for i in 0..self.next.len() {
-            next.push(self.next_row(i, cx));
-        }
-        // They begin where the two pictures do.
-        let (face, _) = size::launcher_face();
-        let edge = size::launcher_edge();
-        let gap = size::launcher() - (edge + face) * 2.;
-        let next =
-            div()
+        let inset = size::launcher_in();
+        let mut parts: Vec<(AnyElement, Pixels)> = Vec::with_capacity(3);
+        let mut above = inset;
+        if let Some(says) = self.begins_with(cx) {
+            let high = says.height(window);
+            parts.push((says.into_any_element(), high));
+            above = gpui::px(0.);
+        } else if !self.places.is_empty() {
+            let places = (0..self.places.len()).filter_map(|i| self.place(i, cx));
+            let places: Vec<_> = places.collect();
+            let row = div()
                 .flex()
                 .flex_none()
-                .h(Row::height())
-                .children(next.into_iter().enumerate().map(|(i, row)| {
-                    div()
-                        .w(face + gap)
-                        .when(i > 0, |el| el.w(size::launcher() - face - gap))
-                        .children(row)
-                }));
-        if !self.is_at_rest() {
-            let alone = self.is_first_day() || self.next.is_empty();
-            let stage = self.begins_with(cx);
-            let apps = self.apps(cx);
-            let below = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .pt(space::s8())
-                .gap(space::s12())
-                .child(apps)
-                .when(!alone, |el| el.child(next))
-                .into_any_element();
-            return self.page(stage, below);
+                .px(inset)
+                .gap(Place::gap())
+                .children(places);
+            parts.push((row.into_any_element(), Place::height()));
         }
-        let mut places = Vec::with_capacity(PLACES);
-        for i in 0..PLACES {
-            places.extend(self.place(i, cx));
+        if !self.likely.is_empty() {
+            parts.push((self.apps(cx).into_any_element(), Apps::height()));
         }
-        div()
+        if !rows.is_empty() {
+            let high = Row::height() * rows.len() as f32;
+            let rows = div().flex().flex_col().flex_none().px(inset).children(rows);
+            parts.push((rows.into_any_element(), high));
+        }
+        if parts.is_empty() {
+            // The line alone is all there is to begin with.
+            return (div().into_any_element(), gpui::px(0.));
+        }
+        let gap = space::s12();
+        let gaps = gap * (parts.len() - 1) as f32;
+        let high = parts
+            .iter()
+            .map(|part| part.1)
+            .fold(gaps, |all, one| all + one);
+        let page = div()
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_hidden()
-            .pt(edge)
-            .child(div().flex().flex_none().px(edge).gap(gap).children(places))
-            .child(div().flex_none().h(space::s24()))
-            .child(self.apps(cx))
-            .child(div().flex_none().h(space::s12()))
-            .child(next)
-            .into_any_element()
+            .w_full()
+            .pt(above)
+            .gap(gap)
+            .children(parts.into_iter().map(|part| part.0));
+        (page.into_any_element(), high + above + inset)
     }
 }

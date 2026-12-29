@@ -1,19 +1,20 @@
-//! The launcher: one line over any app, and what its words lead to: one thing
-//! large and the others below it. What the words lead to
-//! is worked out in `zephium-find`, what the computer has comes from
+//! The launcher: one line over any app, and what its words lead to below it.
+//! What that is, is worked out in `zephium-find`, what the computer has comes from
 //! `zephium-system`, and what is Zephium's own is done by its owners, or by a
 //! window where only a window can.
 
+mod beside;
 mod copied;
+mod deeds;
 mod draw;
 mod find;
 mod first;
+mod foot;
 mod front;
 mod give;
 mod hands;
 mod icons;
 mod key;
-mod large;
 mod leaf;
 mod meaning;
 mod notes;
@@ -84,9 +85,8 @@ pub use tasks::summary;
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
 /// And for how long while it stays open.
 const TOLD: std::time::Duration = std::time::Duration::from_millis(2400);
-/// Apps offered before anything is typed, and where they have two rows.
+/// Apps offered before anything is typed.
 const LIKELY: usize = zephium_ui::parts::launcher::Apps::MANY;
-const MANY_LIKELY: usize = LIKELY * 2;
 /// Habits that are looked through for them.
 const HABITS: usize = 64;
 /// How many files are remembered between two letters. On Windows each is a
@@ -156,8 +156,9 @@ pub trait Around {
     /// for it, so it is only asked while a search is what they lead to.
     fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>>;
     fn learn(&self, typed: &str, key: String);
-    /// This came to that. The next time it is there to go on from.
-    fn worked_out(&self, words: String, value: String);
+    /// They worked this amount out here. Its currencies are offered the next
+    /// time.
+    fn was_exchanged(&self, words: String);
     /// A short word of the person's own for this thing; an empty one takes it
     /// away.
     fn give(&self, word: String, key: String, name: String);
@@ -278,6 +279,8 @@ pub struct Computer {
     look: Look,
     /// What the computer's own dictionary says of a word, if it has one.
     meaning: Option<fn(&str) -> Option<String>>,
+    /// What is in a file, so large. Asked away from the interface.
+    document: fn(&std::path::Path, u32) -> Option<image::RgbaImage>,
 }
 
 /// Looks for files. Asked away from the interface.
@@ -301,6 +304,7 @@ impl Computer {
             running,
             look,
             meaning: None,
+            document: zephium_host::documents::picture,
         }
     }
 
@@ -388,6 +392,8 @@ pub enum Asked {
     Away,
     /// It is light now, or dark.
     Look(bool),
+    /// The piece below the line is so high from this frame on.
+    Stands(gpui::Pixels),
 }
 impl EventEmitter<Asked> for Launcher {}
 
@@ -413,7 +419,7 @@ pub struct Launcher {
     likely: Vec<Found>,
     places: Vec<Found>,
     waits: Vec<Question>,
-    /// The one of them that stands large.
+    /// The one of them that is asked first.
     wait: usize,
     /// Since when the question is on screen.
     asked: Instant,
@@ -441,10 +447,12 @@ pub struct Launcher {
     /// The key for shortcuts is held, and each thing shows its own.
     held: bool,
     holds: Option<Task<()>>,
-    /// What stands large now.
-    looks: Option<What>,
-    /// The creature, while it stands large.
-    who: Option<(crate::shell::creature::State, Arc<RenderImage>)>,
+    /// What is seen beside the rows.
+    seen: beside::Seen,
+    /// The lower edge of the piece.
+    foot: foot::Foot,
+    /// The system lays its material under both pieces.
+    material: bool,
     /// A word that is looked up in the computer's own dictionary.
     meaning: Option<meaning::Meaning>,
     /// The person is asked whether Zephium may paste for them.
@@ -548,8 +556,9 @@ impl Launcher {
             next: Vec::new(),
             held: false,
             holds: None,
-            looks: None,
-            who: None,
+            seen: beside::Seen::default(),
+            foot: foot::Foot::default(),
+            material: true,
             meaning: None,
             stale: false,
             still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
@@ -595,7 +604,7 @@ impl Launcher {
     /// It is closed: the first icons are kept for the next time, and the note
     /// that was written in.
     fn leave(&mut self, cx: &mut Context<Self>) {
-        self.keep_figure();
+        self.keep_money();
         self.answer_was_read(cx);
         self.gives = None;
         self.put_away(self.notes.is_wide(), cx);
@@ -737,18 +746,15 @@ impl Launcher {
         self.due = self.around.due(cx);
         self.places = self.around.places(cx);
         self.places.truncate(first::PLACES);
+        self.seen = beside::Seen::default();
+        self.icons.seen_anew();
         self.see_next(cx);
         self.likely = self.likely_apps();
         self.knew = !self.likely.is_empty();
-        // Never on an answer: a yes is only given by who went to it.
-        self.at = if !self.waits.is_empty() {
-            At::Nowhere
-        } else if self.is_first_day() {
+        // Nobody chose anything yet, and least of all an answer: a yes is only
+        // given by who went to it.
+        self.at = if self.is_first_day() {
             At::Begin(0)
-        } else if self.places.len() == 1 {
-            At::Place(0)
-        } else if !self.likely.is_empty() {
-            At::Likely(0)
         } else {
             At::Nowhere
         };
@@ -761,11 +767,6 @@ impl Launcher {
         if !self.waits.is_empty() {
             return Vec::new();
         }
-        let many = if self.is_at_rest() || !self.next.is_empty() {
-            LIKELY
-        } else {
-            MANY_LIKELY
-        };
         // The app they came from is where they are already.
         let front = self.running.first().map(|id| format!("app:{id}"));
         let is_app = |key: &Option<String>| {
@@ -777,7 +778,7 @@ impl Launcher {
             self.sources(|s| s.likely(HABITS))
         };
         likely.retain(|one| is_app(&one.key));
-        likely.truncate(many);
+        likely.truncate(LIKELY);
         let installed = self.computer.installed.borrow().clone();
         let named = self.computer.named.borrow().clone();
         let mut used: Vec<_> = installed
@@ -787,7 +788,7 @@ impl Launcher {
         used.sort_by_key(|app| app.used.unwrap_or(u32::MAX));
         let ids = self.running.iter().skip(1);
         for id in ids.chain(used.into_iter().map(|app| &app.id)) {
-            if likely.len() == many {
+            if likely.len() == LIKELY {
                 break;
             }
             let key = format!("app:{id}");
@@ -829,6 +830,7 @@ impl Launcher {
             return;
         }
         self.typed = typed;
+        self.foot.stays();
         self.tasks.day = None;
         self.typed_over_note(cx);
         // What was said is read, and it doesn't close while someone writes.
@@ -885,12 +887,6 @@ impl Launcher {
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         match found.what {
             What::Do(doing) => return self.does(doing, window, cx),
-            What::Again(words) => {
-                self.keep_figure();
-                self.write(&words, window, cx);
-                self.answer(cx);
-                return;
-            }
             What::Copied(id) => return self.paste(id, false, window, cx),
             What::Files => return self.about(found, window, cx),
             What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
@@ -1099,7 +1095,7 @@ fn named(apps: &Apps) -> Named {
 /// "Tomorrow" within a sentence; days and months keep their first letter.
 fn in_words(day: &str) -> String {
     match day {
-        "Today" | "Tomorrow" => day.to_lowercase(),
+        "Now" | "Today" | "Tomorrow" | "Yesterday" => day.to_lowercase(),
         _ => day.to_owned(),
     }
 }

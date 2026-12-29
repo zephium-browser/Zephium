@@ -88,7 +88,7 @@ pub(crate) trait Draws: Desk {
                     .into_any_element()
             }),
         );
-        Some(lines.size_full().into_any_element())
+        Some(lines.size_full().pt(self.room_above()).into_any_element())
     }
 
     /// The room under the last line, where a press goes on writing.

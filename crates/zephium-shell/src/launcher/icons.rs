@@ -3,19 +3,22 @@
 //! but for the first ones.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Hsla, RenderImage};
-use zephium_find::What;
+use zephium_find::{Found, What};
+use zephium_ui::parts::launcher::Face;
 use zephium_ui::tokens::ActiveLook as _;
 
 use super::Launcher;
 
 /// How large an icon is read: twice the largest it is drawn.
 const SIDE: u32 = 128;
-/// The same for the one that stands large, and how many of those are held.
-const LARGE: u32 = 256;
-const LARGES: usize = 3;
+/// How large a document is seen: twice the room there is beside the rows. And
+/// how many of those are held.
+const DOCUMENT: u32 = 600;
+const DOCUMENTS: usize = 6;
 /// Icons held at once; past this many all are read anew as they are seen.
 const MANY: usize = 96;
 
@@ -31,30 +34,25 @@ pub(super) enum Kind {
 pub(super) struct Icons {
     kept: Kept,
     asked: HashSet<Kind>,
-    /// Those that stood large last.
-    large: Vec<(Kind, Icon)>,
-    asked_large: HashSet<Kind>,
+    /// The first pages of documents, once the system was asked for them.
+    documents: Vec<(String, Document)>,
     /// Pages whose picture was read only after its words were there.
     came: HashSet<String>,
     tints: HashMap<String, Option<Hsla>>,
     /// Sites whose kept icon was looked for.
     sites: HashSet<String>,
-    /// Pages whose kept picture was looked for.
-    pages: HashSet<String>,
+    /// Pages whose kept picture was looked for, and whether that is over.
+    pages: HashMap<String, bool>,
     /// The marks that come with Zephium, and icons made to be seen on this
     /// ground.
     marks: crate::shell::icons::Icons,
 }
 
-/// One of them, and its colour if it has any.
-#[derive(Clone)]
-pub(super) struct Icon {
-    picture: Arc<RenderImage>,
-    tint: Option<Hsla>,
-}
+/// Nothing until the system answered, and then what it drew, if it did.
+type Document = Option<Option<Arc<RenderImage>>>;
 
 /// Icons as they are held.
-pub(super) type Kept = HashMap<Kind, Icon>;
+pub(super) type Kept = HashMap<Kind, Arc<RenderImage>>;
 
 /// The colour that says most in it. Nothing for one that is grey.
 fn tint_of(picture: &RenderImage) -> Option<Hsla> {
@@ -92,11 +90,11 @@ fn tint_of(picture: &RenderImage) -> Option<Hsla> {
 }
 
 /// Reads one, away from the interface.
-fn read(kind: &Kind, path: &str, side: u32) -> Option<Icon> {
+fn read(kind: &Kind, path: &str) -> Option<Arc<RenderImage>> {
     let picture = match kind {
-        Kind::App(_) => zephium_system::icon(path, side),
-        Kind::Folder => zephium_system::icon_of_kind("", true, side),
-        Kind::File(ending) => zephium_system::icon_of_kind(ending, false, side),
+        Kind::App(_) => zephium_system::icon(path, SIDE),
+        Kind::Folder => zephium_system::icon_of_kind("", true, SIDE),
+        Kind::File(ending) => zephium_system::icon_of_kind(ending, false, SIDE),
     }?;
     let (side, mut bgra) = (picture.side, picture.bgra);
     // What is drawn is multiplied by its cover then.
@@ -108,10 +106,30 @@ fn read(kind: &Kind, path: &str, side: u32) -> Option<Icon> {
         }
     }
     let picture = image::RgbaImage::from_raw(side, side, bgra)?;
-    let picture = Arc::new(RenderImage::new(vec![image::Frame::new(picture)]));
-    Some(Icon {
-        tint: tint_of(&picture),
-        picture,
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+}
+
+/// Whether a file can be looked at without a question of the system. A Mac asks
+/// the person before an app may look into these folders, and nobody who only
+/// types a name wants to be asked.
+fn may_be_seen(path: &str) -> bool {
+    if cfg!(not(target_os = "macos")) {
+        // A file of another computer may be a long way off.
+        return !path.starts_with(r"\\");
+    }
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let Ok(within) = Path::new(path).strip_prefix(home) else {
+        return false;
+    };
+    let first = within.components().next();
+    let first = first.map(|first| first.as_os_str().to_string_lossy().into_owned());
+    first.is_some_and(|first| {
+        !matches!(
+            first.as_str(),
+            "Desktop" | "Documents" | "Downloads" | "Library" | ".Trash"
+        )
     })
 }
 
@@ -123,9 +141,14 @@ impl Icons {
             .then(|| format!("came {url}").into())
     }
 
-    /// Something else is looked at now.
+    /// What is there is seen anew, with the pictures it has by now.
     pub fn seen_anew(&mut self) {
         self.came.clear();
+    }
+
+    /// Its picture may still come.
+    pub fn is_looked_for(&self, url: &str) -> bool {
+        self.pages.get(url) == Some(&false)
     }
 
     pub fn new(kept: Kept) -> Self {
@@ -171,23 +194,21 @@ impl Launcher {
     pub(super) fn icon(&mut self, what: &What, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let (kind, path) = self.kind(what)?;
         if let Some(icon) = self.icons.kept.get(&kind) {
-            return Some(icon.picture.clone());
+            return Some(icon.clone());
         }
         if !self.icons.asked.insert(kind.clone()) {
             return None;
         }
         cx.spawn(async move |this, cx| {
             let of = kind.clone();
-            let picture = cx
-                .background_spawn(async move { read(&of, &path, SIDE) })
-                .await;
+            let picture = cx.background_spawn(async move { read(&of, &path) }).await;
             let _ = this.update(cx, |this, cx| {
                 // It may have closed since; then nobody wants it.
                 if let Some(picture) = picture.filter(|_| this.icons.asked.contains(&kind)) {
                     if this.icons.kept.len() == MANY {
                         for (kind, old) in this.icons.kept.drain() {
                             this.icons.asked.remove(&kind);
-                            cx.drop_image(old.picture, None);
+                            cx.drop_image(old, None);
                         }
                     }
                     this.icons.kept.insert(kind, picture);
@@ -199,44 +220,61 @@ impl Launcher {
         None
     }
 
-    /// The same as it stands large, with its colour. The small one stands there
-    /// until it was read.
-    pub(super) fn large_icon(
-        &mut self,
-        what: &What,
-        cx: &mut Context<Self>,
-    ) -> (Option<Arc<RenderImage>>, Option<Hsla>) {
-        let Some((kind, path)) = self.kind(what) else {
-            return (None, None);
-        };
-        let large = self.icons.large.iter().find(|(there, _)| *there == kind);
-        if let Some((_, icon)) = large {
-            return (Some(icon.picture.clone()), icon.tint);
+    /// The first page of a document, or a picture as it is. Nothing while the
+    /// system still draws it, and nothing in that where it has none.
+    pub(super) fn document(&mut self, path: &str, cx: &mut Context<Self>) -> Document {
+        let known = |(of, _): &(String, Document)| of == path;
+        if let Some((_, document)) = self.icons.documents.iter().find(|one| known(one)) {
+            return document.clone();
         }
-        if self.icons.asked_large.insert(kind.clone()) {
-            let of = kind.clone();
-            let read = cx.background_spawn(async move { read(&of, &path, LARGE) });
-            let kind = kind.clone();
-            cx.spawn(async move |this, cx| {
-                let icon = read.await;
-                let _ = this.update(cx, |this, cx| {
-                    let Some(icon) = icon else { return };
-                    if this.icons.large.len() == LARGES {
-                        let (kind, old) = this.icons.large.remove(0);
-                        this.icons.asked_large.remove(&kind);
-                        cx.drop_image(old.picture, None);
-                    }
-                    this.icons.large.push((kind, icon));
+        if self.folders.contains(path) || !may_be_seen(path) {
+            return Some(None);
+        }
+        if self.icons.documents.len() == DOCUMENTS {
+            let (_, old) = self.icons.documents.remove(0);
+            if let Some(old) = old.flatten() {
+                cx.drop_image(old, None);
+            }
+        }
+        self.icons.documents.push((path.to_owned(), None));
+        let (draws, path) = (self.computer.document, path.to_owned());
+        cx.spawn(async move |this, cx| {
+            let of = path.clone();
+            let drawn = cx
+                .background_spawn(async move {
+                    let drawn = draws(Path::new(&of), DOCUMENT)?;
+                    Some(Arc::new(crate::media::render(drawn)))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut all = this.icons.documents.iter_mut();
+                if let Some((_, document)) = all.find(|(of, _)| *of == path) {
+                    *document = Some(drawn);
                     cx.notify();
-                });
-            })
-            .detach();
+                }
+            });
+        })
+        .detach();
+        None
+    }
+
+    /// A page as it was seen last, or its site's letter in its colour.
+    pub(super) fn page_face(&mut self, found: &Found, cx: &mut Context<Self>) -> Face {
+        let url = found.url.clone().unwrap_or_default();
+        let site = crate::media::site(&url).unwrap_or_else(|| found.name.clone());
+        let letter = Face::Letter {
+            name: site.into(),
+            tint: self.site_tint(&url, cx),
+        };
+        match (self.seen(found, cx), self.icons.came(&url)) {
+            (Some(picture), Some(name)) => Face::Came {
+                picture,
+                name,
+                over: Box::new(letter),
+            },
+            (Some(picture), None) => Face::Seen(picture),
+            (None, _) => letter,
         }
-        let small = self.icons.kept.get(&kind);
-        (
-            small.map(|icon| icon.picture.clone()),
-            small.and_then(|icon| icon.tint),
-        )
     }
 
     /// The colour of a site, as its icon has it.
@@ -276,7 +314,7 @@ impl Launcher {
     /// A page as it was seen last.
     pub(super) fn seen(
         &mut self,
-        page: &zephium_find::Found,
+        page: &Found,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
         if let Some(picture) = self.around.picture(page, cx) {
@@ -289,15 +327,18 @@ impl Launcher {
         if !open && self.rests.is_some() && self.with.is_none() {
             return None;
         }
-        if self.icons.pages.insert(url.clone()) {
+        if !self.icons.pages.contains_key(&url) {
+            self.icons.pages.insert(url.clone(), false);
             let there = self.around.find_picture(&url, cx);
             cx.spawn(async move |this, cx| {
-                if there.await {
-                    let _ = this.update(cx, |this, cx| {
+                let there = there.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.icons.pages.insert(url.clone(), true);
+                    if there {
                         this.icons.came.insert(url);
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         }

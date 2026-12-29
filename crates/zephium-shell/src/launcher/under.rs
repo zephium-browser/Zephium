@@ -1,12 +1,12 @@
-//! What follows what was found: other figures for the same question, and the
-//! ways the words can still go, to the web and to an agent.
+//! What follows what was found: the ways the words can still go, to the web and
+//! to an agent, or the same amount in what is next to it.
 
 use zephium_find::{Found, Thing, What};
 use zephium_search::{instant, Quick};
 
 use super::Launcher;
 
-/// The most other currencies or units, and sums from before.
+/// The most other currencies or units.
 const FIGURES: usize = 3;
 /// The most that is shown of a workspace before anything is typed for it.
 const WITHIN: usize = 5;
@@ -20,23 +20,20 @@ impl Launcher {
     /// The words changed, and what they lead to is known.
     pub(super) fn under_words(&mut self) {
         let more = self.split();
-        let figures = match self.rows.first().map(|row| &row.what) {
+        self.under = match self.rows.first().map(|row| &row.what) {
             Some(What::Answer(_)) => self.figures(),
-            _ => Vec::new(),
+            _ => self.ways_on(),
         };
-        self.under = figures;
-        self.under.extend(self.ways_on());
         self.under.extend(more);
     }
 
     /// Where the words can go when nothing that was found is meant.
     pub(super) fn ways_on(&self) -> Vec<Found> {
         let words = self.typed.trim();
-        let search = |row: &Found| matches!(row.what, What::Search { .. });
-        // Where the words themselves stand large, both are said there.
-        if words.is_empty() || self.rows.first().is_some_and(search) {
+        if words.is_empty() {
             return Vec::new();
         }
+        let search = |row: &Found| matches!(row.what, What::Search { .. });
         let mut ways = Vec::with_capacity(2);
         if !self.rows.iter().any(search) {
             let url = self
@@ -49,7 +46,7 @@ impl Launcher {
                     url,
                     words: words.clone(),
                 };
-                Found::from(&Thing::new(search, words, 0.).detail("Search the web"))
+                Found::from(&Thing::new(search, words, 0.))
             }));
         }
         if !self.around.private() {
@@ -63,27 +60,14 @@ impl Launcher {
         ways
     }
 
-    /// The same in the units next to it, or the sums before this one.
+    /// The same in the units next to it.
     fn figures(&self) -> Vec<Found> {
-        let words = self.typed.trim();
-        let near = zephium_search::neighbours(words);
-        if !near.is_empty() {
-            let figure = |(words, _): (String, _)| {
-                let answer = instant(&words, None)?;
-                Some(figure(answer.quick(&words)))
-            };
-            return near.into_iter().filter_map(figure).take(FIGURES).collect();
-        }
-        if !zephium_search::is_sum(words) {
-            return Vec::new();
-        }
-        let mind = self.around.mind();
-        let before = mind.habits.sums().iter().filter(|(sum, _)| sum != words);
-        let again = |(sum, value): &(String, String)| {
-            let again = Thing::new(What::Again(sum.clone()), sum.clone(), 0.);
-            Found::from(&again.detail(format!("= {value}")))
+        let near = zephium_search::neighbours(self.typed.trim());
+        let figure = |(words, _): (String, _)| {
+            let answer = instant(&words, None)?;
+            Some(figure(answer.quick(&words)))
         };
-        before.take(FIGURES).map(again).collect()
+        near.into_iter().filter_map(figure).take(FIGURES).collect()
     }
 
     /// The same amount in the other currencies they asked for before, as
@@ -127,17 +111,16 @@ impl Launcher {
         there
     }
 
-    /// Something was worked out here and is left, or was taken along.
-    pub(super) fn keep_figure(&self) {
+    /// An amount was worked out here and is left, or was taken along.
+    pub(super) fn keep_money(&self) {
         if let Some(What::Answer(quick)) = self.rows.first().map(|row| &row.what)
             && !quick.copy.is_empty()
             && self.with.is_none()
             && !self.around.private()
         {
             let words = self.typed.trim();
-            if zephium_search::is_sum(words) || zephium_search::money(words).is_some() {
-                self.around
-                    .worked_out(words.to_owned(), quick.value.clone());
+            if zephium_search::money(words).is_some() {
+                self.around.was_exchanged(words.to_owned());
             }
         }
     }

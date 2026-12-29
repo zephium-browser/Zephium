@@ -21,10 +21,14 @@ use crate::tokens::{radius, size, space, text, ActiveLook, Step};
 const COLUMNS: usize = 4;
 /// More than this is a text, however wide it is.
 const SHORT: usize = 400;
+/// And this fills the piece from its top to its foot.
+const LONG: usize = 1200;
 
 pub enum PieceLook {
     /// The words, and what stood on each side of them where they are from.
     Words([SharedString; 3]),
+    /// How a note goes on after its name.
+    Note(SharedString),
     Code(SharedString),
     Table(Vec<Vec<SharedString>>),
     Colour(Hsla),
@@ -37,7 +41,7 @@ pub enum PieceLook {
 }
 
 /// So many lines of what one reads lie on the plate, so none of them is cut.
-const LINES: f32 = 8.;
+const LINES: f32 = 7.;
 
 fn inset() -> Pixels {
     (size::launcher_face().1 - text::reading().line * LINES) / 2.
@@ -46,6 +50,19 @@ fn inset() -> Pixels {
 /// How wide what is in it can be.
 fn wide() -> Pixels {
     size::launcher_face().0 - inset() * 2.
+}
+
+/// How many lines the words have when they are set like this.
+fn lines(words: &SharedString, step: Step, cx: &App) -> Option<usize> {
+    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    let run = run(step.font(), words.len(), gpui::black());
+    let shaped = system.shape_text(words.clone(), step.size, &[run], Some(wide()), None);
+    let lines = shaped.ok()?;
+    Some(lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
+}
+
+fn file_height() -> Pixels {
+    size::launcher_lead() + space::s6()
 }
 
 fn high() -> Pixels {
@@ -58,17 +75,9 @@ fn fit(words: &SharedString, cx: &App) -> Step {
     if words.chars().nth(SHORT).is_some() {
         return text::reading();
     }
-    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
-    let lines = |step: Step| -> Option<usize> {
-        let run = run(step.font(), words.len(), gpui::black());
-        let wide = Some(wide());
-        let shaped = system.shape_text(words.clone(), step.size, &[run], wide, None);
-        let lines = shaped.ok()?;
-        Some(lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
-    };
     [(text::large(), 3), (text::lead(), 6)]
         .into_iter()
-        .find(|(step, most)| lines(*step).is_some_and(|many| many <= *most))
+        .find(|(step, most)| lines(words, *step, cx).is_some_and(|many| many <= *most))
         .map_or(text::reading(), |(step, _)| step)
 }
 
@@ -235,6 +244,30 @@ fn table(rows: Vec<Vec<SharedString>>, cx: &App) -> Div {
 }
 
 impl PieceLook {
+    /// How tall the plate is that holds all of it, for what is read.
+    pub(super) fn height(&self, cx: &App) -> Option<Pixels> {
+        let set = |words: &SharedString, step: Option<Step>| {
+            if words.chars().nth(LONG).is_some() {
+                return size::launcher_piece();
+            }
+            let step = step.unwrap_or_else(|| fit(words, cx));
+            step.line * lines(words, step, cx).unwrap_or(1) as f32
+        };
+        let own = match self {
+            Self::Words(parts) => set(&parts.concat().into(), None),
+            Self::Note(words) => set(words, Some(text::reading())),
+            Self::Code(words) => {
+                let lines = code(words);
+                code_step(&lines).line * lines.len() as f32
+            }
+            Self::Table(rows) => text::reading().line * rows.len() as f32,
+            Self::Files(files) => file_height() * files.len() as f32,
+            Self::Secret => text::reading().line,
+            Self::Colour(_) | Self::Picture(..) => return None,
+        };
+        Some(own + inset() * 2.)
+    }
+
     /// It is a picture of nearly the form of the plate, which it fills then.
     pub(super) fn covers(&self) -> bool {
         let Self::Picture(Some(_), sides) = self else {
@@ -249,10 +282,20 @@ impl PieceLook {
         // What is read begins at the top, what is looked at lies in the middle.
         let reads = matches!(
             self,
-            Self::Words(_) | Self::Code(_) | Self::Table(_) | Self::Files(..)
+            Self::Words(_)
+                | Self::Note(..)
+                | Self::Code(_)
+                | Self::Table(_)
+                | Self::Files(..)
+                | Self::Secret
         );
         let shown = match self {
             PieceLook::Words(parts) => words(parts, cx),
+            PieceLook::Note(words) => div()
+                .w_full()
+                .step(text::reading())
+                .text_color(look.ink.name)
+                .child(words),
             PieceLook::Code(words) => {
                 let lines = code(&words);
                 let step = code_step(&lines);
@@ -305,26 +348,33 @@ impl PieceLook {
                             .flex_none()
                             .items_center()
                             .gap(space::s8())
-                            .h(text::reading().line)
+                            .h(file_height())
                             .step(text::label())
                             .text_color(look.ink.primary)
                             .child(mark)
                             .child(div().min_w_0().one_line().child(name))
                     }))
             }
-            PieceLook::Secret => div().child(
-                Glyph::new(Sign::Key)
-                    .size(size::launcher_mark() / 2.)
-                    .color(look.ink.secondary),
-            ),
+            PieceLook::Secret => div()
+                .flex()
+                .items_center()
+                .gap(space::s8())
+                .step(text::reading())
+                .text_color(look.ink.secondary)
+                .child(
+                    Glyph::new(Sign::Key)
+                        .size(size::icon_m())
+                        .color(look.ink.secondary),
+                )
+                .child("This looks like a password"),
         };
         div()
             .id("piece-room")
             .absolute()
             .left_0()
             .top(inset())
+            .bottom(inset())
             .w_full()
-            .h(high())
             .px(inset())
             .flex()
             .flex_col()

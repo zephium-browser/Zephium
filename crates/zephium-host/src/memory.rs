@@ -45,9 +45,8 @@ pub enum MemoryAsk {
         given: Vec<Given>,
         at_hand: Vec<String>,
     },
-    /// They worked this out, and it came to that. Never sent from a private
-    /// window.
-    WorkedOut { words: String, value: String },
+    /// They worked this amount out. Never sent from a private window.
+    Exchanged(String),
     /// Their history is gone, and what they picked from it goes with it.
     Forget,
 }
@@ -348,12 +347,12 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
-            MemoryAsk::WorkedOut { words, value } if !private => {
-                known.worked_out(&words, &value);
+            MemoryAsk::Exchanged(words) if !private => {
+                known.exchanged(&words);
                 save = true;
                 old.clone()
             }
-            MemoryAsk::Picked { .. } | MemoryAsk::WorkedOut { .. } => old.clone(),
+            MemoryAsk::Picked { .. } | MemoryAsk::Exchanged(_) => old.clone(),
             MemoryAsk::Give { word, key, name } => {
                 if private || !known.give(&word, &key, &name) {
                     return Err("This word can’t be kept.");
@@ -376,7 +375,7 @@ pub(crate) fn new(
                 old.clone()
             }
             MemoryAsk::Forget => {
-                save = known.forget(is_page) | known.forget_figures();
+                save = known.forget(is_page) | known.forget_money();
                 old.clone()
             }
         };

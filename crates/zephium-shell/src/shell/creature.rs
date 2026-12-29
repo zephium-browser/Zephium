@@ -205,13 +205,6 @@ fn unpack(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(crate::media::render(pixels)))
 }
 
-/// As large as it is seen when nothing else is there. Whoever shows it holds
-/// it: it isn't kept here.
-pub fn large(state: State) -> Option<Arc<RenderImage>> {
-    let shots = chosen().shots(STILL);
-    unpack(shots.iter().find(|s| s.at == state as u16)?.bytes)
-}
-
 fn picture(kin: Kin, state: State, what: u16) -> Option<Arc<RenderImage>> {
     let key = (kin, state, what);
     let ready = KEPT.with_borrow(|kept| kept.get(&key).cloned());

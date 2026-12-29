@@ -430,15 +430,8 @@ impl Made {
         let programs = tempfile::tempdir().unwrap();
         let mut habits = Habits::default();
         if !bare {
-            for (words, value) in [
-                ("18 * 24", "432"),
-                ("1200 / 7", "171.43"),
-                ("139.95 + 119 + 12.99", "271.94"),
-                ("250 gbp in usd", ""),
-                ("90 chf in pln", ""),
-                ("20 usd in eur", ""),
-            ] {
-                habits.worked_out(words, value);
+            for words in ["250 gbp in usd", "90 chf in pln", "20 usd in eur"] {
+                habits.exchanged(words);
             }
             let now = Moment::now();
             #[cfg(windows)]
@@ -820,7 +813,7 @@ impl Around for Made {
         Some(Task::ready(true))
     }
     fn give(&self, _: String, _: String, _: String) {}
-    fn worked_out(&self, _: String, _: String) {}
+    fn was_exchanged(&self, _: String) {}
     fn find_picture(&self, _: &str, _: &mut App) -> Task<bool> {
         Task::ready(false)
     }

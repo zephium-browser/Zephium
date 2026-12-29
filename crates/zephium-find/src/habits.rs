@@ -17,10 +17,8 @@ const KEY: usize = 512;
 const TYPED: usize = 24;
 /// A habit is half as strong after two weeks without it.
 const HALF: f32 = 14. * 24.;
-/// The most sums and currencies, and the longest sum.
-const SUMS: usize = 6;
+/// The most currencies.
 const MONEY: usize = 6;
-const SUM: usize = 40;
 /// The day in parts of three hours.
 const PARTS: usize = 8;
 
@@ -81,9 +79,6 @@ pub struct Habits {
     uses: Vec<Use>,
     #[serde(default)]
     words: Vec<Word>,
-    /// Sums as they were typed, each with what it came to, the last one first.
-    #[serde(default)]
-    sums: Vec<(String, String)>,
     /// Currencies they asked for, the last one first.
     #[serde(default)]
     money: Vec<String>,
@@ -246,32 +241,24 @@ impl Habits {
         known.map_or(0., |u| faded(u.count, u.last, now))
     }
 
-    /// They worked this out here, and it came to that.
-    pub fn worked_out(&mut self, words: &str, value: &str) {
-        let words = words.trim();
-        if let Some((_, from, to)) = zephium_search::money(words) {
-            for code in [from, to] {
-                self.money.retain(|known| *known != code);
-                self.money.insert(0, code);
-            }
-            self.money.truncate(MONEY);
-        } else if words.len() <= SUM {
-            self.sums.retain(|(known, _)| known != words);
-            self.sums.insert(0, (words.to_owned(), value.to_owned()));
-            self.sums.truncate(SUMS);
+    /// They worked this amount out here.
+    pub fn exchanged(&mut self, words: &str) {
+        let Some((_, from, to)) = zephium_search::money(words) else {
+            return;
+        };
+        for code in [from, to] {
+            self.money.retain(|known| *known != code);
+            self.money.insert(0, code);
         }
-    }
-    pub fn sums(&self) -> &[(String, String)] {
-        &self.sums
+        self.money.truncate(MONEY);
     }
     pub fn money(&self) -> &[String] {
         &self.money
     }
 
-    /// What was worked out goes with the rest of their history.
-    pub fn forget_figures(&mut self) -> bool {
-        let any = !self.sums.is_empty() || !self.money.is_empty();
-        self.sums.clear();
+    /// The currencies go with the rest of their history.
+    pub fn forget_money(&mut self) -> bool {
+        let any = !self.money.is_empty();
         self.money.clear();
         any
     }
@@ -378,11 +365,9 @@ mod tests {
         assert_eq!(kept.likely(at(6, 8)), habits.likely(at(6, 8)));
         habits.forget(|key| key.starts_with("app:mu"));
         assert!(!habits.likely(at(6, 8)).contains(&"app:music"));
-        for words in ["2 * 3", "20 usd in eur", "2 * 3", "5 gbp in usd", "7 + 1"] {
-            habits.worked_out(words, "");
+        for words in ["2 * 3", "20 usd in eur", "5 gbp in usd"] {
+            habits.exchanged(words);
         }
-        let sums: Vec<_> = habits.sums().iter().map(|sum| sum.0.as_str()).collect();
-        assert_eq!(sums, ["7 + 1", "2 * 3"]);
         assert_eq!(habits.money(), ["USD", "GBP", "EUR"]);
         // What was at hand elsewhere is so here, in its order, and not before
         // what is done every day.

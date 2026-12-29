@@ -2,16 +2,16 @@
 //! goes on when the launcher is gone, and is found here again.
 
 use gpui::{
-    div, AnyElement, Context, IntoElement as _, Keystroke, ParentElement as _, SharedString,
+    div, px, Context, IntoElement as _, Keystroke, ParentElement as _, Pixels, SharedString,
     Styled as _, Window,
 };
 use zephium_core::product::ResourceId;
 use zephium_find::{Found, What};
-use zephium_ui::parts::launcher::{buttons, Row};
+use zephium_ui::parts::launcher::{buttons, Row, Says};
 use zephium_ui::parts::{ButtonKind, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
-use super::draw::keys;
+use super::draw::{keys, Page};
 use super::{Deed, Launcher, Told, Was};
 use crate::shell::creature::State;
 use crate::shell::places::books::Draws as _;
@@ -25,6 +25,8 @@ pub(super) struct Talk {
     /// None until it has begun.
     run: Option<ResourceId>,
     told: Told,
+    /// How high its words are, as they were drawn last.
+    tall: Pixels,
 }
 
 impl Launcher {
@@ -120,6 +122,7 @@ impl Launcher {
                 going: true,
                 ..Told::default()
             },
+            tall: px(0.),
         });
         self.notes.note.read("");
     }
@@ -162,26 +165,10 @@ impl Launcher {
             talk.told = told;
             cx.notify();
         }
-        // Before anything is typed each says how far it is. Nothing comes or
-        // goes under the eye.
-        if !self.is_turned() && self.typed.is_empty() && !self.works.is_empty() {
-            let now = self.around.works(cx);
-            for i in 0..self.works.len() {
-                let run = self.works[i].run;
-                let Some(new) = now.iter().find(|new| new.run == run) else {
-                    continue;
-                };
-                if *new == self.works[i] {
-                    continue;
-                }
-                for next in &mut self.next {
-                    if let super::first::Next::Thing(row) = next
-                        && row.what == What::Run(run)
-                    {
-                        row.detail = new.line.to_string();
-                    }
-                }
-                self.works[i] = new.clone();
+        if !self.is_turned() {
+            let works = self.around.works(cx);
+            if works != self.works {
+                self.works = works;
                 cx.notify();
             }
         }
@@ -244,22 +231,19 @@ impl Launcher {
         self.begin_with(body, window, cx);
     }
 
-    pub(super) fn talk_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn talk_page(&mut self, window: &Window, cx: &mut Context<Self>) -> Page {
         self.know_pages(cx);
         let Some(talk) = &self.talk else {
-            return div().into_any_element();
+            return self.nothing("", cx);
         };
         if talk.asked.is_empty() {
-            let stage = zephium_ui::parts::launcher::Stage {
-                face: self.who_large(State::Rests),
+            let says = Says {
+                lead: Some(self.who(State::Rests)),
                 title: crate::shell::creature::ask(),
-                lines: vec![
-                    "The answer comes here.".into(),
-                    "It goes on when you leave.".into(),
-                ],
-                ..Default::default()
+                lines: vec!["The answer comes here, and goes on when you leave.".into()],
+                ..Says::default()
             };
-            return self.page(stage, div().into_any_element());
+            return self.says(says, Vec::new(), window);
         }
         let look = cx.look();
         let (told, asked) = (talk.told.clone(), talk.asked.clone());
@@ -267,52 +251,26 @@ impl Launcher {
             (line, true) if line.is_empty() => "Reading your question".into(),
             (line, _) => line.clone(),
         };
-        let line = (told.going || told.words.is_empty()).then(|| {
-            div()
-                .step(text::about())
-                .text_color(look.ink.secondary)
-                .child(line)
-        });
         let state = match (told.going, told.waits) {
             (_, true) => State::Asks,
             (true, _) => State::Reads,
             _ => State::Found,
         };
-        let edge = size::launcher_edge();
-        let title = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(space::s4())
-            .pl(size::launcher_words())
-            .pr(edge)
-            .child(
-                div()
-                    .absolute()
-                    .left(edge)
-                    .top((text::called().line - size::launcher_lead()) / 2.)
-                    .child(self.who(state)),
-            )
-            .child(
-                div()
-                    .step(text::called())
-                    .text_color(look.ink.primary)
-                    .lines(2)
-                    .child(asked),
-            )
-            .children(line);
-        let answer = (!told.words.is_empty())
-            .then(|| self.note_lines(gpui::px(0.), cx))
-            .flatten();
-        let words = div()
-            .flex_1()
-            .min_h_0()
-            .step(text::body())
-            .text_color(look.ink.primary)
-            .children(answer);
-        // The pages it is from. A press opens one.
+        let has_words = !told.words.is_empty();
+        let head = Says {
+            lead: Some(self.who(state)),
+            title: asked,
+            lines: if told.going || !has_words {
+                vec![line]
+            } else {
+                Vec::new()
+            },
+            followed: true,
+            ..Says::default()
+        };
+        let above = head.height(window);
         let pages = told.pages.into_iter().take(PAGES).enumerate();
+        // The pages it is from. A press opens one.
         let pages: Vec<_> = pages
             .map(|(i, page)| {
                 let site = page.url.as_deref().and_then(crate::media::site);
@@ -329,31 +287,58 @@ impl Launcher {
             })
             .collect();
         let foot = self.talk_deeds(cx);
-        div()
+        let edge = size::launcher_edge();
+        let mut below = edge;
+        if !pages.is_empty() {
+            below += Row::height() * pages.len() as f32 + space::s12();
+        }
+        if foot.is_some() {
+            below += size::control_l() + space::s12();
+        }
+        // As high as its words are; what is longer than the piece is scrolled.
+        let tall = self.tall_words().filter(|_| has_words).unwrap_or_default();
+        let most = size::launcher_piece() - above - below;
+        let tall = tall.min(most).max(px(0.));
+        let answer = has_words.then(|| self.note_lines(px(0.), cx)).flatten();
+        let words = div()
+            .size_full()
+            .step(text::body())
+            .text_color(look.ink.primary)
+            .children(answer);
+        let page = div()
             .flex()
             .flex_col()
-            .size_full()
-            .pt(edge + space::s6())
-            .pb(edge)
-            .gap(space::s12())
-            .child(title)
-            .child(self.sheet_of_words(words))
-            .children(
-                (!pages.is_empty()).then(|| div().flex().flex_col().flex_none().children(pages)),
-            )
-            .child(foot)
-            .into_any_element()
+            .w_full()
+            .child(head)
+            .child(self.sheet_of_words(words).flex_none().h(tall))
+            .children((!pages.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .pt(space::s12())
+                    .px(size::launcher_in())
+                    .children(pages)
+            }))
+            .children(foot.map(|foot| foot.mt(space::s12())));
+        (page.into_any_element(), above + tall + below)
     }
 
-    fn talk_deeds(&self, cx: &Context<Self>) -> gpui::Div {
-        let row = div()
-            .flex()
-            .flex_none()
-            .h(size::control_l())
-            .pl(size::launcher_words());
-        let Some(talk) = &self.talk else {
-            return row;
-        };
+    /// How high the words are that were drawn last. Before the new ones were
+    /// measured it is as it was.
+    fn tall_words(&mut self) -> Option<Pixels> {
+        let list = self.notes.note.list()?;
+        let talk = self.talk.as_mut()?;
+        let all = list.max_offset_for_scrollbar().y + list.viewport_bounds().size.height;
+        let last = list.item_count().checked_sub(1)?;
+        if list.item_is_above_viewport(last).is_some() || all > talk.tall {
+            talk.tall = all;
+        }
+        Some(talk.tall)
+    }
+
+    fn talk_deeds(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        let talk = self.talk.as_ref()?;
         let mut does = Vec::with_capacity(3);
         if !talk.told.going && !talk.told.words.is_empty() {
             does.push(self.deed_for("do-copy", "Copy", "↩", cx, |this, _, cx| {
@@ -379,6 +364,13 @@ impl Launcher {
         if let Some(copy) = does.first_mut().filter(|does| does.id == "do-copy") {
             copy.kind = ButtonKind::Main;
         }
-        row.child(buttons(does, Vec::new(), self.held))
+        (!does.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .h(size::control_l())
+                .pl(size::launcher_words())
+                .child(buttons(does, Vec::new(), self.held))
+        })
     }
 }
