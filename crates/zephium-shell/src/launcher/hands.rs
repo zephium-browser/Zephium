@@ -47,9 +47,42 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &stroke.modifiers;
-        // Some keyboards write letters with these two together.
-        if cfg!(windows) && keys.control && keys.alt && stroke.key_char.is_some() {
-            return false;
+        #[cfg(windows)]
+        {
+            // AltGr writes text. Alt+Enter is the only launcher command
+            // with Alt. Leave Alt+Tab and Alt+F4 to the system.
+            let second = stroke.key == "enter" && !keys.shift;
+            if keys.platform || (keys.alt && !keys.control && !second) {
+                return false;
+            }
+            if keys.control && keys.alt {
+                // Keep the editor's block shortcuts. No other Ctrl+Alt
+                // combination should run a Ctrl command or open a window.
+                return stroke.key_char.is_none()
+                    && !matches!(stroke.key.as_str(), "0" | "1" | "2" | "3" | "c");
+            }
+            // A window shortcut must neither create a note nor close the panel.
+            if keys.control && keys.shift && matches!(stroke.key.as_str(), "n" | "w" | "t") {
+                return true;
+            }
+            // Even a search with no results still has a caret.
+            if !self.typed.is_empty()
+                && matches!(stroke.key.as_str(), "left" | "right" | "home" | "end")
+            {
+                return false;
+            }
+            // Deleting words must not back out of a list or, on repeat,
+            // remove a clipboard entry after the last word disappears.
+            if keys.control
+                && stroke.key == "backspace"
+                && (self.copied.level.is_none()
+                    || self.with.is_some()
+                    || !self.typed.is_empty()
+                    || keys.shift
+                    || window.is_key_repeat())
+            {
+                return false;
+            }
         }
         if self.input.read(cx).is_composing() {
             // Return, Escape and the arrows are for the word being composed.
@@ -306,5 +339,5 @@ impl Launcher {
 
 /// Letters that do something with the words one types.
 fn in_words(key: &str) -> bool {
-    matches!(key, "a" | "c" | "v" | "x" | "z")
+    matches!(key, "a" | "c" | "v" | "x" | "z") || (cfg!(windows) && key == "y")
 }

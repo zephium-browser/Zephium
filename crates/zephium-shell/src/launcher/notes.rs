@@ -136,6 +136,7 @@ impl super::Computer {
 fn in_note(stroke: &Keystroke) -> bool {
     let (shift, alt) = (stroke.modifiers.shift, stroke.modifiers.alt);
     match stroke.key.as_str() {
+        "insert" if cfg!(windows) => true,
         "a" | "b" | "c" | "e" | "i" | "k" | "v" | "x" | "y" | "z" | "`" => true,
         "backspace" | "delete" | "enter" | "home" | "end" | "left" | "right" | "up" | "down" => {
             true
