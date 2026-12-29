@@ -468,6 +468,37 @@ impl EngineHost {
         (obligations, provenance_valid)
     }
 
+    /// Run behind the individual page closes. Keep policy, profile admission
+    /// and exact process-exit observers intact for the next window.
+    #[cfg(windows)]
+    pub(crate) fn release_windowless_views(&mut self) {
+        if self.windows_process_shutdown_started || !self.views.is_empty() {
+            return;
+        }
+        self.shutdown_windows_extensions();
+        self.release_spare();
+        if let Some(downloads) = &self.downloads {
+            downloads.cancel_native_work(None);
+        }
+        self.close_download_views();
+    }
+
+    #[cfg(windows)]
+    fn close_download_views(&mut self) {
+        if let Some(downloads) = &self.downloads {
+            for view in downloads.take_retained_views() {
+                let profile = view.cleanup_profile;
+                let (debt, failed) = view.close_explicit();
+                if failed {
+                    self.fail_content_policy_retirement();
+                }
+                if let Some(debt) = debt {
+                    self.retain_windows_cleanup_debt(profile, debt);
+                }
+            }
+        }
+    }
+
     fn shutdown_common(&mut self) {
         #[cfg(all(feature = "agentic-browser", any(target_os = "macos", windows)))]
         self.temporary_reader.clear();
@@ -491,18 +522,7 @@ impl EngineHost {
         #[cfg(all(target_os = "windows", feature = "agentic-browser"))]
         self.release_work_profile_cookie_sources(None);
         #[cfg(target_os = "windows")]
-        if let Some(downloads) = &self.downloads {
-            for view in downloads.take_retained_views() {
-                let profile = view.cleanup_profile;
-                let (debt, failed) = view.close_explicit();
-                if failed {
-                    self.fail_content_policy_retirement();
-                }
-                if let Some(debt) = debt {
-                    self.retain_windows_cleanup_debt(profile, debt);
-                }
-            }
-        }
+        self.close_download_views();
         let ids: Vec<ItemId> = self.views.keys().copied().collect();
         for id in ids {
             self.close(id);

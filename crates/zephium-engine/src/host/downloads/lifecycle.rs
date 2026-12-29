@@ -16,6 +16,13 @@ impl Downloads {
             self.stopping.set(true);
         }
         self.waiters.borrow_mut().push((profile, done));
+        self.cancel_native_work(profile);
+        self.finish_retirement(profile);
+    }
+
+    // The last Windows workspace releases its controllers, but the manager
+    // must continue to accept downloads from a later window.
+    pub(in crate::host) fn cancel_native_work(&self, profile: Option<ProfileId>) {
         let ids: Vec<_> = self
             .active
             .borrow()
@@ -46,6 +53,9 @@ impl Downloads {
         self.retries
             .borrow_mut()
             .retain(|(owner, ..)| profile.is_some_and(|id| id != owner.profile()));
+    }
+
+    fn finish_retirement(self: &Rc<Self>, profile: Option<ProfileId>) {
         self.recent
             .borrow_mut()
             .retain(|(owner, _)| profile.is_some_and(|profile| owner.profile() != profile));

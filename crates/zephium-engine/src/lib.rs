@@ -2284,6 +2284,22 @@ impl WebviewEngine {
         let raw = handle.as_raw();
         host::try_with(move |host| host.set_parent(raw))
     }
+    #[cfg(windows)]
+    pub fn release_windowless_views(
+        &self,
+        current: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> bool {
+        self.run(move || {
+            if !host::try_with(move |host| {
+                if current.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    host.release_windowless_views();
+                }
+            }) {
+                eprintln!("Couldn’t release idle browser views.");
+            }
+        })
+    }
+
     /// Installs the profile-scoped download service before raw views are made.
     pub fn initialize_downloads(
         &self,
