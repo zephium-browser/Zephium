@@ -3163,13 +3163,18 @@ mod tests {
                 GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
             },
         };
+        // The worker lowers its priority before entering the loader. These waits
+        // guard against a stalled handshake on a busy machine. What matters is
+        // that shutdown raises the priority before we let the loader resume.
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
         let worker = WorkerBlocker::start(StaticPolicyCatalog::empty()).unwrap();
         let (entered, waiting) = mpsc::sync_channel(1);
         let (resume, gate) = mpsc::sync_channel(1);
         let (done, result) = mpsc::sync_channel(1);
         let catalog = PolicyCatalog::deferred([2; 32], move || {
             entered.send(()).unwrap();
-            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            gate.recv_timeout(HANDSHAKE_TIMEOUT)
+                .expect("test did not release the parked loader");
             Ok(StaticPolicyCatalog::new(vec![PolicySource::new(
                 SourceId::new("candidate").unwrap(),
                 SourceFormat::Standard,
@@ -3190,7 +3195,9 @@ mod tests {
             ),
             CatalogReplacementDispatch::Scheduled
         );
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        waiting
+            .recv_timeout(HANDSHAKE_TIMEOUT)
+            .expect("worker did not enter the deferred loader");
         assert_eq!(priority(), THREAD_PRIORITY_BELOW_NORMAL.0);
         worker.stop_preparation();
         assert_eq!(priority(), THREAD_PRIORITY_NORMAL.0);
