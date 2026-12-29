@@ -158,8 +158,16 @@ impl Projects {
         // Looking into these makes the system ask the person. Their names
         // have to say it.
         let guarded = cfg!(target_os = "macos")
-            && ["Desktop", "Documents", "Downloads", "Library"]
-                .contains(&&*first.to_string_lossy());
+            && [
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Library",
+                "Movies",
+                "Music",
+                "Pictures",
+            ]
+            .contains(&&*first.to_string_lossy());
         let named = folder.file_name().and_then(|name| name.to_str());
         let is = named.is_some_and(is_inner)
             || !guarded && TOPS.iter().any(|top| folder.join(top).exists())
