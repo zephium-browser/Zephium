@@ -583,7 +583,10 @@ impl PageState {
     ) -> bool {
         // A provisional URL clears navigation, but the committed document
         // can still be capturing until the next presentation takes over.
-        if page.capture_navigation != Some(navigation) || page.capture == state {
+        if page.capture_navigation != Some(navigation)
+            || state.stop_generation < page.capture.stop_generation
+            || page.capture == state
+        {
             return false;
         }
         Arc::make_mut(page).capture = state;
@@ -604,6 +607,30 @@ impl PageState {
             ..Self::default()
         }
     }
+}
+
+#[test]
+fn renewed_camera_survives_a_late_stop_in_the_same_document() {
+    use zephium_core::ports::engine::{CaptureDeviceState, MediaCaptureState};
+    let nav = NavigationPresentationId::from_raw(1);
+    let mut page = Arc::new(PageState {
+        capture_navigation: Some(nav),
+        ..Default::default()
+    });
+    let mut camera = MediaCaptureState {
+        camera: CaptureDeviceState::Active,
+        ..Default::default()
+    };
+    assert!(PageState::observe_capture(&mut page, nav, camera));
+    // Both live states may reach the window in a single frame.
+    camera.stop_generation = 1;
+    assert!(PageState::observe_capture(&mut page, nav, camera));
+    let late = MediaCaptureState {
+        camera: CaptureDeviceState::Unverified,
+        ..Default::default()
+    };
+    assert!(!PageState::observe_capture(&mut page, nav, late));
+    assert_eq!(page.capture, camera);
 }
 
 #[test]

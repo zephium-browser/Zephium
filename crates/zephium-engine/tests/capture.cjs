@@ -70,7 +70,7 @@ async function windowsStop() {
   assert.equal(await alpha.act('watch','000'),'010')
   let observed
   alpha.act('watch','010').then(state => { observed = state })
-  assert.equal(alpha.act('stop','all'),'ended:0:1')
+  assert.equal(alpha.act('stop','all'),'ended:0:1:2')
   await Promise.resolve()
   assert.equal(observed,'000')
   assert.equal(copy.readyState,'ended')
@@ -79,7 +79,7 @@ async function windowsStop() {
   assert.equal(alpha.act('stop','all'),undefined)
   beta.act('hide')
   assert.equal(camera.getTracks()[0].readyState,'live')
-  assert.equal(beta.act('stop','all'),'ended:1:0')
+  assert.equal(beta.act('stop','all'),'ended:1:0:1')
 
   const renewed = await alpha.media.getUserMedia({audio:true,video:true})
   const stuck = renewed.getTracks()[0].clone()
@@ -87,12 +87,52 @@ async function windowsStop() {
   Object.defineProperty(stuck,'readyState',{value:'ended'})
   assert.equal(alpha.act('stop','all'),undefined)
   assert.equal(stuck.end,false)
+  assert.notEqual(alpha.act('retired'),'retired:1:2')
   assert.equal(await alpha.act('watch','000'),'010')
   stuck.stuck = false
   assert.equal(alpha.act('stop','all'),undefined) // a clone cannot account for the original
   const lost = await beta.media.getUserMedia({audio:true})
   lost.getTracks()[0].stop()
   assert.equal(beta.act('stop','all'),undefined)
+}
+async function windowsRenewal() {
+  const {media,act} = windowsPage()
+  const camera = async () => (await media.getUserMedia({video:true})).getTracks()[0]
+  const first = await camera()
+  const clone = first.clone()
+  first.stop()
+  clone.stop()
+  assert.equal(await act('watch','100'),'000')
+  const second = await camera()
+  assert.equal(await act('watch','000'),'100')
+  assert.equal(act('stop','all'),'ended:2:0:1')
+  assert.equal(second.readyState,'ended')
+  const third = await camera()
+  // A native end can precede both the watch and the next stream.
+  third.end = true
+  third.dispatchEvent(new Event('ended'))
+  const fourth = await camera()
+  assert.equal(act('stop','all'),'ended:4:0:1')
+  assert.equal(fourth.readyState,'ended')
+
+  const fifth = await camera()
+  const stuck = fifth.clone()
+  stuck.stuck = true
+  assert.equal(act('stop','all'),undefined)
+  assert.notEqual(act('retired'),'retired:5:0')
+  stuck.stuck = false
+  stuck.stop()
+  const sixth = await camera()
+  assert.equal(act('retired'),'retired:5:0')
+  assert.equal(sixth.readyState,'live')
+  assert.equal(act('stop','all'),'ended:6:0:1')
+  assert.equal(sixth.readyState,'ended')
+
+  const mic = (await media.getUserMedia({audio:true})).getTracks()[0]
+  mic.stop()
+  const last = await camera()
+  assert.equal(act('stop','all'),'ended:7:1:1')
+  assert.equal(last.readyState,'ended')
 }
 async function unfocusedFrame() {
   // An iframe never receives an open message. Only the native broker can
@@ -112,6 +152,7 @@ async function unfocusedFrame() {
 }
 async function exercise() {
   await windowsStop()
+  await windowsRenewal()
   await unfocusedFrame()
   const media = new MediaDevices()
   const audio = {audio:true}

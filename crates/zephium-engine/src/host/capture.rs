@@ -23,6 +23,8 @@ pub(super) struct Tracks {
     #[cfg(windows)]
     device_grants: Cell<[u32; 2]>,
     #[cfg(windows)]
+    revoked: Cell<Option<[u32; 2]>>,
+    #[cfg(windows)]
     stop_request: std::cell::RefCell<Option<std::sync::Arc<()>>>,
     access: std::cell::RefCell<std::sync::Weak<()>>,
     reported: Cell<MediaCaptureState>,
@@ -52,7 +54,11 @@ impl Tracks {
             let mut counts = self.device_grants.get();
             for (count, kind) in counts.iter_mut().zip([CAMERA, MICROPHONE]) {
                 if mask & kind != 0 {
-                    *count = count.saturating_add(1);
+                    if let Some(next) = count.checked_add(1) {
+                        *count = next;
+                    } else {
+                        self.frame(kind);
+                    }
                 }
             }
             self.device_grants.set(counts);
@@ -72,13 +78,17 @@ impl Tracks {
         #[cfg(windows)]
         {
             self.stop_request.take();
+            self.revoked.set(Some(self.device_grants.get()));
             self.pending.clear();
         }
     }
     fn reset(&self) {
         self.revoke();
         #[cfg(windows)]
-        self.device_grants.take();
+        {
+            self.device_grants.take();
+            self.revoked.take();
+        }
         self.stopped.set(false);
         self.uncertain.set(0);
         self.access.take();
@@ -97,8 +107,8 @@ impl Tracks {
         request
     }
 
-    // Only the synchronous result of this Stop can account for native grants.
-    // A watch returning zero, even after Stop, provides no such evidence.
+    // Both sides count originals over the whole document, including ones
+    // already proven ended. Only this Stop can attest the live device mask.
     #[cfg(windows)]
     fn confirm_stop(&self, request: &std::sync::Arc<()>, answer: &str) -> bool {
         if !self
@@ -110,28 +120,64 @@ impl Tracks {
             return false;
         }
         self.stop_request.take();
-        let [camera, microphone] = self.device_grants.get();
         let before = self.stopping.get();
+        let [camera, microphone] = self.device_grants.get();
+        let mask = (u8::from(before.camera != State::None) * CAMERA)
+            | (u8::from(before.microphone != State::None) * MICROPHONE);
         if self.uncertain.get() != 0
-            || (camera == 0 && microphone == 0)
-            || (camera == 0) != (before.camera == State::None)
-            || (microphone == 0) != (before.microphone == State::None)
-            || answer != format!("ended:{camera}:{microphone}")
+            || self.revoked.get() != Some([camera, microphone])
+            || mask == 0
+            || (mask & CAMERA != 0 && camera == 0)
+            || (mask & MICROPHONE != 0 && microphone == 0)
+            || answer != format!("ended:{camera}:{microphone}:{mask}")
         {
             return false;
         }
-        self.device_grants.take();
-        for cell in [&self.stopping, &self.reported] {
-            let mut state = cell.get();
-            if camera != 0 {
-                state.camera = State::None;
-            }
-            if microphone != 0 {
-                state.microphone = State::None;
-            }
-            cell.set(state);
-        }
+        self.finish_stop(false);
         true
+    }
+
+    // A successful new Allow is not evidence that the old tracks ended.
+    // Require a separate, read-only receipt for the exact pre-Allow totals.
+    #[cfg(windows)]
+    fn confirm_retired(&self, grants: [u32; 2], answer: &str) -> bool {
+        let Some([camera, microphone]) = self.revoked.get() else {
+            return false;
+        };
+        let before = self.stopping.get();
+        if self.uncertain.get() != 0
+            || self.device_grants.get() != grants
+            || grants == [camera, microphone]
+            || !before.is_capturing()
+            || before.screen != State::None
+            || (before.camera != State::None && camera == 0)
+            || (before.microphone != State::None && microphone == 0)
+            || answer != format!("retired:{camera}:{microphone}")
+        {
+            return false;
+        }
+        self.finish_stop(true);
+        true
+    }
+
+    #[cfg(windows)]
+    fn finish_stop(&self, renewed: bool) {
+        self.revoked.take();
+        let mut before = self.stopping.get();
+        let mut now = self.reported.get();
+        if before.camera != State::None && (!renewed || now.camera == State::Unverified) {
+            now.camera = State::None;
+        }
+        if before.microphone != State::None && (!renewed || now.microphone == State::Unverified) {
+            now.microphone = State::None;
+        }
+        before.camera = State::None;
+        before.microphone = State::None;
+        if before.screen == State::None {
+            now.stop_generation += 1;
+        }
+        self.stopping.set(before);
+        self.reported.set(now);
     }
 
     #[cfg(windows)]
@@ -175,6 +221,7 @@ impl Tracks {
             } else {
                 state(c, stopped.screen)?
             },
+            stop_generation: self.reported.get().stop_generation,
         })
     }
 }
@@ -231,6 +278,40 @@ impl EngineHost {
         let _ = view
             .view
             .evaluate_script(&format!("globalThis.__zephium_tracks_v1__?.('{action}')"));
+    }
+
+    #[cfg(windows)]
+    pub(super) fn renewed_capture(id: ItemId, epoch: NavigationEpoch, tracks: &std::rc::Rc<Tracks>) {
+        if tracks.revoked.get().is_none() || !tracks.stopping.get().is_capturing() {
+            return;
+        }
+        let source = std::rc::Rc::downgrade(tracks);
+        let grants = tracks.device_grants.get();
+        let _ = super::try_with(move |host| {
+            let Some(view) = host.views.get(&id).filter(|v| {
+                v.navigation.current_committed() == Some(epoch)
+                    && source.ptr_eq(&std::rc::Rc::downgrade(&v.tracks))
+                    && v.tracks.device_grants.get() == grants
+            }) else {
+                return;
+            };
+            let Some(token) = view.event_permit.active_token() else {
+                return;
+            };
+            let expression = "this.__zephium_tracks_v1__?.('retired')";
+            crate::platform::cosmetic_pull::evaluate(&view.view, expression, move |answer| {
+                let Some(answer) = answer else { return };
+                let _ = super::try_with(move |host| {
+                    if let Some(view) = host.views.get(&id)
+                        && view.navigation.current_committed() == Some(epoch)
+                        && view.event_permit.matches_token(&token)
+                        && view.tracks.confirm_retired(grants, &answer)
+                    {
+                        host.publish_capture(id, view, epoch);
+                    }
+                });
+            });
+        });
     }
 
     #[cfg(windows)]
@@ -456,13 +537,13 @@ fn background_stop_needs_its_own_complete_device_readback() {
     let request = alpha.begin_stop();
     alpha.reported.set(alpha.report(b"000").unwrap());
     assert_eq!(alpha.reported.get().microphone, State::Unverified);
-    assert!(!beta.confirm_stop(&request, "ended:0:1"));
-    assert!(alpha.confirm_stop(&request, "ended:0:1"));
+    assert!(!beta.confirm_stop(&request, "ended:0:1:2"));
+    assert!(alpha.confirm_stop(&request, "ended:0:1:2"));
     assert!(!alpha.reported.get().is_capturing());
     assert!(!alpha.report(b"000").unwrap().is_capturing());
     assert!(alpha.require_prompt(MICROPHONE));
     assert_eq!(beta.reported.get().camera, State::Active);
-    assert!(!alpha.confirm_stop(&request, "ended:0:1"));
+    assert!(!alpha.confirm_stop(&request, "ended:0:1:2"));
 }
 
 #[cfg(windows)]
@@ -474,13 +555,13 @@ fn missing_grants_frames_and_stale_stops_cannot_clear_capture() {
     tracks.reported.set(tracks.report(b"111").unwrap());
     tracks.revoke();
     tracks.stopping.set(tracks.reported.get());
-    for bad in ["000", "ended:1:1", "ended:2:1", "ended:1:2extra"] {
+    for bad in ["000", "ended:1:1:3", "ended:2:1:3", "ended:1:2:3extra"] {
         assert!(!tracks.confirm_stop(&tracks.begin_stop(), bad));
     }
     let first = tracks.begin_stop();
     let second = tracks.begin_stop();
-    assert!(!tracks.confirm_stop(&first, "ended:1:2"));
-    assert!(tracks.confirm_stop(&second, "ended:1:2"));
+    assert!(!tracks.confirm_stop(&first, "ended:1:2:3"));
+    assert!(tracks.confirm_stop(&second, "ended:1:2:3"));
     assert_eq!(tracks.report(b"000").unwrap().screen, State::Unverified);
 
     tracks.grant(CAMERA);
@@ -489,9 +570,10 @@ fn missing_grants_frames_and_stale_stops_cannot_clear_capture() {
     tracks.stopping.set(tracks.reported.get());
     let stale = tracks.begin_stop();
     tracks.grant(CAMERA);
-    assert!(!tracks.confirm_stop(&stale, "ended:2:0"));
+    assert!(!tracks.confirm_stop(&stale, "ended:3:2:1"));
     tracks.frame(CAMERA);
-    assert!(!tracks.confirm_stop(&tracks.begin_stop(), "ended:2:0"));
+    tracks.revoke();
+    assert!(!tracks.confirm_stop(&tracks.begin_stop(), "ended:3:2:1"));
     assert_eq!(tracks.reported.get().camera, State::Active);
 }
 
@@ -504,6 +586,75 @@ fn a_stop_reply_cannot_clear_another_kind_observed_in_flight() {
     tracks.revoke();
     let request = tracks.begin_stop();
     tracks.reported.set(tracks.report(b"101").unwrap());
-    assert!(tracks.confirm_stop(&request, "ended:0:1"));
+    assert!(tracks.confirm_stop(&request, "ended:0:1:2"));
     assert_eq!(tracks.reported.get(), tracks.report(b"101").unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn repeated_camera_stops_require_the_full_document_count_and_a_live_original() {
+    let tracks = Tracks::default();
+    tracks.grant(CAMERA);
+    tracks.reported.set(tracks.report(b"100").unwrap());
+    tracks.reported.set(tracks.report(b"000").unwrap());
+    assert!(tracks.granted(CAMERA));
+    for n in 2_u64..=4 {
+        tracks.grant(CAMERA);
+        tracks.reported.set(tracks.report(b"100").unwrap());
+        tracks.revoke();
+        tracks.stopping.set(tracks.reported.get());
+        let request = tracks.begin_stop();
+        tracks.reported.set(tracks.report(b"000").unwrap());
+        assert_eq!(tracks.reported.get().camera, State::Unverified);
+        assert!(tracks.confirm_stop(&request, &format!("ended:{n}:0:1")));
+        assert!(!tracks.reported.get().is_capturing());
+        assert_eq!(tracks.reported.get().stop_generation, n - 1);
+        assert!(tracks.require_prompt(CAMERA));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_new_allow_needs_independent_proof_of_the_revoked_tracks() {
+    let tracks = Tracks::default();
+    tracks.grant(CAMERA);
+    tracks.grant(CAMERA);
+    tracks.stopping.set(tracks.report(b"100").unwrap());
+    tracks.revoke();
+    let stop = tracks.begin_stop();
+    tracks.reported.set(tracks.report(b"000").unwrap());
+    assert!(!tracks.confirm_stop(&stop, "ended:1:0:1"));
+    assert!(!tracks.confirm_stop(&tracks.begin_stop(), "ended:2:0:0"));
+    assert_eq!(tracks.reported.get().camera, State::Unverified);
+    assert!(!tracks.confirm_retired([2, 0], "retired:2:0"));
+    tracks.grant(CAMERA);
+    tracks.reported.set(tracks.report(b"100").unwrap());
+    for bad in ["000", "ended:2:0:1", "retired:1:0", "retired:3:0"] {
+        assert!(!tracks.confirm_retired([3, 0], bad));
+    }
+    assert_eq!(tracks.reported.get().stop_generation, 0);
+    assert!(tracks.confirm_retired([3, 0], "retired:2:0"));
+    assert_eq!(tracks.reported.get().camera, State::Active);
+    assert_eq!(tracks.reported.get().stop_generation, 1);
+    assert!(!tracks.confirm_retired([3, 0], "retired:2:0"));
+    tracks.revoke();
+    tracks.stopping.set(tracks.reported.get());
+    assert!(tracks.confirm_stop(&tracks.begin_stop(), "ended:3:0:1"));
+    assert!(!tracks.reported.get().is_capturing());
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_or_framed_renewals_cannot_clear_an_unverified_stop() {
+    let tracks = Tracks::default();
+    tracks.grant(CAMERA);
+    tracks.stopping.set(tracks.report(b"100").unwrap());
+    tracks.revoke();
+    tracks.reported.set(tracks.report(b"000").unwrap());
+    tracks.grant(CAMERA);
+    tracks.grant(MICROPHONE);
+    assert!(!tracks.confirm_retired([2, 0], "retired:1:0"));
+    tracks.frame(MICROPHONE);
+    assert!(!tracks.confirm_retired([2, 1], "retired:1:0"));
+    assert_eq!(tracks.reported.get().camera, State::Unverified);
 }

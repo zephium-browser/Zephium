@@ -150,6 +150,8 @@ impl Pending {
         tracks.grant(self.mask);
         if self.frame.is_some() {
             EngineHost::frame_capture(self.panels.item.get(), self.epoch, self.mask, tracks);
+        } else {
+            EngineHost::renewed_capture(self.panels.item.get(), self.epoch, tracks);
         }
     }
 }

@@ -17,7 +17,7 @@ use zephium_ui::{
     tokens::{size, space, ActiveLook as _},
 };
 
-type Key = (CardId, ItemId, Navigation);
+type Key = (CardId, ItemId, Navigation, u64);
 pub(super) type Stops = std::collections::HashMap<Key, Option<gpui::Task<()>>>;
 
 #[derive(Clone)]
@@ -96,7 +96,7 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    fn capturing(&self, (card, item, nav): Key) -> Option<Devices> {
+    fn capturing(&self, (card, item, nav, generation): Key) -> Option<Devices> {
         self.pages
             .borrow()
             .main
@@ -107,6 +107,7 @@ impl Shell {
                 *id == card
                     && p.item == item
                     && p.capture_navigation() == Some(nav)
+                    && p.devices().stop_generation == generation
                     && p.devices().is_capturing()
             })
             .map(|(_, p)| p.devices())
@@ -128,7 +129,7 @@ impl Shell {
         let Some(main) = self.pages.borrow().main.clone() else {
             return;
         };
-        let (_, item, nav) = key;
+        let (_, item, nav, _) = key;
         if let Some((device, mute)) = change {
             let expected = if mute { State::Active } else { State::Muted };
             if devices(current).any(|(d, state, ..)| device == d && state == expected)
@@ -208,7 +209,7 @@ impl Shell {
                 site,
                 devices: state,
             } = entry;
-            let key = (card, item, navigation);
+            let key = (card, item, navigation, state.stop_generation);
             all.push(key);
             let mut controls = div()
                 .flex()

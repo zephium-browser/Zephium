@@ -58,6 +58,9 @@ pub struct MediaCaptureState {
     pub camera: CaptureDeviceState,
     pub microphone: CaptureDeviceState,
     pub screen: CaptureDeviceState,
+    /// Advances only when a Stop is accounted for in this document. The
+    /// window can receive a new capture before it draws the intervening end.
+    pub stop_generation: u64,
 }
 
 impl MediaCaptureState {

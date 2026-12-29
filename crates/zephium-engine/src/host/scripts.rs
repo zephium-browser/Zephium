@@ -304,7 +304,19 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
     if (list.length >= MAX_TRACKED) { uncertain = true; return; }
     apply(arrayPush, list, [new WeakReference(value)]);
   }
-  function endedTrack(track) { return !liveTrack(track); }
+  function endedTrack(track) {
+    if (!nativeDeviceQueue) return !liveTrack(track);
+    if (callGetter(trackReadyState, track) !== 'ended') return false;
+    // Keep only counts after pruning. The native getter is terminal and
+    // deleting the original makes repeated observations count exactly once.
+    if (apply(removeOriginal, deviceTracks, [track])) {
+      var kind = callGetter(trackKind, track);
+      if (kind === 'video') endedCameras++;
+      else if (kind === 'audio') endedMicrophones++;
+      else lostTrack = true;
+    }
+    return true;
+  }
   function closedContext(context) { return callGetter(contextState, context) === 'closed'; }
   // Track observations are hints, never a permission or proof of a stop.
   // The host waits on one promise. No page can call a native message handler.
@@ -329,6 +341,19 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
   // have to end, but can never stand in for a missing original.
   var deviceTracks = nativeDeviceQueue && new WeakSet(), lostTrack = false;
   var addOriginal = WeakSet.prototype.add, isOriginal = WeakSet.prototype.has;
+  var removeOriginal = WeakSet.prototype.delete, endedCameras = 0, endedMicrophones = 0;
+  var retired;
+  function intactTracks() {
+    return !lostTrack && !uncertain && !frameScreen &&
+      trackProto.clone === wrappedClone && streamProto.clone === wrappedStreamClone &&
+      mediaHooks[0] && mediaHooks[0][0].getUserMedia === mediaHooks[0][2];
+  }
+  function recordRetired() {
+    pruneTracked(captureTracks, endedTrack);
+    if (!captureTracks.length && intactTracks()) {
+      retired = 'retired:' + endedCameras + ':' + endedMicrophones;
+    }
+  }
   if (nativeDeviceQueue) {
     // Keep later prototype edits from hiding a clone or substituting a stream.
     sources = {has:sources.has.bind(sources), get:sources.get.bind(sources), set:sources.set.bind(sources)};
@@ -353,11 +378,18 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
       if (notifyTracks) notifyTracks();
     }, 80);
   }
+  function trackEnded() {
+    // The page can drop its last reference before the delayed watch runs.
+    // Read the native state while the track is still reachable.
+    if (nativeDeviceQueue) pruneTracked(captureTracks, endedTrack);
+    changedTrack();
+  }
   function rememberTrack(track, source) {
     if (!source || sources.has(track)) return;
     rememberTracked(captureTracks, track, endedTrack);
     sources.set(track, source);
-    for (var event of ['ended', 'mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
+    apply(originalAdd, track, ['ended', trackEnded]);
+    for (var event of ['mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
     changedTrack();
   }
   if (globalThis.MediaStreamTrack && globalThis.MediaDevices) {
@@ -391,7 +423,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
       Object.defineProperty(trackProto, 'enabled', enabled);
       trackProto.stop = disguise(stopTrack, function(track, args) {
         var result = apply(stopTrack, track, args);
-        if (sources.has(track)) changedTrack();
+        if (sources.has(track)) trackEnded();
         return result;
       });
       var wrappedClone = trackProto.clone = disguise(cloneTrack, function(track, args) {
@@ -411,6 +443,10 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
       });
       Object.defineProperty(globalThis, '__zephium_tracks_v1__', {value:function(action, key) {
         if (action === 'open' || action === 'hide') { openForCapture = action === 'open'; wakeMedia(); return; }
+        if (nativeDeviceQueue && action === 'retired') {
+          recordRetired();
+          return intactTracks() ? retired : undefined;
+        }
         if (action === 'watch') {
           var observed = trackState();
           if (observed !== key) return resolveTrack(observed);
@@ -430,7 +466,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
           for (var i = 0; i < cancelled.length; i++) cancelled[i]();
         }
         var verify = nativeDeviceQueue && action === 'stop' && key === 'all';
-        var cameras = 0, microphones = 0, ended = true;
+        var stopped = 0, ended = true;
         pruneTracked(captureTracks, endedTrack, function(track) {
           if (key !== 'all' && sources.get(track) !== key) return;
           if (action === 'stop') apply(stopTrack, track, []);
@@ -438,8 +474,8 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
             if (callGetter(trackReadyState, track) !== 'ended') ended = false;
             if (apply(isOriginal, deviceTracks, [track])) {
               var kind = callGetter(trackKind, track);
-              if (kind === 'video') cameras++;
-              else if (kind === 'audio') microphones++;
+              if (kind === 'video') stopped |= 1;
+              else if (kind === 'audio') stopped |= 2;
               else ended = false;
             }
           }
@@ -452,16 +488,20 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
         // digits. Background timers may otherwise skip the intervening zero.
         if (verify && notifyTracks) notifyTracks();
         else changedTrack();
-        if (verify && ended && !lostTrack && !uncertain && !frameScreen && cameras + microphones > 0 &&
-            trackProto.clone === wrappedClone && streamProto.clone === wrappedStreamClone &&
-            mediaHooks[0] && mediaHooks[0][0].getUserMedia === mediaHooks[0][2]) {
-          return 'ended:' + cameras + ':' + microphones;
+        if (verify && ended && stopped) {
+          pruneTracked(captureTracks, endedTrack);
+          if (!captureTracks.length && intactTracks()) {
+            return 'ended:' + endedCameras + ':' + endedMicrophones + ':' + stopped;
+          }
         }
       }});
     } catch (_) { uncertain = true; }
   }
   function observeStream(stream, display, originals) {
     try {
+      // The next Allow and its stream can beat the host's read-back. Record
+      // the last empty boundary before registering any part of the stream.
+      if (originals && !display) recordRetired();
       var tracks = apply(getTracks, stream, []);
       for (var i = 0; i < tracks.length; i++) {
         if (!display) {
