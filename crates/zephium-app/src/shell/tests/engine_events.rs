@@ -39,6 +39,28 @@ fn a_page_repeating_its_title_costs_chrome_nothing() {
 }
 
 #[test]
+fn navigation_buttons_only_publish_a_tab_when_their_state_changes() {
+    let (mut shell, counts) = counted_shell();
+    let id = shell.windows.focused().unwrap().active.unwrap();
+    let nav = |can_go_back, can_go_forward| {
+        Command::Engine(EngineEvent::NavState {
+            id,
+            can_go_back,
+            can_go_forward,
+        })
+    };
+    let before = counts.lock().unwrap().1;
+    shell.handle(nav(true, false));
+    assert_eq!(counts.lock().unwrap().1, before + 1);
+    shell.handle(nav(true, false));
+    assert_eq!(counts.lock().unwrap().1, before + 1);
+    shell.handle(nav(true, true));
+    assert_eq!(counts.lock().unwrap().1, before + 2);
+    shell.handle(nav(false, true));
+    assert_eq!(counts.lock().unwrap().1, before + 3);
+}
+
+#[test]
 fn a_committed_action_that_changes_no_row_sends_no_snapshot_but_a_reload_gets_one() {
     let (mut shell, counts) = counted_shell();
     let id = shell.windows.focused().unwrap().active.unwrap();

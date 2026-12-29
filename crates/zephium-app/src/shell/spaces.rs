@@ -45,28 +45,24 @@ fn unchanged() -> OperationDisposition {
 
 impl Shell {
     pub(super) fn space_view(&self, space: &Space) -> SpaceView {
-        SpaceView {
-            id: space.id.to_string(),
-            name: space.name.clone(),
-            icon: space.look.icon.as_ref().map(icon_view),
-            color: space.look.color,
-            theme: space.look.theme.as_ref().map(theme_view),
-            tabs: self.space_tab_count(space.id),
-            previews: self.space_previews(space),
-        }
-    }
-
-    /// The first tabs of a space in sidebar order, pinned then open, with the
-    /// icon cached for each.
-    pub(super) fn space_previews(&self, space: &Space) -> Vec<Option<zephium_ipc::IconRef>> {
-        self.space_first_tabs(space.id)
+        let (tabs, first_tabs) = self.space_tab_summary(space.id);
+        let previews = first_tabs
             .into_iter()
             .map(|id| {
                 self.items.tab(id).and_then(|tab| {
                     self.icon_ref(zephium_ipc::IconSurface::Chrome, tab, Some(space.profile))
                 })
             })
-            .collect()
+            .collect();
+        SpaceView {
+            id: space.id.to_string(),
+            name: space.name.clone(),
+            icon: space.look.icon.as_ref().map(icon_view),
+            color: space.look.color,
+            theme: space.look.theme.as_ref().map(theme_view),
+            tabs,
+            previews,
+        }
     }
 
     pub(super) fn space_first_tabs(&self, space: SpaceId) -> Vec<ItemId> {
@@ -98,17 +94,22 @@ impl Shell {
             .collect()
     }
 
-    fn space_tab_count(&self, space: SpaceId) -> u32 {
+    fn space_tab_summary(&self, space: SpaceId) -> (u32, Vec<ItemId>) {
         let mut pending = self.space_roots(space);
+        pending.reverse();
         let mut count = 0_u32;
+        let mut first = Vec::with_capacity(SPACE_PREVIEWS);
         while let Some(id) = pending.pop() {
             if self.items.tab(id).is_some() {
                 count += 1;
+                if first.len() < SPACE_PREVIEWS {
+                    first.push(id);
+                }
             } else {
-                pending.extend_from_slice(self.items.children(id));
+                pending.extend(self.items.children(id).iter().rev().copied());
             }
         }
-        count
+        (count, first)
     }
 
     /// The space a profile returns to: the one it last showed, else its first.

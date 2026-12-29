@@ -205,7 +205,7 @@ pub(super) struct FaviconState {
     pub(super) delivered: std::cell::RefCell<std::collections::HashMap<IconKey, String>>,
     surface_profiles: std::cell::RefCell<std::collections::HashMap<IconSurface, ProfileId>>,
     /// References made since the last publish whose pixels the surface lacks.
-    pub(super) undelivered: std::cell::RefCell<Vec<IconKey>>,
+    pub(super) undelivered: std::cell::RefCell<std::collections::HashSet<IconKey>>,
     /// Profile each surface last heard an icon event for; its address lookups
     /// follow that profile.
     pub(super) announced: std::cell::RefCell<std::collections::HashMap<IconSurface, ProfileId>>,
@@ -1247,12 +1247,9 @@ impl Shell {
     /// Drops one cached raster and what was known to depend on it.
     fn uncache_icon(&mut self, evicted: &(ProfileId, String)) {
         self.favicons.icon_values.remove(evicted);
-        self.favicons
-            .delivered
-            .borrow_mut()
-            .retain(|(_, profile, origin), _| {
-                (*profile, origin.as_str()) != (evicted.0, evicted.1.as_str())
-            });
+        let keep = |(_, profile, origin): &IconKey| *profile != evicted.0 || origin != &evicted.1;
+        self.favicons.delivered.get_mut().retain(|key, _| keep(key));
+        self.favicons.undelivered.get_mut().retain(keep);
         // A raster that leaves the bounded cache loses its settled marker so
         // a later visit may hydrate it from SQLite (or rediscover it for a
         // private profile). A page that wore the raster is looked up again
@@ -1359,10 +1356,7 @@ impl Shell {
             .get(&(profile, origin.to_owned()))?;
         let key = (surface, profile, origin.to_owned());
         if self.favicons.delivered.borrow().get(&key) != Some(&record.revision) {
-            let mut undelivered = self.favicons.undelivered.borrow_mut();
-            if !undelivered.contains(&key) {
-                undelivered.push(key);
-            }
+            self.favicons.undelivered.borrow_mut().insert(key);
         }
         Some(zephium_ipc::IconRef {
             origin: origin.to_owned(),

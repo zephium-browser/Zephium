@@ -45,6 +45,9 @@ impl Shell {
     /// The tab shows a page from an origin whose certificate the person
     /// continued past.
     pub(super) fn under_certificate_exception(&self, id: ItemId, tab: &TabState) -> bool {
+        if self.continued_certificates.is_empty() {
+            return false;
+        }
         let Some(origin) = tab.url.as_ref().and_then(AuthOrigin::of_url) else {
             return false;
         };
