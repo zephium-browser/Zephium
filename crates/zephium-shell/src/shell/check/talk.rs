@@ -24,7 +24,7 @@ fn observed(s: &Shell) -> String {
         )
     });
     let panel = t.map(|t| (t.changed, t.citation.get(), t.keep.get()));
-    let about = tools.about.as_ref().map(|a| (a.questions.len(), a.failure));
+    let about = tools.about.as_ref().map(|a| (a.readable, a.failure));
     let run = a.projected.as_ref().map(|r| {
         (
             r.state,
@@ -228,13 +228,12 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.talk_step(
             "local questions",
-            "price and comparison questions without another model call",
+            "what one asks of a shop without another model call",
             |s| {
                 s.front.talk.is_some()
                     && script.calls() == before
                     && s.front.tools.about.as_ref().is_some_and(|a| {
-                        a.questions.iter().any(|q| q.contains("cost"))
-                            && a.questions.iter().any(|q| q.contains("compare"))
+                        a.kind == Some(zephium_host::page_tools::PageKind::Product)
                     })
             },
         )
@@ -344,11 +343,7 @@ impl<H: Capture> Check<'_, H> {
             |s| {
                 s.front.tools.epoch != epoch
                     && s.front.talk.as_ref().is_some_and(|t| t.changed)
-                    && s.front
-                        .tools
-                        .about
-                        .as_ref()
-                        .is_some_and(|a| !a.questions.is_empty())
+                    && s.front.tools.about.as_ref().is_some_and(|a| a.readable)
             },
         )
         .await?;

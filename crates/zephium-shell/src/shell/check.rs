@@ -24,6 +24,7 @@ mod resize;
 mod searches;
 mod services;
 mod sessions;
+mod speaks;
 mod stand;
 mod start;
 mod talk;
@@ -1162,6 +1163,14 @@ impl<H: Capture> Check<'_, H> {
 }
 
 async fn live<H: Capture>(check: &mut Check<'_, H>) {
+    if let Ok(stage) = std::env::var("ZEPHIUM_CHECK_TALKS") {
+        let said = check.speaks(&stage).await;
+        if let Err(e) = &said {
+            println!("SEEN {e:#}");
+        }
+        record(&format!("conversation {stage}"), said.is_ok());
+        return;
+    }
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
         for (i, words) in asked.lines().enumerate() {

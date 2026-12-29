@@ -767,7 +767,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// What it did, and what it came to in money.
-    async fn spent(&mut self, n: usize) -> Result<()> {
+    pub(super) async fn spent(&mut self, n: usize) -> Result<()> {
         use zephium_host::cards::runs::Activity;
         let run = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
         if let Some((runs, key)) = run

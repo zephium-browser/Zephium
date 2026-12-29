@@ -739,6 +739,8 @@ def main():
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
+        return walked(binary, out, ("first", "again"), "ZEPHIUM_CHECK_TALKS")
     if only == "everyday":
         failed = 0
         for walk in sorted((ROOT / "scripts/walks").iterdir()):
@@ -783,7 +785,7 @@ def documents(binary, out):
     return report(out, "".join(walk.log), walk.status, {}, None)
 
 
-def walked(binary, out, walks):
+def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
     """One start for each list of steps, all on one throwaway profile."""
     failed = 0
     with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
@@ -796,7 +798,7 @@ def walked(binary, out, walks):
             for n, steps in enumerate(walks, 1):
                 start = out / str(n)
                 start.mkdir(parents=True)
-                failed |= run(binary, start, env=dict(env, ZEPHIUM_CHECK_WALK=steps, ZEPHIUM_CHECK_OUT=str(start)))
+                failed |= run(binary, start, env=dict(env, **{tells: steps}, ZEPHIUM_CHECK_OUT=str(start)))
     return failed
 
 
