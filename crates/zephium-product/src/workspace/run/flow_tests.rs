@@ -1927,3 +1927,136 @@ async fn a_guest_question_carries_no_private_context_and_cannot_start_work() {
                 [WorkModelPart::Text(words)] if words=="What should I compare?")));
     }
 }
+
+/// Asks on from an answer that was given without looking anything up.
+async fn asked_on(
+    first: &str,
+    words: &str,
+    replies: Vec<Reply>,
+) -> (
+    tempfile::TempDir,
+    RunService<Web>,
+    Run<Web>,
+    LeadModel,
+    Arc<Script>,
+) {
+    let (dir, service, mut run, lead, script) = run(vec![(0, vec![("say", json!(first))])]).await;
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    let further = go_on(&service, &run, words).await;
+    script.0.lock().unwrap().extend(replies);
+    script.1.lock().unwrap().clear();
+    (dir, service, further, lead, script)
+}
+
+async fn go_on(service: &RunService<Web>, run: &Run<Web>, words: &str) -> Run<Web> {
+    let scope = run.key().scope();
+    let answer = run.state.card.unwrap().0;
+    let changed = card(&service.product, scope, answer).await.unwrap().changed;
+    let request = Request {
+        words: words.into(),
+        typed: true,
+        selected: vec![Selection {
+            card: answer,
+            changed,
+            quote: None,
+        }],
+        beside: false,
+        workspace: false,
+        workflows: vec![],
+        before: vec![],
+        after: None,
+    };
+    service.start(scope, request).await.unwrap()
+}
+
+const TRIMS: &str = "**Privet**, usually two or three trims a year.";
+
+#[tokio::test]
+async fn a_table_of_the_last_answer_is_written_once() {
+    let table = "| Hedge plant | Trims per year |\n|---|---:|\n| Privet [1] | Usually 2–3 [1] |";
+    let (_dir, service, mut run, lead, script) = asked_on(
+        TRIMS,
+        "make a small table of it",
+        vec![(0, vec![("say", json!(table))])],
+    )
+    .await;
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    assert_eq!(script.1.lock().unwrap().len(), 1);
+    let blocks = run.answer().blocks();
+    assert!(
+        matches!(&blocks[0].part, Part::Written { section: answer::Section::Grid { rows, .. } }
+        if answer::spoken(&rows[0].cells[1]) == "Usually 2–3")
+    );
+    service.product.close().await.unwrap();
+}
+
+/// It wrote the same table over and over, for as long as it may look at all.
+#[tokio::test]
+async fn what_cannot_be_shown_is_not_asked_for_again_and_again() {
+    let table = "| Hedge plant | Trims per year |\n|---|---:|\n| Privet [1] | 47 [1] |";
+    let say = |words: &str| (0, vec![("say", json!(words))]);
+    let (_dir, service, mut run, lead, script) = asked_on(
+        TRIMS,
+        "make a small table of it",
+        vec![say(table), say(table), say("Privet needs two or three.")],
+    )
+    .await;
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    let turns = std::mem::take(&mut *script.1.lock().unwrap());
+    assert_eq!(turns.len(), 3);
+    let Some(WorkModelMessage::User(told)) = turns[1].messages.last() else {
+        panic!("nothing was said to it")
+    };
+    assert!(
+        matches!(&told[0], WorkModelPart::Text(t) if t.contains("- 47") && t.contains("without looking anything up"))
+    );
+    assert!(turns[2].tools.is_empty());
+    assert_eq!(run.status_now(), TaskState::Done);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_was_said_last_stands_right_before_the_question() {
+    let (_dir, service, mut second, lead, script) = asked_on(
+        "A forest grows by itself, an orchard is planted.",
+        "how many trees make an orchard",
+        vec![(0, vec![("say", json!("Five or more."))])],
+    )
+    .await;
+    while !second.state.status.closed() {
+        second.advance(&lead).await.unwrap();
+    }
+    let mut third = go_on(&service, &second, "and in one short sentence").await;
+    script
+        .0
+        .lock()
+        .unwrap()
+        .push((0, vec![("say", json!("Five trees."))]));
+    third.advance(&lead).await.unwrap();
+    while script.1.lock().unwrap().len() < 2 {
+        third.advance(&lead).await.unwrap();
+    }
+    let turns = std::mem::take(&mut *script.1.lock().unwrap());
+    let WorkModelMessage::User(parts) = &turns[1].messages[0] else {
+        panic!("no question")
+    };
+    let text = |n: usize| match &parts[parts.len() - n] {
+        WorkModelPart::Text(text) => text,
+        _ => panic!("no text"),
+    };
+    assert_eq!(text(1), "and in one short sentence");
+    let said = text(2);
+    let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{said}"));
+    at(r#""last_question":"how many trees make an orchard""#);
+    assert!(!said.contains("A forest grows"));
+    let first = |p: &WorkModelPart| matches!(p, WorkModelPart::Text(t) if t.contains("A forest"));
+    assert!(parts.iter().position(first).unwrap() < parts.len() - 2);
+    at(r#""last_answer":"Five or more."#);
+    service.product.close().await.unwrap();
+}

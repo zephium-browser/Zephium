@@ -14,6 +14,8 @@ pub enum Basis {
     Here(Citation),
     /// Their own words.
     Asked,
+    /// The answer this one goes on from. It is no page, so nothing names it.
+    Before,
     /// Worked out from values that stand beside it.
     Worked,
 }
@@ -240,6 +242,28 @@ impl Figure {
     }
 }
 
+/// The number a word stands for, as far as people write them out.
+fn counted(word: &str) -> Option<&'static str> {
+    const COUNTS: [(&str, &str); 12] = [
+        ("1", "once einmal einmalig раз"),
+        ("2", "two twice zwei zweimal deux dos два дві двічі дважды"),
+        ("3", "three thrice drei dreimal trois tres три тричі трижды"),
+        ("4", "four vier quatre cuatro чотири четыре"),
+        ("5", "five fünf cinq cinco пʼять пять"),
+        ("6", "six sechs seis шість шесть"),
+        ("7", "seven sieben sept siete сім семь"),
+        ("8", "eight acht huit ocho вісім восемь"),
+        ("9", "nine neun neuf nueve девʼять девять"),
+        ("10", "ten zehn dix diez десять"),
+        ("11", "eleven elf onze once одинадцять одиннадцать"),
+        ("12", "twelve zwölf douze doce дванадцять двенадцать"),
+    ];
+    let long = (2..=12).contains(&word.chars().count());
+    let word = long.then(|| word.to_lowercase())?;
+    let says = |(_, words): &&(&str, &str)| words.split(' ').any(|w| w == word);
+    COUNTS.iter().find(says).map(|(number, _)| *number)
+}
+
 /// Small counts stand on every page and prove nothing there.
 fn count(number: &str) -> bool {
     number.parse::<u32>().is_ok_and(|n| n <= 12)
@@ -266,9 +290,12 @@ impl Told {
         )
     }
 
-    /// A page that says something is free says that it costs 0.
+    /// A page that says something is free says that it costs 0, and one that
+    /// says "two or three times" says 2 and 3.
     fn on(page: &str) -> Self {
         let mut told = Self::of(page);
+        let words = page.split(|c: char| !c.is_alphabetic());
+        told.0.extend(words.filter_map(counted).map(str::to_owned));
         if is_free(page) {
             told.0.insert("0".to_owned());
         }
@@ -513,12 +540,27 @@ impl Pages<'_> {
             .find_map(|n| Some((n, self.basis(n).filter(|_| holds(n))?)))
             .map_or_else(
                 // That it is free is a word of the agent's then, as any other.
-                || match only_free(&text) {
-                    true => Place::Said(only(words, None)),
-                    false => Place::Empty,
+                || {
+                    if only_free(&text) {
+                        Place::Said(only(words, None))
+                    } else if self.said_before(&sought) {
+                        known(only(words, None), Basis::Before)
+                    } else {
+                        Place::Empty
+                    }
                 },
                 |(n, from)| known(only(words, Some(n)), from),
             )
+    }
+
+    /// Whether an answer from before says all of these.
+    fn said_before(&self, sought: &[Figure]) -> bool {
+        let all = self.figures();
+        let mut told = (1..).zip(self.sources).filter_map(|(n, source)| {
+            let answer = matches!(source.kind, CardKind::Answer(_));
+            answer.then(|| all.page(n)).flatten()
+        });
+        told.any(|told| sought.iter().all(|v| told.holds(v)))
     }
 
     /// The page that speaks of the people and things a value consists of, when
