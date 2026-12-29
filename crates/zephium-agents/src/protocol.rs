@@ -73,17 +73,19 @@ pub(crate) fn plan(v: &V, text: &str) -> ItemBody {
 }
 pub(crate) fn file(path: &str, kind: FileChangeKind, diff: String) -> FileDiff {
     let diff = cap(&diff, TEXT);
+    // Before the first stretch stand the names of the file.
+    let mut within = !diff.lines().any(|l| l.starts_with("@@"));
+    let (mut added, mut removed) = (0, 0);
+    for line in diff.lines() {
+        within |= line.starts_with("@@");
+        added += u32::from(within && line.starts_with('+'));
+        removed += u32::from(within && line.starts_with('-'));
+    }
     FileDiff {
         path: cap(path, 4096),
         kind,
-        added: diff
-            .lines()
-            .filter(|s| s.starts_with('+') && !s.starts_with("+++"))
-            .count() as u32,
-        removed: diff
-            .lines()
-            .filter(|s| s.starts_with('-') && !s.starts_with("---"))
-            .count() as u32,
+        added,
+        removed,
         diff,
     }
 }
