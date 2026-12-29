@@ -77,7 +77,7 @@ fn is_called(name: &str, said: &str) -> bool {
 
 /// Where the system keeps what a person has in its cloud. It lies among what
 /// tools keep.
-const CLOUD: &str = "/Library/Mobile Documents/com~apple~CloudDocs/";
+const CLOUD: &str = "Library/Mobile Documents/com~apple~CloudDocs/";
 
 /// Not what tools keep for themselves.
 fn wanted(path: &str) -> bool {
@@ -137,10 +137,13 @@ impl Projects {
 
     /// The top of a project itself is something a person means.
     fn has(&mut self, path: &str) -> bool {
-        if !wanted(path) {
+        // Only what is below the person's own folder says whose it is.
+        let whole = Path::new(path);
+        let own = self.home.as_ref().and_then(|h| whole.strip_prefix(h).ok());
+        if !wanted(own.and_then(Path::to_str).unwrap_or(path)) {
             return true;
         }
-        Path::new(path).parent().is_some_and(|at| self.is_in(at))
+        whole.parent().is_some_and(|at| self.is_in(at))
     }
 
     fn is_in(&mut self, folder: &Path) -> bool {
@@ -189,7 +192,8 @@ mod tests {
         assert!(!wanted("/Users/ana/site/node_modules/a/index.js"));
         assert!(!wanted("/Users/ana/.ssh/known"));
         assert!(!wanted("/Users/ana/Library/Mail/Plan.pdf"));
-        assert!(wanted(&format!("/Users/ana{CLOUD}Plan.pdf")));
+        assert!(wanted(&format!("/Users/ana/{CLOUD}Plan.pdf")));
+        assert!(wanted(&format!("{CLOUD}Plan.pdf")));
     }
 
     #[test]
