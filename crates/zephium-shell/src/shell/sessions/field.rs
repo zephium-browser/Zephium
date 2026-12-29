@@ -35,7 +35,8 @@ const READS: &str = "This agent can read files outside of this folder, also when
 
 /// How one is set, and what else it could be set to.
 struct Settings {
-    card: CardId,
+    /// None before it begins.
+    card: Option<CardId>,
     can: agent::Capabilities,
     model: SharedString,
     effort: SharedString,
@@ -73,7 +74,7 @@ impl Shell {
         });
     }
 
-    fn typed_words(&self, cx: &gpui::App) -> String {
+    pub(super) fn typed_words(&self, cx: &gpui::App) -> String {
         let field = self.working.field.as_ref();
         field.map_or_else(String::new, |f| f.input.read(cx).value().to_string())
     }
@@ -214,7 +215,12 @@ impl Shell {
     }
 
     /// A number pressed on the canvas answers what the chosen one asks.
-    pub(in crate::shell) fn session_answers(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(in crate::shell) fn session_answers(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(card) = self.working.chosen else {
             return false;
         };
@@ -226,7 +232,7 @@ impl Shell {
         else {
             return false;
         };
-        self.answer_session(card, at, cx);
+        self.answer_session(card, at, window, cx);
         true
     }
 
@@ -285,7 +291,7 @@ impl Shell {
             .and_then(|n| layer.answered_by(card, n, cx))
         {
             cx.stop_propagation();
-            self.answer_session(card, at, cx);
+            self.answer_session(card, at, window, cx);
         }
     }
 
@@ -452,7 +458,7 @@ impl Shell {
             _ => return None,
         };
         let settings = work.map(|w| Settings {
-            card: w.card,
+            card: Some(w.card),
             can: w.can.clone(),
             model: w.model.clone(),
             effort: w.effort.clone(),
@@ -562,7 +568,12 @@ impl Shell {
             .child(MakerMark::new(maker).size(space::s16()));
         let names = self.names_part(cx);
         let quiet = match (new, settings) {
-            (Some(new), _) => self.folder_choice(new.clone(), cx).into_any_element(),
+            (Some(new), _) => div()
+                .flex()
+                .items_center()
+                .child(self.folder_choice(new.clone(), cx))
+                .child(self.session_choices(self.before_it_begins(new), cx))
+                .into_any_element(),
             (None, Some(settings)) => self.session_choices(settings, cx).into_any_element(),
             _ => div().into_any_element(),
         };
@@ -777,10 +788,7 @@ impl Shell {
             let ways = ways.into_iter().map(|(label, place)| {
                 let item =
                     MenuItem::new(label, label).on_press(self.on_shell(cx, move |s, _, cx| {
-                        if let Some(new) = &mut s.working.new {
-                            new.place = place;
-                            cx.notify();
-                        }
+                        s.works_at(place, cx);
                     }));
                 match place == new.place {
                     true => item.ticked(),
@@ -816,6 +824,35 @@ impl Shell {
         .anchor(Anchor::BottomLeft)
     }
 
+    /// How the next one will be set, as far as that is known.
+    fn before_it_begins(&self, new: &New) -> Settings {
+        let set = self.working.set(&new.provider);
+        let super::Ways { mut can, model } = self.working.ways(&new.provider);
+        let modes = new.modes().into_iter();
+        can.modes = modes
+            .map(|id| agent::Mode {
+                label: id.0.clone(),
+                id,
+            })
+            .collect();
+        let named = |id: String| {
+            let known = can.models.iter().find(|m| m.id == id);
+            known.map(|m| m.label.clone()).unwrap_or(id)
+        };
+        let model = set.model.or(model).map(named).unwrap_or_default();
+        let effort = set.effort.map(|e| super::model::capital(&e));
+        let mode = self.begins_as(new);
+        let mode = mode.map(|m| super::model::mode_name(&can, &m.0));
+        Settings {
+            card: None,
+            model: model.into(),
+            effort: effort.unwrap_or_default(),
+            mode: mode.unwrap_or_default(),
+            can,
+            reads_little: agent::reads_little(&new.provider),
+        }
+    }
+
     /// Model, effort and how much it may do, as quiet as they can be.
     fn session_choices(&self, work: Settings, cx: &mut Context<Self>) -> impl IntoElement {
         let card = work.card;
@@ -827,10 +864,10 @@ impl Shell {
             let to = std::rc::Rc::new(std::cell::RefCell::new(Some(to)));
             let item = MenuItem::new(SharedString::from(id), name).on_press(self.on_shell(
                 cx,
-                move |s, _, cx| {
-                    if let Some(to) = to.borrow_mut().take() {
-                        s.configure_session(card, to, cx);
-                    }
+                move |s, _, cx| match (to.borrow_mut().take(), card) {
+                    (Some(to), Some(card)) => s.configure_session(card, to, cx),
+                    (Some(to), None) => s.configure_new(to, cx),
+                    _ => {}
                 },
             ));
             if on {

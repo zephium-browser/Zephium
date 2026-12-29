@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
-use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::material::{round_off, Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Head};
 use zephium_ui::parts::{Button, ButtonSize, Segment, Segmented, Typed as _};
@@ -62,6 +62,11 @@ pub(in crate::shell) struct Whole {
     reach: Option<usize>,
     /// What was done between two things it said, shown one by one.
     pub(super) opened: HashSet<u64>,
+    /// It was opened to see all of what is asked, and nothing else was done
+    /// here since.
+    pub(super) brief: bool,
+    /// The person chose what stands beside the talk.
+    own: bool,
     /// Where a live page belongs, in the window.
     pub place: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
 }
@@ -90,6 +95,8 @@ impl Whole {
             turned: HashSet::new(),
             reach: None,
             opened: HashSet::new(),
+            brief: false,
+            own: false,
             place: Rc::default(),
         }
     }
@@ -131,7 +138,18 @@ impl Whole {
         self.across = (self.across + by).clamp(0., most);
     }
 
+    /// What was made is seen before how it is written, also where it comes
+    /// later. Whoever reads the changes stays with them.
+    pub fn made(&mut self) {
+        let top = self.show.logical_scroll_top();
+        let reads = self.own || self.cursor.is_some() || top.item_ix > 0;
+        if !reads && self.stage == Stage::Changes {
+            self.stage = Stage::Page;
+        }
+    }
+
     pub fn unfold(&mut self, first: u64) {
+        self.brief = false;
         // What is under it moves down, and the eye stays where it is.
         self.talk.stay();
         if !self.opened.remove(&first) {
@@ -141,6 +159,7 @@ impl Whole {
 
     pub fn reach(&mut self, n: usize) {
         self.stage = Stage::Changes;
+        self.own = true;
         self.reach = Some(n);
     }
 
@@ -327,6 +346,19 @@ impl SessionLayer {
                     })
                     .overflow_hidden()
                     .child(inside)
+                    // A page rounds its own corners, and under it lies the
+                    // window.
+                    .children(open.then(|| {
+                        let (corner, well) = (radius::card(), look.tone.well);
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |at, _, window, _| round_off(at, corner, well, window),
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    }))
                     .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel)),
             );
         div()
@@ -371,6 +403,7 @@ impl SessionLayer {
             let _ = layer.update(cx, |this, cx| {
                 if let Some(whole) = &mut this.whole {
                     whole.stage = if n == 1 { Stage::Page } else { Stage::Changes };
+                    (whole.own, whole.brief) = (true, false);
                     cx.emit(SessionIntent::Staged);
                     cx.notify();
                 }
@@ -697,6 +730,7 @@ impl SessionLayer {
 
     fn fold(&mut self, path: SharedString, cx: &mut Context<Self>) {
         let Some(whole) = &mut self.whole else { return };
+        whole.brief = false;
         if !whole.turned.remove(&path) {
             whole.turned.insert(path);
         }

@@ -121,7 +121,10 @@ impl RenderOnce for Asked {
         let dot = s.at(8.);
         let corner = s.of(radius::card());
         let change = self.change;
-        let exact = self.exact.lines().map(|line| {
+        // A new file begins nowhere else.
+        let lines = self.exact.lines();
+        let lines = lines.filter(|line| !(change && line.starts_with("@@ -0,0 ")));
+        let exact = lines.map(|line| {
             // Where a change begins, in words instead of signs for a program.
             let begins = line.strip_prefix("@@ -").filter(|_| change);
             let begins = begins.and_then(|l| l.split_once(" +")?.1.split([',', ' ']).next());

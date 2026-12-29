@@ -13,11 +13,15 @@ pub(in crate::shell) fn read(diff: &str) -> Vec<DiffLine> {
     let mut inside = Told::Plain;
     // A file that is new may come as its words alone.
     let whole = !diff.lines().any(|l| l.starts_with("@@"));
+    let signs = ['+', '-', ' '];
+    let alone = whole && diff.lines().any(|l| !l.is_empty() && !l.starts_with(signs));
+    let mut within = false;
     for line in diff.lines() {
         if out.len() >= MOST {
             break;
         }
         if let Some(head) = line.strip_prefix("@@") {
+            within = true;
             let from = numbers(head).unwrap_or(now);
             let left = from.saturating_sub(now);
             if left > 0 {
@@ -34,14 +38,15 @@ pub(in crate::shell) fn read(diff: &str) -> Vec<DiffLine> {
             inside = Told::Plain;
             continue;
         }
-        if !whole
-            && ["+++", "---", "diff ", "index ", "\\ No"]
-                .iter()
-                .any(|h| line.starts_with(h))
-        {
+        // The names of the file stand before the first stretch.
+        let names = ["+++", "---"].iter().any(|h| line.starts_with(h)) && !within;
+        let says = ["diff ", "index ", "\\ No"];
+        if !whole && (names || says.iter().any(|h| line.starts_with(h))) {
+            within &= !line.starts_with("diff ");
             continue;
         }
         let (kind, words) = match line.as_bytes().first() {
+            _ if alone => (DiffKind::Added, line),
             Some(b'+') => (DiffKind::Added, &line[1..]),
             Some(b'-') => (DiffKind::Removed, &line[1..]),
             Some(b' ') => (DiffKind::Same, &line[1..]),
@@ -132,5 +137,23 @@ mod tests {
         assert_eq!((lines[2].number, lines[3].number), (None, Some(11)));
         assert_eq!(&lines[3].words[lines[3].marked[0].clone()], "w");
         assert_eq!(lines[5].number, Some(40));
+    }
+
+    #[test]
+    fn a_new_file_is_new_to_its_last_line() {
+        let words = "<style>\n  a { top: 0 }\n- one\n\n</style>";
+        let whole = format!("@@ -0,0 +1,5 @@\n+{}\n", words.replace('\n', "\n+"));
+        for told in [words, whole.as_str()] {
+            let lines = read(told);
+            assert!(lines.iter().all(|l| l.kind == DiffKind::Added));
+            let shown: Vec<_> = lines.iter().map(|l| l.words.to_string()).collect();
+            assert_eq!(shown.join("\n"), words);
+            assert_eq!(lines[4].number, Some(5));
+        }
+        // A line that went may look like the name of a file.
+        let lines = read("--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n--- one\n a\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-b\n+c");
+        let kinds: Vec<_> = lines.iter().map(|l| l.kind).collect();
+        use DiffKind::{Added, Removed, Same};
+        assert_eq!(kinds, [Removed, Same, Removed, Added]);
     }
 }

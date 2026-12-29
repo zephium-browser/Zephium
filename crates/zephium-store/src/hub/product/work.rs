@@ -528,6 +528,12 @@ impl Edit<'_> {
 }
 
 impl Edit<'_> {
+    /// Somebody else finished it, and their work is still there.
+    pub(super) fn made_for(&self, task: ResourceId) -> Result<bool> {
+        let sql = "SELECT 1 FROM assignments WHERE task=?1 AND run IS NOT NULL AND state='done'";
+        contains(self.db, sql, task)
+    }
+
     pub(super) fn check_assignment(&self, t: &Task) -> Result<()> {
         let db = self.db;
         let key = t.id.to_string();
@@ -553,12 +559,18 @@ impl Edit<'_> {
                 && t.repeat.is_none()
                 && t.context.watch.is_none(),
         )?;
-        let next = state_of(t.state);
+        let mut next = state_of(t.state);
+        let again = state == Done && next == NeedsYou && run.is_some();
+        if again {
+            next = Review;
+        }
         if state == next || (next == NeedsYou && matches!(state, Review | Failed)) {
             return Ok(());
         }
         require(!matches!(state, Working | NeedsYou) || run.is_none())?;
-        require(matches!(next, Done | Cancelled | Planned) || t.context.owner == Owner::Person)?;
+        require(
+            again || matches!(next, Done | Cancelled | Planned) || t.context.owner == Owner::Person,
+        )?;
         if let Some(run) = run {
             require(
                 next != Planned

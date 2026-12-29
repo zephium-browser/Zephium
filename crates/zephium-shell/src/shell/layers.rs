@@ -124,6 +124,9 @@ impl Shell {
 
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_layers(window, cx);
+        if self.drop_fresh_note(window, cx) {
+            return cx.notify();
+        }
         for layer in self.layers.clone().into_iter().rev() {
             if self.close_layer(layer, window, cx) {
                 return cx.notify();

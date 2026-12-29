@@ -501,6 +501,11 @@ impl Shell {
                                 let sub =
                                     cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
                                         this.reads.remove(&id);
+                                        let blank =
+                                            e.0.len() < 64 && note::is_blank(&e.0.to_string());
+                                        if this.fresh_note == Some(id) && !blank {
+                                            this.fresh_note = None;
+                                        }
                                         this.enqueue(m::Ask::Note {
                                             note: Some(note),
                                             text: e.0.clone(),

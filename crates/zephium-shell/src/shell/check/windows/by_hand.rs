@@ -230,6 +230,42 @@ impl Walk<'_> {
                     said(names.iter().any(|name| name == rest), names.join(", "))
                 }
                 "cards" => said(s.cards().len() == count, s.cards().len().to_string()),
+                "notes" => {
+                    let notes = s.cards().iter();
+                    let n = notes
+                        .filter(|c| matches!(c.kind, CardKind::Note(_)))
+                        .count();
+                    said(rest == n.to_string(), n.to_string())
+                }
+                // What the chosen piece of work asks, or "nothing".
+                "wants" => {
+                    let layer = s.session_layer.read(cx);
+                    let work = s.working.chosen.and_then(|c| layer.work(c));
+                    let work = work.or(layer.works.last()).context("no piece of work")?;
+                    let asks = work.request().filter(|_| !work.answered);
+                    let asks = asks.map_or("nothing".into(), |r| format!("{:?}", r.kind));
+                    said(asks.contains(rest), asks)
+                }
+                // Which side of it is open in full: "page", "changes" or "none".
+                "whole" => {
+                    let whole = s.session_layer.read(cx).whole.as_ref();
+                    let side = whole.map_or("none".into(), |w| format!("{:?}", w.stage));
+                    let side = side.to_lowercase();
+                    said(side == rest, side)
+                }
+                // How the next one would begin.
+                "begins" => {
+                    let new = s.working.new.as_ref().context("nothing begins")?;
+                    let mode = s.begins_as(new).map_or("unknown".into(), |m| m.0);
+                    said(mode == rest, mode)
+                }
+                "task" => {
+                    let (state, title) = rest.split_once(' ').context("which task")?;
+                    let mut tasks = s.store.state.attention.tasks.values();
+                    let task = tasks.find(|(t, _)| !t.run && t.title == title);
+                    let now = task.map_or("gone".into(), |(t, _)| format!("{:?}", t.state));
+                    said(now == state, now)
+                }
                 "asks" => said(s.asking.len() == count, s.asking.len().to_string()),
                 _ => anyhow::bail!("nothing to expect"),
             }
@@ -329,6 +365,22 @@ impl Walk<'_> {
                     anyhow::Ok(())
                 })??;
             }
+            // As chosen in the field: how much it may do.
+            "mode" => {
+                use zephium_host::cards::outside::protocol;
+                let mode = protocol::ModeId(rest.into());
+                self.at(here).update(|s, _, cx| {
+                    if let Some(new) = &mut s.working.new {
+                        new.mode = Some(mode);
+                        cx.notify();
+                        return Ok(());
+                    }
+                    let last = s.session_layer.read(cx).works.last().map(|w| w.card);
+                    let card = s.working.chosen.or(last).context("no piece of work")?;
+                    s.configure_session(card, protocol::ConfigChange::Mode(mode), cx);
+                    anyhow::Ok(())
+                })??;
+            }
             "offer" => {
                 let (who, rest) = rest.split_once(' ').context("to whom")?;
                 let (folder, title) = rest.split_once(' ').context("which task")?;
@@ -344,6 +396,9 @@ impl Walk<'_> {
                 self.through(here, name, seconds.parse()?).await?;
             }
             "session" => self.presses(here, rest)?,
+            "tasks" => self.at(here).update(|s, _, cx| {
+                s.show_panel(Some(crate::shell::places::Panel::Tasks), cx);
+            })?,
             "photo" => self.at(here).stand_for(rest).await?,
             "stands" => self.stands(here)?,
             // A press on the first page card, at shares of its width and
@@ -581,12 +636,26 @@ impl Walk<'_> {
             let card = s.working.chosen.or(layer.works.last().map(|w| w.card));
             let card = card.context("no piece of work")?;
             match what {
-                "yes" => s.answer_session(card, 0, cx),
+                "yes" => {
+                    let work = s.session_layer.read(cx).work(card);
+                    let asks = work.is_some_and(|w| w.request().is_some() && !w.answered);
+                    ensure!(asks, "it asks nothing");
+                    s.answer_session(card, 0, w, cx)
+                }
+                // The keyboard goes to the field it is spoken to in.
+                "speak" => {
+                    s.choose_session(Some(card), w, cx);
+                    s.open_words(w, cx)
+                }
                 "point" => {
                     let page = s.points_at(cx).context("no page to point at")?;
                     s.pick_spot(page, w, cx);
                 }
                 "bring" => s.session_intent(&I::Join(card), w, cx),
+                "part" => s.session_intent(&I::Part(card), w, cx),
+                "look" => s.session_intent(&I::Look(card), w, cx),
+                "open" => s.session_intent(&I::Open(card), w, cx),
+                "file" => s.session_intent(&I::File(card, 0), w, cx),
                 "read" => {
                     let work = s.session_layer.read(cx).work(card);
                     let page = work.and_then(|w| w.unread.first()).map(|one| one.page);
@@ -608,17 +677,23 @@ impl Walk<'_> {
         let steps = std::env::var_os("ZEPHIUM_CHECK_WALK").context("no walk")?;
         let steps = std::fs::read_to_string(steps)?;
         self.front(0).await?;
-        let mut window = 0;
+        let (mut window, mut first) = (0, None);
         for (n, line) in steps.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             if let Err(why) = self.step(&mut window, line).await {
-                println!("SEEN step {} stopped: {why:#}", n + 1);
+                let why = format!("step {}, \"{line}\": {why:#}", n + 1);
+                println!("SEEN stopped at {why}");
                 record(&format!("step {}", n + 1), false);
+                first.get_or_insert(why);
             }
         }
+        let end = first.map_or("every step went well".into(), |f| {
+            format!("FAILED first at {f}")
+        });
+        println!("SEEN walk: {end}");
         self.at(window).picture("walk-end", None).await?;
         println!("PASS journey complete");
         println!("QUITTING");

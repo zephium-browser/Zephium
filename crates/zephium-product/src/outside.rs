@@ -64,6 +64,8 @@ fn page_name(title: &str, url: &str) -> String {
 /// So much of what one page says goes along, and of all of them together.
 pub const PAGE_WORDS: usize = 32 << 10;
 const PAGES_WORDS: usize = 96 << 10;
+/// How long an agent waits until it is known whether a command only looks.
+const LOOKS: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultItem {
@@ -93,6 +95,9 @@ pub struct Conversation {
     /// Stable across continuing the native conversation on a new card.
     #[serde(default)]
     copy_id: Option<ResourceId>,
+    /// The task that was finished when this was brought in.
+    #[serde(default)]
+    finished: Option<ResourceId>,
     #[serde(default)]
     pub waiting: Option<Waiting>,
     pub title: String,
@@ -292,6 +297,7 @@ impl Connection {
 pub mod asks;
 mod conversation;
 mod copies;
+mod looks;
 #[cfg(test)]
 mod tests;
 mod waiting;
@@ -328,6 +334,8 @@ struct Live {
     folder: PathBuf,
     /// Nobody edits freely in this folder.
     guarded: bool,
+    /// How much it may do without asking.
+    mode: agent::ModeId,
     staging: PathBuf,
     _scratch: Option<tempfile::TempDir>,
     last_entry: Option<u64>,
@@ -732,6 +740,37 @@ const EMPTY: &str = "The folder you work in is new and empty. There are no files
 
 /// Where it works if nobody chose: apart from everything that lies there, and
 /// in the folder itself where nothing does.
+/// How one would begin, before it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Begins {
+    /// It changes files of its folder without asking.
+    pub freely: bool,
+    /// Whether it may be told to.
+    pub may: bool,
+}
+
+/// The same rules as when it starts. `made` is a folder that was made for it.
+pub async fn begins(
+    provider: agent::Provider,
+    folder: PathBuf,
+    made: bool,
+    copies: bool,
+) -> Begins {
+    let look = move || {
+        let guarded = admission::guarded(&folder);
+        let empty = !admission::holds_work(&folder);
+        Begins {
+            freely: !guarded && agent::reads_little(&provider) && (copies || made && empty),
+            may: !guarded && !matches!(provider, agent::Provider::Acp { .. }),
+        }
+    };
+    let none = Begins {
+        freely: false,
+        may: false,
+    };
+    tokio::task::spawn_blocking(look).await.unwrap_or(none)
+}
+
 pub async fn place_in(folder: PathBuf) -> Place {
     let holds = tokio::task::spawn_blocking(move || admission::holds_work(&folder)).await;
     match holds {
@@ -1123,6 +1162,8 @@ impl Sessions {
             undone: _,
             before,
             or_there,
+            chosen,
+            made,
         } = initial;
         if queue || (review.is_some() && !matches!(spec.launch, agent::Launch::New { .. })) {
             return Err(Error::Invalid);
@@ -1166,7 +1207,12 @@ impl Sessions {
             || (spec.mode.0 != "ask"
                 && !(matches!(spec.provider, agent::Provider::Acp { .. })
                     && spec.mode.0 == "default")
-                && !(interactive && matches!(spec.mode.0.as_str(), "read_only" | "plan")))
+                && !(interactive && matches!(spec.mode.0.as_str(), "read_only" | "plan"))
+                && !(interactive
+                    && chosen
+                    && token.is_none()
+                    && spec.mode.0 == "edits"
+                    && !matches!(spec.provider, agent::Provider::Acp { .. })))
             || matches!(spec.launch, agent::Launch::New { prompt: Some(_) })
             || (!interactive && !matches!(spec.launch, agent::Launch::New { .. }))
         {
@@ -1183,6 +1229,10 @@ impl Sessions {
         .map_err(|_| Error::Unavailable)?
         .map_err(|_| Error::Invalid)?;
         spec.folder = folder;
+        // They may choose it for this one, but not where nobody can.
+        if spec.mode.0 == "edits" && guarded {
+            return Err(Error::Invalid);
+        }
         let mut place = spec.place;
         if place == Place::OwnCopy && or_there && self.product.shelf.is_none() {
             (place, spec.place) = (Place::Folder, Place::Folder);
@@ -1195,7 +1245,10 @@ impl Sessions {
             spec.attachments_dir = PathBuf::new();
             spec.own_setup = false;
             if !matches!(spec.launch, agent::Launch::New { .. }) {
-                previous = Some(self.continuing_copy(scope, &mut spec, guarded).await?);
+                previous = Some(
+                    self.continuing_copy(scope, &mut spec, (guarded, chosen))
+                        .await?,
+                );
             }
         }
         // Another one may look over what is in a copy, and change nothing there.
@@ -1333,7 +1386,7 @@ impl Sessions {
         spec.id = id.clone();
         if place == Place::OwnCopy
             && previous.is_none()
-            && let Err(error) = self.prepare_copy(key, &mut spec, guarded).await
+            && let Err(error) = self.prepare_copy(key, &mut spec, (guarded, chosen)).await
         {
             if !or_there {
                 self.product
@@ -1365,6 +1418,10 @@ impl Sessions {
             if token.is_some() {
                 input.about.insert_str(0, "This task was handed over with all that belongs to it. Nothing else of the workspace can be reached from here. If something is missing, ask the person for it, once.\n\n");
             }
+        }
+        let new = matches!(spec.launch, agent::Launch::New { .. });
+        if made && empty && new && !chosen && place == Place::Folder && token.is_none() {
+            copies::begin_freely(&mut spec, guarded);
         }
         let staging = spec.attachments_dir.clone();
         let mut leases = match attach(
@@ -1421,6 +1478,7 @@ impl Sessions {
             id.clone(),
             Live {
                 place,
+                mode: spec.mode.clone(),
                 terminals: tokio::sync::watch::channel(()).0,
                 folder: spec.folder.clone(),
                 guarded,
@@ -1758,6 +1816,11 @@ impl Sessions {
             if guarded {
                 narrow(&mut event);
             }
+            if let SessionEvent::RequestOpened(request) = &event
+                && self.let_look(&id, request).await
+            {
+                continue;
+            }
             match self.receive(&id, key, &event).await {
                 Ok(()) => return Ok(Ok((key, event))),
                 Err(error) => {
@@ -1778,6 +1841,24 @@ impl Sessions {
                 }
             }
         }
+    }
+
+    /// Where the person is asked first, what only looks at the folder goes on
+    /// without them. It stands among the steps like everything else.
+    async fn let_look(&self, id: &SessionId, request: &agent::Request) -> bool {
+        let Some(live) = self.live.get(id) else {
+            return false;
+        };
+        if live.guarded || live.mode.0 != "ask" {
+            return false;
+        }
+        let (asked, folder) = (request.clone(), live.folder.clone());
+        let yes = tokio::task::spawn_blocking(move || looks::answer(&asked, &folder));
+        // Nobody waits for a disk that does not answer.
+        let Ok(Ok(Some(yes))) = tokio::time::timeout(LOOKS, yes).await else {
+            return false;
+        };
+        self.host.answer(id, &request.id, yes).is_ok()
     }
 
     async fn receive(
@@ -1948,10 +2029,9 @@ impl Sessions {
                 Some((TaskState::NeedsYou, request.summary()))
             }
             SessionEvent::RequestSettled { id, .. } => {
+                let asked = live.pending.contains(id);
                 live.pending.retain(|p| p != id);
-                live.pending
-                    .is_empty()
-                    .then_some((TaskState::Running, "Continued"))
+                (asked && live.pending.is_empty()).then_some((TaskState::Running, "Continued"))
             }
             SessionEvent::Item(item) if item.status != agent::ItemStatus::Running => {
                 let current = live.turn.as_ref() == Some(&item.turn);

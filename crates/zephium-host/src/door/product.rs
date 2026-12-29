@@ -44,6 +44,9 @@ impl Product {
             watching: Default::default(),
         })
     }
+    pub(crate) fn makes_copies(&self) -> bool {
+        self.writer.makes_copies()
+    }
     pub(crate) fn attend(
         &self,
         window: u64,

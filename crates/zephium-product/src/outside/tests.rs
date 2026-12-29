@@ -158,13 +158,250 @@ async fn one_goes_on_where_its_copy_was_put_away() {
     // It stands where it stood, from what the folder is now, and what was
     // brought in can still be taken back.
     let mut again = spec(Launch::Continue(native));
-    let (old, aside) = driver.continuing_copy(s, &mut again, false).await.unwrap();
+    let (old, aside) = driver
+        .continuing_copy(s, &mut again, (false, false))
+        .await
+        .unwrap();
     assert_eq!((old, &again.folder), (key, &copy.folder));
     assert_eq!(std::fs::read(copy.folder.join("notes")).unwrap(), b"after");
     let (aside, shelf) = (aside.unwrap().to_string(), p.shelf.clone().unwrap());
     let back = tokio::task::spawn_blocking(move || shelf.take_back(&aside));
     back.await.unwrap().unwrap();
     assert_eq!(std::fs::read(&notes).unwrap(), b"before");
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_is_brought_in_finishes_its_task_unless_more_belongs_to_it() {
+    use zephium_core::tasks::TaskStep;
+    let (_dir, p, s) = setup().await;
+    let project = tempfile::tempdir().unwrap();
+    let folder = project.path().canonicalize().unwrap();
+    std::fs::write(folder.join("notes"), "before").unwrap();
+    let mut driver = Sessions::new(p.clone(), agent::HostConfig::Fake);
+    let edit = async |e| {
+        let at = p.snapshot(s).await.unwrap().revision;
+        p.edit(s, at, CanvasEdit::Planner(e)).await
+    };
+    let state = async |id| {
+        let WorkView::Plan(page, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+            panic!()
+        };
+        page.rows.into_iter().find(|r| r.task == id).unwrap().state
+    };
+    let doer = coding(&agent::Provider::Codex, folder.clone()).unwrap();
+    let one = crate::work::tests::step(doer, vec![]);
+    edit(PlannerEdit::Accept(vec![one])).await.unwrap();
+    let job = p.work_queue().await.unwrap().next.unwrap();
+    let id = job.item.task;
+    let words = Message {
+        words: "Sort them".into(),
+        ..Default::default()
+    };
+    let key = driver.assigned(job, words).await.unwrap();
+    drain_turns(&mut driver, 1).await;
+    assert_eq!(state(id).await, WorkState::Review);
+    let rows = p.conversations(s).await.unwrap();
+    let row = rows.into_iter().find(|r| r.0 == key).unwrap().2;
+    std::fs::write(row.copy.unwrap().folder.join("notes"), "after").unwrap();
+
+    let bring = async || {
+        let seen = driver.preview_joining(key).await.unwrap().seen;
+        driver.join(key, seen).await.unwrap();
+        assert_eq!(std::fs::read(folder.join("notes")).unwrap(), b"after");
+    };
+    bring().await;
+    assert_eq!(state(id).await, WorkState::Done);
+    driver.take_back_join(key).await.unwrap();
+    assert_eq!(state(id).await, WorkState::Review);
+    assert_eq!(std::fs::read(folder.join("notes")).unwrap(), b"before");
+
+    // One the person finished by hand meanwhile is theirs to open again.
+    edit(PlannerEdit::Change(vec![id], TaskChange::Complete))
+        .await
+        .unwrap();
+    bring().await;
+    driver.take_back_join(key).await.unwrap();
+    assert_eq!(state(id).await, WorkState::Done);
+    edit(PlannerEdit::Change(vec![id], TaskChange::Reopen))
+        .await
+        .unwrap();
+    assert_eq!(state(id).await, WorkState::Review);
+
+    // Something else is still to be done for it.
+    let step = TaskStep {
+        id: ResourceId::generate().to_string(),
+        title: "Tell the others".into(),
+        completed: false,
+    };
+    p.on_worker(move |w| {
+        let View::Task(mut task) = w.read(s, Query::Task(id))? else {
+            return Err(Error::Missing);
+        };
+        task.plan.steps.push(step);
+        let base = w.store.current_revision()?;
+        w.edit(s, base, CanvasEdit::Planner(PlannerEdit::Update(task)))
+    })
+    .await
+    .unwrap();
+    bring().await;
+    assert_eq!(state(id).await, WorkState::Review);
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_begins_freely_only_where_nothing_of_theirs_lies() {
+    use agent::{HostConfig, Launch, Provider};
+    let (_dir, p, s) = setup().await;
+    let all = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let folder = all.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let (empty, full, keys) = (folder("empty"), folder("full"), folder("keys"));
+    std::fs::write(full.join("notes"), "mine").unwrap();
+    std::fs::write(keys.join("server.pem"), "1").unwrap();
+    let mut driver = Sessions::new(p.clone(), HostConfig::Fake);
+    // Only here is it known that it asks for all beyond its folder.
+    let free = match cfg!(target_os = "macos") {
+        true => "edits",
+        false => "ask",
+    };
+    use Place::{Folder, OwnCopy};
+    for (who, at, place, mode, chosen, made, begins) in [
+        (
+            Provider::Codex,
+            &empty,
+            Folder,
+            "ask",
+            false,
+            true,
+            Some(free),
+        ),
+        (
+            Provider::Codex,
+            &full,
+            OwnCopy,
+            "ask",
+            false,
+            false,
+            Some(free),
+        ),
+        // They chose the folder, or something lies there after all.
+        (
+            Provider::Codex,
+            &empty,
+            Folder,
+            "ask",
+            false,
+            false,
+            Some("ask"),
+        ),
+        (
+            Provider::Codex,
+            &full,
+            Folder,
+            "ask",
+            false,
+            true,
+            Some("ask"),
+        ),
+        // They said how much it may do.
+        (
+            Provider::Codex,
+            &empty,
+            Folder,
+            "ask",
+            true,
+            true,
+            Some("ask"),
+        ),
+        (
+            Provider::Codex,
+            &full,
+            OwnCopy,
+            "ask",
+            true,
+            false,
+            Some("ask"),
+        ),
+        (
+            Provider::Codex,
+            &empty,
+            Folder,
+            "plan",
+            true,
+            true,
+            Some("plan"),
+        ),
+        (
+            Provider::Claude,
+            &full,
+            Folder,
+            "edits",
+            true,
+            false,
+            Some("edits"),
+        ),
+        // This one reads whatever it finds.
+        (
+            Provider::Claude,
+            &empty,
+            Folder,
+            "ask",
+            false,
+            true,
+            Some("ask"),
+        ),
+        // Nobody said so, nobody can, or it is more than can be said here.
+        (Provider::Codex, &empty, Folder, "edits", false, true, None),
+        (Provider::Codex, &keys, Folder, "edits", true, false, None),
+        (
+            Provider::Codex,
+            &empty,
+            Folder,
+            "full_access",
+            true,
+            true,
+            None,
+        ),
+    ] {
+        let named = format!("{who:?} {at:?} {place:?} {mode} {chosen} {made}");
+        let spec = agent::StartSpec {
+            id: session_id(&ResourceId::generate().to_string()).unwrap(),
+            provider: who,
+            folder: at.clone(),
+            launch: Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: agent::ModeId(mode.into()),
+            mcp: None,
+            own_setup: false,
+            place,
+            copy_of: None,
+            attachments_dir: Default::default(),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        let first = Message {
+            words: "Make a page".into(),
+            chosen,
+            made,
+            ..Default::default()
+        };
+        let began = driver.converse(s, spec, first, false, None).await;
+        let mode = began.as_ref().ok().map(|key| {
+            let id = session_id(&key.run.to_string()).unwrap();
+            driver.live[&id].mode.0.clone()
+        });
+        assert_eq!(mode.as_deref(), begins, "{named}");
+        if let Ok(key) = began {
+            driver.stop(key).await.unwrap();
+        }
+    }
     driver.shutdown().await.unwrap();
     p.close().await.unwrap();
 }

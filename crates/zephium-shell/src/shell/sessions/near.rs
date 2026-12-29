@@ -218,7 +218,7 @@ impl SessionLayer {
                 note: SharedString::default(),
                 main: true,
                 key: None,
-                press: Some(self.tells(move || SessionIntent::Open(card), cx)),
+                press: Some(self.tells(move || SessionIntent::Look(card), cx)),
             }];
         }
         Some(Asked {

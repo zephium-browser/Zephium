@@ -427,6 +427,8 @@ pub struct Shell {
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
     focus_note: Option<CardId>,
+    /// A note that was just added and never held words.
+    fresh_note: Option<CardId>,
     /// The workspace the person just came from.
     left: Option<WorkspaceId>,
     updates: Option<Task<()>>,
@@ -857,6 +859,7 @@ impl Shell {
             details_at_rest: None,
             details: Vec::new(),
             focus_note: None,
+            fresh_note: None,
             left: None,
             updates: None,
             read_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
@@ -1534,13 +1537,38 @@ impl Shell {
         );
     }
     fn new_note(&self, text: String) {
+        let fresh = note::is_blank(&text);
         self.then(
             m::Ask::Note {
                 note: None,
                 text: text.into(),
             },
-            Self::note_saved,
+            move |this, done, window, cx| {
+                if let Some(id) = done.as_ref().and_then(|d| d.card).filter(|_| fresh) {
+                    this.fresh_note = Some(id);
+                }
+                this.note_saved(done, window, cx)
+            },
         );
+    }
+
+    /// Leaves a note nothing was ever written in, which then goes again.
+    pub(super) fn drop_fresh_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.fresh_note else {
+            return false;
+        };
+        let note = self.notes.get(&id).map(|n| n.0.read(cx));
+        let left = match note {
+            Some(note) => note.is_written(window, cx) && note.is_empty(cx),
+            None => self.focus_note == Some(id),
+        };
+        if !left || self.place != Place::Canvas {
+            return false;
+        }
+        (self.fresh_note, self.focus_note) = (None, None);
+        self.focus_canvas(window, cx);
+        self.remove(vec![id], window, cx);
+        true
     }
 
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.

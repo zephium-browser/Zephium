@@ -311,6 +311,9 @@ pub enum RequestKind {
         command: String,
         cwd: String,
         reason: Option<String>,
+        /// It asks for this command, and for nothing that goes with it.
+        #[serde(default)]
+        alone: bool,
     },
     Edit {
         files: Vec<String>,

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use zephium_host::cards::outside::protocol as agent;
+use zephium_host::cards::outside::{protocol as agent, Begins};
 
 use zephium_ui::sign::Sign;
 
@@ -39,6 +39,8 @@ pub(super) struct Starting {
     pub effort: Option<String>,
     /// How much it may do, where that is not as it was set last.
     pub mode: Option<agent::ModeId>,
+    /// How much that will be where nobody said it, as far as it is known.
+    pub begins: Option<agent::ModeId>,
     pub words: String,
     pub given: Vec<Given>,
     /// The one this goes on from, and what was said in it.
@@ -54,6 +56,37 @@ pub(in crate::shell) struct New {
     pub folder: Option<PathBuf>,
     /// It begins in a new folder that is made for it.
     pub fresh: bool,
+    /// How much it may do, if that was said for this one.
+    pub mode: Option<agent::ModeId>,
+    /// How it would begin there, once that was looked at.
+    pub begins: Option<Begins>,
+}
+
+impl New {
+    pub fn begin(provider: agent::Provider, folder: Option<PathBuf>, fresh: bool) -> Self {
+        Self {
+            place: None,
+            provider,
+            folder,
+            fresh,
+            mode: None,
+            begins: None,
+        }
+    }
+
+    /// What it can be told before it begins. All of it may be told to one
+    /// that runs, with what that means beside it.
+    pub(super) fn modes(&self) -> Vec<agent::ModeId> {
+        let may = self.begins.as_ref().is_some_and(|b| b.may);
+        let named: &[&str] = match self.provider {
+            _ if self.begins.is_none() => &[],
+            agent::Provider::Codex => &["ask", "edits", "plan", "read_only"],
+            agent::Provider::Claude => &["ask", "edits", "plan"],
+            agent::Provider::Acp { .. } => &[],
+        };
+        let named = named.iter().filter(|m| may || **m != "edits");
+        named.map(|m| agent::ModeId((*m).into())).collect()
+    }
 }
 
 /// The repository a page is about, as "owner/name".
@@ -133,12 +166,8 @@ impl Shell {
         self.stop_pointing(window, cx);
         self.keep_draft(cx);
         self.working.chosen = None;
-        self.working.new = Some(New {
-            provider,
-            folder,
-            place: None,
-            fresh,
-        });
+        self.working.new = Some(New::begin(provider, folder, fresh));
+        self.look_begins(cx);
         self.working.unsent = Some((words, given));
         self.open_words(window, cx);
         cx.notify();
@@ -198,6 +227,76 @@ impl Shell {
             new.fresh = folder.is_none();
             new.folder = folder;
         }
+        self.look_begins(cx);
+        cx.notify();
+    }
+
+    pub(super) fn works_at(&mut self, place: Option<agent::Place>, cx: &mut Context<Self>) {
+        if let Some(new) = &mut self.working.new {
+            new.place = place;
+        }
+        self.look_begins(cx);
+        cx.notify();
+    }
+
+    /// Looks how the next one would begin where it is to work, so that the
+    /// field says it before it does.
+    pub(super) fn look_begins(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.working.new else {
+            return;
+        };
+        new.begins = None;
+        let Some(folder) = new.folder.clone() else {
+            // Nothing lies in one that is made for it.
+            new.begins = new.fresh.then(|| Begins {
+                freely: agent::reads_little(&new.provider),
+                may: true,
+            });
+            return;
+        };
+        let Some(outside) = self.connected.outside.clone() else {
+            return;
+        };
+        let (provider, place) = (new.provider.clone(), new.place);
+        cx.spawn(async move |this, cx| {
+            let begins = outside
+                .begins(provider.clone(), folder.clone(), place)
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                let new = s.working.new.as_mut().filter(|n| {
+                    n.folder.as_ref() == Some(&folder) && n.place == place && n.provider == provider
+                });
+                if let Some(new) = new {
+                    new.begins = Some(begins);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// How much the next one may do from its first word on.
+    pub(in crate::shell) fn begins_as(&self, new: &New) -> Option<agent::ModeId> {
+        let begins = new.begins.as_ref()?;
+        let said = new.mode.clone().or(self.working.set(&new.provider).mode);
+        let said = said.filter(|m| new.modes().contains(m));
+        let by_itself = || match begins.freely {
+            true => "edits",
+            false => "ask",
+        };
+        Some(said.unwrap_or_else(|| agent::ModeId(by_itself().into())))
+    }
+
+    /// Sets the next one before it begins, as one that runs.
+    pub(super) fn configure_new(&mut self, change: agent::ConfigChange, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.working.new else {
+            return;
+        };
+        if let agent::ConfigChange::Mode(mode) = &change {
+            new.mode = Some(mode.clone());
+        }
+        let provider = new.provider.clone();
+        self.working.keep_set(&provider, &change);
         cx.notify();
     }
 
@@ -250,11 +349,15 @@ impl Shell {
             self.start_fresh(words, given, cx);
             return;
         }
-        let Some(folder) = new.folder else {
+        let Some(folder) = new.folder.clone() else {
             self.working.unsent = Some((words, given));
             self.pick_folder(cx);
             return;
         };
+        let begins = self.begins_as(&new);
+        // What was said for another folder may not hold in this one.
+        let modes = new.modes();
+        let mode = new.mode.filter(|m| modes.contains(m));
         self.working.folder = Some(folder.clone());
         self.working.new = None;
         let first = self
@@ -267,7 +370,8 @@ impl Shell {
             launch: agent::Launch::New { prompt: None },
             model: None,
             effort: None,
-            mode: None,
+            mode,
+            begins,
             words,
             given,
             instead: None,
@@ -343,6 +447,7 @@ impl Shell {
                 effort: None,
                 // It looks into the copy of another one, which stays as it is.
                 mode: apart.then(|| agent::ModeId("read_only".into())),
+                begins: None,
                 words,
                 given: vec![],
                 instead: None,

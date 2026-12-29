@@ -55,6 +55,50 @@ impl CopyEvents {
     }
 }
 
+impl Worker<'_> {
+    /// The task this came from is finished once it is in the folder, and open
+    /// again when it is taken out. One with more to do than this stays open.
+    fn settle_task(&mut self, key: Session, done: bool) -> Result<(), Error> {
+        let of = &self.session(key)?.conversation;
+        let (copy, finished) = (of.copy_id, of.finished);
+        let task = |w: &Self, id| match w.read(key.scope, Query::Task(id))? {
+            View::Task(task) => Ok(*task),
+            _ => Err(Error::Missing),
+        };
+        let (id, change) = if done {
+            // It may have gone on in a new run since it was given.
+            let same = |run: ResourceId| {
+                let other = self.records.sessions.get(&run);
+                let other = other.and_then(|r| r.conversation.copy_id);
+                run == key.run || copy.is_some() && other == copy
+            };
+            let given = self.store.work_plan(key.scope)?.rows.into_iter();
+            let mut given = given.filter(|i| i.run.is_some_and(same));
+            let Some(item) = given.next() else {
+                return Ok(());
+            };
+            let task = task(self, item.task)?;
+            if task.state.closed() || task.plan.steps.iter().any(|s| !s.completed) {
+                return Ok(());
+            }
+            (task.id, TaskChange::Complete)
+        } else {
+            let Some(id) = finished else { return Ok(()) };
+            if task(self, id)?.state != TaskState::Done {
+                return Ok(());
+            }
+            (id, TaskChange::Reopen)
+        };
+        let base = self.store.current_revision()?;
+        let edit = CanvasEdit::Planner(PlannerEdit::Change(vec![id], change));
+        self.edit(key.scope, base, edit)?;
+        if let Some(record) = self.records.sessions.get_mut(&key.run) {
+            record.conversation.finished = done.then_some(id);
+        }
+        Ok(())
+    }
+}
+
 pub struct StoredCopy {
     pub owner: Option<Session>,
     pub listing: Listing,
@@ -74,6 +118,14 @@ async fn files<T: Send + 'static>(
         .map_err(|_| CopyError::Storage)?
 }
 
+/// Where nothing of the person's can be harmed, one that asks for all beyond
+/// its folder begins without asking inside of it.
+pub(super) fn begin_freely(spec: &mut agent::StartSpec, guarded: bool) {
+    if agent::reads_little(&spec.provider) && !guarded && spec.mode.0 == "ask" {
+        spec.mode = agent::ModeId("edits".into());
+    }
+}
+
 impl Sessions {
     pub fn copy_events(&self) -> CopyEvents {
         self.copies.clone()
@@ -83,7 +135,7 @@ impl Sessions {
         &self,
         scope: Scope,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        (guarded, chosen): (bool, bool),
     ) -> Result<(Session, Option<ResourceId>), Error> {
         let agent::Launch::Continue(native) = &spec.launch else {
             return Err(Error::Invalid);
@@ -136,7 +188,7 @@ impl Sessions {
             let (kept, back) = (shelf.clone(), names.clone());
             let set = files(move || kept.set_aside(&names[0], &names[1])).await;
             let set = set.map_err(|_| Error::Unavailable)?;
-            if let Err(error) = self.make_copy(previous, id, spec, guarded).await {
+            if let Err(error) = self.make_copy(previous, id, spec, (guarded, chosen)).await {
                 if set {
                     let _ = files(move || shelf.set_aside(&back[1], &back[0])).await;
                 }
@@ -157,8 +209,8 @@ impl Sessions {
             return Err(Error::Conflict);
         }
         spec.copy_of = Some(original);
-        if agent::reads_little(&spec.provider) && !guarded && spec.mode.0 == "ask" {
-            spec.mode = agent::ModeId("edits".into());
+        if !chosen {
+            begin_freely(spec, guarded);
         }
         Ok((previous, None))
     }
@@ -167,9 +219,9 @@ impl Sessions {
         &self,
         key: Session,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        how: (bool, bool),
     ) -> Result<(), Error> {
-        self.make_copy(key, key.run, spec, guarded).await
+        self.make_copy(key, key.run, spec, how).await
     }
 
     async fn make_copy(
@@ -177,7 +229,7 @@ impl Sessions {
         key: Session,
         run: ResourceId,
         spec: &mut agent::StartSpec,
-        guarded: bool,
+        (guarded, chosen): (bool, bool),
     ) -> Result<(), Error> {
         let shelf = self.product.shelf.clone().ok_or(Error::Invalid)?;
         let folder = spec.folder.clone();
@@ -205,8 +257,8 @@ impl Sessions {
         })?;
         let confined = agent::reads_little(&spec.provider);
         spec.copy_of = Some(std::mem::replace(&mut spec.folder, work.clone()));
-        if confined && !guarded && spec.mode.0 == "ask" {
-            spec.mode = agent::ModeId("edits".into());
+        if !chosen {
+            begin_freely(spec, guarded);
         }
         self.product
             .on_worker(move |w| {
@@ -341,7 +393,10 @@ impl Sessions {
         self.copies.emit(key, CopyState::Joining);
         let result = files(move || shelf.join(&id, seen)).await;
         match &result {
-            Ok(_) => self.copies.emit(key, CopyState::Ready),
+            Ok(_) => {
+                self.settle_task(key, true).await;
+                self.copies.emit(key, CopyState::Ready)
+            }
             Err(e) => self.copies.emit(key, CopyState::Failed(e.clone())),
         }
         result
@@ -351,7 +406,16 @@ impl Sessions {
     pub async fn take_back_join(&self, key: Session) -> Result<(), CopyError> {
         self.idle(key)?;
         let (shelf, id) = self.shelf(key).await?;
-        files(move || shelf.take_back(&id)).await
+        files(move || shelf.take_back(&id)).await?;
+        self.settle_task(key, false).await;
+        Ok(())
+    }
+
+    /// Its files are where they belong either way. A task that could not
+    /// follow stands in the list as it was, to be ticked by hand.
+    async fn settle_task(&self, key: Session, done: bool) {
+        let settled = self.product.on_worker(move |w| w.settle_task(key, done));
+        let _ = settled.await;
     }
 
     pub async fn preview_discard(&self, key: Session) -> Result<Preview, CopyError> {

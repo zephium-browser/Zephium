@@ -1,7 +1,12 @@
 //! One event owner per profile that is not private. No command, launch path or grant
 //! comes from a page. A dropped or expired sheet always means cancel.
 use super::{emit, runs, workflows, Event, Profile};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
@@ -16,9 +21,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, made_here, named, place_in, words::Reading, Attachment, Conversation, Entry,
-    Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement, TurnChanges,
-    Visited,
+    asks, handed, made_here, named, place_in, words::Reading, Attachment, Begins, Conversation,
+    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
+    TurnChanges, Visited,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -37,6 +42,8 @@ pub struct Launch {
     pub access: Option<Access>,
     /// Where no copy of the folder can be made, it works in the folder itself.
     pub or_there: bool,
+    /// The person said for this one how much it may do.
+    pub chosen: bool,
 }
 
 /// A coding agent that is on this machine.
@@ -219,6 +226,8 @@ pub struct Outside {
     guests: Arc<runs::Guests>,
     /// Where a folder is made for what begins without one.
     homes: Arc<std::path::Path>,
+    /// Those that were made so, until something began there.
+    fresh: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// The folders whose pages are shown, each while its session is known.
     made: Arc<tokio::sync::Mutex<HashMap<ResourceId, made::Made>>>,
 }
@@ -338,7 +347,7 @@ impl Outside {
     pub async fn new_folder(&self, words: &str) -> Result<PathBuf, Error> {
         let name = made::called(words);
         let homes = self.homes.clone();
-        tokio::task::spawn_blocking(move || {
+        let folder = tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&homes)?;
             for n in 1..1000 {
                 let folder = match n {
@@ -350,11 +359,35 @@ impl Outside {
                     done => return done.map(|()| folder),
                 }
             }
-            Err(std::io::ErrorKind::AlreadyExists.into())
+            Err::<PathBuf, std::io::Error>(std::io::ErrorKind::AlreadyExists.into())
         })
         .await
         .map_err(|_| Error::Unavailable)?
-        .map_err(|_| Error::Unavailable)
+        .map_err(|_| Error::Unavailable)?;
+        if let Ok(mut fresh) = self.fresh.lock() {
+            fresh.insert(folder.clone());
+        }
+        Ok(folder)
+    }
+    /// Whether this folder was made for the next one that starts in it.
+    fn is_fresh(&self, folder: &std::path::Path) -> bool {
+        self.fresh.lock().is_ok_and(|all| all.contains(folder))
+    }
+    /// How one would begin there: in a copy, in the folder itself, or as it
+    /// does by itself where nobody chose.
+    pub async fn begins(
+        &self,
+        provider: agent::Provider,
+        folder: PathBuf,
+        place: Option<Place>,
+    ) -> Begins {
+        let place = match place {
+            Some(place) => place,
+            None => place_in(folder.clone()).await,
+        };
+        let made = self.is_fresh(&folder);
+        let copies = place == Place::OwnCopy && self.product.makes_copies();
+        zephium_product::outside::begins(provider, folder, made, copies).await
     }
     /// Shows the page it made in `file` from the folder it works in. None if
     /// that is no page to look at as it lies there.
@@ -492,10 +525,19 @@ impl Outside {
             attachments,
             review,
             or_there: launch.or_there,
+            chosen: launch.chosen,
+            made: self.is_fresh(&launch.spec.folder),
             ..Default::default()
         };
-        self.call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
-            .await
+        let folder = launch.spec.folder.clone();
+        let begun = self
+            .call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
+            .await?;
+        // The next one there finds something of this one.
+        if let Ok(mut fresh) = self.fresh.lock() {
+            fresh.remove(&folder);
+        }
+        Ok(begun)
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.control.grant_changes()
@@ -615,6 +657,7 @@ impl Outside {
             share_library: false,
             access: None,
             or_there: true,
+            chosen: false,
         })
         .await
         .map(|s| s.run)
@@ -748,6 +791,7 @@ fn describe(request: &agent::Request) -> (String, Option<String>) {
             command,
             cwd,
             reason,
+            ..
         } if !command.is_empty() => format!(
             "Run in {cwd}\n{command}\n{}",
             reason.as_deref().unwrap_or_default()
@@ -885,6 +929,7 @@ impl Owner {
                 listener,
                 guests,
                 homes,
+                fresh: Default::default(),
                 made: Default::default(),
             },
             server,
@@ -1143,6 +1188,7 @@ async fn pump(
                     share_library,
                     access,
                     or_there: _,
+                    chosen: _,
                 } = *launch;
                 sessions.own_setups(listener.own_setups());
                 // What goes on is spoken to as before, also with what was pointed at.

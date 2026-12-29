@@ -353,6 +353,7 @@ fn mail(card: CardId) -> Teller {
             command: "pnpm mail:send --to ada@example.org --template booked".into(),
             cwd: "/Users/ada/code/opening-site".into(),
             reason: Some("It sends one mail, to you and nobody else.".into()),
+            alone: true,
         },
         &[
             ("Allow once", OptionKind::AllowOnce),

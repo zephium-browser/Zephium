@@ -231,6 +231,11 @@ pub struct Message {
     /// Where no copy of the folder can be made, it works in the folder itself
     /// and asks before it changes something there.
     pub or_there: bool,
+    /// The person said for this one how much it may do. It is so from the
+    /// first word on, and nothing else takes its place.
+    pub chosen: bool,
+    /// Its folder was made for this start, and nothing was put there.
+    pub made: bool,
     /// The files whose last change the person took back since. No agent finds
     /// that out by itself: it goes on with what it wrote.
     pub undone: Vec<String>,
@@ -583,7 +588,7 @@ impl Sessions {
         }) || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
     }
 
-    pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
+    pub fn configure(&mut self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
@@ -591,7 +596,17 @@ impl Sessions {
         if !self.allows(key, &change) {
             return Err(Error::Invalid);
         }
-        self.host.configure(&id, change).map_err(|_| Error::Invalid)
+        let mode = match &change {
+            agent::ConfigChange::Mode(mode) => Some(mode.clone()),
+            _ => None,
+        };
+        self.host
+            .configure(&id, change)
+            .map_err(|_| Error::Invalid)?;
+        if let Some((live, mode)) = self.live.get_mut(&id).zip(mode) {
+            live.mode = mode;
+        }
+        Ok(())
     }
     pub async fn message(
         &mut self,
@@ -608,6 +623,8 @@ impl Sessions {
             undone,
             before,
             or_there: _,
+            chosen: _,
+            made: _,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {

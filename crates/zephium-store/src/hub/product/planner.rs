@@ -490,7 +490,11 @@ impl Edit<'_> {
                             }
                             TaskChange::Reopen => {
                                 require(next.state.closed())?;
-                                next.state = TaskState::Ready
+                                // What was made for it is there to be looked at.
+                                next.state = match self.made_for(id)? {
+                                    true => TaskState::NeedsYou,
+                                    false => TaskState::Ready,
+                                }
                             }
                             TaskChange::MoveTo(state) => {
                                 require(

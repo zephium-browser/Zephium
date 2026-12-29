@@ -136,7 +136,7 @@ impl<H: Capture> Check<'_, H> {
                     if !std::mem::replace(seen, true) {
                         self.picture(name, None).await?;
                     }
-                    self.update(|s, _, cx| s.answer_session(card, 0, cx))?;
+                    self.update(|s, w, cx| s.answer_session(card, 0, w, cx))?;
                 }
                 if live.is_some()
                     && !works

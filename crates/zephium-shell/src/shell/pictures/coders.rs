@@ -4,7 +4,7 @@
 use super::sessions::{look, put, rect, session, session_on, Teller};
 use super::*;
 use crate::model::Open;
-use crate::shell::sessions::Copy;
+use crate::shell::sessions::{Copy, SessionIntent};
 use zephium_host::cards::outside::protocol::{
     self as agent, AttachmentKind as Kind, FileChangeKind as How, ItemStatus,
 };
@@ -208,6 +208,15 @@ pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One line of long ones that changes.
+const WARMER: &str = "@@ -36,5 +36,5 @@
+   h1 { position: absolute; inset: 0; display: grid; place-items: center; margin: 0;
+-    z-index: 4; font: 400 clamp(2.5rem, 9.5vw, 9rem)/1 Georgia, serif;
++    z-index: 4; color: #ffcd9d; font: 400 clamp(2.7rem, 10.3vw, 9.7rem)/1 Georgia, serif;
+     letter-spacing: .24em; padding-left: .24em; white-space: nowrap;
+     text-shadow: 0 0 40px #0008; animation: rise 2s 4s ease-out both; }
+";
+
 /// The film as it is told by second `at`.
 fn sink(card: CardId, at: u32) -> Teller {
     let provider = agent::Provider::Codex;
@@ -259,21 +268,43 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         tell(shots, sink(card, at), Some(made), camera, name)?;
     }
     // It asks before the next change, in the column beside its page.
-    let mut asks = sink(card, 100);
-    asks.asks("“Sun”: Let it sink slower.", &[])
-        .says("I’ll let the sun take longer, and keep the title after it.");
-    let change = agent::RequestKind::Edit {
-        files: vec!["/Users/ada/low-tide/index.html".into()],
-        diff: Some(format!("{FIX}\n{PAGE}")),
-        reason: None,
-    };
-    let answers = [
-        ("Allow once", agent::OptionKind::AllowOnce),
-        ("Decline", agent::OptionKind::Deny),
-    ];
-    asks.wants(change, &answers);
-    tell(shots, asks, Some(made), camera, "asks")?;
-    Ok(())
+    for (diff, name) in [
+        (format!("{FIX}\n{PAGE}"), "asks"),
+        (WARMER.to_owned(), "asks-small"),
+    ] {
+        let mut asks = sink(card, 100);
+        asks.asks("“Sun”: Let it sink slower.", &[])
+            .says("I’ll let the sun take longer, and keep the title after it.");
+        let change = agent::RequestKind::Edit {
+            files: vec!["/Users/ada/low-tide/index.html".into()],
+            diff: Some(diff),
+            reason: None,
+        };
+        let answers = [
+            ("Allow once", agent::OptionKind::AllowOnce),
+            ("Decline", agent::OptionKind::Deny),
+        ];
+        asks.wants(change, &answers);
+        tell(shots, asks, Some(made), camera, name)?;
+    }
+    // The new file as a whole.
+    tell(shots, sink(card, 10), Some(made), camera, "made")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.session_intent(&SessionIntent::File(card, 0), w, cx))?;
+    shots.take("file")?;
+    // The next one, before it begins: once nothing is known, once its model.
+    let told = sink(card, 1).work.can.clone();
+    begin(shots, "Rain")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.begin_session(agent::Provider::Codex, w, cx))?;
+    shots.take("begins-first")?;
+    shots.bench.update(|s, _, cx| {
+        s.working.has_told(agent::Provider::Codex, told, "GPT-6.3");
+        cx.notify();
+    })?;
+    shots.take("begins")
 }
 
 /// A program that runs in its own window comes in with a task.
