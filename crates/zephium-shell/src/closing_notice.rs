@@ -118,7 +118,9 @@ fn run(stop: HANDLE) -> bool {
             && WaitForSingleObject(stop, 0) != WAIT_OBJECT_0
             && SetWindowPos(
                 hwnd,
-                None,
+                // It never takes the keyboard, so nothing else would bring it out
+                // from behind the program that asked for Zephium.
+                Some(HWND_TOPMOST),
                 (area.left + area.right - width) / 2,
                 (area.top + area.bottom - height) / 2,
                 width,
