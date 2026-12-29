@@ -123,10 +123,11 @@ test("Settings takes the whole column and returns to the same web tab", async ()
     .getByRole("searchbox", { name: "Search settings" });
   await search.click();
   await expect.element(search).toHaveFocus();
-  const header = screen.container.querySelector(".settings-panel-header")!;
-  expect(search.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
-    header.getBoundingClientRect().bottom,
-  );
+  const header = screen.container.querySelector(".settings-panel-header")!.getBoundingClientRect();
+  const field = screen.container.querySelector(".settings-sidebar-search")!.getBoundingClientRect();
+  expect(field.top).toBeGreaterThanOrEqual(header.bottom);
+  expect(field.left).toBe(header.left);
+  expect(field.right).toBe(header.right);
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
   emitNativeEvent("browserReturn", { ...items, projection_revision: nextRevision() });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
