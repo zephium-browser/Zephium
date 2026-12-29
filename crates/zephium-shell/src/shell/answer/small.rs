@@ -37,7 +37,7 @@ impl AnswerLayer {
         let sight = Sight::still(width, Scale(across / width), cx.look());
         let trace = self.trace(cx);
         match &doc.stands {
-            Some(layout) => self.column(doc, layout, width, (&sight, &trace), cx),
+            Some(layout) => self.column(doc, layout, (width, false), (&sight, &trace), cx),
             None if doc.written() => {
                 self.paper_of(doc, width, (&sight, &trace), (false, false), cx)
             }

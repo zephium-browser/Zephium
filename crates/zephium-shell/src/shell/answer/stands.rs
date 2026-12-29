@@ -61,6 +61,8 @@ struct On<'a> {
     width: f32,
     /// It lies on the canvas, and not in a column beside a page.
     free: bool,
+    /// What it comes to is told above it already.
+    led: bool,
 }
 
 impl On<'_> {
@@ -203,7 +205,7 @@ impl AnswerLayer {
         &mut self,
         doc: &AnswerView,
         layout: &Layout,
-        width: f32,
+        (width, led): (f32, bool),
         (sight, trace): (&Sight, &Trace),
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -215,6 +217,7 @@ impl AnswerLayer {
             trace,
             width,
             free: false,
+            led,
         };
         self.stand(layout, on, None, cx).into_any_element()
     }
@@ -237,6 +240,7 @@ impl AnswerLayer {
             trace: &trace,
             width,
             free: true,
+            led: false,
         };
         self.reads.went.clear();
         let (reads, small) = match layout.stands {
@@ -454,11 +458,17 @@ impl AnswerLayer {
 
     /// What it comes to, and the few words that decide.
     fn verdict(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> AnyElement {
+        if on.led {
+            let turned = layout.turned.as_ref();
+            let turned = turned.map(|why| self.turned(why, on, cx));
+            return div().children(turned).into_any_element();
+        }
         let (s, ink) = (on.sight.scale, on.sight.look.ink);
-        let step = if on.both() {
-            text::display()
-        } else {
-            text::heading()
+        // In a conversation it is the first thing said, and no headline.
+        let step = match (on.free, on.both()) {
+            (false, _) => text::title(),
+            (_, true) => text::display(),
+            _ => text::heading(),
         };
         let head = layout
             .head
@@ -561,7 +571,10 @@ impl AnswerLayer {
         } else {
             text::reading()
         };
-        let ink = on.sight.look.ink.secondary;
+        let ink = match on.free {
+            true => on.sight.look.ink.secondary,
+            false => on.sight.look.ink.primary,
+        };
         let mut told = Vec::new();
         for (i, words) in words.iter().enumerate() {
             let drawn = Prose {
@@ -591,7 +604,7 @@ impl AnswerLayer {
         }
         // One paragraph never leaves a word alone on its last line.
         let most = match &words[..] {
-            [only] => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
+            [only] if on.free => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
             _ => LINE,
         };
         let told = div()

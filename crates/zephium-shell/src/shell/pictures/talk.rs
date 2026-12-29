@@ -23,6 +23,13 @@ the flat at Lange Gasse 12\nas of 31 March. Please confirm.\n```\n\n| Leave by |
 |---|---|\n| 12 January | €2,400 |\n| 31 March | €1,600 |\n\nI would send it by registered post \
 this week. That way the date is beyond doubt.";
 
+const LEAVES: (&str, &str) = (
+    "Leave before 12 January, it saves you €800",
+    "After that day the landlord keeps one month’s rent, whatever the reason. Staying until March \
+     brings you nothing the contract would pay for.\n\n- Give notice in writing this week.\n- Ask \
+     for the date of the handover at the same time.",
+);
+
 fn view(words: &str, page: Option<CardId>) -> Rc<AnswerView> {
     let mut reading = Reading::default();
     let parts = reading.read(words, true).to_vec();
@@ -49,6 +56,28 @@ fn view(words: &str, page: Option<CardId>) -> Rc<AnswerView> {
         stands: None,
         road: None,
     })
+}
+
+/// The same as the agent composes it: what it comes to, and why.
+fn composed(head: &str, words: &str, page: CardId) -> Rc<AnswerView> {
+    use zephium_host::cards::runs;
+    let mut view = Rc::unwrap_or_clone(view(words, Some(page)));
+    for block in &mut view.blocks {
+        block.id += 1;
+    }
+    let text = head.to_owned();
+    let head = Part::Written(Section::Title { text });
+    view.blocks.insert(0, Block { id: 0, part: head });
+    let written = |b: &Block| {
+        let Part::Written(section) = b.part.clone() else {
+            return None;
+        };
+        let part = runs::Part::Written { section };
+        Some(runs::Block { id: b.id, part })
+    };
+    let blocks: Vec<_> = view.blocks.iter().filter_map(written).collect();
+    view.stands = answer::stands_as(runs::Layout::of(&blocks, &[], ""));
+    Rc::new(view)
 }
 
 fn plain(words: &str) -> Option<Section> {
@@ -226,6 +255,29 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     tell(shots, |s, _, cx| talks(s, None, Some(page), cx))?;
     shots.take("08-page-said")?;
+    // One it composed comes word by word as well.
+    tell(shots, |s, _, cx| {
+        s.dialogue.update(cx, |d, cx| {
+            let mut ask = |live, view| {
+                let came = Came {
+                    live,
+                    now: "Writing the answer".into(),
+                    read: "Read 1 page".into(),
+                    view,
+                    ..Came::default()
+                };
+                let asked = "Is it worth staying until March?".into();
+                d.pretend(5_u128.into(), asked, (Some(page), None), came);
+            };
+            ask(true, None);
+            let (head, words) = LEAVES;
+            ask(false, Some(composed(head, words, page)));
+            cx.notify();
+        })
+    })?;
+    shots.film("08a-told", 12)?;
+    shots.rest()?;
+    shots.take("08a-told-all")?;
     // The words never got through.
     tell(shots, |s, w, cx| {
         let asked = "What do people who own it say after a year?";

@@ -75,6 +75,8 @@ pub(in crate::shell) struct Lies {
 #[derive(Default)]
 pub(in crate::shell) struct Came {
     pub live: bool,
+    /// It was asked beside a page, and is answered there in full.
+    pub aside: bool,
     /// What was said to it after it was asked, as the run has it.
     pub said: Vec<SharedString>,
     /// What it is at, for as long as it is.
@@ -160,8 +162,8 @@ enum Row {
     Words(ResourceId, u16),
     /// A stretch of the answer.
     Part(ResourceId, answer::Stretch, Option<usize>),
-    /// The answer as one thing.
-    Whole(ResourceId),
+    /// The answer as one thing, or what of it follows on what is told.
+    Whole(ResourceId, bool),
     Short(ResourceId),
     Lies(ResourceId),
     Asks(ResourceId),
@@ -244,7 +246,7 @@ impl Turn {
 
     /// Said shortly here, because the answer itself is in sight.
     fn is_short(&self) -> bool {
-        self.page.is_none() || self.came.brief
+        !self.came.aside || self.came.brief
     }
 
     fn count(&mut self) {
@@ -350,7 +352,9 @@ impl Dialogue {
 
     /// Which runs there are, the oldest first. Those that are gone are
     /// forgotten. One that goes on from no other begins a conversation.
-    pub fn list(&mut self, all: Vec<Listed>) {
+    pub fn list(&mut self, mut all: Vec<Listed>) {
+        // The canvas has them in the order in which they lie there.
+        all.sort_by_key(|one| one.run);
         let mut before = std::mem::take(&mut self.turns);
         let newest = all.last().map(|l| l.run);
         if let Some(run) = newest.filter(|run| !before.contains_key(run)) {
@@ -569,6 +573,7 @@ impl Dialogue {
         let turn = turn.or_insert_with(|| Turn::new(asked, page, first));
         turn.heard(&came.said);
         (turn.about, turn.came) = (about, came);
+        turn.came.aside = page.is_some();
         turn.count();
         if new && !turn.came.live {
             turn.step(std::time::Instant::now(), Manner::Now);
@@ -611,17 +616,15 @@ impl Dialogue {
             } else if short {
                 rows.push(Row::Short(run));
             } else if let Some(view) = &came.view {
-                if view.stands.is_some() || !view.written() {
-                    rows.push(Row::Whole(run));
-                } else {
-                    let mut before = None;
-                    for part in answer::stretches(view) {
-                        if part.0 > whole {
-                            break;
-                        }
-                        rows.push(Row::Part(run, part, before));
-                        before = Some(part.0);
-                    }
+                let (parts, more) = answer::told_parts(view);
+                let mut before = None;
+                for part in parts.iter().take_while(|part| part.0 <= whole) {
+                    rows.push(Row::Part(run, *part, before));
+                    before = Some(part.0);
+                }
+                // What stands as one comes once all before it is said.
+                if more && (parts.len() <= whole || !turn.comes) {
+                    rows.push(Row::Whole(run, !parts.is_empty()));
                 }
             }
             let all = !turn.comes;
@@ -731,7 +734,7 @@ impl Dialogue {
             | Row::Did(run)
             | Row::Words(run, _)
             | Row::Part(run, ..)
-            | Row::Whole(run)
+            | Row::Whole(run, _)
             | Row::Short(run)
             | Row::Lies(run)
             | Row::Asks(run)
@@ -836,7 +839,8 @@ impl Dialogue {
             Row::Asked(_) => {
                 // Said once, for as long as it stays the same page.
                 let before = self.before(run);
-                let before = before.is_some_and(|before| before.page == turn.page);
+                let before =
+                    before.is_some_and(|before| before.came.aside && before.page == turn.page);
                 let about = turn.about.clone().filter(|_| !before);
                 self.asked(&turn.asked, Some((run, about)), n, cx)
             }
@@ -884,16 +888,16 @@ impl Dialogue {
                     layer.margin_part(&view, (part, before, last.as_ref()), wide, &trace, cx)
                 })?
             }
-            Row::Whole(_) => {
+            Row::Whole(_, led) => {
                 let view = came.view.clone()?;
                 let trace = self.trace(run, n, cx);
                 let marks = match view.written() {
                     true => vec![],
                     false => self.links(&view, &trace, cx),
                 };
-                let parts = self
-                    .answers
-                    .update(cx, |layer, cx| layer.margin(&view, wide, trace, marks, cx));
+                let parts = self.answers.update(cx, |layer, cx| {
+                    layer.margin(&view, wide, trace, (marks, led), cx)
+                });
                 div()
                     .flex()
                     .flex_col()

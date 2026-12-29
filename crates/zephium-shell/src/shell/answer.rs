@@ -44,7 +44,7 @@ pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
 pub(in crate::shell) use stands::stands_as;
 pub use world::{Listing, Twofold};
-pub(in crate::shell) use written::{stretches, Stretch};
+pub(in crate::shell) use written::{told_parts, Stretch};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
 pub type Cite = u16;

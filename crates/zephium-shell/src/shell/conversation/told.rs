@@ -176,10 +176,11 @@ impl Shell {
             .iter()
             .filter_map(|Listed { run, page, .. }| {
                 let row = state.runs.entries.get(run)?;
+                let page = page.filter(|_| row.beside);
                 let same = known.knows(*run, row) && !(turned && page.is_some());
                 (!same).then(|| {
                     let about = page.and_then(|page| self.asked_about(page, row));
-                    (*run, row.clone(), (about, self.came(row, *page)))
+                    (*run, row.clone(), (about, self.came(row, page)))
                 })
             })
             .collect();
@@ -315,6 +316,7 @@ impl Shell {
         let (did, read) = self.did(row);
         let over = !row.live && row.state != p::TaskState::Done;
         Came {
+            aside: page.is_some(),
             live: row.live,
             said: row.said.iter().map(SharedString::from).collect(),
             now: match row.live {

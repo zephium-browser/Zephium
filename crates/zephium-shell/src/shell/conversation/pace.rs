@@ -322,7 +322,15 @@ pub(in crate::shell) fn cut(part: &Section, n: usize, calm: bool) -> Option<Sect
                 measures: measures.clone(),
             })
         }
-        // A heading or a picture is there or it is not.
+        Section::Title { text } | Section::Heading { text } => {
+            let text = text[..ends(text)].to_owned();
+            let title = matches!(part, Section::Title { .. });
+            (!text.is_empty()).then_some(match title {
+                true => Section::Title { text },
+                false => Section::Heading { text },
+            })
+        }
+        // A picture is there or it is not.
         _ => None,
     }
 }

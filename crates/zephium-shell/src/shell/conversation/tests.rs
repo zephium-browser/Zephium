@@ -97,7 +97,8 @@ fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
                 };
                 let runs = |d: &super::dialogue::Dialogue| d.runs().collect::<Vec<_>>();
                 let ids = |of: &[u128]| of.iter().map(|n| ResourceId::from(*n)).collect::<Vec<_>>();
-                d.list(vec![one(1, None), one(2, Some(1)), one(3, None)]);
+                // As they lie on the canvas, which is not when they were asked.
+                d.list(vec![one(3, None), one(1, None), one(2, Some(1))]);
                 d.stands(None, None, None, cx);
                 assert_eq!(runs(d), ids(&[3]), "the latest is there after a restart");
                 let firsts: Vec<_> = d.conversations().iter().map(|c| c.first).collect();

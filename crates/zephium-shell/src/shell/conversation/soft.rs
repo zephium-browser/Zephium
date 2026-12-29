@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{
     div, point, px, AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId,
     GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    ParentElement as _, Pixels, Styled as _, Window,
+    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use zephium_ui::tokens::space;
 
@@ -87,6 +87,9 @@ impl Element for Softened {
                     .id(("soft", slice))
                     .w(at.size.width)
                     .opacity(part * part * (3. - 2. * part))
+                    // Only to be seen. The row itself is there to be read out.
+                    .role(gpui::Role::Group)
+                    .a11y_synthetic_children(|copy| copy.parent_node().set_hidden())
                     .child((self.again)(*row, window, cx))
                     .into_any_element();
                 let room = gpui::size(

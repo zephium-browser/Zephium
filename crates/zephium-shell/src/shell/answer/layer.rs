@@ -199,7 +199,7 @@ impl AnswerLayer {
         doc: &AnswerView,
         width: f32,
         trace: Trace,
-        marks: Vec<Vec<AnyElement>>,
+        (marks, led): (Vec<Vec<AnyElement>>, bool),
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         use zephium_ui::{
@@ -208,7 +208,7 @@ impl AnswerLayer {
         };
         let sight = Sight::still(width, Scale(1.), cx.look());
         if let Some(layout) = &doc.stands {
-            return vec![self.column(doc, layout, width, (&sight, &trace), cx)];
+            return vec![self.column(doc, layout, (width, led), (&sight, &trace), cx)];
         }
         if doc.written() {
             return vec![self.paper_of(doc, width, (&sight, &trace), (false, false), cx)];

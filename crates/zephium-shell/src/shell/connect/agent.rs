@@ -948,6 +948,18 @@ impl Shell {
                 }
             }
         }
+        // A page of theirs is only read in their sight. Where it lies out of it
+        // the view goes there, or the run would wait for them to open it.
+        if let Some((id, page, _)) = seen.filter(|_| row.by.is_none() && row.live)
+            && self.connected.agent.shown != Some((id, None))
+            && self.place == Place::Canvas
+            && !self.canvas.read(cx).touched()
+            && !state.canvas.bindings.anonymous.contains(&id)
+            && !self.pages.borrow().presented(id)
+        {
+            self.connected.agent.shown = Some((id, None));
+            self.look_near(page, board::READABLE, cx);
+        }
         let Some(parent) = cards
             .values()
             .find(|c| c.kind == p::CardKind::AgentSession(key.run))
@@ -1401,8 +1413,10 @@ impl Shell {
             _ => return,
         };
         if let Some(ask) = result {
-            self.then(m::Ask::Run(ask), |s, d, _, cx| {
-                if d.is_none() {
+            // One that ended in the meantime has nothing left to stop.
+            let stops = matches!(i, Stop(_) | Cancel(_));
+            self.then(m::Ask::Run(ask), move |s, d, _, cx| {
+                if d.is_none() && !(stops && !s.connected.agent.live) {
                     s.notice("The run could not accept that change", cx)
                 }
             });

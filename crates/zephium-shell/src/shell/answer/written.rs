@@ -2,7 +2,9 @@
 //! words, so that the eye never leaves its edge.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Chapter, Item, Section, Span, Spot, Style, Wait, Words};
+use zephium_host::cards::runs::{
+    spoken, Chapter, Item, Section, Span, Spot, Stands, Style, Wait, Words,
+};
 use zephium_ui::parts::answer::{
     self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
     Snippet, Strip, Thing, Trace, Way,
@@ -20,6 +22,8 @@ use super::*;
 pub(super) const MEASURE: f32 = 616.;
 /// This few letters are read at one glance, and are set for it.
 const GLANCE: usize = 90;
+/// In a column no wider than this a head is no headline.
+const NARROW: f32 = 480.;
 
 impl Block {
     /// Whether it is part of a written page.
@@ -113,7 +117,7 @@ impl AnswerView {
 pub(in crate::shell) type Stretch = (usize, usize);
 
 /// What of a written page stands below one another.
-pub(in crate::shell) fn stretches(doc: &AnswerView) -> Vec<Stretch> {
+fn stretches(doc: &AnswerView) -> Vec<Stretch> {
     let mut out: Vec<Stretch> = vec![];
     for (i, block) in doc.blocks.iter().enumerate() {
         if matches!(section(block), Some(Section::Next { .. })) {
@@ -127,6 +131,35 @@ pub(in crate::shell) fn stretches(doc: &AnswerView) -> Vec<Stretch> {
         }
     }
     out
+}
+
+/// What of an answer is told line by line where it is told in a conversation,
+/// and whether something follows that stands as one thing.
+pub(in crate::shell) fn told_parts(doc: &AnswerView) -> (Vec<Stretch>, bool) {
+    if !doc.written() {
+        return (vec![], true);
+    }
+    let all = stretches(doc);
+    let Some(layout) = &doc.stands else {
+        return (all, false);
+    };
+    match layout.stands {
+        Stands::Page | Stands::Said if doc.road.is_none() => return (all, false),
+        // Their head is a part of what they show.
+        Stands::Work { .. } | Stands::Fact(_) => return (vec![], true),
+        _ => {}
+    }
+    let of = |part: &Stretch| section(&doc.blocks[part.0]);
+    let says = |s: &Section| matches!(s, Section::Title { .. } | Section::Text { .. });
+    let lead: Vec<Stretch> = (all.into_iter())
+        .take_while(|part| of(part).is_some_and(says))
+        .collect();
+    let words = |part: &&Stretch| matches!(of(part), Some(Section::Text { .. }));
+    // What is said further below would be left out.
+    match lead.iter().filter(words).count() == layout.words.len() {
+        true => (lead, true),
+        false => (vec![], true),
+    }
 }
 
 /// How the block at `at` is said. A few words that are the whole answer are
@@ -449,7 +482,11 @@ impl AnswerLayer {
             self.strip(doc, id, blocks.iter(), (room, None), sight, cx)?
         } else {
             let block = last.unwrap_or(&blocks[0]);
-            let voice = voice(doc, at);
+            // In a narrow column nothing is said louder than the rest.
+            let voice = match voice(doc, at) {
+                Voice::Glance | Voice::Opens if room < NARROW => Voice::Goes,
+                voice => voice,
+            };
             self.piece(doc, block, room, voice, (sight, trace), live, cx)?
         };
         let before = before.and_then(|n| doc.blocks.get(n));
@@ -585,8 +622,11 @@ impl AnswerLayer {
         };
         let drawn = match section {
             Section::Title { text: words } => {
-                look::words(words.clone(), text::heading(), 4, look.ink.primary, s)
-                    .into_any_element()
+                let step = match width < NARROW {
+                    true => text::title(),
+                    false => text::heading(),
+                };
+                look::words(words.clone(), step, 4, look.ink.primary, s).into_any_element()
             }
             Section::Heading { text: words } => {
                 let (step, ink) = (heading(), look.ink.primary);
