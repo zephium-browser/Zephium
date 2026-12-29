@@ -281,7 +281,11 @@ impl EngineHost {
     }
 
     #[cfg(windows)]
-    pub(super) fn renewed_capture(id: ItemId, epoch: NavigationEpoch, tracks: &std::rc::Rc<Tracks>) {
+    pub(super) fn renewed_capture(
+        id: ItemId,
+        epoch: NavigationEpoch,
+        tracks: &std::rc::Rc<Tracks>,
+    ) {
         if tracks.revoked.get().is_none() || !tracks.stopping.get().is_capturing() {
             return;
         }
@@ -465,23 +469,24 @@ impl EngineHost {
         // The global binding can be shadowed. Use the actual window and the
         // non-configurable document-start hook, in one host-initiated call.
         let expression = "this.__zephium_tracks_v1__?.('stop','all')";
-        let sent = crate::platform::cosmetic_pull::evaluate(&view.view, expression, move |answer| {
-            let Some(answer) = answer else { return };
-            let _ = super::try_with(move |host| {
-                let Some(view) = host.views.get(&id) else {
-                    return;
-                };
-                let Some(epoch) = view.navigation.current_committed() else {
-                    return;
-                };
-                if epoch.presentation_id() == navigation
-                    && view.event_permit.matches_token(&token)
-                    && view.tracks.confirm_stop(&request, &answer)
-                {
-                    host.publish_capture(id, view, epoch);
-                }
+        let sent =
+            crate::platform::cosmetic_pull::evaluate(&view.view, expression, move |answer| {
+                let Some(answer) = answer else { return };
+                let _ = super::try_with(move |host| {
+                    let Some(view) = host.views.get(&id) else {
+                        return;
+                    };
+                    let Some(epoch) = view.navigation.current_committed() else {
+                        return;
+                    };
+                    if epoch.presentation_id() == navigation
+                        && view.event_permit.matches_token(&token)
+                        && view.tracks.confirm_stop(&request, &answer)
+                    {
+                        host.publish_capture(id, view, epoch);
+                    }
+                });
             });
-        });
         if !sent {
             // Still attempt Stop when the result channel is unavailable.
             view.tracks.stop_request.take();
