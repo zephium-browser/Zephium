@@ -71,6 +71,21 @@ Signing and publication belong to the maintainer's
 native development executables; inspect [the runner](scripts/dev-sign-run.sh)
 before using it in unattended work.
 
+For an interactive Linux foundation run, use the same bubblewrap probe as
+Linux CI and check the display and development packages before compiling:
+
+```sh
+bash scripts/linux-dev.sh --check
+bash scripts/linux-dev.sh
+```
+
+Both commands require `bwrap` (the `bubblewrap` package). The second starts
+`pnpm dev` with fresh XDG data, configuration, cache and state directories
+under the printed profile path. It keeps the desktop session and leaves
+the directory available for inspection after exit. The browser still checks
+the loaded WebKitGTK runtime at startup. To exercise the launcher with
+simulated dependencies, run `bash scripts/test-linux-dev.sh`.
+
 For interface assets without launching the native browser:
 
 ```sh
