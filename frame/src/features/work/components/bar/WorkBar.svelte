@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import { keymap } from "$domain/keymap";
   import { uiCommands } from "$domain/ui-commands";
@@ -8,8 +8,7 @@
   import { IS_MAC } from "$shared/platform";
   import { ArrowUp02Icon, Mic01Icon } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
-
-  const loadVoice = () => import("./VoiceView.svelte");
+  import Dictation from "./Dictation.svelte";
 
   let {
     value = $bindable(""),
@@ -133,6 +132,12 @@
     else if (!disabled) dictating = true;
   }
 
+  async function closeVoice() {
+    dictating = false;
+    await tick();
+    if (!dictating) textarea?.focus();
+  }
+
   /** The words join what is already there, ready to read over and send. */
   function commit(text: string) {
     const before = value.trimEnd();
@@ -214,11 +219,7 @@
     {/if}
     <div class="field">
       {#if dictating}<div class="row">
-          {#await loadVoice() then view}<view.default
-              bind:this={voice}
-              oncommit={commit}
-              onclose={() => (dictating = false)}
-            />{/await}
+          <Dictation bind:this={voice} oncommit={commit} onclose={closeVoice} />
         </div>{/if}
       <div class="row" hidden={dictating}>
         {#if attach}<div class="side lead" inert={!engaged}>

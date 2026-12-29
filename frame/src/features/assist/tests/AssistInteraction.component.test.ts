@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { PageAssistPickResponseV1, PageAssistStatusV1 } from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
+import { loadModelPicker } from "$features/work";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PanelStage from "./PanelStage.svelte";
 import { setTabs, tab } from "./tabs-stub.svelte";
@@ -48,8 +49,18 @@ const native = vi.hoisted(() => ({
   remove: vi.fn(async () => true),
   url: vi.fn(async () => ({ accepted: true, operation_id: null })),
   surface: vi.fn(async () => true),
+  startVoice: vi.fn(async (_request: string) => ({
+    take: 7,
+    engine: "on_device" as const,
+    fault: null,
+  })),
+  cancelVoice: vi.fn(async () => true),
 }));
 
+vi.mock("$features/work", async (importOriginal) => {
+  const work = await importOriginal<typeof import("$features/work")>();
+  return { ...work, loadModelPicker: vi.fn(work.loadModelPicker) };
+});
 vi.mock("$domain/tabs", async () => ({ tabs: (await import("./tabs-stub.svelte")).tabs }));
 vi.mock("$domain/surface", () => ({ surface: { open: native.surface } }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -61,6 +72,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       native.statusCalls++;
       return native.status!;
     },
+    voiceStart: native.startVoice,
+    voiceCancel: native.cancelVoice,
     pageAssistAsk: native.ask,
     pageAssistStop: native.stop,
     pageAssistFocus: native.focus,
@@ -130,6 +143,32 @@ test("Enter sends with the page in front; Shift+Enter only adds a line; × leave
   expect(native.ask).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [] }));
 });
 
+test("a failed picker import can be retried without losing the question", async () => {
+  const load = vi.mocked(loadModelPicker);
+  load.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const { screen, field, onclose } = await open(status());
+  const retry = screen.getByRole("button", { name: /Models.*Try again/u });
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  await field.fill("Read this page");
+  const input = field.element() as HTMLTextAreaElement;
+  input.setSelectionRange(5, 9);
+  await retry.click();
+  await expect.poll(() => load.mock.calls.length).toBe(2);
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: /Model: GPT-6 Luna/u })).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  expect(field.element()).toBe(input);
+  expect(input.value).toBe("Read this page");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 9]);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(onclose).not.toHaveBeenCalled();
+  expect(native.ask).not.toHaveBeenCalled();
+});
+
 test("words typed while a question is on its way stay in the field", async () => {
   let accept!: (value: { reply: number; fault: null }) => void;
   native.ask.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
@@ -155,6 +194,35 @@ test("a suggestion sends itself with the page", async () => {
       attachments: [{ kind: "page", tab: TAB }],
     }),
   );
+});
+
+test("Escape cancels dictation before it closes the panel", async () => {
+  const { screen, field, onclose } = await open(status());
+  await screen.getByRole("button", { name: "Dictate", exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: "Stop and insert" })).toHaveFocus();
+  expect(native.startVoice).toHaveBeenCalledOnce();
+  const [request] = native.startVoice.mock.calls[0]!;
+
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => native.cancelVoice).toHaveBeenCalledWith(request, 7);
+  await expect.element(field).toHaveFocus();
+  expect(onclose).not.toHaveBeenCalled();
+
+  await field.fill("Read this page");
+  emitNativeEvent("voiceChanged", {
+    request,
+    take: 7,
+    phase: "done",
+    engine: "on_device",
+    partial: null,
+    text: "Late transcript",
+    fault: null,
+  });
+  await expect.element(field).toHaveValue("Read this page");
+  await userEvent.keyboard("{Escape}");
+  expect(onclose).toHaveBeenCalledOnce();
+  expect(native.cancelVoice).toHaveBeenCalledOnce();
+  await screen.unmount();
 });
 
 test("Escape closes the panel when chrome focus is outside its content", async () => {
