@@ -1,8 +1,11 @@
 use super::*;
 use zephium_core::product::Revision;
 
+pub(super) type Numbers = Vec<(CardId, Revision)>;
+
 pub(super) struct Snapshot {
-    cards: Vec<(CardId, Revision)>,
+    /// In the order they are numbered for whoever names them.
+    pub cards: Numbers,
     pointed: Option<CardId>,
     found: Vec<(String, String)>,
     pub serial: u64,

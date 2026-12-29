@@ -40,6 +40,8 @@ struct Turn {
     quote: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
     search: Option<CardId>,
     results: Vec<u64>,
+    /// Something of the same request was already done.
+    also: bool,
 }
 
 impl Turn {
@@ -74,9 +76,23 @@ impl Turn {
             } else {
                 vec![]
             },
+            also: false,
         }
     }
+    /// For what else was asked for in the same breath. Only what stays here and
+    /// can be taken back may follow, since what they see has changed by then.
+    fn further(s: &Shell, cards: view::Numbers, cx: &gpui::App) -> Self {
+        let mut next = Self::capture(s, None, cx);
+        next.view.cards = cards;
+        next.quote = None;
+        next.also = true;
+        next
+    }
     fn valid(&self, s: &Shell, cx: &gpui::App) -> bool {
+        // What was done first is still changing it.
+        if self.also {
+            return true;
+        }
         if self.page != s.front_card()
             || self.navigation
                 != self
@@ -102,6 +118,20 @@ impl Turn {
 
 const REFUSED: &str = "Couldn’t do that here.";
 const CUT: &str = "Stopped. Listening";
+
+/// It stays on the canvas and can be taken back.
+fn stays(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Search
+            | Action::Open
+            | Action::Result
+            | Action::Note
+            | Action::Task
+            | Action::Find
+            | Action::Arrange
+    )
+}
 
 fn label(action: Action) -> &'static str {
     match action {
@@ -398,15 +428,18 @@ impl Shell {
                 }
                 active.replied = true;
                 let text = label(call.action);
-                let status = self
-                    .voice
-                    .live
-                    .as_mut()
-                    .and_then(|a| a.turn.take())
-                    .filter(|t| t.valid(self, cx))
-                    .map_or(Status::Unavailable, |t| {
-                        self.act_live(call.action, call.text.trim(), t, w, cx)
-                    });
+                let turn = self.voice.live.as_mut().and_then(|a| a.turn.take());
+                let mut status = Status::Unavailable;
+                if let Some(turn) = turn.filter(|t| t.valid(self, cx)) {
+                    let cards = turn.view.cards.clone();
+                    status = self.act_live(call.action, call.text.trim(), turn, w, cx);
+                    if stays(call.action) {
+                        let turn = Turn::further(self, cards, cx);
+                        if let Some(active) = &mut self.voice.live {
+                            active.turn = Some(turn)
+                        }
+                    }
+                }
                 call.finish(status);
                 if matches!(status, Status::Unavailable) {
                     REFUSED
@@ -531,6 +564,7 @@ impl Shell {
             || self.places.open.is_some()
             || zephium_host::voice::contains_recognized_secret(text)
             || (action != Action::Status && text.is_empty())
+            || (turn.also && !stays(action))
             || text.len() > 1024
             || text.chars().any(|c| c.is_control() && c != '\n')
         {

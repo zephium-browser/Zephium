@@ -342,6 +342,21 @@ fn references_are_local_to_the_visible_turn() -> anyhow::Result<()> {
                 Status::Submitted
             ));
             assert_eq!(s.canvas_selection(cx), vec![right]);
+            // The second thing of one request keeps the numbers of the first,
+            // and nothing that leaves the canvas may follow.
+            let cards = Turn::capture(s, None, cx).view.cards;
+            s.select(left, cx);
+            for (action, words, fine) in [
+                (Action::Close, "@1", false),
+                (Action::Save, "note", false),
+                (Action::Agent, "Look into it", false),
+                (Action::Find, "@2", true),
+            ] {
+                let turn = Turn::further(s, cards.clone(), cx);
+                let status = s.act_live(action, words, turn, w, cx);
+                assert_eq!(matches!(status, Status::Submitted), fine);
+            }
+            assert_eq!(s.canvas_selection(cx), vec![cards[1].0]);
         })
     })
 }

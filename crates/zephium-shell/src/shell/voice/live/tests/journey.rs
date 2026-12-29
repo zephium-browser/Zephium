@@ -96,6 +96,9 @@ fn line(to: u16, cut: Arc<AtomicBool>) -> anyhow::Result<u16> {
 struct Step {
     say: String,
     expect: Vec<String>,
+    all: Vec<String>,
+    want: String,
+    select: String,
     over: bool,
     results: bool,
     silence: u64,
@@ -105,10 +108,17 @@ struct Step {
 impl From<&serde_json::Value> for Step {
     fn from(v: &serde_json::Value) -> Self {
         let is = |name: &str| v[name].as_bool().unwrap_or_default();
-        let expect = v["expect"].as_array().into_iter().flatten();
+        let word = |name: &str| v[name].as_str().unwrap_or_default().to_owned();
+        let list = |name: &str| -> Vec<String> {
+            let all = v[name].as_array().into_iter().flatten();
+            all.filter_map(|e| Some(e.as_str()?.into())).collect()
+        };
         Self {
-            say: v["say"].as_str().unwrap_or_default().into(),
-            expect: expect.filter_map(|e| Some(e.as_str()?.into())).collect(),
+            say: word("say"),
+            expect: list("expect"),
+            all: list("all"),
+            want: word("want"),
+            select: word("select"),
             over: is("over"),
             results: is("results"),
             silence: v["silence"].as_u64().unwrap_or_default(),
@@ -148,8 +158,13 @@ impl Talk<'_> {
         let mut call = None;
         let now = Instant::now();
         match &event {
-            Event::Thinking => came.thinking = Some(now),
-            Event::Hearing => came.settled = false,
+            Event::Thinking => {
+                came.thinking.get_or_insert(now);
+            }
+            Event::Hearing => {
+                came.settled = false;
+                came.thinking = None;
+            }
             Event::Caption { own: true, .. } => {
                 came.words.get_or_insert(now);
             }
@@ -287,8 +302,16 @@ fn spoken() -> anyhow::Result<()> {
                 let _ = ends.recv_timeout(Duration::from_millis(1));
                 continue;
             }
+            if !step.select.is_empty() {
+                talk.b.update(|s, _, cx| {
+                    let mut cards = s.cards().iter();
+                    let card = cards.find(|c| c.title.to_lowercase().contains(&step.select));
+                    let id = card.map(|c| c.id);
+                    id.map(|id| s.select(id, cx))
+                })?;
+            }
             let bytes = std::fs::read(path.join(format!("{n}.pcm")))?;
-            anyhow::ensure!(!bytes.is_empty() && bytes.len() < 480_000);
+            anyhow::ensure!(!bytes.is_empty() && bytes.len() < 720_000);
             while sounds.try_recv().is_ok() {}
             let samples = bytes.as_chunks::<2>().0.iter();
             start.send(samples.map(|p| i16::from_le_bytes(*p)).collect())?;
@@ -323,8 +346,12 @@ fn spoken() -> anyhow::Result<()> {
             let right = match actions[..] {
                 [] => step.expect.iter().any(|e| e == "spoken"),
                 [one] => step.expect.iter().any(|e| e == one) && came.calls[0].2 != REFUSED,
-                _ => false,
-            } && done
+                _ => actions == step.all && came.calls.iter().all(|c| c.2 != REFUSED),
+            } && came
+                .calls
+                .first()
+                .is_none_or(|c| c.1.to_lowercase().contains(&step.want))
+                && done
                 && came.ended.is_none();
             missed += usize::from(!right);
             println!(
@@ -355,7 +382,6 @@ fn spoken() -> anyhow::Result<()> {
                 let rows = [
                     ("sound.example/quiet", "Quiet headphones, compared"),
                     ("shop.example/hush", "Hush 4 headphones"),
-                    ("forum.example/trains", "Headphones for trains"),
                 ];
                 let found = crate::shell::search::tests::found("quiet headphones", &rows)?;
                 let found = found.as_ref().clone();

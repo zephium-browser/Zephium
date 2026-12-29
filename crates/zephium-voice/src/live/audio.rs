@@ -125,7 +125,8 @@ impl Device {
     }
     pub fn start(&mut self, audio: Arc<dyn Audio>) -> Result<(), Failure> {
         self.stop();
-        let (input, rx) = mpsc::channel(16);
+        // Two seconds, for a computer that is busy.
+        let (input, rx) = mpsc::channel(100);
         self.input = rx;
         self.last = Instant::now();
         self.received = false;
