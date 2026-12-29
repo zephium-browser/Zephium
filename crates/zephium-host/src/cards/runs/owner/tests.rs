@@ -276,10 +276,11 @@ fn every_change_but_streamed_words_is_told() {
     assert!(!differs(&|r| r.streaming = "The body".into()));
     let (id, card) = (ResourceId::generate(), CardId::generate());
     let text = || String::from("x");
-    let changes: [&dyn Fn(&mut RunView); 27] = [
+    let changes: [&dyn Fn(&mut RunView); 28] = [
         &|r| r.key = key(id),
         &|r| r.words = text(),
         &|r| r.said.push(text()),
+        &|r| r.beside = true,
         &|r| r.by = Some(text()),
         &|r| r.client = Some(id),
         &|r| r.state = TaskState::Done,

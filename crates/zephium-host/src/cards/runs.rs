@@ -422,7 +422,7 @@ impl Runs {
         self.check(key)?;
         self.at_rest().progress(key).await
     }
-    pub async fn said(&self, key: Key) -> Result<(String, Vec<String>)> {
+    pub async fn said(&self, key: Key) -> Result<(String, bool, Vec<String>)> {
         self.check(key)?;
         self.at_rest().said(key).await
     }

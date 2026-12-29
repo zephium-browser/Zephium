@@ -307,7 +307,7 @@ async fn what_was_said_to_it_outlives_the_app() {
     let key = run.key();
     drop(run);
     let product = crate::tests::reopen(&dir, service.product.clone(), scope).await;
-    let (asked, said) = self::service(product.clone()).said(key).await.unwrap();
+    let (asked, _, said) = self::service(product.clone()).said(key).await.unwrap();
     assert_eq!(asked, request.words);
     assert_eq!(said, ["Only the last week", "And in euros"]);
     product.close().await.unwrap();

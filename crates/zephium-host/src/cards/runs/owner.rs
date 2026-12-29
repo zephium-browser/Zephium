@@ -81,6 +81,8 @@ pub struct RunView {
     pub words: String,
     /// What they said to it since, in its order.
     pub said: Vec<String>,
+    /// It was asked beside a page, and not of what lies on the canvas.
+    pub beside: bool,
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
     pub client: Option<ResourceId>,
@@ -502,6 +504,7 @@ impl Book {
             }
         })
         .map_err(|_| Refusal::Busy)?;
+        let beside = matches!(&ask, Start(request) if request.beside);
         let (words, session) = match ask {
             Start(request) => (
                 request.words.clone(),
@@ -526,6 +529,7 @@ impl Book {
         let mut row = previous
             .take()
             .unwrap_or_else(|| RunView::new(session.key, words));
+        row.beside |= beside;
         row.state = TaskState::Running;
         row.live = true;
         let driver = Driver {
@@ -688,6 +692,7 @@ impl RunView {
             key,
             words,
             said,
+            beside,
             by,
             client,
             state,
@@ -727,6 +732,7 @@ impl RunView {
             || *error != before.error
             || *words != before.words
             || *said != before.said
+            || *beside != before.beside
             || *by != before.by
             || *client != before.client
             || *reading != before.reading
@@ -851,6 +857,7 @@ impl RunView {
             key,
             words,
             said: vec![],
+            beside: false,
             by: None,
             client: None,
             state: TaskState::Running,
@@ -926,7 +933,7 @@ impl RunView {
             let doc = runs.document(id).await?;
             row.document = Some(Arc::new(doc));
         }
-        (row.words, row.said) = runs.said(key).await?;
+        (row.words, row.beside, row.said) = runs.said(key).await?;
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
