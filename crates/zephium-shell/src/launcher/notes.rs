@@ -18,7 +18,7 @@ use zephium_find::{Found, Named, Sources, Thing, What};
 use zephium_host::product::Book;
 use zephium_ui::parts::inline::Rope;
 use zephium_ui::parts::Lead;
-use zephium_ui::tokens::space;
+use zephium_ui::tokens::{size, space};
 
 use super::{At, Deed, Kept, Launcher, Was};
 use crate::shell::places::books::{
@@ -810,6 +810,13 @@ impl Desk for Launcher {
     fn say(&mut self, words: &'static str, cx: &mut Context<Self>) {
         self.said = Some((false, words.into()));
         cx.notify();
+    }
+    fn room_above(&self) -> Pixels {
+        if self.notes.is_wide() {
+            size::launcher_edge()
+        } else {
+            Pixels::ZERO
+        }
     }
     /// The room itself is pressed to write on, see [`Launcher::leaf`].
     fn room_below(&self) -> Pixels {

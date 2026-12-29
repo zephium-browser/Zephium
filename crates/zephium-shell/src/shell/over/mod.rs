@@ -396,7 +396,6 @@ impl Shell {
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)
-                | What::Again(_)
                 | What::NewTask(_)
                 | What::Ask(_)
                 | What::NewNote(_) => return None,

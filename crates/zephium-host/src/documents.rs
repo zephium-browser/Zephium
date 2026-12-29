@@ -309,8 +309,13 @@ pub fn web_pdf(url: &str) -> bool {
 }
 
 pub fn cover(source: Arc<LocalPdf>, side: u32) -> Option<image::RgbaImage> {
-    let file = resolve(source).ok()?;
-    match crate::downloads::files::draw(&file.path, side.clamp(1, 1600))? {
+    picture(&resolve(source).ok()?.path, side)
+}
+
+/// What is in a file, as the system shows it: its first page, or the picture
+/// it is. Nothing where the system only has an icon for it.
+pub fn picture(path: &Path, side: u32) -> Option<image::RgbaImage> {
+    match crate::downloads::files::draw(path, side.clamp(1, 1600))? {
         crate::downloads::files::Face::Picture(image) => Some(Arc::unwrap_or_clone(image)),
         _ => None,
     }

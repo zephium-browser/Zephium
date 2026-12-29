@@ -1,14 +1,14 @@
 //! Something gets a key that opens it from any app. The next press is the key,
 //! and the launcher stays where it is.
 
-use gpui::{
-    div, AnyElement, Context, IntoElement as _, Keystroke, Modifiers, SharedString, Window,
-};
+use gpui::{Context, IntoElement as _, Keystroke, Modifiers, SharedString, Window};
 use zephium_find::{Found, What};
 use zephium_host::own_keys::OwnKey;
-use zephium_ui::parts::launcher::{Do, Face, Stage};
+use zephium_ui::parts::launcher::{Do, KeyCaps, Says};
 use zephium_ui::parts::ButtonKind;
+use zephium_ui::sign::Sign;
 
+use super::draw::Page;
 use super::{Change, Has, Hearing, Launcher, No, REFUSED};
 use crate::shell::places::keyboard::{caps, pressed_everywhere};
 
@@ -174,9 +174,9 @@ impl Launcher {
         cx.notify();
     }
 
-    pub(super) fn give_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn give_page(&mut self, window: &Window, cx: &mut Context<Self>) -> Page {
         let Some(gives) = &self.gives else {
-            return div().into_any_element();
+            return self.nothing("", cx);
         };
         let has = matches!(gives.no, Some(No::Has(_)));
         let mut does = Vec::with_capacity(2);
@@ -192,11 +192,16 @@ impl Launcher {
                 cx.notify();
             }),
         );
-        let stage = Stage {
-            face: Some(Face::Keys {
-                keys: caps(&gives.held, &gives.own.keys),
-                quiet: gives.no.is_some(),
-            }),
+        let pressed = caps(&gives.held, &gives.own.keys);
+        let says = Says {
+            lead: Some(self.sign_lead(Sign::Keyboard, cx)),
+            end: Some(
+                KeyCaps::new(pressed)
+                    .quiet(gives.no.is_some())
+                    .into_any_element(),
+            ),
+            // Whatever it says of the next keys, nothing moves for it.
+            room: 2,
             title: match &gives.no {
                 Some(no) => told(no, &gives.own),
                 None => format!("Press the shortcut for {}", gives.own.name).into(),
@@ -208,9 +213,9 @@ impl Launcher {
             }
             .into()],
             does,
-            ..Stage::default()
+            ..Says::default()
         };
-        self.page(stage, div().into_any_element())
+        self.says(says, Vec::new(), window)
     }
 }
 

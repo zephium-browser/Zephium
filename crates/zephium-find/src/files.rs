@@ -72,16 +72,21 @@ impl Files {
     }
 
     /// Takes the files out of the rows and gives those to show after
-    /// everything else. One that stands first, or that was opened before for
-    /// these words, stays where it is.
+    /// everything else. One that stands first or before what can be done, or
+    /// that was opened before for these words, stays where it is.
     pub fn part(&self, words: &str, rows: &mut Vec<Found>) -> Vec<Found> {
         let (mut stay, mut files) = (Vec::with_capacity(rows.len()), Vec::new());
-        for mut row in rows.drain(..) {
+        let command = |row: &Found| matches!(row.what, What::Command(_));
+        let command = rows.iter().rposition(command).unwrap_or_default();
+        let mut names = HashSet::new();
+        for (i, mut row) in rows.drain(..).enumerate() {
             let is_file = matches!(row.what, What::File(_));
+            let before = i < command && names.len() < SHOWN;
+            let before = before && is_file && names.insert(row.name.to_lowercase());
             if is_file && let Some(file) = self.all.iter().find(|file| file.what == row.what) {
                 row.detail.clone_from(&file.detail);
             }
-            if is_file && !stay.is_empty() && row.score < PICKED {
+            if is_file && !stay.is_empty() && !before && row.score < PICKED {
                 files.push(row);
             } else {
                 stay.push(row);

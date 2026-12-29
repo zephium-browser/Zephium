@@ -1,12 +1,14 @@
 //! What the words lead to for one who types them over any app. The person's
 //! own things come first, then their apps, the pages they know, their files,
-//! and the rest; what they picked before for these words comes before all.
+//! and what Zephium can do; what they picked before for these words comes before
+//! all but a thing that is called exactly that.
 
 use zephium_search::{Action, Suggestion};
 
-use crate::fit::{fold, Sure, Typed, BEGINS};
+use crate::fit::{self, fold, Sure, Typed, BEGINS};
 use crate::list::{Found, Sources, What};
 use crate::pages;
+use crate::steady::BETTER;
 use crate::words::{self, Meant, Reader};
 use crate::Thing;
 
@@ -37,7 +39,7 @@ const FEW: usize = 2;
 /// What was picked for the very same words comes before all that fits.
 pub(crate) const PICKED: f32 = 1000.;
 
-fn few(typed: &Typed) -> bool {
+pub(crate) fn few(typed: &Typed) -> bool {
     typed.plain.chars().count() <= FEW
 }
 
@@ -123,20 +125,109 @@ fn found(words: &str, sources: &Sources, many: usize) -> Vec<Found> {
         }
     }
     let mut rows = sources.ranked(words, many, worth, weigh);
-    // What was picked for these words before is what they mean.
-    if let Some(leaning) = sources.leaning(words) {
-        let meant = |row: &Found| {
-            let key = row.key.as_deref()?;
-            leaning.meant.iter().position(|meant| *meant == key)
-        };
-        rows.sort_by_key(|row| meant(row).unwrap_or(usize::MAX));
+    // What was picked for these words before is what they mean, unless
+    // something is called exactly that.
+    let leaning = sources.leaning(words);
+    if let Some(leaning) = &leaning {
         for row in &mut rows {
-            if let Some(at) = meant(row) {
+            let key = row.key.as_deref();
+            let at = leaning.meant.iter().position(|meant| Some(*meant) == key);
+            if is_called(row, &typed) {
+                row.score += PICKED * 2.;
+            } else if let Some(at) = at {
                 row.score += PICKED + (100 - at.min(100)) as f32;
             }
         }
+        rows.sort_by(|a, b| b.score.total_cmp(&a.score));
     }
-    sources.beside(crate::files::last(rows))
+    let mut rows = crate::files::last(rows);
+    let used = |row: &Found| {
+        let used = leaning.as_ref().zip(row.key.as_deref());
+        used.is_some_and(|(leaning, key)| leaning.used.contains(&key))
+    };
+    commands_below(&mut rows, &typed, sources, used);
+    sources.beside(rows)
+}
+
+/// One of the things somebody means by its whole name.
+fn is_called(row: &Found, typed: &Typed) -> bool {
+    let named = matches!(
+        row.what,
+        What::App(_)
+            | What::Own(_)
+            | What::Workspace(_)
+            | What::Note(_)
+            | What::Task(_)
+            | What::Workflow(_)
+            | What::Command(_)
+    );
+    named && fold(&row.name) == typed.plain
+}
+
+/// How much of a name the words are.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Part {
+    None,
+    Word,
+    Beginning,
+    Whole,
+}
+
+fn part(name: &str, typed: &Typed) -> Part {
+    if name == typed.plain {
+        Part::Whole
+    } else if name.starts_with(&typed.plain) {
+        Part::Beginning
+    } else if fit::name(&typed.plain, name).is_some_and(|fit| fit >= BEGINS) {
+        Part::Word
+    } else {
+        Part::None
+    }
+}
+
+/// What can be done stands below every app, page and file that has the words
+/// as well. Only what they did before for these words doesn't, and what is
+/// called exactly that only stands below an own thing of the same name.
+fn commands_below(
+    rows: &mut Vec<Found>,
+    typed: &Typed,
+    sources: &Sources,
+    used: impl Fn(&Found) -> bool,
+) {
+    // From the last one up, so that they keep their order among each other.
+    for at in (0..rows.len()).rev() {
+        let row = &rows[at];
+        if !matches!(row.what, What::Command(_)) || used(row) {
+            continue;
+        }
+        let called = is_called(row, typed);
+        let names = sources
+            .names(&row.what)
+            .iter()
+            .map(|name| part(name, typed));
+        let own = names.fold(
+            Part::None,
+            |most, part| if part > most { part } else { most },
+        );
+        // A file nobody opened of late is in nobody's way.
+        let counts = |other: &&Found| {
+            !matches!(other.what, What::Command(_))
+                && other.leads
+                && (!called || is_called(other, typed))
+                && (!matches!(other.what, What::File(_)) || sources.worth(&other.what) > 0.)
+                && part(&fold(&other.name), typed) >= own
+        };
+        let Some(below) = rows
+            .iter()
+            .rposition(|other| counts(&other))
+            .filter(|i| *i > at)
+        else {
+            continue;
+        };
+        let mut row = rows.remove(at);
+        row.score = row.score.min(rows[below - 1].score - BETTER - 1.);
+        rows.insert(below, row);
+    }
 }
 
 /// Everything the words lead to, for one who types them over any app.

@@ -239,6 +239,8 @@ fn row(entry: &Entry) -> Found {
         }
         Kind::Text | Kind::Colour | Kind::Code => line(&entry.head),
     };
+    let own = entry.called.as_ref().map(|(name, _)| name.clone());
+    let name = own.filter(|own| !own.is_empty()).unwrap_or(name);
     let what = What::Copied(entry.id);
     Found {
         key: what.key(),
@@ -423,7 +425,10 @@ impl Launcher {
                 called.extend(["phone", "device"]);
             }
             let (url, title) = entry.page.clone().unwrap_or_default();
-            let own = self.title_of(entry).unwrap_or_default();
+            let own = match &entry.called {
+                Some((name, short)) => format!("{name}\n{short}"),
+                None => self.title_of(entry).unwrap_or_default(),
+            };
             let fits = asked.fits(&Piece {
                 text: &format!(
                     "{}\n{own}\n{}",
@@ -452,7 +457,7 @@ impl Launcher {
 
     /// What a copied link is called, if the person was there.
     pub(super) fn title_of(&self, entry: &Entry) -> Option<String> {
-        if entry.kind != Kind::Link {
+        if entry.kind != Kind::Link || entry.called.is_some() {
             return None;
         }
         let mind = self.around.mind();
@@ -772,8 +777,11 @@ impl Launcher {
         }
         let clips = Clips::of(cx)?;
         if large {
-            // One is enough: the others are only seen in their rows.
-            self.copied.hold(|_, side| side != WHOLE);
+            // The others are only seen in their rows. The one that is there
+            // stays until this one can take its place.
+            let there = self.seen.what();
+            let is_there = |id: u64| matches!(there, Some(What::Copied(of)) if *of == id);
+            self.copied.hold(|id, side| side != WHOLE || is_there(id));
         }
         self.copied.pictures.insert((id, side), None);
         let small = clips.small(id, cx);

@@ -41,6 +41,8 @@ mod permissions;
 mod shortcuts;
 mod sites;
 pub(in crate::shell) mod themes;
+pub(super) use destinations::custom as own_search;
+
 use super::hands::At;
 use super::keys::{pressed, shown, KNOWN};
 use super::settings_owned::Row;

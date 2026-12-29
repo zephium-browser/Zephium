@@ -7,7 +7,7 @@ use zephium_find::What;
 use zephium_ui::Appearance;
 
 use super::pictures::made::Made;
-use super::pictures::{stage, Shots};
+use super::pictures::{stage, staged, Shots};
 use super::{Deed, *};
 
 /// One over a made-up person's things.
@@ -37,56 +37,148 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     assert!(!cx.update(|cx| computer.read_again(cx)).await);
 }
 
-/// Nothing that is always there moves, whatever is typed and found.
-#[gpui::test]
-fn the_two_pieces_never_move(cx: &mut gpui::TestAppContext) {
-    use zephium_ui::parts::launcher::{whole, with_air};
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        zephium_ui::theme::install(Appearance::Dark, cx);
-    });
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let made = Rc::new(Made::new(&PathBuf::new(), true, false));
-        let apps = zephium_system::Apps::within(Vec::new());
-        let computer = Rc::new(Computer::new(
-            apps,
-            Vec::new,
-            Arc::new(|_| Default::default()),
-        ));
-        let launcher = cx.new(|cx| {
-            let mut launcher = Launcher::new(made, computer, window, cx);
-            launcher.come(window, cx);
-            launcher
-        });
-        gpui_component::Root::new(launcher, window, cx)
-    });
-    cx.simulate_resize(with_air(whole()));
-    let stands = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        let line = cx.debug_bounds("launcher-line").expect("a line");
-        let piece = cx.debug_bounds("launcher-piece").expect("a piece");
-        assert_eq!(piece.bottom() - line.top(), whole().height);
-        (line, piece)
+/// The line and where the piece begins stay, whatever is typed and found. The
+/// lower edge goes down when something needs the room, and comes up only when
+/// the hands rest.
+#[test]
+fn only_the_lower_edge_moves() -> anyhow::Result<()> {
+    use zephium_ui::parts::launcher::outlines;
+    for typed in ["helium", "coast", "harbour", "48*31.5", "12 usd in eur"] {
+        let mut shots = plain()?;
+        let mut now = settled(&mut shots)?;
+        let mut turns = 0;
+        for c in typed.chars() {
+            shots.press(&c.to_string())?;
+            // Somebody quick, and a frame between two letters.
+            for _ in 0..6 {
+                tick(&mut shots)?;
+                let next = shots.high();
+                assert!(next >= now, "{typed}: {now} to {next} while typing");
+                turns += usize::from(next != now);
+                now = next;
+            }
+        }
+        assert!(turns <= 3, "{typed}: it moved {turns} times");
+        let rests = settled(&mut shots)?;
+        assert!(rests <= now, "{typed}");
+        // It came there step by step, and stays.
+        assert_eq!(settled(&mut shots)?, rests);
+        let [line, piece] = outlines(gpui::px(rests));
+        let whole = zephium_ui::parts::launcher::whole();
+        assert_eq!(line.0.size.width, whole.width);
+        assert!(piece.0.bottom() - line.0.top() <= whole.height);
+    }
+    Ok(())
+}
+
+/// Coming up it is soft, and with little movement wanted it is there at once.
+#[test]
+fn the_edge_comes_up_when_the_hands_rest() -> anyhow::Result<()> {
+    for still in [false, true] {
+        let mut shots = plain()?;
+        shots.words("coast")?;
+        let launcher = shots.launcher.clone();
+        shots
+            .cx
+            .update(|cx| launcher.update(cx, |this, _| this.still = still));
+        let tall = settled(&mut shots)?;
+        for _ in 0..5 {
+            shots.press("backspace")?;
+        }
+        shots.types("48*31.5")?;
+        assert_eq!(shots.high(), tall);
+        let mut seen = vec![tall];
+        for _ in 0..60 {
+            tick(&mut shots)?;
+            let high = shots.high();
+            if seen.last() != Some(&high) {
+                seen.push(high);
+            }
+        }
+        assert!(seen.is_sorted_by(|a, b| a > b), "{seen:?}");
+        assert!(*seen.last().unwrap() < tall / 2., "{seen:?}");
+        assert_eq!(seen.len() == 2, still, "{seen:?}");
+    }
+    Ok(())
+}
+
+/// What is seen beside the rows stays while somebody types, and none comes in
+/// once the row was read.
+#[test]
+fn what_is_beside_waits_for_the_hands() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    let beside = |shots: &mut Shots| {
+        let launcher = shots.launcher.clone();
+        shots.cx.update(|cx| launcher.read(cx).seen.what().cloned())
     };
-    let both = stands(cx);
-    for c in "coast".chars().chain("zzqq".chars()) {
-        cx.simulate_input(&c.to_string());
-        assert_eq!(stands(cx), both);
+    shots.words("questions for")?;
+    assert_eq!(beside(&mut shots), None);
+    settled(&mut shots)?;
+    let note = beside(&mut shots);
+    assert!(matches!(note, Some(What::Note(_))), "{note:?}");
+    for c in " the zzz".chars() {
+        shots.press(&c.to_string())?;
+        shots.frame()?;
+        assert_eq!(beside(&mut shots), note);
     }
-    for key in ["escape", "secondary-shift-v", "escape"] {
-        cx.simulate_keystrokes(key);
-        assert_eq!(stands(cx), both);
+    settled(&mut shots)?;
+    assert_eq!(beside(&mut shots), None);
+    Ok(())
+}
+
+/// One picture after the other: the first stays until the second is there, and
+/// then both rest.
+#[test]
+fn a_picture_waits_for_the_next_one() -> anyhow::Result<()> {
+    let desk = tempfile::tempdir()?;
+    for (i, name) in ["boots-photo.png", "shot.png"].into_iter().enumerate() {
+        let shade = image::Rgba([90 + 60 * i as u8, 120, 140, 255]);
+        image::RgbaImage::from_pixel(640, 400, shade).save(desk.path().join(name))?;
     }
+    let (none, own) = (PathBuf::new(), desk.path().to_owned());
+    let made = Made::new(&none, false, false);
+    let mut shots = staged(Appearance::Dark, made, none, String::new(), move |cx| {
+        super::pictures::made::clips(&own, true, cx);
+    })?;
+    shots.words("clipboard")?;
+    shots.press("enter")?;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        shots.press("down")?;
+        settled(&mut shots)?;
+        let launcher = shots.launcher.clone();
+        let (chosen, beside) = shots.cx.update(|cx| {
+            let this = launcher.read(cx);
+            let chosen = this.chosen().map(|row| row.what.clone());
+            (chosen, this.seen.what().cloned())
+        });
+        assert_eq!(chosen, beside);
+        seen.push(beside);
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 8);
+    Ok(())
+}
+
+fn tick(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.cx.advance_clock(Duration::from_micros(16_667));
+    shots.cx.run_until_parked();
+    shots.frame().map(drop)
+}
+
+/// Nothing is on its way any more and nothing moves.
+fn settled(shots: &mut Shots) -> anyhow::Result<f32> {
+    for _ in 0..90 {
+        tick(shots)?;
+    }
+    Ok(shots.high())
 }
 
 fn asked() -> anyhow::Result<(Shots, Rc<RefCell<Vec<Deed>>>)> {
     let made = Made::new(&PathBuf::new(), true, false);
     let acts = made.acts.clone();
     let none = PathBuf::new();
-    let mut shots = stage(Appearance::Dark, &none, made, none.clone(), String::new())?;
+    let mut shots = stage(Appearance::Dark, made, none.clone(), String::new())?;
     shots.frame()?;
     Ok((shots, acts))
 }
@@ -237,12 +329,12 @@ fn a_composition_keeps_its_keys(cx: &mut gpui::TestAppContext) {
 fn plain() -> anyhow::Result<Shots> {
     let none = PathBuf::new();
     let made = Made::new(&none, false, false);
-    let mut shots = stage(Appearance::Dark, &none, made, none.clone(), String::new())?;
+    let mut shots = stage(Appearance::Dark, made, none.clone(), String::new())?;
     shots.frame()?;
     Ok(shots)
 }
 
-/// Every row there is, from the large one down.
+/// Every row there is, from the first one down.
 fn shown(shots: &mut Shots) -> Vec<What> {
     let launcher = shots.launcher.clone();
     shots.cx.update(|cx| {
@@ -266,23 +358,27 @@ fn files_come_after_the_phrases_and_move_nothing() -> anyhow::Result<()> {
     shots.words("hello wor")?;
     shots.cx.run_until_parked();
     let first = shown(&mut shots);
-    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first.len(), 2, "{first:?}");
     assert!(matches!(first[0], What::Search { .. }));
+    assert!(matches!(first[1], What::Ask(_)));
     rest(&mut shots);
     let rows = shown(&mut shots);
-    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    assert_eq!(rows[..2], first);
     let phrase = |row: &What| matches!(row, What::Search { .. });
-    assert!(rows[..5].iter().all(phrase), "{rows:?}");
-    assert_eq!(rows[5], What::Files);
+    assert!(rows[2..6].iter().all(phrase), "{rows:?}");
+    assert_eq!(rows[6], What::Files);
     // With the next letter the phrases that still fit stay where they were.
     shots.press("l")?;
     let next = shown(&mut shots);
-    assert!(next.iter().all(|row| phrase(row) || *row == What::Files));
+    assert!(matches!(next[1], What::Ask(_)));
+    let more = &mut next[2..].iter();
+    assert!(more.all(|row| phrase(row) || *row == What::Files));
 
     // All of them are one press further, and each says where it is.
     shots.words("hello wor")?;
     rest(&mut shots);
-    for _ in 0..5 {
+    for _ in 0..6 {
         shots.press("down")?;
     }
     shots.press("enter")?;
@@ -444,6 +540,52 @@ fn a_note_is_kept_however_one_leaves() -> anyhow::Result<()> {
         assert_eq!(shots.has_note("Lamp oil and wicks"), 1);
         assert_eq!(shots.has_note("Lamp oil"), 1);
     }
+    Ok(())
+}
+
+/// A note is as high as its lines, and grows with them until there is no more
+/// room. None of them is out of sight before.
+#[test]
+fn a_note_is_as_high_as_its_lines() -> anyhow::Result<()> {
+    let gone = |shots: &mut Shots| {
+        let launcher = shots.launcher.clone();
+        let list = shots
+            .cx
+            .update(|cx| launcher.read(cx).notes.note.list().unwrap());
+        -list.scroll_px_offset_for_scrollbar().y
+    };
+    let most = f32::from(zephium_ui::tokens::size::launcher_piece());
+    let mut shots = plain()?;
+    shots.press("secondary-n")?;
+    let least = settled(&mut shots)?;
+    assert!(least < most / 2.);
+    let mut was = least;
+    for n in 0..24 {
+        shots.types("Lamp oil")?;
+        shots.press("enter")?;
+        for _ in 0..3 {
+            tick(&mut shots)?;
+        }
+        let now = shots.high();
+        assert!(now >= was && now <= most, "line {n}: {was} to {now}");
+        if now < most {
+            assert_eq!(gone(&mut shots), gpui::px(0.), "line {n}");
+        }
+        was = now;
+    }
+    assert_eq!(was, most);
+    // One that is there already is seen from its first line.
+    let mut shots = plain()?;
+    shots.words("notes")?;
+    for key in ["down", "enter"] {
+        shots.press(key)?;
+    }
+    shots.types("harbour")?;
+    settled(&mut shots)?;
+    shots.press("enter")?;
+    let now = settled(&mut shots)?;
+    assert!(now > least && now < most, "{now}");
+    assert_eq!(gone(&mut shots), gpui::px(0.));
     Ok(())
 }
 

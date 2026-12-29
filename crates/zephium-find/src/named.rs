@@ -64,6 +64,9 @@ impl Thing {
         self.turns = turns;
         self
     }
+    pub(crate) fn names(&self) -> &[String] {
+        &self.plain
+    }
     /// Whether this is one of its names.
     pub(crate) fn is_called(&self, name: &str) -> bool {
         self.plain.contains(&fit::fold(name))
@@ -99,10 +102,15 @@ impl Thing {
         let own = self.plain.first();
         own.is_some_and(|name| name.starts_with(&typed.plain))
     }
+    /// It begins with a slip of what was typed. A command is only meant like
+    /// this by its own name: the others are too many.
     pub(crate) fn nearly(&self, typed: &Typed) -> bool {
-        self.plain
-            .iter()
-            .any(|name| fit::nearly(&typed.plain, name))
+        let many = match self.what {
+            What::Command(_) => 1,
+            _ => usize::MAX,
+        };
+        let mut names = self.plain.iter().take(many);
+        names.any(|name| fit::nearly(&typed.plain, name))
     }
 }
 

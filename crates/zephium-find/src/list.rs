@@ -5,6 +5,7 @@ use zephium_core::product::{CardId, ResourceId, WorkspaceId};
 use zephium_search::Quick;
 
 use crate::doing::Doing;
+use crate::everywhere::few;
 use crate::fit::{self, Sure, Typed};
 use crate::habits::{Habits, Leaning, Moment};
 use crate::pages::{self, Known, Memory};
@@ -49,8 +50,6 @@ pub enum What {
     Focus(u16),
     NewTask(String),
     NewNote(String),
-    /// Words that were typed before, to type them again.
-    Again(String),
 }
 
 impl What {
@@ -74,7 +73,6 @@ impl What {
             | Self::Answer(_)
             | Self::Ask(_)
             | Self::Focus(_)
-            | Self::Again(_)
             | Self::NewTask(_)
             | Self::NewNote(_)
             | Self::Run(_) => return None,
@@ -303,6 +301,20 @@ impl Sources<'_> {
         rows
     }
 
+    fn known(&self, what: &What) -> Option<&Thing> {
+        let mut all = self.named.iter().flat_map(|all| &all.0);
+        all.find(|thing| thing.what == *what)
+    }
+
+    /// Every name it has, as names are compared.
+    pub(crate) fn names(&self, what: &What) -> &[String] {
+        self.known(what).map_or(&[], Thing::names)
+    }
+
+    pub(crate) fn worth(&self, what: &What) -> f32 {
+        self.known(what).map_or(0., |thing| thing.worth)
+    }
+
     /// Whether this command is one that is on or off.
     pub(crate) fn turns(&self, id: &str) -> bool {
         let mut all = self.named.iter().flat_map(|all| &all.0);
@@ -440,7 +452,7 @@ impl Sources<'_> {
                     continue;
                 }
                 page.score += learned;
-                page.leads |= learned >= 40.;
+                page.leads |= learned >= 40. || hit.named && !few(&typed);
                 found.push(page);
             }
         }

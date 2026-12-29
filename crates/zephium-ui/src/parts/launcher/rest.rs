@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::{face::icon, inner, Face};
 use crate::material::focus_ring;
 use crate::parts::{Changed, Handler, Held, Touch, Typed};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{size, space, text, ActiveLook};
 
 /// A page they were at, by how it looks.
 #[derive(IntoElement)]
@@ -19,10 +19,25 @@ pub struct Place {
     pub id: ElementId,
     pub face: Face,
     pub name: SharedString,
-    pub about: SharedString,
     pub chosen: bool,
     pub over: Handler,
     pub press: Handler,
+}
+
+impl Place {
+    /// The most of them beside each other.
+    pub const MANY: usize = 3;
+
+    pub fn height() -> Pixels {
+        size::launcher_place().1 + space::s8() + text::label().line
+    }
+
+    /// What lies between two of them, so that all have the whole width.
+    pub fn gap() -> Pixels {
+        let (all, many) = (Self::MANY as f32, (Self::MANY - 1) as f32);
+        let wide = size::launcher() - size::launcher_in() * 2.;
+        (wide - size::launcher_place().0 * all) / many
+    }
 }
 
 impl RenderOnce for Place {
@@ -39,63 +54,50 @@ impl RenderOnce for Place {
             .flex()
             .flex_col()
             .flex_none()
-            .w(size::launcher_face().0)
+            .w(size::launcher_place().0)
             .gap(space::s8())
             .child(
                 div()
                     .relative()
+                    .h(size::launcher_place().1)
                     .rounded(inner())
                     .child(self.face)
                     .when(self.chosen, |el| el.child(focus_ring(inner(), &look))),
             )
             .child(
                 div()
-                    .flex()
                     .w_full()
-                    .gap(space::s8())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .step(text::label())
-                            .text_color(look.ink.primary)
-                            .one_line()
-                            .child(self.name),
-                    )
-                    .when(!self.about.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .step(text::body())
-                                .text_color(look.ink.tertiary)
-                                .child(self.about),
-                        )
-                    }),
+                    .px(space::s8())
+                    .step(text::label())
+                    .text_color(if self.chosen {
+                        look.ink.primary
+                    } else {
+                        look.ink.name
+                    })
+                    .one_line()
+                    .child(self.name),
             )
             .on_mouse_move(move |_, window, cx| over(window, cx));
         touch.wire(el, Some(self.press))
     }
 }
 
-/// Apps in rows of [`Apps::MANY`]. The one that is chosen has its name below
-/// it: the place for that is always there.
+/// Apps beside each other, three under each page and one for each number key.
+/// What the chosen one is called stands in the line.
 #[derive(IntoElement)]
 pub struct Apps {
     /// Each with its icon, once that was read.
     pub apps: Vec<(SharedString, Option<Arc<gpui::RenderImage>>)>,
-    /// The key that means the first ones, while a key for that is held. The
-    /// number goes after it.
-    pub keys: Option<SharedString>,
     pub chosen: Option<usize>,
     pub over: Changed<usize>,
     pub press: Changed<usize>,
 }
 
 impl Apps {
-    pub const MANY: usize = 8;
+    pub const MANY: usize = 9;
 
-    /// One row of them with its names.
     pub fn height() -> Pixels {
-        size::launcher_app() + space::s6() + text::small().line
+        size::launcher_app() + space::s8() * 2.
     }
 }
 
@@ -103,97 +105,47 @@ impl RenderOnce for Apps {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let side = size::launcher_app();
-        let wide = size::launcher() - size::launcher_edge() * 2.;
-        let between = (wide - side * Self::MANY as f32) / (Self::MANY - 1) as f32;
-        let chosen = self.chosen;
-        let (over, press) = (self.over, self.press);
-        let mut rows = Vec::new();
-        let mut all = self.apps.into_iter().enumerate().peekable();
-        while all.peek().is_some() {
-            let row: Vec<_> = all
-                .by_ref()
-                .take(Self::MANY)
-                .map(|(i, (name, picture))| {
-                    let id = ElementId::from(("launcher-app", i));
-                    let touch = Touch::new(&id, Held::default(), window, cx).part();
-                    let on = chosen == Some(i);
-                    let (over, press) = (over.clone(), press.clone());
-                    let out = space::s6();
-                    let keys = self.keys.as_ref().filter(|_| i < 9);
-                    let keys = keys.map(|keys| SharedString::from(format!("{keys}{}", i + 1)));
-                    let label = keys.or_else(|| on.then(|| name.clone()));
-                    let el = div()
-                        .id(id)
-                        .role(Role::Button)
-                        .aria_label(name.clone())
-                        .aria_selected(on)
-                        .relative()
-                        .flex_none()
-                        .w(side)
-                        .h(Self::height())
-                        .when(on, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(-out)
-                                    .top(-out)
-                                    .size(side + out * 2.)
-                                    .rounded(radius::window())
-                                    .bg(look.fill.slip),
-                            )
-                        })
-                        .child(match picture {
-                            Some(picture) => icon(picture, side),
-                            None => div().size(side),
-                        })
-                        .children(label.map(|label| {
-                            // It is centred, and stays on the piece.
-                            let step = text::small();
-                            let mut run = window.text_style().to_run(label.len());
-                            run.font.weight = gpui::FontWeight(step.weight);
-                            let line = window.text_system().shape_line(
-                                label.clone(),
-                                step.size,
-                                &[run],
-                                None,
-                            );
-                            let room = size::launcher_edge() - space::s8();
-                            let mut left = (side - line.width) / 2.;
-                            if i % Self::MANY == 0 {
-                                left = left.max(-room);
-                            } else if i % Self::MANY == Self::MANY - 1 {
-                                left = left.min(side + room - line.width);
-                            }
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(left)
-                                .step(step)
-                                .whitespace_nowrap()
-                                .text_color(if on {
-                                    look.ink.primary
-                                } else {
-                                    look.ink.secondary
-                                })
-                                .child(label)
-                        }))
-                        .on_mouse_move(move |_, window, cx| over(i, window, cx));
-                    touch.wire(
-                        el,
-                        Some(std::rc::Rc::new(
-                            move |window: &mut Window, cx: &mut App| press(i, window, cx),
-                        )),
-                    )
-                })
-                .collect();
-            rows.push(div().flex().gap(between).children(row));
-        }
+        let (chosen, over, press) = (self.chosen, self.over, self.press);
+        let apps = self.apps.into_iter().take(Self::MANY).enumerate();
+        let apps: Vec<_> = apps
+            .map(|(i, (name, picture))| {
+                let id = ElementId::from(("launcher-app", i));
+                let touch = Touch::new(&id, Held::default(), window, cx).part();
+                let on = chosen == Some(i);
+                let (over, press) = (over.clone(), press.clone());
+                let el = div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .aria_selected(on)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(Self::height())
+                    .rounded(inner())
+                    .when(on, |el| el.bg(look.fill.slip))
+                    .child(match picture {
+                        Some(picture) => icon(picture, side),
+                        None => div().size(side),
+                    })
+                    .on_mouse_move(move |_, window, cx| over(i, window, cx));
+                touch.wire(
+                    el,
+                    Some(std::rc::Rc::new(
+                        move |window: &mut Window, cx: &mut App| press(i, window, cx),
+                    )),
+                )
+            })
+            .collect();
         div()
             .flex()
-            .flex_col()
             .flex_none()
-            .gap(space::s16())
-            .px(size::launcher_edge())
-            .children(rows)
+            .w_full()
+            .px(size::launcher_in())
+            .children(
+                apps.into_iter()
+                    .map(|app| div().flex().flex_1().justify_center().child(app)),
+            )
     }
 }

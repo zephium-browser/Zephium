@@ -40,6 +40,19 @@ fn lay(content: &objc2_app_kit::NSView, at: objc2_foundation::NSRect) -> View {
     view
 }
 
+/// The same place in a view that counts from below.
+#[cfg(target_os = "macos")]
+fn within(
+    content: &objc2_app_kit::NSView,
+    at: gpui::Bounds<gpui::Pixels>,
+) -> objc2_foundation::NSRect {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let [x, y, wide, tall] =
+        [at.left(), at.top(), at.size.width, at.size.height].map(|side| f64::from(f32::from(side)));
+    let high = content.bounds().size.height;
+    NSRect::new(NSPoint::new(x, high - y - tall), NSSize::new(wide, tall))
+}
+
 /// A black form with these corners that stretches between them.
 #[cfg(target_os = "macos")]
 fn form(corner: f64) -> objc2::rc::Retained<objc2_app_kit::NSImage> {
@@ -90,27 +103,41 @@ impl Material {
     }
 
     /// The same only under these pieces of a window that is clear otherwise.
+    /// It looks the same whichever app is in front: the launcher lies over the
+    /// one that is.
     #[cfg(target_os = "macos")]
     pub fn under(window: &mut Window, pieces: &[Piece]) -> Option<Self> {
-        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        use objc2_app_kit::NSVisualEffectState;
         window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         if std::env::var_os("ZEPHIUM_NO_MATERIAL").is_some() {
             return None;
         }
         let content = content(window)?;
-        let high = content.bounds().size.height;
         let views = pieces.iter().map(|(at, corner)| {
-            let [x, y, wide, tall] = [at.left(), at.top(), at.size.width, at.size.height]
-                .map(|side| f64::from(f32::from(side)));
-            // AppKit counts from below.
-            let at = NSRect::new(NSPoint::new(x, high - y - tall), NSSize::new(wide, tall));
-            let view = lay(&content, at);
+            let view = lay(&content, within(&content, *at));
+            view.setState(NSVisualEffectState::Active);
             view.setMaskImage(Some(&form(f64::from(f32::from(*corner)))));
             view
         });
-        Some(Self {
+        let this = Self {
             views: views.collect(),
-        })
+        };
+        this.lay(pieces);
+        Some(this)
+    }
+
+    /// The pieces are here now. One without any height isn't there.
+    #[cfg(target_os = "macos")]
+    pub fn lay(&self, pieces: &[Piece]) {
+        for (view, (at, _)) in self.views.iter().zip(pieces) {
+            view.setHidden(at.size.height <= gpui::px(0.));
+            // SAFETY: a view is only used on the main thread, where its
+            // window is.
+            let Some(content) = (unsafe { view.superview() }) else {
+                continue;
+            };
+            view.setFrame(within(&content, *at));
+        }
     }
 
     #[cfg(feature = "measure")]

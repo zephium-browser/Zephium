@@ -3,18 +3,39 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
+    div, AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
     Window,
 };
 
-use crate::parts::{Handler, Held, Pointer, Tooltip, Touch, Typed};
+use super::Do;
+use crate::parts::{Button, ButtonKind, ButtonSize, Handler, Held, Pointer, Tooltip, Touch, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{size, space, text, ActiveLook};
 
 type Pressed = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// One thing. The one that stands large above is told apart by a quiet slip.
+/// What can be done, beside each other at the end of a row. While their keys
+/// are `held` each shows its own.
+pub(super) fn deeds(does: Vec<Do>, held: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .children(does.into_iter().map(|does| {
+            let press = does.press;
+            let button = Button::new(does.id, does.name)
+                .size(ButtonSize::Medium)
+                .kind(does.kind)
+                .on_press(move |window, cx| press(window, cx));
+            match does.kind {
+                ButtonKind::Main | ButtonKind::Soft => button.keys(does.keys),
+                _ => button.instead(does.keys, held),
+            }
+        }))
+}
+
+/// One thing. The one that is chosen is told apart by a quiet slip.
 #[derive(IntoElement)]
 pub struct Row {
     id: ElementId,
@@ -26,6 +47,9 @@ pub struct Row {
     keys: Option<SharedString>,
     chosen: bool,
     over: bool,
+    going: bool,
+    does: Vec<Do>,
+    held: bool,
     press: Option<Pressed>,
     more: Option<Handler>,
 }
@@ -41,6 +65,9 @@ impl Row {
             keys: None,
             chosen: false,
             over: false,
+            going: false,
+            does: Vec::new(),
+            held: false,
             press: None,
             more: None,
         }
@@ -71,6 +98,22 @@ impl Row {
         self.over = over;
         self
     }
+    /// It runs.
+    pub fn going(mut self, going: bool) -> Self {
+        self.going = going;
+        self
+    }
+    /// What can be done with it, while it is chosen. What is filled is what
+    /// Return does.
+    pub fn does(mut self, does: Vec<Do>) -> Self {
+        self.does = does;
+        self
+    }
+    /// Their keys are held.
+    pub fn held(mut self, held: bool) -> Self {
+        self.held = held;
+        self
+    }
     pub fn on_press(
         mut self,
         press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -93,17 +136,20 @@ impl RenderOnce for Row {
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let near = touch.pointer(cx) != Pointer::Away;
-        let ink = if self.over {
-            look.ink.tertiary
-        } else {
-            look.ink.primary
+        let ink = match (self.over, self.chosen) {
+            (true, _) => look.ink.tertiary,
+            (_, true) => look.ink.primary,
+            _ => look.ink.name,
         };
         let end = match self.keys {
             Some(keys) => Some(div().child(keys).into_any_element()),
             None => self.end,
         };
-        // The slip stands out a little beyond what is in it.
-        let out = size::launcher_edge() - space::s8();
+        let out = size::launcher_edge() - size::launcher_in();
+        let does = self.does;
+        // The last button shares the centre of the slip's end.
+        let end = end.filter(|_| does.is_empty());
+        let near_end = (Self::height() - ButtonSize::Medium.height()) / 2.;
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -114,11 +160,16 @@ impl RenderOnce for Row {
             .items_center()
             .w_full()
             .h(Self::height())
-            .px(out)
-            .rounded(radius::launcher_row())
+            .pl(out)
+            .pr(if does.is_empty() {
+                space::s12()
+            } else {
+                near_end
+            })
+            .rounded(super::inner())
             .when(self.chosen, |el| el.bg(look.fill.slip))
             .when(near && !self.chosen, |el| el.bg(look.fill.quiet))
-            .step(text::body())
+            .step(text::about())
             .child(
                 div()
                     .flex()
@@ -138,18 +189,27 @@ impl RenderOnce for Row {
                     .child(
                         div()
                             .min_w_0()
-                            .step(text::label())
+                            .step(text::named())
                             .text_color(ink)
                             .one_line()
                             .child(self.name),
                     )
+                    .when(self.going, |el| {
+                        el.items_center().child(
+                            div()
+                                .flex_none()
+                                .size(size::waits())
+                                .rounded_full()
+                                .bg(look.status.good.solid),
+                        )
+                    })
                     .when(!self.about.is_empty(), |el| {
                         el.child(
                             div()
                                 // The name goes first where there is no room.
                                 .flex_1()
                                 .min_w(gpui::relative(0.2))
-                                .text_color(look.ink.tertiary)
+                                .text_color(look.ink.secondary)
                                 .one_line()
                                 .child(self.about),
                         )
@@ -162,20 +222,19 @@ impl RenderOnce for Row {
                     .items_center()
                     .ml(space::s12())
                     .figures()
-                    .text_color(look.ink.tertiary)
+                    .text_color(look.ink.secondary)
                     .child(end)
             }))
+            .when(!does.is_empty(), |el| {
+                el.child(deeds(does, self.held).ml(space::s12()))
+            })
             .when_some(self.more, |el, more| {
                 el.on_mouse_down(MouseButton::Right, move |_, window, cx| more(window, cx))
             })
             .when_some(self.press, |el, press| {
                 el.on_click(move |click, window, cx| press(click, window, cx))
             });
-        div()
-            .flex_none()
-            .w_full()
-            .px(space::s8())
-            .child(touch.near(el))
+        touch.near(el)
     }
 }
 

@@ -537,10 +537,6 @@ pub fn neighbours(words: &str) -> Vec<(String, &'static str)> {
         .collect()
 }
 
-pub fn is_sum(words: &str) -> bool {
-    normalized(words).is_some_and(|words| sum(&words).is_some())
-}
-
 /// Only a complete currency query may request the daily table.
 pub fn currency_query(s: &str) -> bool {
     normalized(s).is_some_and(|s| pair(&s).is_some_and(|(_, a, b)| rates::currencies(a, b)))
