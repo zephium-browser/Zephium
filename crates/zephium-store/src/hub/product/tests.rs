@@ -2064,10 +2064,7 @@ fn outline_and_name_follow_kept_content_not_geometry_or_agent_pages() {
             result: None,
         },
     );
-    assert_eq!(
-        snapshot(&store, s, day()).canvas.unwrap().outline,
-        [a, b, agent]
-    );
+    assert_eq!(snapshot(&store, s, day()).canvas.unwrap().outline, [a, b]);
     apply(&mut store, s, day(), Intent::Reviewed(run));
     edit(
         &mut store,
