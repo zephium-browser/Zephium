@@ -144,7 +144,7 @@ fn main() -> Result<()> {
         temporary,
         env!("CARGO_PKG_VERSION"),
         #[cfg(windows)]
-        closing_notice::show,
+        &|| Box::pin(closing_notice::show()),
     ));
     #[cfg(windows)]
     if !temporary && instance.is_err() {

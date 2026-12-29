@@ -15,6 +15,11 @@ use zephium_control::{
 };
 use zephium_core::navigation::{external_target, MAX_EXTERNAL_TARGETS, MAX_URL_BYTES};
 
+/// What a start shows once it has waited for the closing program.
+#[cfg(windows)]
+pub type Notice<'a> =
+    &'a (dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync);
+
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
@@ -130,7 +135,7 @@ impl Instance {
     pub async fn start(
         temporary: bool,
         version: &'static str,
-        #[cfg(windows)] notice: impl AsyncFn(),
+        #[cfg(windows)] notice: Notice<'_>,
     ) -> Result<Option<Self>> {
         let _ = VERSION.set(version);
         let check = temporary
@@ -250,7 +255,7 @@ async fn admit(
     id: Identity,
     files: &ControlFiles,
     inputs: Option<&[String]>,
-    #[cfg(windows)] notice: impl AsyncFn(),
+    #[cfg(windows)] notice: Notice<'_>,
 ) -> Result<Option<Listener>> {
     let end = tokio::time::Instant::now() + crate::cards::MAX_SHUTDOWN + WAIT;
     loop {
@@ -316,7 +321,7 @@ async fn admit(
         let mut byte = [0];
         let release = tokio::time::timeout_at(end, stream.read(&mut byte));
         #[cfg(windows)]
-        let Some(released) = while_closing(release, &notice).await
+        let Some(released) = while_closing(release, notice).await
         else {
             return Ok(None);
         };
@@ -344,7 +349,7 @@ async fn admit(
 // Only a confirmed CLOSING owns a notice. Drop it before attempting to bind
 // or forward, while the request is still ours to cancel without ambiguity.
 #[cfg(windows)]
-async fn while_closing<T>(release: impl Future<Output = T>, notice: impl AsyncFn()) -> Option<T> {
+async fn while_closing<T>(release: impl Future<Output = T>, notice: Notice<'_>) -> Option<T> {
     tokio::select! {
         biased;
         result = release => Some(result),
@@ -378,7 +383,7 @@ async fn listen(
     send: Sender<Request>,
     check: bool,
     inputs: Option<&[String]>,
-    #[cfg(windows)] notice: impl AsyncFn(),
+    #[cfg(windows)] notice: Notice<'_>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let files = ControlFiles::open(root.join("launch"), true)?;
     let Some(mut listener) = admit(
@@ -605,9 +610,12 @@ mod tests {
                     true,
                     Some(&inputs),
                     #[cfg(windows)]
-                    async || {
-                        let _visible = notices.subscribe();
-                        std::future::pending().await
+                    &|| {
+                        let visible = notices.subscribe();
+                        Box::pin(async move {
+                            let _visible = visible;
+                            std::future::pending().await
+                        })
                     },
                 )
                 .await?
@@ -905,12 +913,12 @@ mod tests {
     async fn a_fast_release_never_shows_and_closing_the_notice_cancels_the_wait() {
         let short = tokio::time::sleep(Duration::from_millis(1999));
         assert_eq!(
-            while_closing(short, async || panic!("early notice")).await,
+            while_closing(short, &|| panic!("early notice")).await,
             Some(())
         );
         let start = tokio::time::Instant::now();
         assert_eq!(
-            while_closing(std::future::pending::<()>(), async || {}).await,
+            while_closing(std::future::pending::<()>(), &|| Box::pin(async {})).await,
             None
         );
         assert_eq!(start.elapsed(), Duration::from_secs(2));
