@@ -389,40 +389,38 @@ for (const theme of ["light", "dark"] as const) {
     row.dispatchEvent(new PointerEvent("pointercancel", at(from.left + 60, from.top + 100)));
   });
 
-  test(`the profile menu, ${theme}`, async () => {
-    for (const [count, roster] of [
-      [1, ONE],
-      [3, THREE],
-    ] as const) {
+  for (const [count, roster] of [
+    [1, ONE],
+    [3, THREE],
+  ] as const) {
+    test(`the profile menu, ${theme}, ${count === 1 ? "one profile" : "three profiles"}`, async () => {
       native.profiles = roster;
       const screen = await stage(theme);
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-menu-${count}`);
-      away();
+      try {
+        emitNativeEvent("profilesChanged", roster);
+        await screen.getByRole("button", { name: /^Tools/ }).click();
+        await settle();
+        await crop(`${theme}-profile-menu-${count}`);
+        away();
 
-      sidebar.setMode("compact");
-      await settle();
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-rail-${count}`);
-      away();
+        sidebar.setMode("compact");
+        await settle();
+        emitNativeEvent("profilesChanged", roster);
+        await screen.getByRole("button", { name: /^Tools/ }).click();
+        await settle();
+        await crop(`${theme}-profile-rail-${count}`);
+        away();
 
-      // Back from the rail, the stack opens whole again.
-      sidebar.setMode("default");
-      await settle();
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-after-rail-${count}`);
-      away();
-      await screen.unmount();
-      sidebar.setMode("default");
-      favicons.dispose();
-      surface.dispose();
-      tabs.dispose();
-      preferences.dispose();
-    }
-  });
+        // Back from the rail, the stack opens whole again.
+        sidebar.setMode("default");
+        await settle();
+        await screen.getByRole("button", { name: /^Tools/ }).click();
+        await settle();
+        await crop(`${theme}-profile-after-rail-${count}`);
+        away();
+      } finally {
+        await screen.unmount();
+      }
+    });
+  }
 }

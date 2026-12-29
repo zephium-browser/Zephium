@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type {
@@ -71,8 +71,12 @@ const keyed = (lead: string) =>
   });
 
 /** Glass is the menus' own material; solid is the opaque policy a Windows sidebar asks for. */
-async function shoot(name: string, materials: readonly ("glass" | "solid")[] = ["glass"]) {
-  for (const theme of ["dark", "light"]) {
+async function shoot(
+  name: string,
+  materials: readonly ("glass" | "solid")[] = ["glass"],
+  themes: readonly string[] = ["dark", "light"],
+) {
+  for (const theme of themes) {
     for (const material of materials) {
       document.documentElement.dataset.theme = theme;
       const menu = document.querySelector(".model-menu");
@@ -135,20 +139,26 @@ test(
   },
 );
 
-test("the effort at every level, from the slider's keys", async () => {
-  await page.viewport(1100, 700);
-  native.view = { ...keyed("openai/gpt-6-luna"), effort: "low" };
-  const screen = await render(ModelPickerStage, { profile: PROFILE });
-  await screen.getByRole("button", { name: /Model: GPT-6 Luna/u }).click();
-  await page.getByRole("button", { name: /^Effort: Low/u }).click();
-  const levels = ["low", "medium", "high", "xhigh", "max"];
-  for (const [index, level] of levels.entries()) {
-    if (index) await userEvent.keyboard("{ArrowRight}");
-    await shoot(`effort-${level}`, level === "max" ? ["glass", "solid"] : ["glass"]);
-  }
-  await settle(1200);
-  await shoot("rest-max");
-});
+test.each(["dark", "light"])(
+  "the effort at every level, from the slider's keys (%s)",
+  async (theme) => {
+    await page.viewport(1100, 700);
+    native.view = { ...keyed("openai/gpt-6-luna"), effort: "low" };
+    const screen = await render(ModelPickerStage, { profile: PROFILE });
+    await screen.getByRole("button", { name: /Model: GPT-6 Luna/u }).click();
+    await page.getByRole("button", { name: /^Effort: Low/u }).click();
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    for (const [index, level] of levels.entries()) {
+      if (index) await userEvent.keyboard("{ArrowRight}");
+      await expect
+        .element(page.getByRole("slider"))
+        .toHaveAttribute("aria-valuenow", String(index));
+      await shoot(`effort-${level}`, level === "max" ? ["glass", "solid"] : ["glass"], [theme]);
+    }
+    await settle(1200);
+    await shoot("rest-max", ["glass"], [theme]);
+  },
+);
 
 test("a model with two efforts, and one with none", async () => {
   await page.viewport(1100, 700);

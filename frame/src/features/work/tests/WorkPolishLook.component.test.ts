@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
@@ -27,7 +27,12 @@ vi.mock("$shared/ipc/bindings", async () => {
 const shots = "../../../../../target/work-polish";
 const settle = () => new Promise((done) => setTimeout(done, 500));
 
-test("the bar's own controls: composer, + menu and the model chip, both themes", async () => {
+afterEach(() => {
+  document.documentElement.dataset.theme = "dark";
+});
+
+test.each(["dark", "light"])("composer, + menu and model chip, %s", async (theme) => {
+  document.documentElement.dataset.theme = theme;
   const { projection, snapshot } = await import("./environment-fixtures");
   await page.viewport(1440, 900);
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
@@ -62,12 +67,8 @@ test("the bar's own controls: composer, + menu and the model chip, both themes",
   root.style.height = "884px";
   root.style.width = "1376px";
   const shoot = async (name: string) => {
-    for (const theme of ["dark", "light"]) {
-      document.documentElement.dataset.theme = theme;
-      await settle();
-      await page.screenshot({ path: `${shots}/${name}-${theme}.png` });
-    }
-    document.documentElement.dataset.theme = "dark";
+    await settle();
+    await page.screenshot({ path: `${shots}/${name}-${theme}.png` });
   };
   await shoot("rest");
   const field = screen.getByRole("textbox", { name: "What do you want to do?" });
