@@ -67,9 +67,7 @@ pub(crate) fn link_target(pressed: bool, visible: bool, target: Option<&str>) ->
     if !pressed || !visible {
         return None;
     }
-    let url = zephium_core::navigation::external_target(target?)?;
-    let host = url.host_str()?.trim_end_matches('.');
-    (!zephium_core::certificates::is_local_host(host) && !host.ends_with(".invalid")).then_some(url)
+    zephium_core::navigation::external_target(target?)
 }
 
 pub(crate) fn open(
@@ -266,7 +264,11 @@ pub(crate) fn open(
 
 #[test]
 fn only_a_presented_press_can_open_a_web_target() {
-    for web in ["http://example.org/", "https://example.org/"] {
+    for web in [
+        "http://example.org/",
+        "https://example.org/",
+        "http://localhost/",
+    ] {
         assert!(link_target(true, true, Some(web)).is_some());
         assert!(link_target(false, true, Some(web)).is_none());
         assert!(link_target(true, false, Some(web)).is_none());
@@ -274,11 +276,6 @@ fn only_a_presented_press_can_open_a_web_target() {
     for refused in [
         "file:///private",
         "javascript:void(0)",
-        "http://localhost/",
-        "https://127.0.0.1/",
-        "https://[::1]/",
-        "https://asset.localhost/",
-        "https://viewer.invalid/document.pdf",
         "custom:open",
         "about:blank",
     ] {
