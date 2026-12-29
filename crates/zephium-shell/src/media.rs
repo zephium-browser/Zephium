@@ -224,6 +224,10 @@ pub(crate) fn sized(image: RgbaImage, least: u32) -> Snapshot {
 
 #[derive(Default)]
 pub struct Media {
+    // A missing thumbnail provider must not cause another shell lookup on
+    // every visit. Forget failures with the picture on reload or replacement.
+    #[cfg(windows)]
+    cover_failures: Cache<CardId, u8, { 64 << 10 }>,
     pictures: Cache<CardId, (Arc<RenderImage>, u32), CARD_BYTES>,
     snapshots: Cache<CardId, Arc<RenderImage>, PAGE_BYTES>,
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
@@ -326,7 +330,24 @@ impl Media {
         }
     }
 
+    pub fn needs_cover(&self, id: CardId, side: u32) -> bool {
+        #[cfg(windows)]
+        if self.cover_failures.get(&id).copied().unwrap_or_default() >= 2 {
+            return false;
+        }
+        self.needs_picture(id, side)
+    }
+
+    #[cfg(windows)]
+    pub fn cover_failed(&mut self, id: CardId) {
+        let misses = self.cover_failures.get(&id).copied().unwrap_or_default();
+        self.cover_failures
+            .insert(id, misses.saturating_add(1), 0, |_| {});
+    }
+
     pub fn card_ready(&mut self, id: CardId, image: Snapshot, side: u32, cx: &mut App) {
+        #[cfg(windows)]
+        self.cover_failures.remove(&id);
         let size = bytes(&image.small);
         self.small
             .insert(id, image.small, size, |old| cx.drop_image(old, None));
@@ -378,6 +399,8 @@ impl Media {
             .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
+        #[cfg(windows)]
+        self.cover_failures.remove(&id);
         self.clear.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
@@ -670,6 +693,24 @@ fn a_picture_of_a_page_that_had_drawn_nothing_is_not_taken() {
         }
     }
     assert!(taken(&page));
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_pdf_covers_retry_once_across_sizes_without_blocking_other_cards() {
+    let mut media = Media::default();
+    let id = CardId::generate();
+    let other = CardId::generate();
+    let mut attempts = 0;
+    for side in [512, 768, 1024, 512, 768] {
+        if media.needs_cover(id, side) {
+            attempts += 1;
+            media.cover_failed(id);
+        }
+        assert!(media.needs_cover(other, side));
+        assert!(media.needs_picture(id, side));
+    }
+    assert_eq!(attempts, 2);
 }
 
 #[test]

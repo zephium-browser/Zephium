@@ -1,22 +1,82 @@
 //! Serve the main document to this controller alone. No virtual directory,
 //! file origin, listener, or data shared through the browser cache.
 use crate::host::permits::EventPermit;
-use std::{ffi::c_void, os::windows::fs::FileExt, sync::Mutex};
+use std::{cell::Cell, ffi::c_void, os::windows::fs::FileExt, sync::Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::Win32::{Foundation::*, System::Com::*};
-use windows_core::{w, Interface, Result, HRESULT, HSTRING, PWSTR};
+use windows_core::{w, Interface, Result, HRESULT, HSTRING, PCWSTR, PWSTR};
 use wry::WebViewExtWindows;
+use zephium_core::ids::ItemId;
 
-pub(crate) fn install(
+// Fetch metadata can be added after WebResourceRequested. Mark only the
+// host's initial GET. Even a frame requesting the identical URL must not
+// inherit access when the destination is missing.
+struct FirstRequest {
+    marker: String,
+    pending: Cell<bool>,
+}
+
+impl FirstRequest {
+    fn new() -> Self {
+        Self {
+            marker: ItemId::generate().to_string(),
+            pending: Cell::new(true),
+        }
+    }
+
+    fn headers(&self) -> String {
+        format!("X-Zephium-Document: {}\r\n", self.marker)
+    }
+
+    fn admits(&self, destination: Option<&str>, marker: Option<&str>) -> bool {
+        let first = self.pending.replace(false);
+        match destination {
+            Some(value) => value == "document",
+            None => first && marker == Some(self.marker.as_str()),
+        }
+    }
+}
+
+fn header(headers: &ICoreWebView2HttpRequestHeaders, name: PCWSTR) -> Result<Option<String>> {
+    let mut present = Default::default();
+    let mut value = PWSTR::null();
+    // SAFETY: live callback headers, static names and initialized out parameters.
+    unsafe {
+        headers.Contains(name, &mut present)?;
+        if !present.as_bool() {
+            return Ok(None);
+        }
+        headers.GetHeader(name, &mut value)?;
+    }
+    // A malformed or oversized field must never count as absent.
+    super::take_pwstr_bounded(value, 32, 32)
+        .map(Some)
+        .ok_or_else(|| E_INVALIDARG.into())
+}
+
+pub(crate) fn open(
     view: &wry::WebView,
+    url: &str,
     permit: EventPermit,
     link: impl Fn(String) + 'static,
 ) -> Result<()> {
+    if permit.document.is_none() || !permit.allows_navigation(url) {
+        return Err(E_ACCESSDENIED.into());
+    }
     let core = view.webview();
     let env = view.environment();
+    let first = FirstRequest::new();
     // SAFETY: all registration and event operations are on the owning STA.
     unsafe {
         core.Settings()?.SetIsScriptEnabled(false)?;
+        let initial = env
+            .cast::<ICoreWebView2Environment2>()?
+            .CreateWebResourceRequest(
+                &HSTRING::from(url),
+                w!("GET"),
+                None,
+                &HSTRING::from(first.headers()),
+            )?;
         let policy = permit.clone();
         let navigation =
             webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -56,8 +116,8 @@ pub(crate) fn install(
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                 COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )?;
-        let handler = webview2_com::WebResourceRequestedEventHandler::create(Box::new(
-            move |_, args| {
+        let handler =
+            webview2_com::WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 args.SetResponse(&refused)?;
                 let mut context = Default::default();
@@ -78,16 +138,27 @@ pub(crate) fn install(
                 if super::take_pwstr_bounded(value, 16, 16).as_deref() != Some("GET") {
                     return Ok(());
                 }
-                request
-                    .Headers()?
-                    .GetHeader(w!("Sec-Fetch-Dest"), &mut value)?;
-                if super::take_pwstr_bounded(value, 32, 32).as_deref() != Some("document") {
+                let mut source = Default::default();
+                args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>()?
+                    .RequestedSourceKind(&mut source)?;
+                if source != COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT {
+                    return Ok(());
+                }
+                let headers = request.Headers()?;
+                let destination = header(&headers, w!("Sec-Fetch-Dest"))?;
+                let marker = header(&headers, w!("X-Zephium-Document"))?;
+                if !first.admits(destination.as_deref(), marker.as_deref()) {
                     return Ok(());
                 }
                 let Some(doc) = permit.document.clone() else {
                     return Ok(());
                 };
-                let headers=HSTRING::from(format!("Content-Type: application/pdf\r\nContent-Disposition: inline\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}",doc.len));
+                let headers = HSTRING::from(format!(
+                    "Content-Type: application/pdf\r\nContent-Disposition: inline\r\n\
+                     Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+                     X-Content-Type-Options: nosniff\r\nContent-Length: {}",
+                    doc.len
+                ));
                 let stream: IStream = Reader {
                     doc,
                     permit: permit.clone(),
@@ -96,10 +167,31 @@ pub(crate) fn install(
                 .into();
                 let response = env.CreateWebResourceResponse(&stream, 200, w!("OK"), &headers)?;
                 args.SetResponse(&response)
-            },
-        ));
-        core.add_WebResourceRequested(&handler, &mut 0)
+            }));
+        core.add_WebResourceRequested(&handler, &mut 0)?;
+        core.cast::<ICoreWebView2_2>()?
+            .NavigateWithWebResourceRequest(&initial)
     }
+}
+
+#[test]
+fn missing_destination_requires_the_original_viewers_first_get() {
+    let first = FirstRequest::new();
+    let other = FirstRequest::new();
+    // At interception only the headers on the supplied GET may be present.
+    let headers = first.headers();
+    let marker = headers.trim_end().strip_prefix("X-Zephium-Document: ");
+    assert!(first.admits(None, marker));
+    assert!(!first.admits(None, marker));
+    assert!(!other.admits(None, marker));
+    assert!(!FirstRequest::new().admits(None, None));
+    for destination in ["iframe", "frame", "empty", ""] {
+        let request = FirstRequest::new();
+        assert!(!request.admits(Some(destination), Some(&request.marker)));
+    }
+    let explicit = FirstRequest::new();
+    assert!(explicit.admits(Some("document"), None));
+    assert!(!explicit.admits(None, Some(&explicit.marker)));
 }
 
 #[windows_core::implement(IStream)]

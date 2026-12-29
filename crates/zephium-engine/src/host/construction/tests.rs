@@ -2,6 +2,16 @@ use super::*;
 
 #[cfg(windows)]
 #[test]
+fn viewer_frames_cannot_offer_a_registered_app_even_on_a_press() {
+    let mail = "mailto:desk@example.com";
+    assert!(app_link_target(false, mail).is_some());
+    assert!(app_link_target(true, mail).is_none());
+    assert!(app_link_target(true, "file:///invalid/adjacent.txt").is_none());
+    assert!(app_link_target(true, "https://example.com/").is_none());
+}
+
+#[cfg(windows)]
+#[test]
 fn failed_first_controller_can_retry_once_before_quit_only() {
     use windows::Win32::Foundation::{E_ABORT, E_ACCESSDENIED, E_UNEXPECTED};
     let failed = |code| {
