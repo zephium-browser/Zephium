@@ -1534,6 +1534,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             (self.state.chat.messages).push(WorkModelMessage::User(ask));
             return Ok(());
         }
+        // The same turn once more would only come to the same.
+        if !turn.last
+            && !asked
+            && let Some(ask) = self.came_to_nothing(text)
+        {
+            self.trace(|| "nothing of it stood, told so".into());
+            self.append_results()?;
+            self.empty += 1;
+            self.state.chat.conclude = self.empty > 1;
+            let ask = vec![WorkModelPart::Text(ask)];
+            (self.state.chat.messages).push(WorkModelMessage::User(ask));
+            return Ok(());
+        }
         if turn.last || (!asked && self.has_answer()) {
             self.append_results()?;
             if answers

@@ -1,0 +1,279 @@
+use gpui::Focusable as _;
+use zephium_ui::parts::inline::TextareaState;
+
+use super::dialogue::{Came, Listed};
+use crate::model::ResourceId;
+use crate::shell::bench::{run, Bench};
+use crate::shell::Shell;
+
+fn draw(b: &mut Bench) -> anyhow::Result<()> {
+    b.cx.run_until_parked();
+    b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+    b.cx.run_until_parked();
+    Ok(())
+}
+
+fn line(s: &Shell) -> gpui::Entity<TextareaState> {
+    let line = s.companion.line();
+    line.unwrap_or_else(|| panic!("there is no field"))
+}
+
+fn open(b: &mut Bench) -> anyhow::Result<()> {
+    b.update(|s, w, cx| s.toggle_talk(w, cx))?;
+    draw(b)?;
+    draw(b)?;
+    b.update(|s, w, cx| {
+        assert!(s.aside_out());
+        s.speak_here(w, cx);
+        assert!(s.speaks_here(w, cx));
+    })
+}
+
+/// What was asked is never lost, also where nobody can answer yet.
+#[test]
+fn what_is_said_stands_in_the_conversation() -> anyhow::Result<()> {
+    run(|b| {
+        open(b)?;
+        b.update(|s, w, cx| {
+            line(s).update(cx, |l, cx| l.set_value("Which one is quieter?", w, cx));
+            s.converse(None, w, cx);
+            assert!(line(s).read(cx).value().is_empty());
+        })?;
+        draw(b)?;
+        let said = |s: &mut Shell, cx: &mut gpui::Context<Shell>| !s.dialogue.read(cx).is_empty();
+        b.update(|s, _, cx| assert!(said(s, cx), "it is not there while it is on its way"))?;
+        b.settle(|_| true, |s| s.connected.agent.start.is_none())?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(said(s, cx), "it went when nobody could answer");
+            assert!(s.speaks_here(w, cx), "the keyboard was taken away");
+        })
+    })
+}
+
+/// The list of models lives in the field at the top, which must stay closed
+/// and must not keep the keyboard when it is opened from here.
+#[test]
+fn choosing_who_answers_leaves_the_keyboard_here() -> anyhow::Result<()> {
+    run(|b| {
+        open(b)?;
+        for known in [false, true] {
+            b.update(|s, w, cx| {
+                s.field.models.know(known.then(Vec::new));
+                s.open_models(w, cx);
+            })?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert!(s.field.models.open && !s.field.open, "known {known}");
+                let mine = line(s).focus_handle(cx).is_focused(w);
+                assert_eq!(mine, !known, "known {known}");
+                s.close_models(w, cx);
+            })?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert!(!s.field.open && !s.field.models.open, "known {known}");
+                assert!(s.speaks_here(w, cx), "known {known}");
+            })?;
+        }
+        Ok(())
+    })
+}
+
+/// Each conversation keeps its own turns, what comes from elsewhere takes
+/// nobody out of the one they read, and what is said in an earlier one goes
+/// on there, before the canvas says that it does.
+#[test]
+fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.dialogue.update(cx, |d, cx| {
+                let one = |run: u128, after: Option<u128>| Listed {
+                    run: run.into(),
+                    asked: format!("Question {run}").into(),
+                    page: None,
+                    after: after.map(Into::into),
+                };
+                let runs = |d: &super::dialogue::Dialogue| d.runs().collect::<Vec<_>>();
+                let ids = |of: &[u128]| of.iter().map(|n| ResourceId::from(*n)).collect::<Vec<_>>();
+                // As they lie on the canvas, which is not when they were asked.
+                d.list(vec![one(3, None), one(1, None), one(2, Some(1))]);
+                d.stands(None, None, None, cx);
+                assert_eq!(runs(d), ids(&[3]), "the latest is there after a restart");
+                let firsts: Vec<_> = d.conversations().iter().map(|c| c.first).collect();
+                assert_eq!(firsts, ids(&[3, 1]));
+
+                d.bring(Some(1.into()), cx);
+                assert_eq!(runs(d), ids(&[2, 1]));
+                d.go_on();
+                d.stands(None, Some("Question 4".into()), None, cx);
+                assert_eq!(runs(d), ids(&[2, 1]), "it is said here");
+                d.stands(Some(4.into()), None, None, cx);
+                let four = |after| vec![one(1, None), one(2, Some(1)), one(3, None), one(4, after)];
+                d.list(four(None));
+                assert_eq!(runs(d), ids(&[4, 2, 1]));
+                d.list(four(Some(2)));
+                assert_eq!(runs(d), ids(&[4, 2, 1]));
+
+                d.bring(None, cx);
+                assert!(d.is_empty());
+                // Its run is known before anything of it was drawn.
+                d.stands(Some(5.into()), None, None, cx);
+                let mut five = four(Some(2));
+                five.push(one(5, None));
+                d.list(five);
+                assert_eq!(runs(d), ids(&[5]));
+            })
+        })
+    })
+}
+
+/// What is told to one that works is seen at once, and once only when the
+/// run has taken it in.
+#[test]
+fn what_was_said_is_there_once() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.dialogue.update(cx, |d, _| {
+                let run = ResourceId::from(1_u128);
+                let tell = |d: &mut super::dialogue::Dialogue, said: &[&str]| {
+                    let came = Came {
+                        live: true,
+                        said: said.iter().map(|s| s.to_string().into()).collect(),
+                        ..Came::default()
+                    };
+                    d.pretend(run, "Which one?".into(), (None, None), came);
+                };
+                tell(d, &[]);
+                d.say_more(run, "The quiet one".into());
+                d.say_more(run, "Under €300".into());
+                assert_eq!(d.said(run), ["The quiet one", "Under €300"]);
+                tell(d, &["The quiet one"]);
+                assert_eq!(d.said(run), ["The quiet one", "Under €300"]);
+                d.unsay(run, "Under €300");
+                assert_eq!(d.said(run), ["The quiet one"]);
+            })
+        })
+    })
+}
+
+/// Two questions a restart left behind: the later one was asked beside a
+/// page, and has nothing on the canvas.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restart_brings_the_last_answer_of_the_canvas_back() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use zephium_core::product as p;
+    use zephium_host::cards::runs::Error;
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (mut earlier, mut later) = (made(b)?.0.run, made(b)?.0.run);
+        if later < earlier {
+            std::mem::swap(&mut earlier, &mut later);
+        }
+        let known = move |s: &Shell| {
+            let runs = &s.store.state.runs.entries;
+            runs.contains_key(&earlier) && runs.contains_key(&later)
+        };
+        b.settle(|_| true, known)?;
+        b.update(|s, _, _| {
+            let page = p::CardId::generate();
+            let state = Arc::make_mut(&mut s.store.state);
+            let canvas = Arc::make_mut(&mut state.canvas);
+            Arc::make_mut(&mut canvas.bindings).pages.insert(page);
+            for (run, changed, beside) in [(earlier, 1, false), (later, 2, true)] {
+                let card = p::Card {
+                    id: p::CardId::generate(),
+                    kind: p::CardKind::AgentSession(run),
+                    title: "Which one?".into(),
+                    origin: p::Origin::Card(page),
+                    group: p::GroupId::generate(),
+                    bounds: p::Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 400,
+                        height: 300,
+                    },
+                    placed_by: p::PlacedBy::System,
+                    open: false,
+                    changed,
+                };
+                Arc::make_mut(&mut canvas.run_cards).insert(card.id, card);
+                let runs = Arc::make_mut(&mut state.runs);
+                let row = runs.entries.get_mut(&run).map(Arc::make_mut);
+                let row = row.unwrap_or_else(|| panic!("no run"));
+                (row.live, row.beside) = (false, beside);
+                row.state = p::TaskState::Waiting;
+            }
+            assert_eq!(s.last_on_canvas(), Some(earlier));
+
+            // What stopped goes on, what broke is tried again.
+            let row = &s.store.state.runs.entries[&earlier];
+            let mut row = (**row).clone();
+            assert_eq!(super::told::goes_on(&row).as_deref(), Some("Continue"));
+            row.error = Some(Error::Unavailable);
+            assert_eq!(super::told::goes_on(&row).as_deref(), Some("Try again"));
+            row.error = Some(Error::Unknown);
+            assert!(
+                super::told::goes_on(&row).is_none(),
+                "it may have been done"
+            );
+            (row.error, row.state) = (None, p::TaskState::Done);
+            assert!(super::told::goes_on(&row).is_none());
+        })
+    })
+}
+
+/// A sentence that stands nowhere else says itself which page it is from, and
+/// leads to that page's own words.
+#[test]
+fn a_short_answer_keeps_the_mark_of_its_page() -> anyhow::Result<()> {
+    use zephium_host::cards::runs::{Section, Span};
+    use zephium_ui::parts::answer::Run;
+
+    use crate::shell::answer::{AnswerView, Block, Part, Source};
+
+    let words = vec![
+        Span::Plain("The body has 33 MP.".into()),
+        Span::Says {
+            page: 1,
+            words: "resolution: 33 MP".into(),
+        },
+    ];
+    let part = Part::Written(Section::Text {
+        words: words.clone(),
+    });
+    let page = Source {
+        card: None,
+        site: "cameras.example.org".into(),
+        icon: None,
+        title: "A7C II body".into(),
+        url: None,
+        live: false,
+        entered: false,
+        picture: None,
+    };
+    let view = AnswerView {
+        card: crate::model::CardId::generate(),
+        asked: "".into(),
+        blocks: vec![Block { id: 0, part }],
+        sources: vec![page],
+        next: None,
+        said: None,
+        stands: None,
+        road: None,
+    };
+    assert_eq!(view.own_words(1), Some("resolution: 33 MP"));
+    assert_eq!(view.own_words(2), None);
+    run(|b| {
+        b.update(|s, _, cx| {
+            let runs = s.answers().read(cx).margin_words(&view, &words, cx);
+            assert!(matches!(&runs[..], [Run::Plain(_), Run::Mark(mark)]
+                if mark.source == 1 && mark.site == "cameras.example.org"));
+        })
+    })
+}

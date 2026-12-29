@@ -481,9 +481,9 @@ impl Surfaces {
                 .is_some_and(|p| p.stage == stage && p.presented == Some(nav))
         })
     }
-    /// See [`Surfaces::covered`].
-    pub fn covered(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<bool>> {
-        self.main.as_ref()?.borrow().covered(id)
+    /// See [`Surfaces::clear_at`].
+    pub fn clear_at(&self, id: CardId) -> Option<tokio::sync::oneshot::Receiver<Option<i32>>> {
+        self.main.as_ref()?.borrow().clear_at(id)
     }
     pub fn capture(&self, id: CardId) -> bool {
         self.main

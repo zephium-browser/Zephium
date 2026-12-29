@@ -613,11 +613,11 @@ impl Shell {
                         // do that nobody has laid out yet.
                         let blank = matches!(lies, Lies::Blank(_));
                         let size = if blank && i + 1 < many { loose } else { paper };
-                        div()
+                        let paper = div()
                             .flex_none()
                             .w(wide)
-                            .child(self.paper(i, lies, size, cx))
-                            .into_any_element()
+                            .child(self.paper(i, lies, size, cx));
+                        zephium_ui::movement::pointer_when(!stands, paper)
                     })),
             );
         div()
@@ -626,7 +626,7 @@ impl Shell {
             .left_0()
             .size_full()
             .overflow_hidden()
-            .child(offers)
+            .child(zephium_ui::movement::pointer_when(!written, offers))
             .children(rising.map(|(sheet, _)| sheet))
             .into_any_element()
     }

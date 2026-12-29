@@ -210,7 +210,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             style = ""
             if os.getenv("ZEPHIUM_CHECK_ONLY", "talk") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
-            data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
+            # Bold right before a comma: the reader sets a space between them.
+            told = re.sub(r"(\d+ MP)", r"<b>\1</b>, <i>body</i> only", body)
+            data = (f'<title>{name} body</title><main{style}><p>product: {told}</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
             if self.path == "/a7-iii" and hasattr(self.server, "agent_tick"):
                 data += b"""<script>
@@ -739,6 +741,10 @@ def main():
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
+        stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
+                  **{one: (one,) for one in ("on", "table", "chosen", "short")}}
+        return walked(binary, out, stages.get(os.environ["ZEPHIUM_CHECK_TALKS"], ("first", "again")), "ZEPHIUM_CHECK_TALKS")
     if only == "everyday":
         failed = 0
         for walk in sorted((ROOT / "scripts/walks").iterdir()):
@@ -786,7 +792,7 @@ def documents(binary, out):
     return report(out, "".join(walk.log), walk.status, {}, None)
 
 
-def walked(binary, out, walks):
+def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
     """One start for each list of steps, all on one throwaway profile."""
     failed = 0
     with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
@@ -799,7 +805,7 @@ def walked(binary, out, walks):
             for n, steps in enumerate(walks, 1):
                 start = out / str(n)
                 start.mkdir(parents=True)
-                failed |= run(binary, start, env=dict(env, ZEPHIUM_CHECK_WALK=steps, ZEPHIUM_CHECK_OUT=str(start)))
+                failed |= run(binary, start, env=dict(env, **{tells: steps}, ZEPHIUM_CHECK_OUT=str(start)))
     return failed
 
 

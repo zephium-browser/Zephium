@@ -226,7 +226,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
         self.pause(400).await;
         self.picture("evening-3-tasks", None).await?;
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.update(|s, _, cx| s.show_bell(cx))?;
         self.pause(400).await;
         self.picture("evening-4-bell", None).await?;
         // The same question stands in the opened task, and is answered there.
@@ -242,6 +242,8 @@ impl<H: Capture> Check<'_, H> {
             })?;
             self.wait("task opened", |s| s.places.task_open()).await?;
             self.pause(700).await;
+            let away = self.update(|s, _, _| !s.bell_out())?;
+            record("the bell left with the place", away);
             self.picture("evening-7-asked", None).await?;
             self.update(|s, _, cx| {
                 let choice = crate::shell::sessions::Pick::Choice(1);

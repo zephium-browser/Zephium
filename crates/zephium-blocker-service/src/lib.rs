@@ -289,6 +289,10 @@ impl ManagedBlocker {
     /// Stop rebuildable compilation before the rest of the profile drains.
     pub fn stop_preparation(&self) {
         self.compiler.stop_preparation();
+        // A quit is not a crash. A list it leaves unfinished is compiled again.
+        if let Some(marker) = &self.compile_marker {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 
     /// Starts a cache-backed compiler without a provisioned update repository.
@@ -2155,14 +2159,9 @@ impl BlockerCompiler for ManagedBlocker {
                 })
                 .ok()
         });
+        // Once more, now that no upkeep can be writing the marker.
+        self.stop_preparation();
         let compiler_outcome = self.compiler.shutdown_until(deadline);
-        // A list still compiling or under WebKit's check did not crash the
-        // browser if the compiler stopped; one that never let it stop did.
-        if compiler_outcome == BlockerShutdownOutcome::Clean
-            && let Some(marker) = &self.compile_marker
-        {
-            let _ = std::fs::remove_file(marker);
-        }
         let updater_outcome = match updater_thread {
             Some(thread) => join_until(thread, deadline).flatten(),
             None => updater_slot.and_then(|slot| {
@@ -3759,6 +3758,65 @@ mod tests {
         Arc::get_mut(&mut service).unwrap().compile_marker = Some(marker.clone());
         let _ = service.shutdown_until(Instant::now() + Duration::from_secs(5));
         assert!(!marker.exists());
+    }
+
+    #[cfg(feature = "official-https")]
+    #[test]
+    fn a_quit_that_leaves_a_list_compiling_does_not_mark_it_as_crashed() {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let mut current = identity(1, 1);
+        current.created_unix = now_unix();
+        current.expires_unix = now_unix() + 86400;
+        let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        // The system's compiler, which cannot be told to stop.
+        let cache = CompiledArtifactCacheConfig::new(root.path().join("compiled"))
+            .unwrap()
+            .compiling_elsewhere(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = held.lock().unwrap().recv();
+                false
+            }));
+        let mut service = ManagedBlocker::with_release_seed(
+            ReleaseCatalogSeed {
+                identity: current,
+                catalog: PolicyCatalog::authenticated(
+                    [1; 32],
+                    StaticPolicyCatalog::new(vec![zephium_blocker::PolicySource::new(
+                        zephium_blocker::SourceId::new("test").unwrap(),
+                        zephium_blocker::SourceFormat::Standard,
+                        Arc::from("||ads.example.invalid^"),
+                    )])
+                    .unwrap(),
+                ),
+            },
+            cache,
+        )
+        .unwrap();
+        let marker = root.path().join(COMPILE_MARKER);
+        Arc::get_mut(&mut service).unwrap().compile_marker = Some(marker.clone());
+        let (done, compiled) = std::sync::mpsc::sync_channel(1);
+        assert_eq!(
+            service.compile(
+                zephium_core::ids::ProfileId::from(1),
+                zephium_core::blocker::ContentPolicyGeneration::new(1).unwrap(),
+                zephium_core::blocker::BlockerConfig { enabled: true },
+                Box::new(move |_| done.send(()).unwrap()),
+            ),
+            BlockerDispatch::Scheduled
+        );
+        entered.recv_timeout(CANDIDATE_COMPILED).unwrap();
+        std::fs::write(&marker, hex_digest(&[2; 32])).unwrap();
+        assert_eq!(
+            service.shutdown_until(Instant::now() + Duration::from_millis(100)),
+            BlockerShutdownOutcome::Unclean
+        );
+        assert!(!marker.exists());
+        drop(release);
+        compiled.recv_timeout(CANDIDATE_COMPILED).unwrap();
+        // The worker drops the compiler as it ends, before `root` goes.
+        assert!(entered.recv_timeout(CANDIDATE_COMPILED).is_err());
     }
 
     #[test]

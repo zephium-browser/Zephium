@@ -247,6 +247,26 @@ impl Presentation {
             shown.changed().await.map_err(|_| Error::Stale)?;
         }
     }
+    /// Results are read on a page, and a page needs a window to lie in. Says
+    /// so as long as there is none.
+    pub(crate) async fn until_window(
+        &self,
+        card: CardId,
+        events: &mpsc::Sender<Update>,
+    ) -> Result<()> {
+        let mut changed = self.1.subscribe();
+        let mut waiting = None;
+        while self.window_scope().is_none() {
+            if waiting.is_none() {
+                waiting = Some(NeedsPage::say(card, events)?);
+            }
+            tokio::select! {
+                there = changed.changed() => there.map_err(|_| Error::Stale)?,
+                _ = events.closed() => return Err(Error::Stale),
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn active_scope(&self, scope: Scope) -> bool {
         self.0
             .lock()

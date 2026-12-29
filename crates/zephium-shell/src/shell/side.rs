@@ -54,6 +54,9 @@ pub enum Renaming {
 }
 
 pub struct SideState {
+    /// Apps by their place, and what a picture says of them.
+    #[cfg(test)]
+    pub(super) pretends: Vec<(usize, &'static str)>,
     pub renaming: Option<(Renaming, Entity<InputState>, gpui::Subscription)>,
     sound: Arc<std::collections::BTreeMap<ResourceId, bool>>,
     pub(super) layer: Entity<SideLayer>,
@@ -115,6 +118,8 @@ impl SideState {
         let owner = cx.weak_entity();
         let layer = cx.new(|_| SideLayer(owner));
         Self {
+            #[cfg(test)]
+            pretends: Vec::new(),
             renaming: None,
             sound: Default::default(),
             layer,
@@ -149,6 +154,17 @@ pub(super) fn workspace_key(id: WorkspaceId) -> RowKey {
 
 pub(super) fn card_key(id: CardId) -> RowKey {
     RowKey::Item(OutlineKey::Record(super::canvas_id(id)))
+}
+
+/// "(3) Inbox": how a page says that something new is in it.
+fn counts(title: &str) -> bool {
+    let inside = title
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(')'));
+    inside.is_some_and(|(n, _)| {
+        let n = n.trim_end_matches('+');
+        (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 impl Shell {
@@ -187,6 +203,19 @@ impl Shell {
             .enumerate()
             .map(|(i, app)| {
                 let site = crate::media::site(&app.url);
+                let pages = self.store.state.canvas.app_pages.iter();
+                let mut pages = pages.filter(|p| p.app == app.id);
+                let selected = self
+                    .open_page_id()
+                    .and_then(|id| self.store.state.canvas.app(id))
+                    .is_some_and(|p| p.app == app.id);
+                // What it told while the person was elsewhere, or counts in
+                // its own title.
+                let told = self
+                    .page_notices
+                    .iter()
+                    .any(|row| Some(row.site()) == site.as_deref());
+                let news = !selected && (told || pages.any(|p| p.open && counts(&p.title)));
                 SidebarApp {
                     shortcut: if i < 8 {
                         self.keys_of(&format!("tab.select.{}", i + 1))
@@ -207,10 +236,7 @@ impl Shell {
                         },
                         |picture| self.app_icon(app.id, picture),
                     ),
-                    selected: self
-                        .open_page_id()
-                        .and_then(|id| self.store.state.canvas.app(id))
-                        .is_some_and(|p| p.app == app.id),
+                    selected,
                     open: self
                         .store
                         .state
@@ -227,9 +253,23 @@ impl Shell {
                             .iter()
                             .any(|p| p.app == app.id && p.muted),
                     key: u128::from_be_bytes(app.id.bytes()),
-                    news: false,
+                    news,
                 }
             });
+        #[cfg(test)]
+        let apps = apps.map(|mut app| {
+            let at = self.store.state.places.apps.iter();
+            let at = at.map(|a| u128::from_be_bytes(a.id.bytes()));
+            let at = at.enumerate().find(|(_, key)| *key == app.key);
+            for (n, says) in &self.side.pretends {
+                if at.is_some_and(|(i, _)| i == *n) {
+                    app.open |= matches!(*says, "open" | "front");
+                    app.selected |= *says == "front";
+                    app.news |= *says == "news";
+                }
+            }
+            app
+        });
         apps.collect()
     }
 

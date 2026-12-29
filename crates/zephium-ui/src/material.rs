@@ -30,6 +30,8 @@ pub enum Relief {
     Sheet,
     Level,
     Sunken,
+    /// The field, hanging in the canvas.
+    Field,
 }
 
 /// How long the edge is. Long edges are quieter.
@@ -65,6 +67,7 @@ impl Look {
             Relief::Sheet => e.sheet,
             Relief::Level => e.level,
             Relief::Sunken => e.sunken,
+            Relief::Field => e.field,
         };
         self.edge_of(strength).gain(gain)
     }
@@ -535,7 +538,20 @@ impl Outline {
                 each(side(x0 + r, y1, x1 - r, y1, UP));
                 each(side(x0, near, x0, y1 - r, RIGHT));
                 each(side(a, y0 + s, a, yb - fr, LEFT));
-                each(side(a + fr, yb, b - fr, yb, DOWN));
+                if let Some(h) = cut.hung(grid) {
+                    let (l, r, y) = (h.left, h.right, h.bottom);
+                    each(side(a + fr, yb, l - h.turn, yb, DOWN));
+                    each(side(r + h.turn, yb, b - fr, yb, DOWN));
+                    each(turn(l - h.turn, yb + h.turn, h.turn, 3, true));
+                    each(turn(r + h.turn, yb + h.turn, h.turn, 2, true));
+                    each(side(l, yb + h.turn, l, y - h.radius, LEFT));
+                    each(side(r, yb + h.turn, r, y - h.radius, RIGHT));
+                    each(turn(l + h.radius, y - h.radius, h.radius, 1, false));
+                    each(turn(r - h.radius, y - h.radius, h.radius, 0, false));
+                    each(side(l + h.radius, y, r - h.radius, y, DOWN));
+                } else {
+                    each(side(a + fr, yb, b - fr, yb, DOWN));
+                }
                 each(side(b, y0 + s, b, yb - fr, RIGHT));
                 each(turn(x1 - r, y1 - r, r, 0, true));
                 each(turn(x0 + r, y1 - r, r, 1, true));
@@ -670,6 +686,30 @@ pub struct CanvasCut {
     pub left: Option<Pixels>,
     pub right: Option<Pixels>,
     pub corner_bottom: Pixels,
+    /// The smaller piece that hangs from the field's lower edge.
+    pub step: Option<Step>,
+}
+
+/// A smaller piece of the same material hanging from the lower edge of the
+/// field, which goes over into it in two hollow turns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    pub left: Pixels,
+    pub right: Pixels,
+    pub bottom: Pixels,
+    pub radius: Pixels,
+    /// How round it is where it leaves the field.
+    pub turn: Pixels,
+}
+
+/// The same in device pixels.
+#[derive(Clone, Copy)]
+struct Hung {
+    left: f32,
+    right: f32,
+    bottom: f32,
+    radius: f32,
+    turn: f32,
 }
 
 /// An upper corner that is cut, in device pixels.
@@ -682,6 +722,26 @@ struct CutCorner {
 }
 
 impl CanvasCut {
+    /// The piece under the field. One that has hardly come out yet has as much
+    /// of its turns as there is room for.
+    fn hung(&self, grid: Grid) -> Option<Hung> {
+        let step = self.step?;
+        let (top, bottom) = (grid.to(self.field_bottom), grid.to(step.bottom));
+        let high = bottom - top;
+        if high < 2. {
+            return None;
+        }
+        let (radius, turn) = (grid.to(step.radius), grid.to(step.turn));
+        let part = (high / (radius + turn).max(1.)).min(1.);
+        Some(Hung {
+            left: grid.to(step.left),
+            right: grid.to(step.right),
+            bottom,
+            radius: (radius * part).floor(),
+            turn: (turn * part).floor(),
+        })
+    }
+
     fn corner(&self, end: f32, room: f32, grid: Grid) -> Option<CutCorner> {
         if room < 1. {
             return None;
@@ -748,6 +808,21 @@ impl CanvasCut {
         frame.open(6, body, radii, window);
         for (key, x, quarter) in [(7, a - s, 3), (8, b + s, 2)] {
             frame.shoulder(key, (x, y + s, s, quarter), grid, window);
+        }
+        if let Some(h) = self.hung(grid) {
+            let top = grid.to(self.field_bottom);
+            let round = px(h.radius / grid.0);
+            let radii = gpui::Corners {
+                bottom_left: round,
+                bottom_right: round,
+                ..gpui::Corners::default()
+            };
+            let body = grid.bounds(h.left, top, h.right, h.bottom);
+            frame.open(10, body, radii, window);
+            let t = h.turn;
+            for (key, x, quarter) in [(11, h.left - t, 3), (12, h.right + t, 2)] {
+                frame.shoulder(key, (x, top + t, t, quarter), grid, window);
+            }
         }
     }
 }

@@ -110,6 +110,33 @@ impl Walk<'_> {
             (first, again),
         );
         self.at(window).back().await?;
+        #[cfg(windows)]
+        {
+            // Exercise the menu action inside the foreground window's update.
+            // A window count alone also passes when the action is lost.
+            let source = self.eyes[window].handle;
+            let target = self.eyes[0].handle;
+            let before = OPENED.with_borrow(Vec::len);
+            ensure!(system::foreground(source, self.cx)?);
+            self.at(window).update(|_, w, cx| {
+                crate::shell::places::people::open_profile(mine)(w, cx);
+            })?;
+            let start = Instant::now();
+            while !system::foreground(target, self.cx)?
+                || !target.update(self.cx, |_, w, _| w.is_window_active())?
+            {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(4),
+                    "profile switch lost"
+                );
+                self.pause(35).await;
+            }
+            ensure!(record(
+                "profile menu returns to original window",
+                OPENED.with_borrow(Vec::len) == before
+            ));
+        }
+        #[cfg(not(windows))]
         self.front(0).await?;
         let owner = self.visits(0).await?;
         observed("original sign-ins intact", owner == (4, Some(3)), owner);

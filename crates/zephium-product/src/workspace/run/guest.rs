@@ -62,6 +62,7 @@ impl Worker<'_> {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            after: None,
         };
         let base = self.snapshot(scope)?.revision;
         let draft = tools::answer_resource(&title);

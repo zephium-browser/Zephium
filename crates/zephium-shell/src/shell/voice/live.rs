@@ -12,12 +12,28 @@ pub(super) struct Active {
     line: Entity<Spoken>,
     turn: Option<Turn>,
     muted: bool,
+    /// Connected, so there is something to mute.
+    open: bool,
     history: String,
     incomplete: bool,
     draft: Option<SharedString>,
     proposal: Option<work::Proposal>,
+    /// The system asks for the microphone, or did until just now.
+    asks: Asks,
+    /// Its words were cut off, and what the person says instead isn't known yet.
+    cut: bool,
+    /// Something was done or said to what was heard last.
+    replied: bool,
     limits: Option<(u32, u64, bool)>,
     pub(super) answer: Option<u64>,
+    /// When somebody last spoke, or something of theirs was at work.
+    heard: Instant,
+}
+
+enum Asks {
+    No,
+    Now,
+    Since(Instant),
 }
 
 struct Turn {
@@ -28,6 +44,8 @@ struct Turn {
     quote: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
     search: Option<CardId>,
     results: Vec<u64>,
+    /// Something of the same request was already done.
+    also: bool,
 }
 
 impl Turn {
@@ -45,8 +63,13 @@ impl Turn {
                 })
             })
             .collect();
+        let found = if s.place == Place::Canvas {
+            s.search.read(cx).spoken_names()
+        } else {
+            vec![]
+        };
         Self {
-            view: Snapshot::new(s, &selected, point),
+            view: Snapshot::new(s, &selected, point, found),
             page,
             navigation: page.and_then(|id| s.store.state.pages.cards.get(&id)?.navigation),
             selected,
@@ -57,9 +80,23 @@ impl Turn {
             } else {
                 vec![]
             },
+            also: false,
         }
     }
+    /// For what else was asked for in the same breath. Only what stays here and
+    /// can be taken back may follow, since what they see has changed by then.
+    fn further(s: &Shell, cards: view::Numbers, cx: &gpui::App) -> Self {
+        let mut next = Self::capture(s, None, cx);
+        next.view.cards = cards;
+        next.quote = None;
+        next.also = true;
+        next
+    }
     fn valid(&self, s: &Shell, cx: &gpui::App) -> bool {
+        // What was done first is still changing it.
+        if self.also {
+            return true;
+        }
         if self.page != s.front_card()
             || self.navigation
                 != self
@@ -83,6 +120,25 @@ impl Turn {
     }
 }
 
+const REFUSED: &str = "Couldn’t do that here.";
+/// A microphone nobody speaks into is a forgotten one.
+const QUIET: Duration = Duration::from_secs(120);
+const CUT: &str = "Stopped. Listening";
+
+/// It stays on the canvas and can be taken back.
+fn stays(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Search
+            | Action::Open
+            | Action::Result
+            | Action::Note
+            | Action::Task
+            | Action::Find
+            | Action::Arrange
+    )
+}
+
 fn label(action: Action) -> &'static str {
     match action {
         Action::Find => "Finding the card…",
@@ -103,15 +159,16 @@ fn label(action: Action) -> &'static str {
 
 fn issue(f: Failure) -> &'static str {
     match f {
-        Failure::Service => "Live voice isn’t available on this service.",
+        Failure::Service => "Live voice isn’t available right now.",
         Failure::Credit => "There isn’t enough credit to start live voice.",
         Failure::Daily => "Today’s voice allowance is used up.",
-        Failure::Network => "Can’t connect to live voice. Check your connection.",
+        Failure::Network => "Can’t reach live voice. Check your connection.",
         Failure::Account => "Live voice needs a connected account.",
-        Failure::Limit => "Voice limit reached.",
+        Failure::Limit => "This talk reached its limit.",
         Failure::Protocol => "Live voice couldn’t continue.",
         Failure::Device(Fault::Unsupported) => "Choose a microphone with echo cancellation.",
         Failure::Device(f) => island::voice::help(f).0,
+        Failure::Quiet => "It was quiet, so I stopped listening.",
         Failure::Stopped => "Voice stopped.",
     }
 }
@@ -119,6 +176,16 @@ fn issue(f: Failure) -> &'static str {
 impl Shell {
     pub(in crate::shell) fn live_available(&self) -> bool {
         !self.store.link.private && !cfg!(any(test, feature = "check-app"))
+    }
+
+    /// The system's own question takes the window's place in front, and gives
+    /// it back a moment after the answer.
+    pub(super) fn asks_microphone(&self) -> bool {
+        self.voice.live.as_ref().is_some_and(|a| match a.asks {
+            Asks::No => false,
+            Asks::Now => true,
+            Asks::Since(at) => at.elapsed() < Duration::from_secs(2),
+        })
     }
 
     pub(in crate::shell) fn start_live(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -156,7 +223,7 @@ impl Shell {
                         }
                         if current.stopped()
                             || s.store.scope().0 != scope
-                            || !w.is_window_active()
+                            || (!w.is_window_active() && !s.asks_microphone())
                             || !w.is_visible()
                         {
                             s.cancel_voice(cx);
@@ -189,18 +256,26 @@ impl Shell {
             line: line.clone(),
             turn: None,
             muted: false,
+            open: false,
             history: String::new(),
             incomplete: false,
             draft: None,
+            asks: Asks::No,
+            cut: false,
+            replied: false,
             limits: None,
             proposal: None,
             answer: None,
+            heard: Instant::now(),
         });
         self.show_voice(Some(Voice::Live(line, false)), cx);
         self.listen_keys(cx);
     }
     pub(in crate::shell) fn live_limits(&self) -> Option<(u32, u64, bool)> {
         self.voice.live.as_ref()?.limits
+    }
+    pub(in crate::shell) fn live_open(&self) -> bool {
+        self.voice.live.as_ref().is_some_and(|a| a.open)
     }
     pub(in crate::shell) fn mute_live(&self, muted: bool) {
         if let Some(active) = &self.voice.live {
@@ -212,17 +287,56 @@ impl Shell {
         let Some(active) = self.voice.live.as_mut() else {
             return;
         };
+        if matches!(
+            event,
+            Event::Hearing
+                | Event::Thinking
+                | Event::Speaking
+                | Event::Sounding(_)
+                | Event::Call(_)
+        ) {
+            active.heard = Instant::now();
+        }
+        let open = !matches!(event, Event::Asking | Event::Connecting(_));
+        if active.open != open {
+            active.open = open;
+            cx.notify();
+        }
         let line = active.line.clone();
         let was_muted = active.muted;
         let mut levels = [0.; 5];
         let mut muted = active.muted;
+        if matches!(active.asks, Asks::Now) && !matches!(event, Event::Asking) {
+            active.asks = Asks::Since(Instant::now());
+        }
+        if !matches!(
+            event,
+            Event::Limits { .. }
+                | Event::Usage(_)
+                | Event::Interrupted
+                | Event::Hearing
+                | Event::Listening(_)
+                | Event::Sounding(_)
+        ) {
+            active.cut = false;
+        }
         let words = match event {
+            Event::Asking => {
+                active.asks = Asks::Now;
+                "Allow the microphone to talk with Zephium"
+            }
             Event::Limits {
                 seconds,
                 micros,
                 low,
             } => {
                 active.limits = Some((seconds, micros, low));
+                // This comes every few seconds, also while muted.
+                if self.store.state.runs.at_work() {
+                    active.heard = Instant::now();
+                } else if active.heard.elapsed() >= QUIET {
+                    return self.live_event(Event::Ended(Failure::Quiet), w, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -252,6 +366,12 @@ impl Shell {
                         active.incomplete = true;
                     }
                 }
+                // What was heard is written down slowly. It no longer takes the
+                // place of the answer.
+                if own && active.replied {
+                    return;
+                }
+                active.replied |= !own;
                 let words: SharedString = words.into();
                 active.draft = Some(words.clone());
                 line.update(cx, |l, cx| {
@@ -268,17 +388,24 @@ impl Shell {
             }
             Event::Interrupted => {
                 active.draft = None;
-                "Interrupted"
+                active.cut = true;
+                CUT
             }
             Event::Usage(_) => return,
-            Event::Connecting => {
+            Event::Connecting(again) => {
                 if let Some(active) = &mut self.voice.live {
                     active.turn = None;
                     active.answer = None;
+                    active.draft = None;
                 }
-                "Connecting…"
+                if again {
+                    "Connection lost. Connecting again…"
+                } else {
+                    "Connecting…"
+                }
             }
             Event::Hearing => {
+                active.replied = false;
                 let point =
                     (self.place == Place::Canvas).then(|| self.drop_world(w.mouse_position(), cx));
                 let turn = Turn::capture(self, point, cx);
@@ -288,12 +415,16 @@ impl Shell {
                     active.session.describe(view);
                     active.turn = Some(turn)
                 }
-                "Listening"
+                if self.voice.live.as_ref().is_some_and(|a| a.cut) {
+                    CUT
+                } else {
+                    "Listening"
+                }
             }
             Event::Listening(value) => {
                 levels = value;
                 muted = false;
-                if !was_muted && active.draft.is_some() {
+                if !was_muted && (active.draft.is_some() || active.cut) {
                     if line.read(cx).loud != levels {
                         line.update(cx, |l, cx| {
                             l.loud = levels;
@@ -304,29 +435,55 @@ impl Shell {
                 }
                 "Listening"
             }
+            Event::Sounding(value) => {
+                line.update(cx, |l, cx| {
+                    l.loud = value;
+                    cx.notify()
+                });
+                return;
+            }
             Event::Muted => {
                 muted = true;
-                "Muted"
+                "Microphone off"
             }
-            Event::Thinking => "Thinking…",
-            Event::Speaking => "Speaking",
+            // Words that are there already say more than the state does.
+            Event::Thinking | Event::Speaking => {
+                let own = matches!(event, Event::Thinking);
+                active.replied |= !own;
+                if active.draft.is_some() && line.read(cx).own == own {
+                    line.update(cx, |l, cx| {
+                        l.loud = levels;
+                        cx.notify()
+                    });
+                    return;
+                }
+                if own {
+                    "Thinking…"
+                } else {
+                    "Speaking"
+                }
+            }
             Event::Call(call) => {
                 if !call.current() {
                     return;
                 }
+                active.replied = true;
                 let text = label(call.action);
-                let status = self
-                    .voice
-                    .live
-                    .as_mut()
-                    .and_then(|a| a.turn.take())
-                    .filter(|t| t.valid(self, cx))
-                    .map_or(Status::Unavailable, |t| {
-                        self.act_live(call.action, call.text.trim(), t, w, cx)
-                    });
+                let turn = self.voice.live.as_mut().and_then(|a| a.turn.take());
+                let mut status = Status::Unavailable;
+                if let Some(turn) = turn.filter(|t| t.valid(self, cx)) {
+                    let cards = turn.view.cards.clone();
+                    status = self.act_live(call.action, call.text.trim(), turn, w, cx);
+                    if stays(call.action) {
+                        let turn = Turn::further(self, cards, cx);
+                        if let Some(active) = &mut self.voice.live {
+                            active.turn = Some(turn)
+                        }
+                    }
+                }
                 call.finish(status);
                 if matches!(status, Status::Unavailable) {
-                    "Couldn’t do that here."
+                    REFUSED
                 } else {
                     text
                 }
@@ -334,7 +491,15 @@ impl Shell {
             Event::Ended(reason) => {
                 self.cancel_voice(cx);
                 if reason != Failure::Stopped {
-                    self.show_voice(Some(Voice::Disconnected(issue(reason))), cx);
+                    let setting = match reason {
+                        Failure::Device(f @ Fault::MicrophoneDenied) => island::voice::help(f).1,
+                        _ => "",
+                    };
+                    let again = match reason {
+                        Failure::Quiet | Failure::Limit => "Go on",
+                        _ => "Try again",
+                    };
+                    self.show_voice(Some(Voice::Disconnected(issue(reason), setting, again)), cx);
                 }
                 return;
             }
@@ -358,6 +523,72 @@ impl Shell {
         }
     }
 
+    fn arrange_live(
+        &mut self,
+        text: &str,
+        turn: &Turn,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Status {
+        let lines = text.trim().to_lowercase();
+        let (source, target) = match lines.as_str() {
+            "these" | "these two" if turn.selected.len() == 2 => ("right", "left"),
+            _ => lines.split_once('\n').unwrap_or(("this", &lines)),
+        };
+        let resolve = |r: &str| {
+            let id = turn.view.get(self, r.trim(), &turn.selected)?;
+            Some((id, self.card(id)?.bounds.rect()))
+        };
+        let Some((id, from)) = resolve(source) else {
+            return Status::Unavailable;
+        };
+        if self.card(id).is_none_or(|c| self.is_run_card(c)) {
+            return Status::Unavailable;
+        }
+        let gap = zephium_canvas::model::search::BESIDE;
+        let mut wanted = from;
+        // On its own, a side is the card that lies there. After a card, it is
+        // the way to move it.
+        match target.trim() {
+            way @ ("left" | "right" | "up" | "down") if source != "right" => {
+                let by = match way {
+                    "left" => Point::new(-from.size.x - gap, 0.),
+                    "right" => Point::new(from.size.x + gap, 0.),
+                    "up" => Point::new(0., -from.size.y - gap),
+                    _ => Point::new(0., from.size.y + gap),
+                };
+                wanted.origin = from.origin + by;
+            }
+            other => {
+                let Some((other, beside)) = resolve(other) else {
+                    return Status::Unavailable;
+                };
+                if other == id {
+                    return Status::Unavailable;
+                }
+                wanted.origin = Point::new(beside.end().x + gap, beside.origin.y);
+            }
+        }
+        let mut taken = self.search.read(cx).taken();
+        let others = self.cards().iter().filter(|c| c.id != id);
+        taken.extend(others.map(|c| c.bounds.rect()));
+        taken.extend(self.answer_room(cx));
+        let at = zephium_canvas::model::search::free_place(wanted, &taken, gap / 2.);
+        if self.place != Place::Canvas {
+            self.go_back(w, cx)
+        }
+        self.canvas_intent(
+            &self.canvas.clone(),
+            &CanvasIntent::Place(vec![(canvas_id(id), at)]),
+            w,
+            cx,
+        );
+        let camera = self.canvas.read(cx).camera();
+        let to = camera::reveal(camera, at.expand(Point::new(gap, gap)), self.area());
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        Status::Submitted
+    }
+
     fn act_live(
         &mut self,
         action: Action,
@@ -378,6 +609,7 @@ impl Shell {
             || self.places.open.is_some()
             || zephium_host::voice::contains_recognized_secret(text)
             || (action != Action::Status && text.is_empty())
+            || (turn.also && !stays(action))
             || text.len() > 1024
             || text.chars().any(|c| c.is_control() && c != '\n')
         {
@@ -462,43 +694,8 @@ impl Shell {
                 }
             }
             Action::Note => self.new_note(text.into()),
-            Action::Task => self.voice_task(text, cx),
-            Action::Arrange => {
-                let (source, target) = match text {
-                    "these" | "these two" if turn.selected.len() == 2 => ("right", "left"),
-                    _ => ("this", text),
-                };
-                let resolve = |r| {
-                    turn.view
-                        .get(self, r, &turn.selected)
-                        .and_then(|id| self.card(id))
-                };
-                let (Some(card), Some(other)) = (resolve(source), resolve(target)) else {
-                    return Status::Unavailable;
-                };
-                if card.id == other.id || self.is_run_card(card) {
-                    return Status::Unavailable;
-                }
-                let mut next = other.bounds.rect().end();
-                next.y = other.bounds.rect().origin.y;
-                let gap = zephium_canvas::model::search::BESIDE;
-                let mut at = card.bounds.rect();
-                at.origin = next;
-                at.origin.x += gap;
-                if self
-                    .cards()
-                    .iter()
-                    .any(|c| c.id != card.id && c.bounds.rect().overlaps(at))
-                {
-                    return Status::Unavailable;
-                }
-                self.canvas_intent(
-                    &self.canvas.clone(),
-                    &CanvasIntent::Place(vec![(canvas_id(card.id), at)]),
-                    w,
-                    cx,
-                );
-            }
+            Action::Task => self.voice_task(&text.replace('\n', " "), cx),
+            Action::Arrange => return self.arrange_live(text, &turn, w, cx),
             Action::Read | Action::Agent => {
                 if crate::shell::watch::request(text).is_some() {
                     return Status::Unavailable;
@@ -595,7 +792,7 @@ impl Shell {
                     Some(RunLine::Done { .. }) => Status::Finished,
                     Some(RunLine::Asking { .. }) => Status::NeedsPermission,
                     Some(_) => Status::Stopped,
-                    None => Status::Unavailable,
+                    None => Status::Idle,
                 };
             }
         }
@@ -604,4 +801,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::shell) mod tests;

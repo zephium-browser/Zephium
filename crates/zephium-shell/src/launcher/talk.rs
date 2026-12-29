@@ -7,17 +7,17 @@ use gpui::{
 };
 use zephium_core::product::ResourceId;
 use zephium_find::{Found, What};
-use zephium_ui::parts::launcher::{foot, Deed as Do};
-use zephium_ui::parts::Typed as _;
-use zephium_ui::sign::Sign;
+use zephium_ui::parts::launcher::{buttons, Row};
+use zephium_ui::parts::{ButtonKind, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::draw::keys;
 use super::{Deed, Launcher, Told, Was};
-use crate::shell::places::books::{note_width, Draws as _};
+use crate::shell::creature::State;
+use crate::shell::places::books::Draws as _;
 
 /// Pages it read that are named below it.
-const PAGES: usize = 4;
+const PAGES: usize = 3;
 
 pub(super) struct Talk {
     was: Option<Was>,
@@ -54,8 +54,21 @@ impl Launcher {
                     talk.run = Some(run);
                 }
                 this.heard(cx);
+                this.show_what_waits(window, cx);
             });
         }));
+    }
+
+    /// The line is for a question, and nothing else is there.
+    pub(super) fn begin_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_talk("".into(), None, window, cx);
+        if let Some(talk) = &mut self.talk {
+            talk.told.going = false;
+        }
+    }
+
+    pub(super) fn asks_first(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.asked.is_empty())
     }
 
     /// Reads what came of a run.
@@ -67,6 +80,21 @@ impl Launcher {
         }
         self.turn_to_talk(run.name.clone().into(), Some(id), window, cx);
         self.heard(cx);
+        self.show_what_waits(window, cx);
+    }
+
+    /// The answer waits for a page or a yes, and no window is there for it.
+    pub(super) fn needs_window(&self) -> bool {
+        let waits = self.talk.as_ref().is_some_and(|talk| talk.told.waits);
+        waits && self.doing.is_none() && self.around.alone()
+    }
+
+    /// Opens the window at this answer, which says what it waits for. Nobody
+    /// who is somewhere else is taken there: then it waits in the launcher.
+    pub(super) fn show_what_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_window() {
+            self.talk_there(window, cx);
+        }
     }
 
     fn turn_to_talk(
@@ -81,7 +109,8 @@ impl Launcher {
         self.write("", window, cx);
         self.rows.clear();
         self.under.clear();
-        self.phrases.clear();
+        self.late.clear();
+        self.meaning = None;
         self.at = super::At::Nowhere;
         self.talk = Some(Talk {
             was: Some(was),
@@ -96,9 +125,22 @@ impl Launcher {
     }
 
     pub(super) fn leave_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer_was_read(cx);
         self.notes.note = Default::default();
         if let Some(was) = self.talk.take().and_then(|talk| talk.was) {
             self.be_again(was, window, cx);
+        }
+    }
+
+    /// It was read here to its end, so nothing in a window has to say that it
+    /// is there. What was kept says so itself.
+    pub(super) fn answer_was_read(&self, cx: &mut Context<Self>) {
+        let read = self.talk.as_ref().filter(|talk| {
+            let told = &talk.told;
+            !told.going && !told.waits && !told.words.is_empty()
+        });
+        if let Some(run) = read.and_then(|talk| talk.run) {
+            self.around.read(run, cx);
         }
     }
 
@@ -132,9 +174,12 @@ impl Launcher {
                 if *new == self.works[i] {
                     continue;
                 }
-                let row = |row: &&mut Found| row.what == What::Run(run);
-                if let Some(row) = self.ongoing.iter_mut().find(row) {
-                    row.detail = new.line.to_string();
+                for next in &mut self.next {
+                    if let super::first::Next::Thing(row) = next
+                        && row.what == What::Run(run)
+                    {
+                        row.detail = new.line.to_string();
+                    }
                 }
                 self.works[i] = new.clone();
                 cx.notify();
@@ -200,133 +245,140 @@ impl Launcher {
     }
 
     pub(super) fn talk_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
         self.know_pages(cx);
         let Some(talk) = &self.talk else {
             return div().into_any_element();
         };
-        let quiet = |words: SharedString| {
-            div()
-                .step(text::body())
-                .text_color(look.ink.secondary)
-                .child(words)
-        };
-        let told = &talk.told;
+        if talk.asked.is_empty() {
+            let stage = zephium_ui::parts::launcher::Stage {
+                face: self.who_large(State::Rests),
+                title: crate::shell::creature::ask(),
+                lines: vec![
+                    "The answer comes here.".into(),
+                    "It goes on when you leave.".into(),
+                ],
+                ..Default::default()
+            };
+            return self.page(stage, div().into_any_element());
+        }
+        let look = cx.look();
+        let (told, asked) = (talk.told.clone(), talk.asked.clone());
         let line = match (&told.line, told.going) {
             (line, true) if line.is_empty() => "Reading your question".into(),
             (line, _) => line.clone(),
         };
-        let line = (told.going || told.words.is_empty()).then(|| quiet(line));
-        let pages = told.pages.iter().take(PAGES).cloned().collect::<Vec<_>>();
-        let words = !told.words.is_empty();
-        let asked = talk.asked.clone();
-        let mut below = Vec::with_capacity(pages.len());
-        for page in pages {
-            let mark = self.mark(&page, size::favicon(), cx);
-            let site = page.url.as_deref().and_then(crate::media::site);
-            below.push(
+        let line = (told.going || told.words.is_empty()).then(|| {
+            div()
+                .step(text::about())
+                .text_color(look.ink.secondary)
+                .child(line)
+        });
+        let state = match (told.going, told.waits) {
+            (_, true) => State::Asks,
+            (true, _) => State::Reads,
+            _ => State::Found,
+        };
+        let edge = size::launcher_edge();
+        let title = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::s4())
+            .pl(size::launcher_words())
+            .pr(edge)
+            .child(
                 div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(space::s6())
-                    .child(mark)
-                    .child(div().min_w_0().one_line().child(site.unwrap_or(page.name))),
-            );
-        }
-        let answer = words.then(|| self.note_lines(gpui::px(0.), cx)).flatten();
+                    .absolute()
+                    .left(edge)
+                    .top((text::called().line - size::launcher_lead()) / 2.)
+                    .child(self.who(state)),
+            )
+            .child(
+                div()
+                    .step(text::called())
+                    .text_color(look.ink.primary)
+                    .lines(2)
+                    .child(asked),
+            )
+            .children(line);
+        let answer = (!told.words.is_empty())
+            .then(|| self.note_lines(gpui::px(0.), cx))
+            .flatten();
+        let words = div()
+            .flex_1()
+            .min_h_0()
+            .step(text::body())
+            .text_color(look.ink.primary)
+            .children(answer);
+        // The pages it is from. A press opens one.
+        let pages = told.pages.into_iter().take(PAGES).enumerate();
+        let pages: Vec<_> = pages
+            .map(|(i, page)| {
+                let site = page.url.as_deref().and_then(crate::media::site);
+                let site = site.filter(|site| *site != page.name).unwrap_or_default();
+                let mark = self.mark(&page, cx);
+                let name = page.name.clone();
+                let press = self.press(cx, move |this, window, cx| {
+                    this.pick(page.clone(), window, cx);
+                });
+                Row::new(("answer-page", i), name)
+                    .about(site)
+                    .lead(mark)
+                    .on_press(move |_, window, cx| press(window, cx))
+            })
+            .collect();
+        let foot = self.talk_deeds(cx);
         div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .px(space::s24())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_col()
-                    .w_full()
-                    .max_w(note_width())
-                    .gap(space::s4())
-                    .pb(space::s8())
-                    .child(
-                        div()
-                            .step(text::title())
-                            .text_color(look.ink.primary)
-                            .lines(2)
-                            .child(asked),
-                    )
-                    .children(line),
+            .size_full()
+            .pt(edge + space::s6())
+            .pb(edge)
+            .gap(space::s12())
+            .child(title)
+            .child(self.sheet_of_words(words))
+            .children(
+                (!pages.is_empty()).then(|| div().flex().flex_col().flex_none().children(pages)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .step(text::body())
-                    .text_color(look.ink.primary)
-                    .children(answer),
-            )
-            .children((!below.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .w_full()
-                    .max_w(note_width())
-                    .gap(space::s16())
-                    .py(space::s8())
-                    .step(text::small())
-                    .text_color(look.ink.secondary)
-                    .children(below)
-            }))
+            .child(foot)
             .into_any_element()
     }
 
-    pub(super) fn talk_deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn talk_deeds(&self, cx: &Context<Self>) -> gpui::Div {
+        let row = div()
+            .flex()
+            .flex_none()
+            .h(size::control_l())
+            .pl(size::launcher_words());
         let Some(talk) = &self.talk else {
-            return foot(Vec::new(), None, cx);
+            return row;
         };
-        let deed = |id, name: &'static str, sign, keys: SharedString, press| Do {
-            id,
-            name: name.into(),
-            sign,
-            keys,
-            press,
-        };
-        let mut left = Vec::with_capacity(3);
+        let mut does = Vec::with_capacity(3);
         if !talk.told.going && !talk.told.words.is_empty() {
-            let copy = self.press(cx, |this, _, cx| this.copy_answer(cx));
-            left.push(deed("do-copy", "Copy", Sign::Copy, "↩".into(), copy));
-            let keep = self.press(cx, |this, window, cx| this.keep_answer(window, cx));
-            let name = "Keep as a note";
-            left.push(deed(
+            does.push(self.deed_for("do-copy", "Copy", "↩", cx, |this, _, cx| {
+                this.copy_answer(cx);
+            }));
+            does.push(self.deed_for(
                 "do-keep",
-                name,
-                Sign::Note,
+                "Keep as a note",
                 keys("⌘N", "Ctrl N"),
-                keep,
+                cx,
+                |this, window, cx| this.keep_answer(window, cx),
             ));
         }
         if talk.run.is_some() {
-            let open = self.press(cx, |this, window, cx| this.talk_there(window, cx));
-            left.push(deed(
+            does.push(self.deed_for(
                 "do-open",
                 "Open",
-                Sign::Open,
                 keys("⌘O", "Ctrl O"),
-                open,
+                cx,
+                |this, window, cx| this.talk_there(window, cx),
             ));
         }
-        let left = left.into_iter().map(|deed| deed.into_any_element());
-        let quiet = talk.told.going.then(|| {
-            div()
-                .px(space::s8())
-                .child("It goes on when you leave")
-                .into_any_element()
-        });
-        foot(left.collect(), self.told(cx).or(quiet), cx)
+        if let Some(copy) = does.first_mut().filter(|does| does.id == "do-copy") {
+            copy.kind = ButtonKind::Main;
+        }
+        row.child(buttons(does, Vec::new(), self.held))
     }
 }

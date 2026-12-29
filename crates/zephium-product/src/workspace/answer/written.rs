@@ -418,6 +418,9 @@ impl<'a> Pages<'a> {
         if self.get(n).is_some_and(holds) {
             return Some(n);
         }
+        if self.is_answer(n) {
+            return self.stated_on(sentence);
+        }
         (1..=self.sources.len())
             .filter_map(|i| Citation::try_from(i).ok())
             .find(|i| self.get(*i).is_some_and(|s| s.page.is_some() && holds(s)))

@@ -27,10 +27,10 @@ pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
 pub use platform::Tap;
-#[cfg(target_os = "macos")]
-pub use platform::Veil;
 #[cfg(windows)]
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
+#[cfg(target_os = "macos")]
+pub use platform::{Hung, Piece, Veil};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]

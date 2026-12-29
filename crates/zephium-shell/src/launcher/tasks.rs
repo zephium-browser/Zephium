@@ -1,46 +1,36 @@
-//! The person's tasks: what is due, one more in ordinary words, ticked where
-//! it stands. They are the app's own, changed where it keeps them.
+//! The person's tasks: the chosen one large, the others below it by day, one
+//! more in ordinary words, ticked where it stands. They are the app's own,
+//! changed where it keeps them.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, uniform_list, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _,
-    IntoElement as _, Keystroke, ParentElement as _, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
+    div, uniform_list, AnyElement, Context, IntoElement as _, Keystroke, ParentElement as _,
+    ScrollStrategy, SharedString, Styled as _, UniformListScrollHandle, Window,
 };
 use zephium_core::product::{
     ResourceId, Task as Todo, TaskChange, TaskState as State, TaskSummary,
 };
 use zephium_core::tasks::Date;
 use zephium_find::{Found, Named, Sources, Thing, What};
-use zephium_ui::parts::field::under::{corner, pad};
-use zephium_ui::parts::launcher::{act, foot, Deed as Do, Kept as Row, KeptDay};
-use zephium_ui::parts::{StandButton, Typed as _};
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{motion, space, text, ActiveLook as _};
+use zephium_ui::parts::launcher::{Do, Row, Stage};
+use zephium_ui::parts::{ButtonKind, StandButton};
+use zephium_ui::tokens::{space, ActiveLook as _};
 
 use super::draw::keys;
 use super::{today, At, Deed, Launcher, Was};
 use crate::shell::places::books::Desk as _;
-use crate::shell::places::planner::{day, facts, say_known, stand, understood, Days};
+use crate::shell::places::planner::{day, stand, understood, Days};
 use crate::shell::places::{words, TaskState};
-
-/// One line of the list.
-#[derive(Clone, Debug, PartialEq)]
-enum Line {
-    Head(SharedString),
-    /// By its place among the rows.
-    Row(usize),
-}
 
 struct Level {
     /// What led there.
     was: Option<Was>,
     /// All that is open, and what was ticked while the list is here.
     all: Vec<TaskSummary>,
-    lines: Vec<Line>,
+    /// Words are only a new one.
+    new: bool,
 }
 
 /// Something ticked here, or put back.
@@ -56,26 +46,28 @@ pub(super) struct Tasks {
     level: Option<Level>,
     ticks: HashMap<ResourceId, Tick>,
     pub list: UniformListScrollHandle,
-    /// The one that was just written.
-    fresh: Option<Fresh>,
+    /// The one that was just written. It stands large, and no key means it.
+    fresh: Option<ResourceId>,
+    /// The day that was pressed for the one that is still written.
+    pub day: Option<Date>,
 }
-
-struct Fresh {
-    id: ResourceId,
-    /// Its mark is on its way out.
-    fades: bool,
-    _until: gpui::Task<()>,
-}
-
-/// For how long a new one is marked.
-const FRESH: std::time::Duration = std::time::Duration::from_millis(1800);
 
 impl Tasks {
     pub fn is_open(&self) -> bool {
         self.level.is_some()
     }
 
+    pub fn is_new(&self) -> bool {
+        self.level.as_ref().is_some_and(|level| level.new)
+    }
+
+    /// The keys go on, so what was just written is one of the others.
+    pub fn let_go(&mut self) {
+        self.fresh = None;
+    }
+
     pub fn end(&mut self) -> Option<Was> {
+        self.fresh = None;
         self.level.take()?.was
     }
 }
@@ -110,6 +102,15 @@ fn row(task: &TaskSummary) -> Found {
 impl Launcher {
     /// The list is about the tasks now.
     pub(super) fn open_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_tasks(false, window, cx);
+    }
+
+    /// The same to write a new one. The others are only there to be seen.
+    pub(super) fn begin_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_tasks(true, window, cx);
+    }
+
+    fn turn_to_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.may_keep(cx) {
             return;
         }
@@ -117,7 +118,7 @@ impl Launcher {
         self.tasks.level = Some(Level {
             was: Some(was),
             all: self.around.mind().now.tasks.clone(),
-            lines: Vec::new(),
+            new,
         });
         self.write("", window, cx);
         self.answer(cx);
@@ -171,10 +172,12 @@ impl Launcher {
 
     /// The rows for the words as they are.
     pub(super) fn find_tasks(&mut self) {
-        self.phrases.clear();
+        self.late.clear();
         self.web = None;
+        self.tasks.fresh = None;
         self.list_tasks();
-        self.at = if self.rows.is_empty() {
+        let writes = self.tasks.is_new() && self.typed.trim().is_empty();
+        self.at = if self.rows.is_empty() || writes {
             At::Nowhere
         } else {
             At::Row(0)
@@ -194,23 +197,10 @@ impl Launcher {
             .iter()
             .map(|task| (Days::by_day(task, today), task))
             .collect();
-        let (mut rows, mut lines) = (Vec::with_capacity(all.len()), Vec::new());
+        let mut rows = Vec::with_capacity(all.len());
         if words.is_empty() {
             all.sort_by_key(|(group, _)| group.rank(None));
-            let mut last = None;
-            for (group, task) in all {
-                if last.as_ref() != Some(&group) {
-                    let name = match group {
-                        // Those of the day come first, then what has none.
-                        Days::Open => "Anytime".to_owned(),
-                        _ => group.name(today),
-                    };
-                    lines.push(Line::Head(name.into()));
-                    last = Some(group);
-                }
-                lines.push(Line::Row(rows.len()));
-                rows.push(row(task));
-            }
+            rows.extend(all.into_iter().map(|(_, task)| row(task)));
         } else {
             let written = words::read(&words, today);
             if !written.title.is_empty() {
@@ -222,7 +212,11 @@ impl Launcher {
             let named = all
                 .iter()
                 .map(|(_, task)| Thing::new(What::Task(task.id), task.title.clone(), 0.));
-            let named = Named(named.collect());
+            let named = Named(if level.new {
+                Vec::new()
+            } else {
+                named.collect()
+            });
             rows.extend(self.sources(|s| {
                 let tasks = Sources {
                     memory: None,
@@ -231,31 +225,9 @@ impl Launcher {
                 };
                 tasks.own(&words, named.0.len())
             }));
-            lines.extend((0..rows.len()).map(Line::Row));
         }
         self.rows = rows;
         self.under.clear();
-        self.under_of = None;
-        if let Some(level) = &mut self.tasks.level {
-            level.lines = lines;
-        }
-    }
-
-    pub(super) fn scroll_in_tasks(&self) {
-        let (At::Row(at), Some(level)) = (self.at, &self.tasks.level) else {
-            return;
-        };
-        let line = level.lines.iter().position(|line| *line == Line::Row(at));
-        // The first of a group shows the name of the group too.
-        let line = line.map(|line| match line.checked_sub(1) {
-            Some(above) if matches!(level.lines[above], Line::Head(_)) => above,
-            _ => line,
-        });
-        if let Some(line) = line {
-            self.tasks
-                .list
-                .scroll_to_item(line, ScrollStrategy::Nearest);
-        }
     }
 
     /// How it stands. What isn't open any more is done.
@@ -332,14 +304,50 @@ impl Launcher {
         .detach();
     }
 
+    /// What the words come to, on the day that was pressed.
+    pub(super) fn new_task(&self, words: &str) -> Option<Todo> {
+        let mut task = super::task_of(words, today(), None)?;
+        if let Some(day) = self.tasks.day {
+            task.due = Some(day);
+            task.plan.someday = false;
+        }
+        Some(task)
+    }
+
+    /// As it is known, and in the list as it was changed there.
+    pub(super) fn task_known(&self, id: ResourceId) -> Option<TaskSummary> {
+        let level = self.tasks.level.as_ref();
+        let here = level.and_then(|level| level.all.iter().find(|task| task.id == id));
+        let there = || {
+            let mind = self.around.mind();
+            mind.now.tasks.iter().find(|task| task.id == id).cloned()
+        };
+        here.cloned().or_else(there)
+    }
+
+    /// The list, with this one chosen.
+    pub(super) fn open_tasks_at(
+        &mut self,
+        id: ResourceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tasks(window, cx);
+        if let Some(at) = self.rows.iter().position(|row| row.what == What::Task(id)) {
+            self.at = At::Row(at);
+            self.scroll_to_chosen();
+        }
+    }
+
     /// Adds what is written in the line, and is ready for the next one.
     pub(super) fn add_written(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.typed.trim().to_owned();
-        let Some(task) = super::task_of(&words, today(), None) else {
+        let Some(task) = self.new_task(&words) else {
             return;
         };
         let new = summary(&task);
         let kept = self.around.add_task(task, cx);
+        self.tasks.day = None;
         self.write("", window, cx);
         self.answer(cx);
         self.at = At::Nowhere;
@@ -362,26 +370,10 @@ impl Launcher {
         .detach();
     }
 
-    /// It is there at once, in sight and marked for a moment. Nothing is
-    /// chosen: Return pressed twice never ticks what was only just written.
+    /// It stands large at once. No key means it: Return pressed twice never
+    /// ticks what was only just written.
     fn added(&mut self, new: TaskSummary, cx: &mut Context<Self>) {
         let what = What::Task(new.id);
-        self.tasks.fresh = Some(Fresh {
-            id: new.id,
-            fades: false,
-            _until: cx.spawn(async move |this, cx| {
-                for (time, fades) in [(FRESH, true), (motion::close(), false)] {
-                    cx.background_executor().timer(time).await;
-                    let _ = this.update(cx, |this, cx| {
-                        match &mut this.tasks.fresh {
-                            Some(fresh) if fades => fresh.fades = true,
-                            fresh => *fresh = None,
-                        }
-                        cx.notify();
-                    });
-                }
-            }),
-        });
         let Some(level) = &mut self.tasks.level else {
             return;
         };
@@ -389,28 +381,19 @@ impl Launcher {
         if self.with.is_some() || !self.typed.trim().is_empty() {
             return;
         }
-        let (at, chosen) = (self.at, self.chosen().map(|row| row.what.clone()));
         self.list_tasks();
         if let Some(row) = self.rows.iter().find(|row| row.what == what) {
             let said = format!("Added: {}, {}", row.name, row.detail);
             self.announcer.say(&said);
         }
-        let find = |what: &What| self.rows.iter().position(|row| row.what == *what);
-        let there = find(&what);
-        let still = chosen.as_ref().and_then(find).map(At::Row);
-        // Where it is in sight already, nothing moves.
-        let line = there.and_then(|there| {
-            let lines = &self.tasks.level.as_ref()?.lines;
-            lines.iter().position(|line| *line == Line::Row(there))
-        });
-        if let Some(line) = line {
+        if let Some(at) = self.rows.iter().position(|row| row.what == what) {
             let list = &self.tasks.list;
-            list.scroll_to_item(line, ScrollStrategy::Nearest);
+            list.scroll_to_item(at, ScrollStrategy::Nearest);
         }
-        self.at = still.unwrap_or(match at {
-            At::Row(_) => At::Row(0),
-            _ => At::Nowhere,
-        });
+        if let What::Task(id) = what {
+            self.tasks.fresh = Some(id);
+        }
+        self.at = At::Nowhere;
         cx.notify();
     }
 
@@ -443,11 +426,15 @@ impl Launcher {
         if self.with.is_some() {
             return;
         }
+        let was = self.chosen().map(|row| row.what.clone());
         self.list_tasks();
         if let At::Row(at) = self.at {
-            self.at = At::Row(at.min(self.rows.len().saturating_sub(1)));
+            // Who moves it by a press goes on looking at it.
+            let same = |row: &Found| Some(&row.what) == was.as_ref();
+            let there = self.rows.iter().position(same);
+            self.at = At::Row(there.unwrap_or(at.min(self.rows.len().saturating_sub(1))));
         }
-        self.scroll_in_tasks();
+        self.scroll_to_chosen();
     }
 
     /// Keys while the list is about tasks. Whether it was one of them.
@@ -500,217 +487,117 @@ impl Launcher {
         .into_any_element()
     }
 
-    /// When it is and how much it matters, without what the group above says.
-    pub(super) fn task_end(
-        &self,
-        task: &TaskSummary,
-        by_day: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let today = today();
-        let of = day(task);
-        let late = of.is_some_and(|day| day < today);
-        let said = of.filter(|_| late || !by_day);
-        let said = said.map(|day| words::say_day(day, today));
-        let when = [said, task.time.clone()].into_iter().flatten();
-        let when = when.collect::<Vec<_>>().join(" ");
-        let facts = facts(task, today).join("  ·  ");
-        let known = say_known(task.priority, when, late, cx);
-        if known.is_none() && facts.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::s12())
-                .step(text::small())
-                .figures()
-                .text_color(cx.look().ink.tertiary)
-                .when(!facts.is_empty(), |el| el.child(facts))
-                .children(known)
-                .into_any_element(),
-        )
-    }
-
-    fn task_row(&mut self, i: usize, by_day: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn task_row(&mut self, i: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let found = self.rows.get(i)?.clone();
-        let chosen = self.at == At::Row(i);
-        let verb = chosen.then(|| act(self.verb(&found.what).into(), cx));
-        let (mark, end, over) = match &found.what {
+        let today = today();
+        let mut late = false;
+        let end = match &found.what {
             What::Task(id) => {
-                let level = self.tasks.level.as_ref()?;
-                let task = level.all.iter().find(|task| task.id == *id)?;
-                let end = self.task_end(task, by_day, cx);
-                (
-                    self.task_mark(*id, &found.name, cx),
-                    end,
-                    self.is_ticked(*id),
-                )
+                let task = self.task_known(*id)?;
+                let of = day(&task);
+                late = of.is_some_and(|day| day < today) && !self.is_ticked(*id);
+                let said = of.map(|day| words::say_day(day, today));
+                [said, task.time].into_iter().flatten().collect::<Vec<_>>()
             }
-            _ => {
-                let weight = match &found.what {
-                    What::NewTask(words) => words::read(words, today()).priority,
-                    _ => Default::default(),
-                };
-                let said = say_known(weight, found.detail.clone(), false, cx);
-                let mark = self.mark(&found, zephium_ui::tokens::size::control_s(), cx);
-                (mark, said.map(gpui::IntoElement::into_any_element), false)
-            }
-        };
-        let end = div()
-            .flex()
-            .items_center()
-            .gap(space::s12())
-            .children(end)
-            .children(verb);
-        let press = self.press(cx, move |this, window, cx| {
-            this.at = At::Row(i);
-            this.pick(found.clone(), window, cx);
-            cx.notify();
+            _ => vec![found.detail.clone()],
+        }
+        .join(", ");
+        let look = cx.look();
+        let end = (!end.is_empty()).then(|| {
+            let ink = if late {
+                look.status.bad.text
+            } else {
+                look.ink.tertiary
+            };
+            div().text_color(ink).child(end).into_any_element()
         });
+        let press = cx.weak_entity();
         let more = self.press(cx, move |this, window, cx| {
             this.at = At::Row(i);
             this.more(window, cx);
         });
-        let over_it = cx.weak_entity();
-        let name = self.rows[i].name.clone();
-        let fresh = self.tasks.fresh.as_ref();
-        let fresh = fresh.filter(|fresh| !chosen && self.rows[i].what == What::Task(fresh.id));
-        let still = self.still;
-        let fresh = fresh.map(|fresh| {
-            let ground = div()
-                .absolute()
-                .inset_0()
-                .rounded(corner())
-                .bg(cx.look().fill.quiet);
-            if fresh.fades && !still {
-                let out = Animation::new(motion::close());
-                ground
-                    .with_animation("fresh-out", out, |el, t| el.opacity(1. - t))
-                    .into_any_element()
-            } else {
-                ground.into_any_element()
+        let ticked = matches!(found.what, What::Task(id) if self.is_ticked(id));
+        let row = Row::new(("task", i), found.name.clone())
+            .lead(self.mark(&found, cx))
+            .end(end)
+            .keys(self.nth(i + 1))
+            .over(ticked)
+            .chosen(self.at == At::Row(i))
+            .on_more(more)
+            .on_press(move |click, window, cx| {
+                let twice = click.click_count() > 1;
+                let _ = press.update(cx, |this, cx| {
+                    this.at = At::Row(i);
+                    this.tasks.let_go();
+                    if twice || matches!(found.what, What::NewTask(_)) {
+                        this.pick(found.clone(), window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        Some(row.into_any_element())
+    }
+
+    /// What stands large among them.
+    fn chosen_task(&mut self, cx: &mut Context<Self>) -> Stage {
+        if let Some(found) = self.chosen().cloned() {
+            let mut stage = self.large(&found, cx);
+            (stage.does, stage.more) = self.does_for(&found, cx);
+            if let What::Task(id) = found.what {
+                // Half of what is due is only put off, so that is a key too.
+                let later = self.deed_for(
+                    "do-later",
+                    "Tomorrow",
+                    keys("⇧↩", "Shift ↩"),
+                    cx,
+                    move |this, _, cx| this.put_off(id, cx),
+                );
+                stage.does.insert(1, later);
             }
-        });
-        Some(
-            div()
-                .relative()
-                .w_full()
-                .children(fresh)
-                .child(Row {
-                    id: ("task", i).into(),
-                    name: name.into(),
-                    mark,
-                    end: Some(end.into_any_element()),
-                    chosen,
-                    over,
-                })
-                .id(("task-row", i))
-                .on_mouse_move(move |_, _, cx| {
-                    let _ = over_it.update(cx, |this, cx| {
-                        if this.at != At::Row(i) {
-                            this.at = At::Row(i);
-                            this.by_keys = false;
-                            cx.notify();
-                        }
-                    });
-                })
-                .on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| more(w, cx))
-                .on_click(move |_, window, cx| press(window, cx))
-                .into_any_element(),
-        )
+            return stage;
+        }
+        let fresh = self.tasks.fresh;
+        let fresh = fresh.and_then(|id| self.rows.iter().find(|row| row.what == What::Task(id)));
+        if let Some(found) = fresh.cloned() {
+            let mut stage = self.large(&found, cx);
+            (stage.does, stage.more) = self.does_for(&found, cx);
+            // Return is for the next one, so none of them is filled.
+            for does in &mut stage.does {
+                *does = Do {
+                    kind: ButtonKind::Soft,
+                    keys: SharedString::default(),
+                    ..std::mem::replace(does, self.deed_for("", "", "", cx, |_, _, _| {}))
+                };
+            }
+            return stage;
+        }
+        let mut stage = self.large(
+            &Found::from(&Thing::new(What::NewTask(String::new()), "", 0.)),
+            cx,
+        );
+        stage.title = "New task".into();
+        stage
     }
 
     /// All of them, or why there is none.
     pub(super) fn tasks_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(none) = self.none_fits(cx) {
-            return self.nothing(none, cx);
+        if let Some(none) = self.none_fits(cx).filter(|_| !self.tasks.is_new()) {
+            return self.nothing(none);
         }
-        let lines = self.tasks.level.as_ref().map(|level| level.lines.clone());
-        let lines = std::rc::Rc::new(lines.unwrap_or_default());
-        let by_day = matches!(lines.first(), Some(Line::Head(_)));
+        let stage = self.chosen_task(cx);
         let list = uniform_list(
             "launcher-tasks",
-            lines.len(),
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                let shown = lines.get(range).unwrap_or_default();
-                let line = |line: &Line| match line {
-                    Line::Head(name) => Some(KeptDay(name.clone()).into_any_element()),
-                    Line::Row(i) => this.task_row(*i, by_day, cx),
-                };
-                shown.iter().filter_map(line).collect::<Vec<_>>()
+            self.rows.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|i| this.task_row(i, cx))
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.tasks.list)
-        .size_full()
-        .pb(pad());
-        div()
-            .flex_1()
-            .min_h_0()
-            .px(pad())
-            .when(by_day, |el| el.mt(-space::s12()))
-            .child(list)
-            .into_any_element()
-    }
-
-    /// What can be done with the chosen one.
-    pub(super) fn task_deeds(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let chosen = self.chosen().map(|found| found.what.clone());
-        let mut left = Vec::with_capacity(3);
-        let mut right = None;
-        match chosen {
-            Some(What::Task(id)) => {
-                let done = Do {
-                    id: "do-done",
-                    name: self.verb(&What::Task(id)).into(),
-                    sign: Sign::Tick,
-                    keys: "↩".into(),
-                    press: self.press(cx, move |this, _, cx| {
-                        this.tick_task(id, !this.is_ticked(id), cx);
-                    }),
-                };
-                left.push(done.into_any_element());
-                let later = Do {
-                    id: "do-later",
-                    name: "Tomorrow".into(),
-                    sign: Sign::Clock,
-                    keys: keys("⇧↩", "Shift ↩"),
-                    press: self.press(cx, move |this, _, cx| this.put_off(id, cx)),
-                };
-                left.push(later.into_any_element());
-                let open = Do {
-                    id: "do-open",
-                    name: "Open".into(),
-                    sign: Sign::Open,
-                    keys: keys("⌘O", "Ctrl O"),
-                    press: self.press(cx, |this, window, cx| this.open_there(window, cx)),
-                };
-                left.push(open.into_any_element());
-                right = self.more_deed(cx);
-            }
-            Some(What::NewTask(_)) => {
-                let add = Do {
-                    id: "do-add",
-                    name: "Add".into(),
-                    sign: Sign::Add,
-                    keys: "↩".into(),
-                    press: self.press(cx, |this, window, cx| this.add_written(window, cx)),
-                };
-                left.push(add.into_any_element());
-            }
-            _ => {
-                let back = Do {
-                    id: "do-back",
-                    name: "Back".into(),
-                    sign: Sign::Back,
-                    keys: "Esc".into(),
-                    press: self.press(cx, |this, window, cx| this.leave_tasks(window, cx)),
-                };
-                left.push(back.into_any_element());
-            }
-        }
-        foot(left, self.told(cx).or(right), cx)
+        .size_full();
+        let list = div().flex_1().min_h_0().pb(space::s8()).child(list);
+        self.page(stage, list.into_any_element())
     }
 
     /// Opens a note or a task large, in the window.

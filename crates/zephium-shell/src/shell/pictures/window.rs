@@ -97,7 +97,7 @@ fn workspace(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
     )
 }
 
-fn fill(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn fill(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "Tokyo in January")?;
     workspace(shots, LONG)?;
     workspace(shots, "Headphones")?;
@@ -141,7 +141,7 @@ fn fill(shots: &mut Shots) -> anyhow::Result<()> {
     })
 }
 
-fn tell(
+pub(super) fn tell(
     shots: &mut Shots,
     step: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
 ) -> anyhow::Result<()> {
@@ -189,7 +189,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.go_in(cx);
     })?;
     shots.film("08-turning-b", 4)?;
-    tell(shots, |s, w, cx| s.show_tool(Tool::Bell, w, cx))?;
+    tell(shots, |s, _, cx| s.show_bell(cx))?;
     shots.take("09-bell-over-page")?;
     tell(shots, |s, _, cx| s.keep_card(true, cx))?;
     shots.film("10-keeping", 6)?;

@@ -3323,7 +3323,7 @@ impl Engine for WebviewEngine {
             });
         });
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn prepare_profile(&self, partition: Partition) {
         let _ = self.run(move || {
             let _ = host::try_with(move |host| host.prepare_profile(partition));

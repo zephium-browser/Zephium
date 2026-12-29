@@ -398,6 +398,7 @@ impl SearchLayer {
         let small = pages()
             .map(|p| &p.picture)
             .chain(sheet.wares.iter().map(|ware| &ware.picture))
+            .chain(sheet.brought.iter().map(|it| &it.page.picture))
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);

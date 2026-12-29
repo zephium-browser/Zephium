@@ -14,8 +14,8 @@ mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
-mod companion;
 mod connect;
+mod conversation;
 pub mod creature;
 mod day;
 pub mod downloads;
@@ -120,6 +120,7 @@ pub mod actions {
             PreviousRecent,
             NextSlot,
             PreviousSlot,
+            TurnField,
             Reload,
             GoBack,
             GoForward,
@@ -223,7 +224,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
         // An open menu closes itself.
         KeyBinding::new("escape", gpui::NoAction {}, Some("Flyout")),
         KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
+        KeyBinding::new(key!("a"), gpui_component::input::SelectAll, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
+        KeyBinding::new("tab", TurnField, Some("Field")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
     cx.bind_keys([
@@ -440,7 +443,8 @@ pub struct Shell {
     field: FieldState,
     blank: blank::Blank,
     island: island::IslandState,
-    companion: companion::Companion,
+    companion: conversation::ask::Speech,
+    dialogue: Entity<conversation::dialogue::Dialogue>,
     /// What lies over the middle, the last to open at the end.
     layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
@@ -459,6 +463,11 @@ pub struct Shell {
     side_aside: bool,
     /// What the view went along to last, and from how near at least.
     followed: Option<(Rect, f32)>,
+    /// The view is where it was left, and whether anything lies there is not
+    /// known yet.
+    unsure: bool,
+    /// Where the view went to make room for the agent, and from where.
+    gave_way: Option<(Camera, Camera)>,
     /// Where the view came to rest at what was asked last.
     rests: Option<rest::Rests>,
     /// Looks again once nothing in it moves any more.
@@ -768,6 +777,16 @@ impl Shell {
                 }
             },
         ));
+        let dialogue = cx.new(|cx| {
+            conversation::dialogue::Dialogue::new(answer_layer.clone(), canvas.clone(), cx)
+        });
+        subs.push(cx.subscribe_in(
+            &dialogue,
+            window,
+            |this: &mut Self, _, e: &conversation::dialogue::TalkIntent, window, cx| {
+                this.talk_intent(e, window, cx)
+            },
+        ));
         let session_layer = {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
@@ -851,7 +870,7 @@ impl Shell {
             field,
             blank: blank::Blank::default(),
             side,
-            tools: tools::Tools::new(hidden, &pins),
+            tools: tools::Tools::new(hidden, &pins, cx),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -861,12 +880,15 @@ impl Shell {
             island_bounds: None,
             side_aside: false,
             followed: None,
+            unsure: false,
+            gave_way: None,
             rests: None,
             looks_again: None,
             cleared: gpui::px(0.),
             held: Default::default(),
             island: Default::default(),
             companion: Default::default(),
+            dialogue,
             layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),
@@ -1311,6 +1333,16 @@ impl Shell {
         self.store.state.canvas.scope.workspace
     }
 
+    /// Everything that lies on the canvas, whether it is in sight or not.
+    fn choose_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.place != Place::Canvas {
+            return false;
+        }
+        let all = self.cards().iter().filter(|c| self.laid(c));
+        let all: Vec<_> = all.map(|c| canvas_id(c.id)).collect();
+        self.canvas.update(cx, |c, cx| c.choose(all, cx));
+        true
+    }
     fn canvas_selection(&self, cx: &gpui::App) -> Vec<CardId> {
         let selected = &self.canvas.read(cx).selection.ids;
         self.cards()
@@ -1747,6 +1779,10 @@ impl Shell {
                 }
                 self.place = Place::Canvas;
                 self.board.borrow_mut().open = None;
+                let agent = &self.connected.agent;
+                if agent.done || self.answer_layer.read(cx).says() {
+                    self.face_waiting(cx);
+                }
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }

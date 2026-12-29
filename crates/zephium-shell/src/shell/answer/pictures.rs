@@ -82,6 +82,12 @@ impl Looks {
     pub fn share_reader(&mut self, of: &Self) {
         self.reader = of.reader.clone();
     }
+    pub fn reads_with(&self) -> Option<Arc<Pictures>> {
+        self.reader.clone()
+    }
+    pub fn read_with(&mut self, reader: Option<Arc<Pictures>>) {
+        self.reader = reader;
+    }
     pub fn frame(&mut self) {
         self.used.clear();
     }

@@ -2,6 +2,7 @@
 //! mark from anywhere in an answer to anywhere else in it, as on a page.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,18 +14,28 @@ use gpui::{
 use super::prose::ROOM;
 use crate::tokens::ActiveLook;
 
-/// What everything that is read in one answer shares.
+/// What everything that is read in one answer or one conversation shares.
 #[derive(Clone, Default)]
-pub struct Marks(Rc<State>, bool);
+pub struct Marks {
+    state: Rc<State>,
+    /// On something that is pressed as a whole.
+    pressed: bool,
+    /// The row these words stand in, and how many texts of it were drawn.
+    row: u32,
+    drawn: Rc<Cell<u32>>,
+}
 
 #[derive(Default)]
 struct State {
-    /// The words as they are drawn now, in their order.
-    texts: RefCell<Vec<TextLayout>>,
+    /// The words as they were drawn last, in their order, and when.
+    texts: RefCell<BTreeMap<u64, (TextLayout, u64)>>,
+    time: Cell<u64>,
+    /// The first text of this time. It hears a press for all of them.
+    first: Cell<Option<u64>>,
     from: Cell<Option<Spot>>,
     to: Cell<Option<Spot>>,
     /// The button is down since a press in this text, and has moved.
-    held: Cell<Option<usize>>,
+    held: Cell<Option<u64>>,
     moved: Cell<bool>,
     /// A drag here moves the view.
     off: Cell<bool>,
@@ -32,44 +43,67 @@ struct State {
 
 /// A place in the words: which text, and how far into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Spot(usize, usize);
+struct Spot(u64, usize);
 
 impl Marks {
     /// The same for words on something that is pressed as a whole, where the
     /// pointer says so.
     pub fn pressed(&self) -> Self {
-        Self(self.0.clone(), true)
+        Self {
+            pressed: true,
+            ..self.clone()
+        }
+    }
+
+    /// The same for the `row`th of many rows, of which only some are drawn.
+    /// What is marked reaches over the ones between.
+    pub fn row(&self, row: usize) -> Self {
+        Self {
+            row: row as u32,
+            drawn: Rc::default(),
+            ..self.clone()
+        }
     }
 
     /// Everything is about to be drawn again.
     pub fn anew(&self, off: bool) {
-        self.0.texts.borrow_mut().clear();
-        self.0.off.set(off);
+        let state = &self.state;
+        // Words that are marked are kept while they are out of sight.
+        if state.from.get().is_none() {
+            state.texts.borrow_mut().clear();
+        }
+        state.time.set(state.time.get() + 1);
+        state.first.set(None);
+        state.off.set(off);
+        self.drawn.set(0);
     }
 
     /// Whether there was something to let go of.
     pub fn clear(&self) -> bool {
-        self.0.held.set(None);
-        self.0.moved.set(false);
-        self.0.to.set(None);
-        self.0.from.take().is_some()
+        self.state.held.set(None);
+        self.state.moved.set(false);
+        self.state.to.set(None);
+        self.state.from.take().is_some()
     }
 
     /// What is marked, as it would be written down.
     pub fn words(&self) -> Option<String> {
         let (from, to) = self.ends()?;
-        let texts = self.0.texts.borrow();
+        let texts = self.state.texts.borrow();
         let mut out = String::new();
-        let mut before: Option<Bounds<Pixels>> = None;
-        for (i, text) in texts.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let mut before: Option<(u64, Bounds<Pixels>)> = None;
+        for (&i, (text, _)) in texts.range(from.0..=to.0) {
             let words = text.text();
             let end = if i == to.0 { to.1 } else { words.len() };
             let start = if i == from.0 { from.1 } else { 0 };
             let part = plain(words.get(start.min(end)..end.min(words.len()))?);
             let now = text.bounds();
-            if let Some(before) = before {
+            if let Some((row, before)) = before {
                 let line = text.line_height();
-                out.push_str(if (now.top() - before.top()).abs() < line / 2. {
+                // Rows may have moved since the other one was drawn.
+                out.push_str(if row != i >> 16 {
+                    "\n\n"
+                } else if (now.top() - before.top()).abs() < line / 2. {
                     "\t"
                 } else if now.top() - before.bottom() > line / 2. {
                     "\n\n"
@@ -77,19 +111,34 @@ impl Marks {
                     "\n"
                 });
             }
-            before = Some(now);
+            before = Some((i >> 16, now));
             out.push_str(&part);
         }
         (!out.trim().is_empty()).then(|| out.trim().to_owned())
     }
 
+    /// Whether this text follows the pointer: the one the press was in, or
+    /// the first in sight once that one is out of it.
+    fn holds(&self, mine: u64) -> bool {
+        let state = &self.state;
+        let Some(held) = state.held.get() else {
+            return false;
+        };
+        let time = state.time.get();
+        let seen = |text| {
+            let texts = state.texts.borrow();
+            texts.get(&text).is_some_and(|(_, at)| *at == time)
+        };
+        held == mine || state.first.get() == Some(mine) && !seen(held)
+    }
+
     fn ends(&self) -> Option<(Spot, Spot)> {
-        let (from, to) = (self.0.from.get()?, self.0.to.get()?);
+        let (from, to) = (self.state.from.get()?, self.state.to.get()?);
         (from != to).then(|| (from.min(to), from.max(to)))
     }
 
     /// What is marked of this text.
-    fn of(&self, text: usize, long: usize) -> Option<Range<usize>> {
+    fn of(&self, text: u64, long: usize) -> Option<Range<usize>> {
         let (from, to) = self.ends()?;
         if text < from.0 || text > to.0 {
             return None;
@@ -101,10 +150,12 @@ impl Marks {
 
     /// The place in the words nearest to the pointer.
     fn near(&self, at: gpui::Point<Pixels>) -> Option<Spot> {
-        let texts = self.0.texts.borrow();
+        let texts = self.state.texts.borrow();
+        let time = self.state.time.get();
+        let here = texts.iter().filter(|(_, (_, at))| *at == time);
         let away =
             |from: Pixels, to: Pixels, at: Pixels| f32::from((from - at).max(at - to)).max(0.);
-        let (i, text) = texts.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let (&i, (text, _)) = here.min_by(|(_, (a, _)), (_, (b, _))| {
             let far = |text: &TextLayout| {
                 let b = text.bounds();
                 // A line beside the pointer is nearer than one above it.
@@ -117,19 +168,23 @@ impl Marks {
     }
 
     /// The ground of what is marked, to be drawn before the words.
-    pub(crate) fn under(&self, text: TextLayout) -> (impl IntoElement, Rc<Cell<usize>>) {
+    pub(crate) fn under(&self, text: TextLayout) -> (impl IntoElement, Rc<Cell<u64>>) {
         let (marks, mine) = (self.clone(), Rc::new(Cell::new(0)));
         let place = mine.clone();
         let ground = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, cx| {
-                if !marks.1 {
+                if !marks.pressed {
                     window.set_cursor_style(CursorStyle::IBeam, &hitbox);
                 }
-                let mut texts = marks.0.texts.borrow_mut();
-                place.set(texts.len());
-                texts.push(text.clone());
-                drop(texts);
+                let n = marks.drawn.replace(marks.drawn.get() + 1);
+                let (state, spot) = (&marks.state, u64::from(marks.row) << 16 | u64::from(n));
+                place.set(spot);
+                if state.first.get().is_none() {
+                    state.first.set(Some(spot));
+                }
+                let drawn = (text.clone(), state.time.get());
+                state.texts.borrow_mut().insert(spot, drawn);
                 let Some(marked) = marks.of(place.get(), text.len()) else {
                     return;
                 };
@@ -148,14 +203,14 @@ impl Marks {
     pub(crate) fn over(
         &self,
         text: TextLayout,
-        mine: Rc<Cell<usize>>,
+        mine: Rc<Cell<u64>>,
         change: Rc<dyn Fn(&mut App)>,
     ) -> impl IntoElement {
         let marks = self.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                if marks.0.off.get() {
+                if marks.state.off.get() {
                     return;
                 }
                 let (mine, state) = (mine.get(), marks.clone());
@@ -166,7 +221,10 @@ impl Marks {
                     }
                     // A press anywhere lets go of what was marked.
                     if phase == DispatchPhase::Capture {
-                        if mine == 0 && !e.modifiers.shift && state.clear() {
+                        if state.state.first.get() == Some(mine)
+                            && !e.modifiers.shift
+                            && state.clear()
+                        {
                             changed(cx);
                         }
                         return;
@@ -182,40 +240,40 @@ impl Marks {
                         2 => word(&whole(), at),
                         _ => (0, whole().len()),
                     };
-                    if !(e.modifiers.shift && state.0.from.get().is_some()) {
-                        state.0.from.set(Some(Spot(mine, from)));
+                    if !(e.modifiers.shift && state.state.from.get().is_some()) {
+                        state.state.from.set(Some(Spot(mine, from)));
                     }
-                    state.0.to.set(Some(Spot(mine, to)));
-                    state.0.held.set(Some(mine));
-                    state.0.moved.set(from != to);
+                    state.state.to.set(Some(Spot(mine, to)));
+                    state.state.held.set(Some(mine));
+                    state.state.moved.set(from != to);
                     changed(cx);
                 });
                 let (state, changed) = (marks.clone(), change.clone());
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Bubble || state.0.held.get() != Some(mine) {
+                    if phase != DispatchPhase::Bubble || !state.holds(mine) {
                         return;
                     }
                     if e.pressed_button != Some(MouseButton::Left) {
-                        state.0.held.set(None);
+                        state.state.held.set(None);
                         return;
                     }
                     let to = state.near(e.position);
-                    if to != state.0.to.get() {
-                        state.0.to.set(to);
-                        state.0.moved.set(true);
+                    if to != state.state.to.get() {
+                        state.state.to.set(to);
+                        state.state.moved.set(true);
                         changed(cx);
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if e.button != MouseButton::Left
                         || phase != DispatchPhase::Bubble
-                        || marks.0.held.get() != Some(mine)
+                        || !marks.holds(mine)
                     {
                         return;
                     }
-                    marks.0.held.set(None);
+                    marks.state.held.set(None);
                     // Who marked something pressed nothing.
-                    if marks.0.moved.get() {
+                    if marks.state.moved.get() {
                         cx.stop_propagation();
                         window.refresh();
                     }

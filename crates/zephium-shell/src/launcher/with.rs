@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, SharedString, Task, Window};
+use gpui::{App, AppContext as _, Context, SharedString, Task, Window};
 use zephium_core::product::Date;
 use zephium_find::doing::{Doing, With as Things};
 use zephium_find::{Found, Thing, What};
@@ -34,7 +34,7 @@ pub(super) struct With {
     asks: Option<Asks>,
     /// What led here.
     was: Option<Was>,
-    /// The files with one name, when it is about one of them.
+    /// All files that fit the words, when it is about one of them.
     over: Option<Box<With>>,
 }
 
@@ -59,7 +59,8 @@ impl Launcher {
     pub(super) fn has_more(&self, found: &Found) -> bool {
         match &found.what {
             What::Command(id) | What::Turn(id, _) => {
-                found.key.is_some() || !commands::choices(id, &self.here).is_empty()
+                let some = !commands::choices(id, &self.here).is_empty();
+                some || found.key.is_some()
             }
             What::Answer(_)
             | What::Focus(_)
@@ -67,36 +68,31 @@ impl Launcher {
             | What::NewNote(_)
             | What::Run(_)
             | What::Again(_)
+            | What::Ask(_)
             | What::Do(_)
             | What::Search { .. } => false,
             _ => true,
         }
     }
 
-    /// The name, when the list is about all files with one.
-    pub(super) fn files_of(&self) -> Option<&str> {
-        match &self.with.as_ref()?.of.what {
-            What::Files(name) => Some(name),
-            _ => None,
-        }
+    /// The list is about the files that fit the words before.
+    pub(super) fn is_among_files(&self) -> bool {
+        let with = self.with.as_ref();
+        with.is_some_and(|with| with.of.what == What::Files)
     }
 
-    /// The words that led to what is chosen. Those that tell files with one
-    /// name apart are not for finding one.
+    /// The words that led to what is chosen. Those that tell files apart are
+    /// not for finding one.
     pub(super) fn led_by(&self) -> &str {
         let was = self.with.as_ref().and_then(|with| with.was.as_ref());
-        let was = was.filter(|_| self.files_of().is_some());
+        let was = was.filter(|_| self.is_among_files());
         was.map_or(&self.typed, |was| &was.typed).trim()
     }
 
     /// The list is about the chosen thing now.
-    pub(super) fn about(&mut self, mut of: Found, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.files_of().map(str::to_owned);
-        if self.with.is_some() && name.is_none() || !self.has_more(&of) {
+    pub(super) fn about(&mut self, of: Found, window: &mut Window, cx: &mut Context<Self>) {
+        if self.with.is_some() && !self.is_among_files() || !self.has_more(&of) {
             return;
-        }
-        if let Some(name) = name {
-            of.detail = std::mem::replace(&mut of.name, name);
         }
         let was = Some(self.was());
         self.with = Some(With {
@@ -128,13 +124,20 @@ impl Launcher {
 
     /// What the line says while nothing is typed.
     pub(super) fn hint(&self) -> SharedString {
+        if self.gives.is_some() {
+            return "Give it a shortcut".into();
+        }
         let Some(with) = &self.with else {
-            if self.talk.is_some() {
+            if self.asks_first() {
+                return "Ask anything".into();
+            } else if self.talk.is_some() {
                 return "Ask something else".into();
             } else if self.notes.is_wide() {
                 return "Find another note".into();
             } else if self.notes.is_open() {
                 return "Find a note, or start one".into();
+            } else if self.tasks.is_new() {
+                return "What is to be done".into();
             } else if self.tasks.is_open() {
                 return "Add a task, or find one".into();
             }
@@ -156,7 +159,7 @@ impl Launcher {
             (Some(Asks::Task), _) => "What is to be done",
             (Some(Asks::Word), _) => "Your own short word for it",
             (_, What::Note(_)) => "Type to add, or choose",
-            (_, What::Files(_)) => "Type a folder it is in, or choose",
+            (_, What::Files) => "Type more of its name or a folder, or choose",
             (_, What::Workspace(_)) => "Type to find something in it, or choose",
             (_, What::Task(_)) => "Type a day, or choose",
             (_, What::Command(id) | What::Turn(id, _))
@@ -176,12 +179,12 @@ impl Launcher {
     }
 
     /// The rows for the thing it is about.
-    pub(super) fn choices(&mut self) {
+    pub(super) fn choices(&mut self, cx: &App) {
         let Some(with) = &self.with else { return };
         let words = self.typed.trim();
         let (mut rows, mut under) = match with.asks {
             Some(asks) => (told(asks, words).into_iter().collect(), Vec::new()),
-            None => (self.all(&with.of, words), self.within(&with.of, words)),
+            None => (self.all(&with.of, words, cx), self.within(&with.of, words)),
         };
         // What is there already comes before what can be done or added.
         if !words.is_empty() {
@@ -189,8 +192,8 @@ impl Launcher {
         }
         self.rows = rows;
         self.under = under;
-        self.under_of = None;
-        self.phrases.clear();
+        self.late.clear();
+        self.meaning = None;
         self.web = None;
         let now = |row: &Found| matches!(row.what, What::Do(Doing::Choose(_, true)));
         self.at = At::Row(self.rows.iter().position(now).unwrap_or_default());
@@ -199,9 +202,9 @@ impl Launcher {
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
     }
 
-    pub(super) fn all(&self, of: &Found, words: &str) -> Vec<Found> {
-        if let What::Files(name) = &of.what {
-            return self.files.of(name, words);
+    pub(super) fn all(&self, of: &Found, words: &str, cx: &App) -> Vec<Found> {
+        if of.what == What::Files {
+            return self.files.of(self.led_by(), words);
         }
         if let What::Command(id) | What::Turn(id, _) = of.what {
             let choices = commands::choices(id, &self.here);
@@ -243,10 +246,12 @@ impl Launcher {
                 self.on_site(words)
             },
             piece,
+            keys: self
+                .owned(of)
+                .map(|own| super::key_of(&own.of, cx).map(Into::into)),
         };
         let mut rows = things.list(words);
         if let What::Command(id) | What::Turn(id, _) = of.what {
-            rows.retain(|row| row.what != What::Do(Doing::Keys) || commands::has_keys(id));
             for row in &mut rows {
                 if row.what == What::Do(Doing::Open) {
                     row.name = self.verb(&What::Command(id)).to_owned();
@@ -268,6 +273,7 @@ impl Launcher {
             What::App(_) if self.is_open(what) => "Switch",
             What::Card(..) | What::Workspace(_) => "Go there",
             What::Search { .. } => "Search",
+            What::Ask(_) => "Ask",
             What::Answer(_) => "Copy",
             What::Focus(_) | What::Workflow(_) => "Start",
             What::NewTask(_) => "Add",
@@ -293,7 +299,7 @@ impl Launcher {
             },
             What::Do(_) => "",
             What::Copied(_) => "Paste",
-            What::Files(_) => "Show",
+            What::Files => "Show",
             _ => "Open",
         }
     }
@@ -360,10 +366,16 @@ impl Launcher {
                     self.deed(Deed::Behind(url), window, cx);
                 }
             }
-            Doing::Keys => {
-                if let What::Command(id) | What::Turn(id, _) = of.what {
-                    self.deed(Deed::Keys(id), window, cx);
+            Doing::Keys(_) => {
+                if let Some(own) = self.owned(&of) {
+                    self.begin_giving(own, window, cx);
                 }
+            }
+            Doing::NoKeys => {
+                let Some(own) = self.owned(&of) else { return };
+                self.go_back(window, cx);
+                super::take_away(&own.of, cx);
+                self.tell(format!("{} has no shortcut now", own.name), cx);
             }
             Doing::Hide | Doing::Quit => {
                 let What::App(id) = of.what else { return };
@@ -434,7 +446,7 @@ impl Launcher {
         if matches!(of.what, What::Command(_) | What::Turn(..)) {
             return self.about(of, window, cx);
         }
-        let next = self.all(&of, "").into_iter().nth(1);
+        let next = self.all(&of, "", cx).into_iter().nth(1);
         self.about(of, window, cx);
         if let Some(What::Do(doing)) = next.map(|next| next.what) {
             self.does(doing, window, cx);
@@ -467,6 +479,10 @@ impl Launcher {
             Some(Change::Window("tool.notes")) => self.open_notes(window, cx),
             Some(Change::Window("tool.tasks")) => self.open_tasks(window, cx),
             Some(Change::Window("note.new")) => self.begin_note("", window, cx),
+            Some(Change::Window("task.new")) => self.begin_task(window, cx),
+            Some(Change::Window("tool.ai")) if !self.around.private() => {
+                self.begin_talk(window, cx);
+            }
             Some(Change::Window(id)) => self.deed(Deed::Go(What::Command(id)), window, cx),
             Some(Change::Settings(group)) => self.deed(Deed::Settings(group), window, cx),
             Some(Change::Pane(id)) => {

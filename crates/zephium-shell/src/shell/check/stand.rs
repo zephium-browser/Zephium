@@ -35,7 +35,7 @@ impl<H: Capture> Check<'_, H> {
         self.within_seconds("page read", 9, read).await?;
         let about = self.shell.read_with(self.cx, |s, _| {
             let about = s.front.tools.about.as_ref();
-            about.map(|a| (a.failure, a.questions.len()))
+            about.map(|a| (a.failure, a.readable))
         })?;
         let ms = start.elapsed().as_millis();
         println!("SEEN page read after {ms} ms, {about:?}");
@@ -120,7 +120,6 @@ impl<H: Capture> Check<'_, H> {
             self.key("escape")?;
             self.key("escape")?;
             for (tool, state) in [
-                (Tool::Bell, "bell"),
                 (Tool::Tasks, "tasks"),
                 (Tool::Notes, "notes"),
                 (Tool::Time, "time"),

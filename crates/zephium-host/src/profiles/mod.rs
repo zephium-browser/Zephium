@@ -408,6 +408,7 @@ pub(crate) fn new(
                     return Err("Couldn’t confirm profile removal. Refresh profiles.");
                 }
                 crate::memory::erase(&store, target);
+                crate::own_keys::erase(&store, target);
                 return settle(&store, id, target, &shared, &native, &forget);
             }
         }

@@ -19,9 +19,9 @@ use zephium_core::{
 };
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
-    come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, PageFailure,
-    Reading, Request, ResultReader, ResultsInspection, ResultsPage, ResultsSource, Source, Subject,
-    Suggestion, WebSuggestions,
+    come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
+    PageFailure, Reading, Request, ResultReader, ResultsInspection, ResultsPage, ResultsSource,
+    Source, Subject, Suggestion, WebSuggestions,
 };
 
 /// How long rows that are there wait for what belongs to them.
@@ -489,6 +489,102 @@ fn configured() -> Option<ConfiguredServer> {
     ConfiguredServer::new(&std::env::var("ZEPHIUM_SEARCH_ORIGIN").ok()?).ok()
 }
 
+/// Zephium's own service: the configured one, else that of the signed-in
+/// account.
+enum Service {
+    Configured(ConfiguredServer),
+    Account(crate::account::Hosted),
+}
+
+impl Service {
+    async fn offers(&self) -> zephium_search::Result<Offers> {
+        match self {
+            Self::Configured(server) => server.offers().await,
+            Self::Account(hosted) => zephium_search::Server(hosted.session()).offers().await,
+        }
+    }
+    async fn search(&self, request: Request) -> zephium_search::Result<Subject> {
+        match self {
+            Self::Configured(server) => server.search(request, Access::Ordinary, |_| {}).await,
+            Self::Account(hosted) => {
+                let server = zephium_search::Server(hosted.session());
+                let found = server.search(request, Access::Ordinary, |_| {}).await;
+                hosted.session().usage_changed();
+                found
+            }
+        }
+    }
+}
+
+/// The free search as it always is, and beside it what `service` adds. The
+/// free results are shown as soon as they are there and wait for nothing.
+/// The service is asked once the engine lets the search through: a question
+/// of the engine's comes first, and nothing is paid for behind it.
+async fn added(
+    page: HiddenPage<'_>,
+    request: Request,
+    service: impl Future<Output = Option<Service>> + Send,
+    mut update: impl FnMut(&Subject) + Send,
+) -> zephium_search::Result<Subject> {
+    let Depth::With(extra) = request.depth else {
+        return Err(zephium_search::Error::Invalid);
+    };
+    let (free, paid) = request.apart();
+    let (through, comes) = oneshot::channel();
+    let mut through = Some(through);
+    let free = async {
+        let found = page
+            .search(free, Access::Ordinary, |s| {
+                let shows = !s.hits().is_empty() || !s.answers().is_empty();
+                if let Some(through) = through.take_if(|_| shows) {
+                    let _ = through.send(());
+                }
+                update(s);
+            })
+            .await;
+        let through = through
+            .take()
+            .filter(|_| !found.as_ref().is_err_and(asks_first));
+        if let Some(through) = through {
+            let _ = through.send(());
+        }
+        found
+    };
+    let paid = async {
+        comes
+            .await
+            .map_err(|_| zephium_search::Error::Unavailable)?;
+        let service = service.await.ok_or(zephium_search::Error::Unavailable)?;
+        service
+            .search(paid.ok_or(zephium_search::Error::Invalid)?)
+            .await
+    };
+    let (free, paid) = tokio::join!(free, paid);
+    let found = match (free, paid) {
+        (Ok(mut free), Ok(paid)) => {
+            free.join(paid);
+            free
+        }
+        (Ok(mut free), Err(_)) => {
+            free.without(extra);
+            free
+        }
+        (Err(_), Ok(paid)) => paid,
+        (Err(why), Err(_)) => return Err(why),
+    };
+    update(&found);
+    Ok(found)
+}
+
+/// The engine wants something from the person before it shows anything.
+fn asks_first(error: &zephium_search::Error) -> bool {
+    use zephium_search::{Error, Wall};
+    matches!(
+        error,
+        Error::Wall(Wall::Consent | Wall::Challenge | Wall::LoginRequired)
+    )
+}
+
 async fn dispatch(
     page: HiddenPage<'_>,
     request: Request,
@@ -507,7 +603,7 @@ async fn dispatch(
                 .search_reading(request, update)
                 .await
         }
-        Depth::Deeper => Err(zephium_search::Error::Refused),
+        Depth::Deeper | Depth::With(_) => Err(zephium_search::Error::Refused),
     }
 }
 
@@ -518,6 +614,9 @@ type Index = ((Scope, i64, u64, u64), Arc<Field>, SearchEngine, bool);
 pub struct Search {
     owner: Weak<Searches>,
     store: Arc<SqliteStore>,
+    /// Whether its account may be asked: never that of a private window, a
+    /// throwaway profile or a test.
+    account: bool,
     product: Product,
     visible: runs::Presentation,
     partition: Partition,
@@ -549,6 +648,7 @@ impl Search {
         Self {
             owner: Arc::downgrade(&profile.searches),
             store: profile.store.clone(),
+            account: !profile.private && !profile.temporary() && !cfg!(test),
             product: profile.product(),
             partition: profile.partition,
             private: profile.private,
@@ -611,6 +711,34 @@ impl Search {
 
     pub fn offers_deeper(&self) -> bool {
         !self.private && configured().is_some()
+    }
+
+    async fn service(&self) -> Option<Service> {
+        if self.private {
+            return None;
+        }
+        if let Some(server) = configured() {
+            return Some(Service::Configured(server.by(self.routes.clone())));
+        }
+        if !self.account {
+            return None;
+        }
+        use zephium_agentic::lead::keys;
+        let store = self.store.clone();
+        let read = move || {
+            let hosted = crate::account::card_session(&store)?;
+            hosted.session().bearer().ok()?;
+            Some(Service::Account(hosted))
+        };
+        let until = tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT;
+        keys::read_before(until, read).await.ok().flatten()
+    }
+
+    /// What a search can be given on top now, each with its price. Nothing
+    /// where nobody is signed in, or the service does not say.
+    pub async fn offers(&self) -> Option<Offers> {
+        let offers = self.service().await?.offers().await.ok()?;
+        Some(offers).filter(|offers| !offers.is_empty())
     }
 
     /// What an agent asks for: the person's own engine, and where that shuts
@@ -696,8 +824,13 @@ impl Search {
         update: impl FnMut(&Subject) + Send,
     ) -> zephium_search::Result<(Subject, Option<ResultReader>)> {
         let mut request = request;
-        if request.depth == Depth::Engine {
+        if request.depth != Depth::Deeper {
             request.system_languages()
+        }
+        if matches!(request.depth, Depth::With(_)) && !self.private {
+            let page = HiddenPage { reader, engine };
+            let found = added(page, request, self.service(), update).await?;
+            return Ok((found, None));
         }
         dispatch(
             HiddenPage { reader, engine },
@@ -1113,6 +1246,22 @@ mod tests {
     use super::*;
     use zephium_search::{Error, Mode};
 
+    /// An engine that wants its cookie question answered first.
+    struct AskingPage;
+    impl ResultsSource for AskingPage {
+        fn load(&self, _: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+            Box::pin(async {
+                Ok(ResultsPage {
+                    url: "https://consent.google.com/ml?continue=x".parse().unwrap(),
+                    truncated: false,
+                    html: "<html><body><form action=\"https://consent.google.com/save\">\
+                           <button>Reject all</button></form></body></html>"
+                        .into(),
+                })
+            })
+        }
+    }
+
     #[derive(Default)]
     struct EnginePage(std::sync::atomic::AtomicUsize);
     impl ResultsSource for EnginePage {
@@ -1267,6 +1416,112 @@ mod tests {
             .await,
             Err(Error::Refused)
         ));
+    }
+
+    /// Answers `replies` requests one after another, each once it was let go,
+    /// and hands back what each asked for.
+    fn service(
+        replies: Vec<(String, std::sync::mpsc::Receiver<()>)>,
+    ) -> (Service, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for (reply, go) in replies {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut head).unwrap() > 0);
+                }
+                let head = head.to_lowercase();
+                let count = head
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: ")?.parse().ok());
+                let mut body = vec![0; count.unwrap()];
+                reader.read_exact(&mut body).unwrap();
+                asked.push(String::from_utf8(body).unwrap());
+                go.recv_timeout(Duration::from_secs(5)).unwrap();
+                socket.write_all(reply.as_bytes()).unwrap();
+            }
+            asked
+        });
+        let server = ConfiguredServer::new(&origin).unwrap();
+        (Service::Configured(server), thread)
+    }
+
+    #[tokio::test]
+    async fn a_source_is_added_to_the_free_search_and_never_takes_its_place() {
+        use zephium_search::{Extra, Kind};
+        let item = serde_json::json!({"id":"paid","kind":"product",
+            "url":"https://shop.example.org/","site":{"name":"Shop"},"title":"Lamp",
+            "facts":[],"keep":"session"});
+        let page = serde_json::json!({"part":"product","items":[item]});
+        let found = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n\
+             event: start\ndata: {{\"search\":\"one\",\"expect\":[\"product\"]}}\n\n\
+             event: items\ndata: {page}\n\nevent: done\ndata: {{\"cost\":{{}}}}\n\n"
+        );
+        let broken = "HTTP/1.1 500 No\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        let mut request = Request::new("rust async runtime", Mode::Everything);
+        request.depth = Depth::With(Extra::Products);
+        for (reply, comes) in [(found.as_str(), true), (broken, false)] {
+            let (go, wait) = std::sync::mpsc::channel();
+            let (service, thread) = service(vec![(reply.to_owned(), wait)]);
+            let engine = EnginePage::default();
+            let page = HiddenPage {
+                reader: &engine,
+                engine: SearchEngine::Google,
+            };
+            // The service answers only once the free results were shown.
+            let mut shown = 0;
+            let subject = added(page, request.clone(), async { Some(service) }, |s| {
+                if s.at_address("https://tokio.rs/").is_some() {
+                    if shown == 0 {
+                        go.send(()).unwrap();
+                    }
+                    shown += 1;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(shown > 1);
+            assert_eq!(engine.0.load(Ordering::Relaxed), 1);
+            assert_eq!(subject.request().depth, Depth::Engine);
+            assert!(subject.at_address("https://tokio.rs/").is_some());
+            assert_eq!(
+                subject.at_address("https://shop.example.org/").is_some(),
+                comes
+            );
+            assert_eq!(subject.lacks(Extra::Products), !comes);
+            let asked = thread.join().unwrap();
+            let asked: serde_json::Value = serde_json::from_str(&asked[0]).unwrap();
+            assert_eq!(asked["parts"], serde_json::json!([Kind::Product]));
+            assert_eq!(asked["query"], "rust async runtime");
+        }
+        // Behind a question of the engine's nothing is paid for.
+        let asking = AskingPage;
+        let page = HiddenPage {
+            reader: &asking,
+            engine: SearchEngine::Google,
+        };
+        let service = async { panic!("asked the service") };
+        let found = added(page, request.clone(), service, |s| {
+            assert!(s.hits().is_empty())
+        })
+        .await;
+        assert!(matches!(
+            found,
+            Err(Error::Wall(zephium_search::Wall::Consent))
+        ));
+        let engine = EnginePage::default();
+        let page = HiddenPage {
+            reader: &engine,
+            engine: SearchEngine::Google,
+        };
+        let private = dispatch(page, request, Access::Private, configured, |_| panic!());
+        assert!(matches!(private.await, Err(Error::Refused)));
     }
 }
 

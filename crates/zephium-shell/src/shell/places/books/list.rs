@@ -8,13 +8,13 @@ use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
     div, prelude::FluentBuilder as _, AnyElement, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 use zephium_core::tasks::Date;
 use zephium_ui::{
     parts::{
         place::{self, Compose, Empty, GroupHead},
-        Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _,
+        Button, ButtonKind, ButtonSize, Menu, MenuItem, Name, Typed as _,
     },
     sign::Sign,
     tokens::{radius, size, space, text, ActiveLook as _},
@@ -164,8 +164,8 @@ impl Shell {
     pub(super) fn note_list(
         &mut self,
         side: bool,
-        // How wide it stands alone, without a note beside it.
-        alone: Option<Pixels>,
+        // It stands without a note beside it.
+        alone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -267,21 +267,17 @@ impl Shell {
                 }))
                 .child(compose)
         });
-        if let Some(room) = alone
-            && self.nothing_written()
-            && b.listing.is_none()
-            && b.note.error.is_none()
-        {
-            // The middle has the papers where the card has the list.
-            let papers = (!side || !whole).then(|| self.blank_papers(room, cx));
+        if alone && self.nothing_written() && b.listing.is_none() && b.note.error.is_none() {
+            // The middle has the page where the card has the list.
+            let page = (!side || !whole).then(|| self.blank_page(space::s8(), cx));
             return div()
                 .flex()
                 .flex_col()
                 .h_full()
                 .min_w_0()
                 .child(head)
-                .children(field)
-                .children(papers.map(|el| div().flex_1().min_h_0().child(el)))
+                .gap(space::s12())
+                .children(page.map(|el| div().flex_1().min_h_0().child(el)))
                 .into_any_element();
         }
         let mut rows = div()
@@ -416,10 +412,9 @@ impl Shell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .one_line()
                             .step(text::label())
                             .text_color(look.ink.primary)
-                            .child(title),
+                            .child(Name::new(title)),
                     )
                     .children(day.map(|day| small(look.ink.tertiary).flex_none().child(day)))
                     .when(trashed, |el| {
@@ -447,7 +442,11 @@ impl Shell {
                             .one_line()
                             .child(dir)
                     }))
-                    .child(small(look.ink.tertiary).min_w_0().one_line().child(preview))
+                    .child(
+                        small(look.ink.tertiary)
+                            .min_w_0()
+                            .child(Name::new(preview.to_owned())),
+                    )
             }))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.places.hands.notes.cursor = resource;

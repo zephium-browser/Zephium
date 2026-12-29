@@ -643,6 +643,7 @@ mod tests {
                 effect,
                 target: "https://example.org".into(),
                 preview: "Send".into(),
+                cost: None,
                 why: String::new(),
             })
         };

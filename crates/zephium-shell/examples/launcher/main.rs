@@ -263,10 +263,11 @@ fn ready_with(pages: usize, cx: &mut gpui::App) -> launcher::Panel {
     zephium_ui::theme::install(Appearance::Dark, cx);
     zephium_shell::bind_keys(cx);
     let made = made::Made::new(std::path::Path::new(""), false, false).with(pages);
+    let computer = made.computer();
     let panel = if std::env::args().any(|a| a == "keys") {
-        launcher::Panel::new(Rc::new(made), made::computer())
+        launcher::Panel::new(Rc::new(made), computer)
     } else {
-        launcher::Panel::unseen(Rc::new(made), made::computer())
+        launcher::Panel::unseen(Rc::new(made), computer)
     };
     panel.ready(cx);
     panel

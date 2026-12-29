@@ -228,6 +228,9 @@ impl RenderOnce for Snippet {
         let s = self.scale;
         let step = s.step(text::body());
         let code = self.words.clone();
+        // Plain words are no code: they say no language and run on below.
+        let plain = matches!(&*self.language, "" | "text" | "txt" | "plain" | "plaintext");
+        let wraps = self.wraps || plain;
         let copy: Handler = std::rc::Rc::new(move |_, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()));
         });
@@ -235,15 +238,20 @@ impl RenderOnce for Snippet {
             .rounded(s.of(radius::row()))
             .bg(look.fill.quiet)
             .overflow_hidden()
+            .relative()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .when(plain, |el| el.absolute().top_0().right_0())
                     .pl(s.of(space::s16()))
                     .pr(s.of(space::s6()))
                     .pt(s.of(space::s6()))
-                    .child(words(self.language, text::small(), 1, look.ink.tertiary, s))
+                    .when(!plain, |el| {
+                        let said = self.language;
+                        el.child(words(said, text::small(), 1, look.ink.tertiary, s))
+                    })
                     .child(super::Act::new("Copy", copy).sign(Sign::Copy).bare().draw(
                         ("copy", self.id as usize),
                         &look,
@@ -253,16 +261,20 @@ impl RenderOnce for Snippet {
             .child(
                 div()
                     .id(("code", self.id as usize))
-                    .when(!self.wraps, |el| el.overflow_x_scroll())
+                    .when(!wraps, |el| el.overflow_x_scroll())
                     .px(s.of(space::s16()))
                     .pb(s.of(space::s12()))
+                    .when(plain, |el| {
+                        el.pt(s.of(space::s12()))
+                            .pr(s.of(space::s32() + space::s6()))
+                    })
                     .font_family(mono())
                     .text_size(step.size)
                     .line_height(step.line)
                     .text_color(look.ink.primary)
                     .children(self.words.lines().map(|line| {
                         div()
-                            .when(!self.wraps, |el| el.whitespace_nowrap())
+                            .when(!wraps, |el| el.whitespace_nowrap())
                             .min_h(step.line)
                             .child(line.to_owned())
                     })),

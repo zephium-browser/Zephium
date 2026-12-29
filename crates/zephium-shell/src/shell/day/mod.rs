@@ -254,9 +254,9 @@ impl Shell {
         match item {
             Item::Need(i) => match day.needs.get(i).and_then(|need| need.opens.clone()) {
                 Some(act) => self.need_act(&act, window, cx),
-                None => self.bring(Panel::Needs, cx),
+                None => self.show_bell(cx),
             },
-            Item::MoreNeeds => self.bring(Panel::Needs, cx),
+            Item::MoreNeeds => self.show_bell(cx),
             Item::Offer => {
                 if let Some(task) = &day.offer {
                     self.take_row(&Opens::Task(task.id), window, cx);

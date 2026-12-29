@@ -309,18 +309,20 @@ impl MaterialCard {
     /// The window already erases its own frame in the base scene. Cut the
     /// same openings through the native pages without adding another element
     /// or registering a second input target. Extend the top arcs above the
-    /// canvas so that only the two bottom corners round into the page.
+    /// canvas so that only the two bottom corners round into the page. The
+    /// piece hangs from the field, so its arcs lie inside the field.
     pub fn cut_frame(
         &self,
         window: &Window,
         field: Bounds<Pixels>,
+        piece: Option<Bounds<Pixels>>,
         caption: Option<Bounds<Pixels>>,
         radius: Pixels,
     ) -> Result<()> {
         ensure!(window.window_handle() == self.window.window_handle());
         let mut stack = EMPTY;
         let mut pixels = 0;
-        for (z, bounds) in [Some(field), caption].into_iter().enumerate() {
+        for (z, bounds) in [Some(field), caption, piece].into_iter().enumerate() {
             let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
                 continue;
             };

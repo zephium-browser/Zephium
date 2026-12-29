@@ -45,6 +45,8 @@ struct Level {
     wide: bool,
     /// One came straight to the note, so there is no list to go back to.
     alone: bool,
+    /// It was opened to begin this one.
+    new: bool,
     /// What was typed in the list, for when one comes back to it.
     words: String,
 }
@@ -104,13 +106,27 @@ impl Notes {
         self.level.as_ref().is_some_and(|level| level.wide)
     }
 
-    /// There is a list behind the note.
-    pub fn is_found(&self) -> bool {
-        self.level.as_ref().is_some_and(|level| !level.alone)
+    pub fn is_new(&self) -> bool {
+        self.level
+            .as_ref()
+            .is_some_and(|level| level.wide && level.new)
+    }
+
+    pub fn is_new_now(&mut self) {
+        if let Some(level) = &mut self.level {
+            level.new = true;
+        }
     }
 
     pub fn when(&self, id: ResourceId) -> Option<i64> {
         self.known.get(&id)?.modified_at.parse().ok()
+    }
+
+    /// How it goes on after its name, as far as that is known.
+    pub fn begins(&self, id: ResourceId) -> Option<String> {
+        let note = self.known.get(&id)?;
+        let begins = said(&note.title, &note.preview).1;
+        Some(begins.to_owned()).filter(|begins| !begins.is_empty())
     }
 
     /// Takes the level away and gives what led there.
@@ -136,6 +152,7 @@ impl super::Computer {
 fn in_note(stroke: &Keystroke) -> bool {
     let (shift, alt) = (stroke.modifiers.shift, stroke.modifiers.alt);
     match stroke.key.as_str() {
+        "insert" if cfg!(windows) => true,
         "a" | "b" | "c" | "e" | "i" | "k" | "v" | "x" | "y" | "z" | "`" => true,
         "backspace" | "delete" | "enter" | "home" | "end" | "left" | "right" | "up" | "down" => {
             true
@@ -166,6 +183,7 @@ impl Launcher {
             was: Some(was),
             wide: false,
             alone: false,
+            new: false,
             words: String::new(),
         });
         self.read_notes(cx);
@@ -245,8 +263,12 @@ impl Launcher {
                 was: Some(was),
                 wide: false,
                 alone: true,
+                new: false,
                 words: String::new(),
             });
+        }
+        if let Some(level) = &mut self.notes.level {
+            level.new = false;
         }
         self.widen(window, cx);
     }
@@ -269,8 +291,23 @@ impl Launcher {
         self.know_pages(cx);
         self.notes.wrote = true;
         if self.notes.note.is_untouched() {
-            // Who opens one goes on where it ends.
+            // Who opens one goes on where it ends. It was never drawn yet, so
+            // it has to begin there for the caret to be in sight.
             self.write_on(window, cx);
+            let last = |this: &Self| {
+                if let Some(list) = this.notes.note.list() {
+                    list.scroll_to(gpui::ListOffset {
+                        item_ix: list.item_count().saturating_sub(1),
+                        offset_in_item: gpui::px(0.),
+                    });
+                }
+            };
+            last(self);
+            // Its lines only have their heights once they were drawn.
+            cx.on_next_frame(window, move |this, _, cx| {
+                last(this);
+                cx.notify();
+            });
         } else {
             self.go_on_at_caret(window, cx);
         }
@@ -296,7 +333,7 @@ impl Launcher {
         let same = |row: &Found| id.is_some_and(|id| row.what == What::Note(id));
         if let Some(at) = self.rows.iter().position(same) {
             self.at = At::Row(at);
-            self.scroll_in_notes();
+            self.scroll_to_chosen();
         }
         self.notes.note.put_down(cx);
         // One that was only begun leaves nothing behind.
@@ -527,14 +564,13 @@ impl Launcher {
         self.list_notes();
         let same = |row: &Found| Some(&row.what) == chosen.as_ref();
         self.at = At::Row(self.rows.iter().position(same).unwrap_or_default());
-        self.scroll_in_notes();
-        self.read_beside(cx);
+        self.scroll_to_chosen();
         cx.notify();
     }
 
     /// The rows for the words as they are.
     pub(super) fn find_notes(&mut self, cx: &mut Context<Self>) {
-        self.phrases.clear();
+        self.late.clear();
         self.web = None;
         self.list_notes();
         self.at = At::Row(0);
@@ -543,14 +579,13 @@ impl Launcher {
         self.notes.looks = None;
         if self.typed.trim().is_empty() {
             self.rests = None;
-            return self.read_beside(cx);
+            return;
         }
         self.rests = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(super::find::RESTS).await;
             let _ = this.update(cx, |this, cx| {
                 this.rests = None;
                 this.look_inside(cx);
-                this.read_beside(cx);
                 cx.notify();
             });
         }));
@@ -588,7 +623,6 @@ impl Launcher {
         }
         self.rows = rows;
         self.under.clear();
-        self.under_of = None;
     }
 
     /// Looks for the words in what the notes say, below those called so.
@@ -621,45 +655,9 @@ impl Launcher {
                     let same = |row: &Found| Some(&row.what) == chosen.as_ref();
                     this.at = At::Row(this.rows.iter().position(same).unwrap_or_default());
                 }
-                this.read_beside(cx);
                 cx.notify();
             });
         }));
-    }
-
-    /// The chosen note is read beside the list.
-    pub(super) fn read_beside(&mut self, cx: &mut Context<Self>) {
-        if !self.notes.is_open() || self.notes.is_wide() || self.with.is_some() {
-            return;
-        }
-        let id = match self.chosen().map(|found| &found.what) {
-            Some(What::Note(id)) => *id,
-            _ => {
-                self.notes.opening = None;
-                return self.put_away(false, cx);
-            }
-        };
-        if self.notes.note.id() == Some(id) {
-            self.notes.opening = None;
-            return;
-        }
-        let record = self.around.book(get(id));
-        self.notes.opening = Some(cx.spawn(async move |this, cx| {
-            let Ok(NoteResponse::Record { record }) = record.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.put_away(false, cx);
-                this.notes.note.open(record);
-                cx.notify();
-            });
-        }));
-    }
-
-    pub(super) fn scroll_in_notes(&self) {
-        if let At::Row(at) = self.at {
-            self.notes.list.scroll_to_item(at, ScrollStrategy::Nearest);
-        }
     }
 
     /// Keys while the list is about notes, or one is written in. Nothing where

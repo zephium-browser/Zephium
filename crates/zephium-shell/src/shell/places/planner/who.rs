@@ -359,7 +359,7 @@ impl Shell {
         let at = At::of(item.state);
         let face = self.doer_face(&self.doer(doer, item.run.unwrap_or(id)));
         let asked = self.asked_by_program(id);
-        let card = self.program_card(id, cx);
+        let asks = self.program_asks(id, cx);
         let says = match asked.map(|q| (self.program_name(q.client), q.answered)) {
             Some((who, true)) => format!("{who} gets your answer when it looks here next"),
             Some((who, false)) => format!("{who} asks you"),
@@ -437,6 +437,23 @@ impl Shell {
                     .text_color(look.ink.secondary)
                     .line_clamp(3)
                     .child(line)
+            }))
+            .children(asks.map(|asks| {
+                let answers = gpui::div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::s6())
+                    .py(space::s6())
+                    .children(asks.answers);
+                gpui::div()
+                    .child(
+                        gpui::div()
+                            .step(text::body())
+                            .text_color(look.ink.primary)
+                            .child(asks.words),
+                    )
+                    .child(answers)
+                    .children(asks.own.map(|own| gpui::div().pb(space::s6()).child(own)))
             }));
         Some(
             gpui::div()
@@ -451,7 +468,6 @@ impl Shell {
                         .child(work::mark(&face, at, size::icon_m(), &look))
                         .child(words),
                 )
-                .children(card.map(|card| gpui::div().py(space::s4()).child(card)))
                 .child(
                     gpui::div()
                         .flex()

@@ -31,6 +31,8 @@ use crate::shell::Shell;
 const ROOM: usize = 48 << 20;
 /// A small picture of a page, on its folder.
 const SMALL: u32 = 200;
+/// So little further down a page still shows its top.
+const TOP: i32 = 64;
 
 /// What stands for a page or a file.
 #[derive(Clone)]
@@ -616,21 +618,27 @@ impl Shell {
             return;
         };
         let key = SharedString::from(url.clone());
+        let before = self.store.link.page_picture(url.clone());
         let kept = self
             .store
             .link
             .keep_page_picture(url, move || crate::media::pixels(bytes.as_ref(), 960));
         // Not one of a site's own question, nor one that may be. The next is
         // taken when they leave the page, which is after they have answered it.
-        let covered = self.pages.borrow().covered(id);
+        let clear = self.pages.borrow().clear_at(id);
         cx.spawn(async move |this, cx| {
-            let Some(covered) = covered else { return };
-            if covered.await.unwrap_or(true) {
+            let Some(clear) = clear else { return };
+            let Some(down) = clear.await.ok().flatten() else {
                 return;
-            }
+            };
             let _ = this.update(cx, |this, _| {
                 this.board.borrow_mut().media.set_clear(id, true);
             });
+            // One knows a page by its top. Further down it is only kept as
+            // long as there is nothing better.
+            if down > TOP && before.await.is_some() {
+                return;
+            }
             if kept.await {
                 let _ = this.update(cx, |this, cx| {
                     for small in [false, true] {

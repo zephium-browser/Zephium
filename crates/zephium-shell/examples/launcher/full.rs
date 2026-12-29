@@ -9,6 +9,7 @@ use std::time::Instant;
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
 use zephium_host::clipboard::{Closed, Content, History, Key, New, Vault};
 use zephium_shell::clips::{Clips, Front, Hands, Just};
+use zephium_shell::launcher::To;
 use zephium_system::{Big, Clipboard};
 
 use super::{cost, drawn, launcher, main_window, wait};
@@ -118,7 +119,7 @@ async fn list(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<(AnyWindowHandle, String)> {
     let began = Instant::now();
-    cx.update(|cx| panel.toggle_copied(cx));
+    cx.update(|cx| panel.go(To::Copied, cx));
     let window = loop {
         if let Some(window) = panel.window() {
             break window;
@@ -346,7 +347,7 @@ fn round(
 ) -> anyhow::Result<()> {
     let began = Instant::now();
     cx.update(|cx| match copied {
-        true => panel.toggle_copied(cx),
+        true => panel.go(To::Copied, cx),
         false => panel.toggle(cx),
     });
     // One thing after another, with every picture they lead to.

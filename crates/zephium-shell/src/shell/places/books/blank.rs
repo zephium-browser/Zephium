@@ -1,13 +1,14 @@
-//! Notes before there is one: papers to write on at the edge.
+//! Notes before there is one: a blank page to write on.
 
-use gpui::{div, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled};
+use gpui::{
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement as _, Styled,
+};
 use zephium_ui::{
-    parts::{Sheet, Sheets, Typed as _},
-    sign::{Glyph, Sign},
-    tokens::{size, space, text, ActiveLook as _},
+    parts::Typed as _,
+    tokens::{space, text, ActiveLook as _},
 };
 
-use super::super::{act, words::say_whole_day};
 use super::*;
 
 impl Shell {
@@ -28,90 +29,29 @@ impl Shell {
             && b.note.doc.as_ref().is_none_or(blank)
     }
 
-    pub(super) fn blank_papers(&self, room: Pixels, cx: &Context<Self>) -> AnyElement {
-        let look = cx.look();
-        let today = SharedString::from(say_whole_day(self.today()));
-        let body = |n: usize, sign, name: SharedString| {
-            let body = div()
-                .flex()
-                .items_center()
-                .gap(space::s8())
-                .step(text::body())
-                .text_color(look.ink.secondary)
-                .child(
-                    Glyph::new(sign)
-                        .size(size::icon_m())
-                        .color(look.ink.secondary),
-                )
-                .child(name);
-            #[cfg(all(debug_assertions, feature = "check-app"))]
-            let body = crate::shell::check::locate(body, self.places.papers[n].clone());
-            #[cfg(not(all(debug_assertions, feature = "check-app")))]
-            let _ = n;
-            body
-        };
-        let looks = space::s16() + text::body().line * 5.;
-        Sheets::new(
-            "A clean sheet",
-            room,
-            vec![
-                Sheet::new(
-                    "blank-write",
-                    "Write a note",
-                    looks + space::s32(),
-                    body(0, Sign::Note, "Write a note".into()),
-                    act(cx, |s, w, cx| s.start_note("", w, cx)),
-                ),
-                Sheet::new(
-                    "blank-paste",
-                    "Paste",
-                    looks - space::s12(),
-                    body(1, Sign::Copy, "Paste".into()),
-                    act(cx, |s, w, cx| s.paste_note(w, cx)),
-                ),
-                Sheet::new(
-                    "blank-day",
-                    today.clone(),
-                    looks + space::s12(),
-                    body(2, Sign::Calendar, today.clone()),
-                    act(cx, move |s, w, cx| s.start_note(&today, w, cx)),
-                ),
-            ],
-        )
-        .over()
-        .into_any_element()
+    /// The page as it is before its first word. A press anywhere on it begins
+    /// to write, and the words don't move for it.
+    pub(super) fn blank_page(&self, away: Pixels, cx: &Context<Self>) -> AnyElement {
+        div()
+            .id("blank-page")
+            .role(gpui::Role::Button)
+            .aria_label("Write a note")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(away)
+            .pt(space::s2())
+            .cursor_text()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(row::note_width())
+                    .step(text::reading())
+                    .text_color(cx.look().ink.secondary)
+                    .child("Write a note"),
+            )
+            .on_click(cx.listener(|s, _, w, cx| s.start_note("", w, cx)))
+            .into_any_element()
     }
-
-    /// What is on the clipboard becomes a note. It is read only now.
-    fn paste_note(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let words = cx.read_from_clipboard().and_then(|item| item.text());
-        match words.filter(|words| !words.trim().is_empty()) {
-            Some(words) => self.read_note(command(words), w, cx),
-            None => self.notice("There are no words on the clipboard", cx),
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn what_is_on_the_clipboard_becomes_a_note() -> anyhow::Result<()> {
-    crate::shell::bench::run(|b| {
-        b.update(|s, w, cx| {
-            s.show_panel(Some(Panel::Notes), cx);
-            s.places.books.loaded = true;
-            assert!(s.has_no_notes());
-            let words = "Paper sizes\nCut four sheets".to_owned();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
-            s.paste_note(w, cx);
-        })?;
-        b.settle(
-            |s| s.places.books.note.error.is_none(),
-            |s| {
-                let note = s.places.books.note.doc.as_ref();
-                note.is_some_and(|d| {
-                    !d.summary.id.is_empty() && d.body == "Paper sizes\nCut four sheets"
-                })
-            },
-        )
-    })
 }

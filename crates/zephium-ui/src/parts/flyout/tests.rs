@@ -15,13 +15,16 @@ use gpui_component::input::InputState;
 
 use super::{flyouts, menu_at, Body, Flyout, Opens};
 use crate::maker::Maker;
-use crate::parts::field::models::{Model, ModelButton, Models, Presses, Shelf};
+use crate::parts::field::models::{Model, Models, Presses, Shelf};
+use crate::parts::field::piece::Choice;
 use crate::parts::{Button, ButtonSize, KeyHint, Menu, MenuItem, TabRow, Typed as _};
 use crate::sign::Sign;
 use crate::tokens::{motion, size, space, text};
 
 const WIDE: f32 = 200.;
 const INSIDE: f32 = 160.;
+const LOW: f32 = 120.;
+const HIGH: f32 = 400.;
 const LEFT: MouseButton = MouseButton::Left;
 const RIGHT: MouseButton = MouseButton::Right;
 
@@ -29,10 +32,32 @@ const RIGHT: MouseButton = MouseButton::Right;
 struct Told {
     picked: Rc<RefCell<Vec<String>>>,
     open: Rc<Cell<bool>>,
+    behind: Rc<Cell<usize>>,
+    clicks: Rc<Cell<usize>>,
+    hovered: Rc<Cell<bool>>,
+    scrolled: Rc<Cell<usize>>,
     extra: Option<fn() -> MenuItem>,
 }
 
 impl Told {
+    fn target(&self) -> impl IntoElement + use<> {
+        let clicks = self.clicks.clone();
+        let (press, hover, scroll) = (
+            self.behind.clone(),
+            self.hovered.clone(),
+            self.scrolled.clone(),
+        );
+        div()
+            .id("target")
+            .absolute()
+            .inset_0()
+            .size_full()
+            .on_mouse_down(LEFT, move |_, _, _| press.set(press.get() + 1))
+            .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            .on_hover(move |over, _, _| hover.set(*over))
+            .on_scroll(move |_, _, _| scroll.set(scroll.get() + 1))
+    }
+
     fn item(&self, name: impl Into<String>) -> MenuItem {
         let name: String = name.into();
         let (picked, told) = (self.picked.clone(), name.clone());
@@ -65,26 +90,42 @@ struct Opener {
     at: Point<Pixels>,
     lines: usize,
     inside: bool,
+    panel: Option<Told>,
+    /// As high as it needs and beside its button, as the bell is.
+    beside: bool,
 }
 
 impl Render for Opener {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let open = self.told.open.clone();
-        div().size_full().relative().child(
-            div().absolute().left(self.at.x).top(self.at.y).child(
-                Opens::new(
-                    "opens",
-                    move |now, key| {
-                        open.set(now);
-                        Button::new("opener", "Open")
-                            .on(now)
-                            .on_press(move |window, cx| key(window, cx))
-                    },
-                    Body::Menu(self.told.menu(self.lines, self.inside)),
-                )
-                .anchor(self.anchor),
-            ),
-        )
+        let body = match &self.panel {
+            Some(panel) if self.beside => {
+                let inside = div().relative().h(px(LOW)).child(panel.target());
+                Body::Fits(area(px(WIDE), px(HIGH)), inside.into_any_element())
+            }
+            Some(panel) => Body::Panel(area(px(WIDE), px(LOW)), panel.target().into_any_element()),
+            None => Body::Menu(self.told.menu(self.lines, self.inside)),
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(self.told.target())
+            .child(
+                div().absolute().left(self.at.x).top(self.at.y).child(
+                    Opens::new(
+                        "opens",
+                        move |now, key| {
+                            open.set(now);
+                            Button::new("opener", "Open")
+                                .on(now)
+                                .on_press(move |window, cx| key(window, cx))
+                        },
+                        body,
+                    )
+                    .anchor(self.anchor)
+                    .when(self.beside, |el| el.beside(true)),
+                ),
+            )
     }
 }
 
@@ -102,6 +143,8 @@ impl Render for Surface {
         div()
             .id("surface")
             .size_full()
+            .relative()
+            .child(self.told.target())
             .on_mouse_down(RIGHT, move |e, window, cx| {
                 flyout.update(cx, |flyout, cx| {
                     flyout.open_at(e.position, window, cx);
@@ -135,6 +178,8 @@ struct Set {
     at: (f32, f32),
     lines: usize,
     inside: bool,
+    panel: Option<Told>,
+    beside: bool,
 }
 
 impl Default for Set {
@@ -144,6 +189,8 @@ impl Default for Set {
             at: (40., 40.),
             lines: 3,
             inside: false,
+            panel: None,
+            beside: false,
         }
     }
 }
@@ -156,6 +203,8 @@ fn opener<'a>(cx: &'a mut TestAppContext, told: &Told, set: Set) -> &'a mut Visu
         at: point(px(set.at.0), px(set.at.1)),
         lines: set.lines,
         inside: set.inside,
+        panel: set.panel,
+        beside: set.beside,
     });
     settle(cx);
     cx
@@ -371,6 +420,136 @@ fn surface<'a>(cx: &'a mut TestAppContext, told: &Told) -> &'a mut VisualTestCon
     });
     settle(cx);
     cx
+}
+
+/// Draw one frame of the exit without advancing the clock to rest. A test
+/// that accidentally waited for removal would also let the press through.
+fn leaving(cx: &mut VisualTestContext, row: Point<Pixels>) {
+    cx.executor().advance_clock(motion::menu_close() / 8);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let at = row.scale(window.scale_factor());
+        assert!(window
+            .painted_quads()
+            .iter()
+            .any(|q| q.bounds.contains(&at) && q.content_mask.bounds.contains(&at)));
+    });
+}
+
+#[gpui::test]
+fn a_second_press_meets_only_what_is_under_the_departing_row(cx: &mut TestAppContext) {
+    let told = Told::default();
+    let cx = surface(cx, &told);
+    let at = spot(100., 100.);
+    press(cx, at, RIGHT);
+    release(cx, at, RIGHT);
+    let row = line(panel(WIDE), 1);
+    cx.simulate_click(row, Modifiers::default());
+    assert_eq!(told.picked(), ["line 1"]);
+    assert_eq!(told.behind.get(), 0);
+    leaving(cx, row);
+    assert!(!told.open.get());
+    cx.simulate_click(row, Modifiers::default());
+    assert_eq!(told.behind.get(), 1);
+    assert_eq!(told.clicks.get(), 1);
+    assert_eq!(told.picked(), ["line 1"]);
+    assert!(flyouts().is_empty());
+}
+
+#[gpui::test]
+fn a_departing_submenu_cannot_take_its_row_again(cx: &mut TestAppContext) {
+    let told = Told::default();
+    let cx = with_submenu(cx, &told);
+    let parent = line(panel(WIDE), 2);
+    drag(cx, parent, LEFT);
+    release(cx, parent, LEFT);
+    let row = line(panel(INSIDE), 1);
+    cx.simulate_click(row, Modifiers::default());
+    assert_eq!(told.picked(), ["inner 1"]);
+    assert_eq!(told.behind.get(), 0);
+    leaving(cx, row);
+    assert!(!told.open.get());
+    cx.simulate_click(row, Modifiers::default());
+    assert_eq!(told.behind.get(), 1);
+    assert_eq!(told.clicks.get(), 1);
+    assert_eq!(told.picked(), ["inner 1"]);
+    assert!(flyouts().is_empty());
+}
+
+#[gpui::test]
+fn hover_passes_through_a_departing_submenu_while_its_parent_stays_open(cx: &mut TestAppContext) {
+    let told = Told::default();
+    let cx = with_submenu(cx, &told);
+    let parent = panel(WIDE);
+    drag(cx, line(parent, 2), LEFT);
+    release(cx, line(parent, 2), LEFT);
+    let row = line(panel(INSIDE), 1);
+    cx.simulate_mouse_move(line(parent, 0), None, Modifiers::default());
+    leaving(cx, row);
+    assert_eq!(flyouts(), [parent]);
+    cx.simulate_mouse_move(row, None, Modifiers::default());
+    assert!(told.hovered.get());
+    assert!(told.open.get());
+}
+
+#[gpui::test]
+fn hover_and_scroll_pass_through_a_menu_dismissed_from_outside(cx: &mut TestAppContext) {
+    let told = Told::default();
+    let cx = opener(cx, &told, Set::default());
+    click(cx, on((40., 40.)));
+    let row = line(panel(WIDE), 1);
+    let over = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(row, None, Modifiers::default());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: row,
+            delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+    };
+    over(cx);
+    assert!(!told.hovered.get());
+    assert_eq!(told.scrolled.get(), 0);
+    cx.simulate_click(spot(600., 500.), Modifiers::default());
+    assert_eq!(told.behind.get(), 0, "the dismissing press is consumed");
+    leaving(cx, row);
+    assert!(!told.open.get());
+    over(cx);
+    assert!(told.hovered.get());
+    assert_eq!(told.scrolled.get(), 1);
+    assert!(told.picked().is_empty());
+}
+
+#[gpui::test]
+fn controls_in_a_departing_panel_lose_hover_and_cannot_share_a_press(cx: &mut TestAppContext) {
+    departs(cx, false);
+}
+
+#[gpui::test]
+fn a_departing_panel_beside_its_button_lets_presses_through_too(cx: &mut TestAppContext) {
+    departs(cx, true);
+}
+
+fn departs(cx: &mut TestAppContext, beside: bool) {
+    let (below, above) = (Told::default(), Told::default());
+    let set = Set {
+        panel: Some(above.clone()),
+        beside,
+        ..Set::default()
+    };
+    let cx = opener(cx, &below, set);
+    let button = on((40., 40.));
+    click(cx, button);
+    let at = panel(WIDE).center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    assert!(above.hovered.get() && !below.hovered.get());
+    cx.simulate_click(button, Modifiers::default());
+    leaving(cx, at);
+    assert!(!below.open.get());
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    assert!(below.hovered.get() && !above.hovered.get());
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!((below.behind.get(), above.behind.get()), (1, 0));
 }
 
 #[gpui::test]
@@ -668,9 +847,9 @@ struct Choosing {
 impl Render for Choosing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
-        let button = ModelButton::new(Maker::Zephium, "Automatic")
+        let button = Choice::new("model", "Model", "Automatic")
             .open(self.open)
-            .on_press(move |_, cx| {
+            .on_open(move |_, cx| {
                 shell.update(cx, |this, cx| {
                     this.open = !this.open;
                     cx.notify();

@@ -2,7 +2,15 @@
 //! on somebody's computer, where nothing may open, hide or quit.
 
 #[cfg(not(test))]
-pub use zephium_system::{hide, open_allows, open_app, open_file, open_pane, quit, reveal};
+pub use zephium_system::{
+    display_off, hide, lock, open_allows, open_app, open_file, open_pane, quit, reveal, sleep,
+};
+
+/// Brings back what somebody was in.
+#[cfg(not(test))]
+pub fn go_back(to: &zephium_system::Before) -> bool {
+    to.go_back()
+}
 
 #[cfg(test)]
 pub use noted::*;
@@ -11,7 +19,7 @@ pub use noted::*;
 mod noted {
     use std::cell::RefCell;
 
-    use zephium_system::{Allows, App};
+    use zephium_system::{Allows, App, Before};
 
     thread_local! {
         static DONE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -52,5 +60,25 @@ mod noted {
 
     pub fn open_allows(_: Allows) {
         note("pane", "allows");
+    }
+
+    pub fn go_back(to: &Before) -> bool {
+        note("back to", to.id());
+        true
+    }
+
+    pub fn lock() -> bool {
+        note("lock", "");
+        true
+    }
+
+    pub fn sleep() -> bool {
+        note("sleep", "");
+        true
+    }
+
+    pub fn display_off() -> bool {
+        note("display off", "");
+        true
     }
 }

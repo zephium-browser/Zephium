@@ -40,6 +40,8 @@ const EARLIER: f32 = 32.;
 /// What stands beside the pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Beside {
+    /// What was added from the service.
+    Added(zephium_search::Extra),
     About,
     Offers,
     Wares,
@@ -51,6 +53,7 @@ pub(super) enum Beside {
 impl Beside {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Added(extra) => crate::shell::field::extra::name(extra),
             Self::About => "About it",
             Self::Offers => "Prices",
             Self::Wares => "In shops",
@@ -71,6 +74,7 @@ impl Beside {
     fn most(self) -> usize {
         match self {
             Self::Offers => 5,
+            Self::Added(_) => 6,
             Self::Voices | Self::Clips => 3,
             Self::About | Self::Wares | Self::Asks => 4,
         }
@@ -78,18 +82,24 @@ impl Beside {
     fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
         // What others ask of a thing says nothing about it.
         let asks = if sheet.thing { 0 } else { sheet.asks.len() };
-        [
+        let added = sheet
+            .brought_by
+            .map(|extra| (Self::Added(extra), sheet.brought.len()));
+        let own = [
             (Self::About, sheet.about_it.len()),
             (Self::Offers, sheet.offers.len()),
             (Self::Wares, sheet.wares.len()),
             (Self::Voices, sheet.voices.len()),
             (Self::Clips, sheet.clips.len()),
             (Self::Asks, asks),
-        ]
-        .into_iter()
-        .filter(|(_, count)| *count > 0)
-        .map(|(kind, count)| (kind, count.min(kind.most())))
-        .collect()
+        ];
+        // Someone paid for it, so it stands first.
+        added
+            .into_iter()
+            .chain(own)
+            .filter(|(_, count)| *count > 0)
+            .map(|(kind, count)| (kind, count.min(kind.most())))
+            .collect()
     }
 }
 
@@ -692,6 +702,11 @@ impl SearchLayer {
                             let card = self.clip_card(clip, Still::None, still, one);
                             Some(card.height(film, cx))
                         }
+                        Beside::Added(_) => {
+                            let it = sheet.brought.get(i)?;
+                            let picture = self.picture(it.page.picture.as_ref());
+                            Some(Self::added_row(it, picture, still, one).height(side, cx))
+                        }
                         Beside::Wares => {
                             let ware = sheet.wares.get(i)?;
                             let picture = self.picture(ware.picture.as_ref());
@@ -1122,6 +1137,7 @@ impl SearchLayer {
             for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
                 for (i, r) in rows.iter().enumerate() {
                     let id = match kind {
+                        Beside::Added(_) => &sheet.brought[i].page.id,
                         Beside::About => &sheet.about_it[i].id,
                         Beside::Offers => &sheet.offers[i].id,
                         Beside::Wares => &sheet.wares[i].id,

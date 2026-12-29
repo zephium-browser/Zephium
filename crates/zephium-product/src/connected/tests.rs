@@ -113,6 +113,7 @@ impl Web for Screen {
             token: ResourceId::generate(),
             effect: Effect::Irreversible,
             preview: TRAP.into(),
+            cost: None,
         };
         Ok(Reading {
             detail: None,

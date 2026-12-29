@@ -69,6 +69,7 @@ async fn streaming_across_workspaces_and_recovery() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                after: None,
             },
         )
         .await
@@ -240,6 +241,7 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
         effect: Effect::Irreversible,
         target: "https://example.org".into(),
         preview: "Compare body".into(),
+        cost: None,
         why: "To see the body alone".into(),
     })));
     row.fold(Update::Show(first));
@@ -275,9 +277,11 @@ fn every_change_but_streamed_words_is_told() {
     assert!(!differs(&|r| r.streaming = "The body".into()));
     let (id, card) = (ResourceId::generate(), CardId::generate());
     let text = || String::from("x");
-    let changes: [&dyn Fn(&mut RunView); 26] = [
+    let changes: [&dyn Fn(&mut RunView); 28] = [
         &|r| r.key = key(id),
         &|r| r.words = text(),
+        &|r| r.said.push(text()),
+        &|r| r.beside = true,
         &|r| r.by = Some(text()),
         &|r| r.client = Some(id),
         &|r| r.state = TaskState::Done,
@@ -313,6 +317,7 @@ fn every_change_but_streamed_words_is_told() {
                 effect: Effect::Send,
                 target: text(),
                 preview: text(),
+                cost: None,
                 why: text(),
             }))
         },

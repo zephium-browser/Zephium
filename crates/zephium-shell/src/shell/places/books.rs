@@ -911,10 +911,6 @@ impl Books {
 
 impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(in crate::shell) fn notes_kept(&self) -> usize {
-        self.books.items.len()
-    }
-    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
             .note
@@ -926,6 +922,7 @@ impl super::PlacesState {
 
 #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
 impl Shell {
+    #[cfg(test)]
     pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.show_notes(w, cx)
     }
@@ -1281,10 +1278,31 @@ mod tests {
         )
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn queued_typing_keeps_the_pause_across_message_time_wrap() {
+        let mut note = Note::default();
+        note.blank();
+        let d = note.doc.as_mut().unwrap();
+        // Delivered together after a stall. The first pair straddles the
+        // tick counter wrap, then the person paused before typing c.
+        for (tick, text) in [(u32::MAX - 499, "a"), (500, "b"), (1501, "c"), (1502, "d")] {
+            d.pressed = note::TypingTime::Key(tick);
+            let end = d.body.len();
+            assert!(d.change(end..end, text, true));
+        }
+        assert_eq!(d.undo.len(), 2);
+        d.step(true, 4);
+        assert_eq!(d.body.to_string(), "ab");
+        d.step(true, 2);
+        assert_eq!(d.body.to_string(), "");
+    }
+
     #[test]
     fn paragraph_undo_consumes_one_document_step_per_key() -> anyhow::Result<()> {
         use crate::shell::bench::{run, Bench};
         use gpui::EntityInputHandler as _;
+        use std::time::Duration;
 
         fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
             let key = gpui::Keystroke::parse(key)?;
@@ -1307,13 +1325,47 @@ mod tests {
                 |s| s.places.books.note.error.is_none(),
                 |s| s.places.books.note.doc.is_some(),
             )?;
+            let undo = if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            };
             press(b, "a")?;
+            b.cx.advance_clock(Duration::from_secs(1));
             press(b, "b")?;
+            b.read(|s| assert_eq!(s.places.books.note.doc.as_ref().unwrap().undo.len(), 1));
+            b.cx.advance_clock(Duration::from_secs_f32(1.001));
+            press(b, "z")?;
+            b.read(|s| assert_eq!(s.places.books.note.doc.as_ref().unwrap().undo.len(), 2));
+            #[cfg(windows)]
+            {
+                // Key-down follows z immediately, but the character reaches
+                // the field after a stall. Both must undo together.
+                let down = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("y")?.with_simulated_ime(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_event(gpui::PlatformInput::KeyDown(down), cx);
+                })?;
+                b.cx.advance_clock(Duration::from_secs(3));
+                b.update(|s, w, cx| {
+                    let d = s.places.books.note.doc.as_ref().unwrap();
+                    d.input.as_ref().unwrap().0.update(cx, |field, cx| {
+                        field.replace_text_in_range(None, "y", w, cx);
+                    });
+                })?;
+                b.read(|s| {
+                    let d = s.places.books.note.doc.as_ref().unwrap();
+                    assert_eq!(d.body.to_string(), "abzy");
+                    assert_eq!(d.undo.len(), 2);
+                });
+            }
+            press(b, undo)?;
             b.update(|s, w, cx| {
                 let d = s.places.books.note.doc.as_mut().unwrap();
                 assert_eq!(d.undo.len(), 1);
-                // Start a separate typing group without sleeping through the timeout.
-                d.group = None;
                 d.input.as_ref().unwrap().0.update(cx, |field, cx| {
                     field.replace_and_mark_text_in_range(None, "kanji", Some(5..5), w, cx);
                 });
@@ -1331,11 +1383,6 @@ mod tests {
                 assert_eq!(d.body.to_string(), "ab漢字");
                 assert_eq!(d.undo.len(), 2);
             });
-            let undo = if cfg!(target_os = "macos") {
-                "cmd-z"
-            } else {
-                "ctrl-z"
-            };
             for (key, body, line, steps) in [
                 (undo, "ab", "ab", 1),
                 ("x", "abx", "abx", 2),

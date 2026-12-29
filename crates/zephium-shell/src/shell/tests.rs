@@ -1929,6 +1929,42 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn everything_on_the_canvas_is_chosen_with_one_key() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let key = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        b.cx.update(|cx| {
+            let all = gpui_component::input::SelectAll;
+            cx.bind_keys([gpui::KeyBinding::new(key, all, Some("Shell"))]);
+        });
+        let all = |b: &mut Bench| {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))
+        };
+        b.update(|s, w, cx| {
+            s.front.beside = None;
+            s.place = Place::Canvas;
+            s.canvas.read(cx).focus_handle(cx).focus(w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas_selection(cx), [first, second]))?;
+        // In the field it means the words there.
+        b.update(|s, w, cx| {
+            s.canvas.update(cx, |c, cx| c.choose([], cx));
+            s.type_in_field("plums", w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert!(s.canvas_selection(cx).is_empty()))
+    })
+}
+
+#[test]
 fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
     run(|b| {
         let size = |b: &mut Bench, wide: f32, high: f32| {
@@ -3198,19 +3234,41 @@ fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
 #[test]
 fn a_save_settles_without_drawing() -> anyhow::Result<()> {
     run(|b| {
+        let mut pending = b.read(|s| s.store.link.feeds().pending.clone());
         b.update(|s, _, _| s.new_note("Behind".into()))?;
-        let start = std::time::Instant::now();
-        loop {
+        // A single database busy wait can take five seconds. Give the real
+        // writer the bench's budget, shared by the save and any follow-up edits.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let first = |s: &Shell| s.waiting_edits.borrow().first().map(|e| e.asked.ticket);
+        b.cx.run_until_parked();
+        while let Some(ticket) = b.read(first) {
+            let result = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout_at(
+                    deadline,
+                    pending.wait_for(|p| !p.entries.iter().any(|e| e.ticket == ticket)),
+                )
+                .await
+                .map(|state| state.map(drop))
+            });
+            result.map_err(|_| {
+                let state = pending.borrow();
+                let edit = state.entries.iter().find(|e| e.ticket == ticket);
+                let phase = edit.map(|e| &e.state);
+                anyhow::anyhow!("writer stalled on {ticket:?} ({phase:?})")
+            })??;
+
+            // The pending feed changes just before the reply is sent. Reading
+            // under the publication lock waits for both the reply and its wake,
+            // without advancing the shell or consuming its receipt.
+            b.read(|s| drop(s.store.link.latest()));
             b.cx.run_until_parked();
-            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
-                return Ok(());
-            }
             anyhow::ensure!(
-                start.elapsed() < Duration::from_secs(5),
-                "save still pending"
+                b.read(first) != Some(ticket),
+                "writer finished {ticket:?} but the shell missed the reply without drawing"
             );
-            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
         }
+        assert_eq!(b.read(|s| s.cards().len()), 1);
+        Ok(())
     })
 }
 
@@ -3587,5 +3645,184 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
         drive(Update::Agent(Event::Plan(vec!["Look".into()])));
         b.settle(|_| true, |_| drawn.get() > 0)?;
         Ok(())
+    })
+}
+
+/// What the service offers is chosen by its word or in its menu, for one
+/// search, and never where it can't be paid for.
+#[test]
+fn a_source_of_the_service_is_added_to_one_search() -> anyhow::Result<()> {
+    use zephium_search::{Depth, Extra, Offers};
+    let offers = |left: &str| {
+        let told = format!(
+            r#"{{"credit_units":"1000","credits_remaining":"{left}","sources":[
+            {{"id":"products","parts":["product"],"units":"15000"}}]}}"#
+        );
+        Offers::read(told.as_bytes()).ok()
+    };
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.draw_searches(true);
+            s.new_field(w, cx);
+            // Before it has answered nothing is offered, and a word is a word.
+            s.field.offers = None;
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.type_in_field("papers ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field.text(cx), "");
+            // Backspace takes it back and gives the word.
+            assert!(s.give_back(w, cx));
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field.text(cx), "products");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            assert_eq!(s.price().as_deref(), Some("Up to 15 credits"));
+            assert_eq!(s.field_depth(), Depth::With(Extra::Products));
+            // An address costs nothing, and neither does the agent here.
+            s.type_in_field("https://example.org/", w, cx);
+            assert_eq!(s.price(), None);
+            s.type_in_field("quiet headphones", w, cx);
+            // With too little left it stays, says so, and the search is free.
+            s.field.offers = offers("8000");
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field_depth(), Depth::Engine);
+            assert!(s.price().is_none() && s.short_of().is_some());
+            // A site is not searched by it.
+            s.field.offers = offers("412000");
+            s.turn_site(Some("youtube".into()), w, cx);
+            assert_eq!(s.extra(), None);
+            s.turn_site(None, w, cx);
+            assert_eq!(s.extra(), None);
+            // It holds for one search.
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            s.accept_field(w, cx);
+            s.new_field(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.store.link.private = true;
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field_depth(), Depth::Engine);
+        })
+    })
+}
+
+/// Tab turns between searching and the agent, and the words stay in hand.
+#[test]
+fn tab_turns_the_field_to_the_agent_and_back() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        let (first, _) = pages(b)?;
+        for page in [false, true] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.type_in_field("who wrote this", w, cx);
+            })?;
+            for asks in [true, false] {
+                b.settle(|_| true, |_| true)?;
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx)
+                })?;
+                b.update(|s, w, cx| {
+                    assert_eq!(s.field.agent, Some(asks), "over a page: {page}");
+                    assert!(s.field.focused(w, cx));
+                    assert_eq!(s.field.text(cx), "who wrote this");
+                })?;
+            }
+            b.update(|s, w, cx| s.field.close(w, cx))?;
+        }
+        Ok(())
+    })
+}
+
+/// Turned to the agent over a page, the words go along and the page comes
+/// with them; one press leaves it out, and turning back is the page again.
+#[test]
+fn a_question_over_a_page_takes_the_page_along() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            s.type_in_field("who wrote this", w, cx);
+            s.turn_agent(true, w, cx);
+            assert_eq!(s.field.target, field::Target::New);
+            assert_eq!(s.field.text(cx), "who wrote this");
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_along(first, w, cx);
+            assert!(s.comes_along().is_empty());
+            s.turn_along(first, w, cx);
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_agent(false, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            assert_eq!(s.field.text(cx), "who wrote this");
+        })
+    })
+}
+
+/// What lies on the canvas is found again where the view was left empty, and
+/// keeps its place beside the agent.
+#[test]
+fn the_view_keeps_what_was_in_sight() -> anyhow::Result<()> {
+    run(|b| {
+        let cards = notes(b, 1)?;
+        let card = cards[0].1.rect();
+        let sees = move |s: &Shell, cx: &gpui::App| {
+            camera::shows(s.canvas.read(cx).camera(), card, s.area())
+        };
+        let from = b.update(|s, _, cx| {
+            let far = Camera::new(card.center() + Point::new(9000., 0.), 1.);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(far, cx);
+                c.untouch();
+            });
+            s.unsure = true;
+            s.find_sight(cx);
+            assert!(sees(s, cx));
+
+            // At the edge the agent is about to take.
+            let (area, now) = (s.area(), s.canvas.read(cx).camera());
+            let edge = now.project(card, area.view).end().x - area.free.end().x;
+            let from = Camera::new(now.center + Point::new(edge / now.zoom(), 0.), now.zoom());
+            s.canvas.update(cx, |c, cx| c.set_camera(from, cx));
+            assert!(sees(s, cx));
+            from
+        })?;
+        let turned = |b: &mut Bench, out: bool| -> anyhow::Result<()> {
+            b.update(|s, w, cx| s.toggle_talk(w, cx))?;
+            for _ in 0..200 {
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+                b.update(|_, _, cx| cx.notify())?;
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                if b.read(|s| !s.tools.aside.moving()) {
+                    break;
+                }
+            }
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            assert!(b.read(|s| s.aside_out() == out && !s.tools.aside.moving()));
+            Ok(())
+        };
+        turned(b, true)?;
+        b.update(|s, _, cx| assert!(sees(s, cx), "the agent lies over it"))?;
+        turned(b, false)?;
+        b.update(|s, _, cx| {
+            let back = s.canvas.read(cx).camera();
+            assert!(
+                (back.center - from.center).x.abs() < 1.,
+                "it did not go back"
+            );
+        })
     })
 }
