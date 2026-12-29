@@ -17,7 +17,7 @@ use zephium_ui::{
     tokens::{size, space, ActiveLook as _},
 };
 
-type Key = (CardId, ItemId, Navigation, u64);
+type Key = (CardId, ItemId, Navigation, u16);
 pub(super) type Stops = std::collections::HashMap<Key, Option<gpui::Task<()>>>;
 
 #[derive(Clone)]
