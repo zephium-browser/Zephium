@@ -138,7 +138,6 @@ impl HeadlessAppContext {
     }
 
     /// Simulates a screen reader connecting before the next draw.
-    #[cfg(windows)]
     pub fn simulate_accessibility_activation(&self, window: AnyWindowHandle) {
         test_window(&self.app, window).simulate_accessibility_activation();
         self.run_until_parked();
