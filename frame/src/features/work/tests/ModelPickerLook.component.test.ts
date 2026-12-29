@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type {
@@ -57,7 +57,19 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 const shots = "../../../../../target/look/model-picker";
-const settle = (ms = 450) => new Promise((done) => setTimeout(done, ms));
+const paintTimer = window.setTimeout.bind(window);
+const settle = () => new Promise((done) => paintTimer(done, 450));
+
+// Give the animation real time to paint without folding the slider during a slow capture.
+async function holdSlider(run: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const keyed = (lead: string) =>
   models({
     keys: {
@@ -70,24 +82,48 @@ const keyed = (lead: string) =>
     lead,
   });
 
-/** Glass is the menus' own material; solid is the opaque policy a Windows sidebar asks for. */
-async function shoot(name: string, materials: readonly ("glass" | "solid")[] = ["glass"]) {
-  for (const theme of ["dark", "light"]) {
-    for (const material of materials) {
-      document.documentElement.dataset.theme = theme;
-      const menu = document.querySelector(".model-menu");
-      if (material === "solid") menu?.setAttribute("data-menu-material", "opaque");
-      else menu?.removeAttribute("data-menu-material");
-      await settle();
-      const suffix = materials.length > 1 ? `-${material}` : "";
-      await page.screenshot({ path: `${shots}/${name}-${theme}${suffix}.png` });
+const themes = ["dark", "light"] as const;
+type Material = "glass" | "solid";
+
+async function capture(
+  name: string,
+  theme: (typeof themes)[number],
+  material?: Material,
+  expectedEffort?: string,
+) {
+  document.documentElement.dataset.theme = theme;
+  const menu = document.querySelector(".model-menu");
+  if (material === "solid") menu?.setAttribute("data-menu-material", "opaque");
+  try {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(450);
+    await settle();
+    if (expectedEffort) {
+      await expect
+        .element(page.getByRole("slider", { name: "Effort" }))
+        .toHaveAttribute("aria-valuetext", expectedEffort);
     }
+    const suffix = material ? `-${material}` : "";
+    await page.screenshot({ path: `${shots}/${name}-${theme}${suffix}.png` });
+  } finally {
+    document.documentElement.dataset.theme = "dark";
+    menu?.removeAttribute("data-menu-material");
   }
-  document.documentElement.dataset.theme = "dark";
-  document.querySelector(".model-menu")?.removeAttribute("data-menu-material");
 }
 
-afterEach(() => {
+/** Glass is the menus' own material; solid is the opaque policy a Windows sidebar asks for. */
+async function shoot(name: string, materials: readonly (Material | undefined)[] = [undefined]) {
+  for (const theme of themes) {
+    for (const material of materials) await capture(name, theme, material);
+  }
+}
+
+async function closePicker() {
+  const trigger = document.querySelector<HTMLElement>('.model-trigger[aria-expanded="true"]');
+  if (trigger) await page.elementLocator(trigger).click();
+}
+
+afterEach(async () => {
+  await closePicker();
   native.ready = true;
   native.hosted = false;
   native.settings = {};
@@ -112,9 +148,11 @@ test(
     await userEvent.hover(page.getByRole("option", { name: /Claude Fable 5\.1/u }));
     await shoot("hover-row");
     await userEvent.unhover(page.getByRole("listbox"));
-    await page.getByRole("button", { name: /^Effort: Medium/u }).click();
-    await shoot("effort-face");
-    await userEvent.keyboard("{Escape}");
+    await holdSlider(async () => {
+      await page.getByRole("button", { name: /^Effort: Medium/u }).click();
+      await shoot("effort-face");
+      await userEvent.keyboard("{Escape}");
+    });
     await page.getByRole("button", { name: "Favourites", exact: true }).click();
     await shoot("favourites");
     await rail(/^OpenAI/u).click();
@@ -135,18 +173,47 @@ test(
   },
 );
 
-test("the effort at every level, from the slider's keys", async () => {
+const levels = [
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra high"],
+  ["max", "Max"],
+] as const;
+
+async function reachEffort(index: number) {
   await page.viewport(1100, 700);
   native.view = { ...keyed("openai/gpt-6-luna"), effort: "low" };
   const screen = await render(ModelPickerStage, { profile: PROFILE });
   await screen.getByRole("button", { name: /Model: GPT-6 Luna/u }).click();
   await page.getByRole("button", { name: /^Effort: Low/u }).click();
-  const levels = ["low", "medium", "high", "xhigh", "max"];
-  for (const [index, level] of levels.entries()) {
-    if (index) await userEvent.keyboard("{ArrowRight}");
-    await shoot(`effort-${level}`, level === "max" ? ["glass", "solid"] : ["glass"]);
+  const slider = page.getByRole("slider", { name: "Effort" });
+  for (const [step, [, label]] of levels.slice(0, index + 1).entries()) {
+    if (step) await userEvent.keyboard("{ArrowRight}");
+    await expect.element(slider).toHaveAttribute("aria-valuetext", label);
   }
-  await settle(1200);
+}
+
+for (const [index, [level, label]] of levels.entries()) {
+  const materials: (Material | undefined)[] = level === "max" ? ["glass", "solid"] : [undefined];
+  for (const theme of themes) {
+    for (const material of materials) {
+      test(`effort from the slider's keys: ${level}, ${theme}, ${material ?? "glass"}`, async () => {
+        await holdSlider(async () => {
+          await reachEffort(index);
+          await capture(`effort-${level}`, theme, material, label);
+        });
+      });
+    }
+  }
+}
+
+test("the model returns at maximum effort after the slider rests", async () => {
+  await reachEffort(levels.length - 1);
+  const pill = page.getByRole("button", { name: "Effort: Max" });
+  await expect
+    .poll(() => pill.element().getAttribute("aria-expanded"), { timeout: 4000 })
+    .toBe("false");
   await shoot("rest-max");
 });
 
@@ -156,10 +223,13 @@ test("a model with two efforts, and one with none", async () => {
   const screen = await render(ModelPickerStage, { profile: PROFILE });
   await screen.getByRole("button", { name: /Model: DeepSeek V4 Pro/u }).click();
   await shoot("two-levels");
-  await page.getByRole("button", { name: /^Effort:/u }).click();
-  await userEvent.keyboard("{ArrowRight}");
-  await shoot("two-levels-high");
-  await userEvent.keyboard("{Escape}");
+  await holdSlider(async () => {
+    await page.getByRole("button", { name: /^Effort:/u }).click();
+    await userEvent.keyboard("{ArrowRight}");
+    await shoot("two-levels-high");
+    await userEvent.keyboard("{Escape}");
+  });
+  await closePicker();
   await screen.unmount();
 
   native.view = models({
