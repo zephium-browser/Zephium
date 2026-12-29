@@ -27,6 +27,13 @@ const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 2
 pub const ENDLESS: &str = "And with rain?";
 const LUMPS: &str = "# Take Park Güell first\n\nIt lies in the open and the children can run between the terraces, while the two houses are seen in a queue and on stairs [1]. A morning is enough for it.\n\nGo to the Sagrada Família afterwards only if they are not tired yet: from outside it costs nothing and takes a quarter of an hour [3].\n";
 
+const TABLE: &str = "| Orchard; Vineyard; Hedge | Work in a year | When |\n|---|---|---|\n| Orchard [1] | Pruning and picking | Winter and autumn |\n| Vineyard [2] | Pruning, tying and picking | All year |\n| Hedge [3] | Trimming | Early summer |\n\nHow much it takes depends on how large each of them is.\n";
+
+const FENCE: &str =
+    "A hedge is a living barrier of shrubs or trees; a fence is built, of wood, metal or wire.\n";
+const PLANTS: &str =
+    "Three to five for each metre. Small ones stand closer, large ones further apart.\n";
+
 pub const LEFT: [&str; 2] = ["$201", "$901"];
 /// With a budget of 1600.
 pub const LEFT_LESS: [&str; 2] = ["−$599", "$101"];
@@ -63,13 +70,23 @@ impl WorkModelClient for Script {
             };
             if self.1 == Replay::Lumps {
                 let mut said = String::new();
-                let mut rest = LUMPS;
-                let open = |m: &WorkModelMessage| match m {
-                    WorkModelMessage::User(parts) => (parts.iter())
-                        .any(|p| matches!(p, WorkModelPart::Text(t) if t.contains(ENDLESS))),
-                    _ => false,
+                let asks = |words: &str| {
+                    request.messages.iter().any(|m| match m {
+                        WorkModelMessage::User(parts) => (parts.iter())
+                            .any(|p| matches!(p, WorkModelPart::Text(t) if t.contains(words))),
+                        _ => false,
+                    })
                 };
-                let most = match request.messages.iter().any(open) {
+                let mut rest = if asks("make a small table") {
+                    TABLE
+                } else if asks("one metre of hedge") {
+                    PLANTS
+                } else if asks("a hedge and a fence") {
+                    FENCE
+                } else {
+                    LUMPS
+                };
+                let most = match asks(ENDLESS) {
                     true => 5,
                     false => usize::MAX,
                 };

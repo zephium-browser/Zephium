@@ -12,6 +12,11 @@ const OTHERS: [&str; 2] = [
     "https://en.wikipedia.org/wiki/Casa_Batll%C3%B3",
 ];
 const CODE: &str = "https://github.com/rust-lang/rust";
+const GROWN: [&str; 3] = [
+    "https://en.wikipedia.org/wiki/Orchard",
+    "https://en.wikipedia.org/wiki/Vineyard",
+    "https://en.wikipedia.org/wiki/Hedge",
+];
 
 /// How long it is listened to.
 #[derive(Clone, Copy)]
@@ -35,6 +40,7 @@ impl<H: Capture> Check<'_, H> {
             "made" => self.speaks_canvas(true).await,
             "look" => self.looks_again(1).await,
             "back" => self.looks_again(0).await,
+            "on" | "table" | "chosen" | "short" => self.speaks_on(stage).await,
             _ => self.speaks_again().await,
         }
     }
@@ -336,8 +342,92 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    /// A question and one that goes on from it, beside a page or of one or
+    /// three on the canvas. The answer to that one comes while a page is open.
+    async fn speaks_on(&mut self, how: &str) -> Result<()> {
+        self.fresh().await?;
+        let mut cards = vec![];
+        for url in GROWN {
+            cards.push(self.enter(url).await?);
+            self.pause(2500).await;
+        }
+        if how != "short" {
+            self.update(|s, w, cx| s.go_back(w, cx))?;
+            self.pause(1500).await;
+            self.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    let last = cards.iter().rev().take(if how == "table" { 1 } else { 3 });
+                    c.selection.ids = last.map(|id| canvas_id(*id)).collect();
+                    cx.notify();
+                });
+            })?;
+            self.pause(500).await;
+            self.picture("20-before", None).await?;
+        }
+        self.talk_out().await?;
+        if how == "short" {
+            self.page_known().await?;
+        }
+        self.picture("21-begins", None).await?;
+        if how == "on" {
+            self.update(|s, w, cx| s.toggle_talk(w, cx))?;
+            self.pause(900).await;
+            self.picture("21-closed", None).await?;
+            self.talk_out().await?;
+        }
+        if how == "on" || how == "short" {
+            let script = crate::pages::runs::replay::Scripted::lumps(1).ok();
+            self.update(|s, _, _| s.connected.agent.script = script)?;
+        }
+        let asks: &[&str] = match how {
+            "short" => &[
+                "what is the difference between a hedge and a fence",
+                "how many plants does one metre of hedge need",
+                "and in one short sentence",
+            ],
+            "table" => &[
+                "which hedge plant here needs the most trimming in a year",
+                "make a small table of it",
+            ],
+            _ => &[
+                "which of these needs the most work in a year",
+                "make a small table of it",
+            ],
+        };
+        for (n, words) in asks.iter().enumerate() {
+            // What goes on from both is for the real model.
+            if how == "short" && n == 2 {
+                self.update(|s, _, _| s.connected.agent.script = None)?;
+            }
+            self.say_here(words)?;
+            let leaves = how != "short" && n == 1;
+            if leaves {
+                self.pause(250).await;
+                self.update(|s, w, cx| s.enter_card(cards[1], w, cx))?;
+            }
+            let ok = self.hears(&format!("on-{n}"), false, Until::Over).await?;
+            record("what was asked on is answered", ok);
+            if leaves {
+                self.picture("22-open", None).await?;
+                self.update(|s, w, cx| s.go_back(w, cx))?;
+            }
+            self.pause(1500).await;
+            if leaves {
+                let seen = self
+                    .shell
+                    .read_with(self.cx, |s, cx| s.answer_in_sight(cx))?;
+                record("the answer is in sight", seen);
+            }
+            self.picture(&format!("22-said-{n}"), None).await?;
+        }
+        Ok(())
+    }
+
     async fn looks_again(&mut self, meanwhile: usize) -> Result<()> {
         self.pause(2500).await;
+        let seen = |s: &Shell, cx: &gpui::App| s.answer_in_sight(cx);
+        let seen = self.shell.read_with(self.cx, seen)?;
+        record("what they saw last is in sight again", seen);
         self.talk_out().await?;
         self.pause(1500).await;
         self.picture("11-restarted", None).await?;
