@@ -40,6 +40,16 @@ use objc2::rc::Retained;
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
+// A frame can reach LaunchingExternalUriScheme without a top-level start.
+// The Windows PDF viewer has only the separate, web-only link path.
+#[cfg(any(windows, target_os = "macos"))]
+fn app_link_target(local_pdf: bool, target: &str) -> Option<url::Url> {
+    if cfg!(windows) && local_pdf {
+        return None;
+    }
+    zephium_core::navigation::external_app_link(target)
+}
+
 fn admit_native_url_refusal(
     target: wry::NativeUrlTarget,
     clocks: &[Cell<Option<std::time::Instant>>; 2],
@@ -1107,7 +1117,7 @@ impl EngineHost {
                       initiator: zephium_core::navigation::AppLinkSource|
                       -> bool {
                     use zephium_core::navigation::{app_link_outcome, AppLinkOutcome};
-                    let Some(link) = zephium_core::navigation::external_app_link(target) else {
+                    let Some(link) = app_link_target(local_pdf, target) else {
                         return false;
                     };
                     let committed = committed_origin(&app_link_navigation);
