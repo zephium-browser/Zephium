@@ -53,6 +53,14 @@ pub fn stop_previews() {
 pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
+
+/// Input belongs to the individual visual. Several visuals share one HWND.
+#[cfg(windows)]
+pub trait PageVisual: WebView2CompositionHost {
+    /// Only input that began after the first successful load (system ticks).
+    fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool;
+}
+
 mod document;
 mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
@@ -2182,11 +2190,7 @@ impl WebviewEngine {
 
     /// Register the page's visual on its STA before requesting creation.
     #[cfg(target_os = "windows")]
-    pub fn attach_visual(
-        &self,
-        id: ItemId,
-        page: std::rc::Rc<dyn WebView2CompositionHost>,
-    ) -> bool {
+    pub fn attach_visual(&self, id: ItemId, page: std::rc::Rc<dyn PageVisual>) -> bool {
         let attached = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = attached.clone();
         host::register_surface(move |host| result.set(host.attach_visual(id, page)));

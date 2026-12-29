@@ -1869,6 +1869,11 @@ impl EngineHost {
                     )
                 });
             }
+        }
+        // Windows PDF requests must spend input in native event order.
+        // Installing the generic popup handler would defer them.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !(cfg!(windows) && local_pdf) {
             let source = id.clone();
             let permit = event_permit.clone();
             let tracker = navigation.clone();
@@ -1879,8 +1884,10 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            #[cfg(target_os = "macos")]
             let popup_visible = presentation_permit.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                #[cfg(target_os = "macos")]
                 if local_pdf {
                     if features.user_initiated
                         && popup_visible.load(Ordering::Acquire)
@@ -3594,10 +3601,13 @@ impl EngineHost {
             let sink = self.sink.clone();
             let visible = presentation_permit.clone();
             let item = id.get();
-            let link = move |target: String| {
-                if visible.load(Ordering::Acquire)
-                    && let Some(url) = zephium_core::navigation::external_target(&target)
-                {
+            let take = self.chrome.pdf_press(item);
+            let link = move |loaded_at, target: Option<&str>| {
+                if let Some(url) = crate::platform::imp::document::link_target(
+                    take(loaded_at),
+                    visible.load(Ordering::Acquire),
+                    target,
+                ) {
                     permit.emit(
                         &sink,
                         EngineEvent::NewWindowRequested {
