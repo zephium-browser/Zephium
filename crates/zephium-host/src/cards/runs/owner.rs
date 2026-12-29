@@ -504,7 +504,12 @@ impl Book {
             }
         })
         .map_err(|_| Refusal::Busy)?;
-        let beside = matches!(&ask, Start(request) if request.beside);
+        let beside = match &ask {
+            Start(request) => request.beside,
+            #[cfg(debug_assertions)]
+            Script(_, request, _) => request.beside,
+            _ => false,
+        };
         let (words, session) = match ask {
             Start(request) => (
                 request.words.clone(),

@@ -60,6 +60,9 @@ pub(in crate::shell) struct Agent {
     waits: bool,
     /// The view is to go to the answer as soon as it is drawn.
     faces: bool,
+    /// The pages on the canvas it was asked of. They are read in sight, so
+    /// the view stays with them until there is an answer.
+    of_pages: Vec<CardId>,
     /// The page of the run the view last went to.
     /// The card the view went to, and where the pages of a program from
     /// outside lay then: they are followed where it puts them.
@@ -156,6 +159,10 @@ impl Shell {
             }
         }
         if resume.is_none() {
+            // They ask where they look now, so the view goes along.
+            if page.is_none() {
+                self.canvas.update(cx, |c, _| c.untouch());
+            }
             if page.is_none()
                 && self
                     .connected
@@ -166,8 +173,6 @@ impl Shell {
                 let at = self.next_turn(cx).unwrap_or_default();
                 self.answer_layer
                     .update(cx, |l, cx| l.extend_answer(words.clone().into(), at, cx));
-                // They asked for it, so the view goes along.
-                self.canvas.update(cx, |c, _| c.untouch());
                 self.face_question(at, cx);
             } else {
                 self.answer_layer
@@ -185,6 +190,10 @@ impl Shell {
             agent.answer = None;
             agent.document = None;
         }
+        let pages = &self.store.state.canvas.bindings.pages;
+        let of_pages = selected.iter().map(|s| s.card);
+        let of_pages = of_pages.filter(|id| page.is_none() && pages.contains(id));
+        self.connected.agent.of_pages = of_pages.collect();
         let request = runs::Request {
             words: words.clone(),
             typed,
@@ -546,7 +555,29 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
+    /// Whether one of the pages it was asked of is in sight and not read yet.
+    /// It would be lost if the view left it now.
+    fn still_reads(&self, row: &runs::RunView) -> bool {
+        let read = |id: &CardId| {
+            (row.activity.iter()).any(|step| matches!(step, Activity::Read(card, _) if card == id))
+        };
+        let skipped = row
+            .activity
+            .iter()
+            .filter(|step| **step == Activity::Refused);
+        let pages = self.pages.borrow();
+        let of = &self.connected.agent.of_pages;
+        let open = of.iter().filter(|id| pages.presented(**id) && !read(id));
+        open.count() > skipped.count()
+    }
+
+    /// The page a run was asked beside. One that was asked of cards on the
+    /// canvas begins at the first of them too, and is none.
     pub(in crate::shell) fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+        let known = self.store.state.runs.entries.get(&run);
+        if known.is_some_and(|row| !row.beside) {
+            return None;
+        }
         let session = self
             .run_cards()
             .values()
@@ -739,8 +770,9 @@ impl Shell {
         {
             return self.select_agent(next.key.run, w, cx);
         }
-        if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
-            self.connected.agent.page = self.thread_page(key.run);
+        if self.connected.agent.projected.is_none() {
+            let page = self.connected.agent.page.filter(|_| row.beside);
+            self.connected.agent.page = page.or_else(|| self.thread_page(key.run));
         }
         let agent = &mut self.connected.agent;
         let changed = agent
@@ -948,14 +980,17 @@ impl Shell {
                 }
             }
         }
-        // A page of theirs is only read in their sight. Where it lies out of it
-        // the view goes there, or the run would wait for them to open it.
-        if let Some((id, page, _)) = seen.filter(|_| row.by.is_none() && row.live)
+        // A page of theirs is only read in their sight. The view goes to one
+        // that is waited for, and not before: another may be read right now.
+        let waits = row.needs_page.filter(|_| row.by.is_none());
+        let waits = waits.and_then(|id| Some((id, self.card(id)?.bounds.rect())));
+        if let Some((id, page)) = waits
             && self.connected.agent.shown != Some((id, None))
             && self.place == Place::Canvas
             && !self.canvas.read(cx).touched()
             && !state.canvas.bindings.anonymous.contains(&id)
             && !self.pages.borrow().presented(id)
+            && !self.still_reads(row)
         {
             self.connected.agent.shown = Some((id, None));
             self.look_near(page, board::READABLE, cx);
@@ -1173,6 +1208,7 @@ impl Shell {
             && !self.canvas.read(cx).touched()
             && agent.live
             && agent.shown.is_none()
+            && agent.of_pages.is_empty()
             && self.place == Place::Canvas
         {
             let at = question.at;
