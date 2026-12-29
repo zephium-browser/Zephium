@@ -26,7 +26,7 @@ pub enum Panel {
     #[cfg(windows)]
     Device {
         origin: PageOrigin,
-        camera: bool,
+        kind: zephium_core::permissions::PagePermissionRequestKind,
         require_prompt: bool,
     },
     #[cfg(windows)]

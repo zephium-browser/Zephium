@@ -2487,6 +2487,8 @@ impl EngineHost {
         }
         // Held while this view's main frame loads; list updates wait for quiet.
         let page_load = Cell::new(None::<zephium_core::blocker::ActivePageLoad>);
+        #[cfg(windows)]
+        let load_tracks = tracks.clone();
         builder = builder.with_navigation_event_handler(move |event| {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if event.phase == wry::NavigationEventPhase::Committed && event.url != "about:blank" {
@@ -2504,6 +2506,8 @@ impl EngineHost {
             };
             match transition {
                 NavigationTransition::Started(epoch) => {
+                    #[cfg(windows)]
+                    load_tracks.pending.clear();
                     #[cfg(target_os = "macos")]
                     if let Some(broker) = load_file_uploads.upgrade() {
                         broker.cancel();
@@ -2545,6 +2549,8 @@ impl EngineHost {
                     }
                 }
                 NavigationTransition::Committed(epoch) => {
+                    #[cfg(windows)]
+                    load_tracks.commit(epoch);
                     #[cfg(target_os = "macos")]
                     load_replay.commit();
                     #[cfg(any(target_os = "macos", target_os = "windows"))]

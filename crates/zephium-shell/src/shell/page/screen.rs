@@ -333,6 +333,16 @@ impl Shell {
                 .child(buttons)
                 .into_any_element()
         });
+        let notice = if self.board.borrow().interruptions.contains_key(&id) {
+            let size = window.viewport_size();
+            self.render_notices(size.width.into(), size.height.into(), cx)
+                .map(|(el, bounds)| {
+                    covers.push(bounds);
+                    el
+                })
+        } else {
+            None
+        };
         let page = self.page_surfaces(
             vec![(
                 id,
@@ -358,6 +368,7 @@ impl Shell {
         parts.extend(says);
         parts.extend(voice);
         parts.extend(media);
+        parts.extend(notice);
         parts.push(end.absolute().inset_0().into_any_element());
         parts
     }
