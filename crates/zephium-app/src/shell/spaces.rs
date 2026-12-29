@@ -242,6 +242,34 @@ impl Shell {
         operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
     }
 
+    /// The dedicated space extension-created background tabs belong to:
+    /// named "Alma", created on first use. Never switches the window, so
+    /// the user's current space stays in front.
+    pub(super) fn extension_alma_space(&mut self, profile: ProfileId) -> Option<SpaceId> {
+        if let Some(space) = self
+            .spaces
+            .iter()
+            .find(|space| space.profile == profile && space.name == "Alma")
+            .map(|space| space.id)
+        {
+            return Some(space);
+        }
+        let count = self.spaces.of(profile).len();
+        if count >= zephium_core::spaces::MAX_PROFILE_SPACES {
+            return None;
+        }
+        let space = (0..8)
+            .map(|_| SpaceId::generate())
+            .find(|id| {
+                self.spaces
+                    .create(*id, profile, "Alma", SpaceLook::default())
+            })?;
+        // Persist the new space like any other mutation; the window does
+        // not switch to it.
+        self.schedule_persist();
+        Some(space)
+    }
+
     fn create_space(
         &mut self,
         profile: ProfileId,

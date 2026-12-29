@@ -363,6 +363,91 @@ fn delayed_create_reply_cannot_override_a_newer_failed_navigation_or_closed_tab(
 }
 
 #[test]
+fn background_create_tab_lands_in_alma_space_without_stealing_focus() {
+    let (mut shell, engine, _screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let original = active_id(&_screen);
+    let window = shell.windows.focused().unwrap().id;
+    let profile = shell.windows.focused().unwrap().profile;
+    let user_space = shell.windows.focused().unwrap().space;
+    activate_extensions(&mut shell, profile);
+
+    shell.handle(Command::Engine(request(
+        profile,
+        71,
+        ExtensionBrowserRequestAction::CreateTab {
+            window: Some(window),
+            url: Some(Arc::from("https://agent.example/")),
+            active: false,
+        },
+    )));
+
+    let (
+        _,
+        _,
+        ExtensionBrowserRequestSettlement::Applied(ExtensionBrowserRequestResult::CreatedTab(
+            created,
+        )),
+    ) = engine.extension_browser_settlements()[0]
+    else {
+        panic!("background create was not applied");
+    };
+    let focused = shell.windows.focused().unwrap();
+    assert_eq!(focused.active, Some(original));
+    assert_eq!(focused.space, user_space);
+    let item = shell.items.get(created).unwrap();
+    assert!(matches!(
+        item.placement,
+        Placement::Space { section: SpaceSection::Today, .. }
+    ));
+    let Placement::Space { space: alma_space, .. } = item.placement else {
+        panic!("created tab is not in a space");
+    };
+    assert_ne!(alma_space, user_space);
+    assert_eq!(
+        shell.spaces.get(alma_space).unwrap().name,
+        "Alma"
+    );
+    assert_eq!(
+        shell
+            .items
+            .tab(created)
+            .unwrap()
+            .lifecycle,
+        zephium_core::item::Lifecycle::Inactive
+    );
+
+    // A second background tab reuses the same dedicated space.
+    shell.handle(Command::Engine(request(
+        profile,
+        72,
+        ExtensionBrowserRequestAction::CreateTab {
+            window: Some(window),
+            url: Some(Arc::from("https://agent.example/more")),
+            active: false,
+        },
+    )));
+    let (
+        _,
+        _,
+        ExtensionBrowserRequestSettlement::Applied(ExtensionBrowserRequestResult::CreatedTab(
+            second,
+        )),
+    ) = engine.extension_browser_settlements()[1]
+    else {
+        panic!("second background create was not applied");
+    };
+    assert_eq!(
+        shell.items.get(second).unwrap().placement,
+        Placement::Space {
+            space: alma_space,
+            section: SpaceSection::Today,
+        }
+    );
+    assert_eq!(shell.windows.focused().unwrap().active, Some(original));
+}
+
+#[test]
 fn prebootstrap_browser_request_is_explicitly_rejected() {
     let (mut shell, engine, _) = setup();
     shell.handle(Command::Engine(request(

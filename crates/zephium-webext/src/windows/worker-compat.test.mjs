@@ -9,12 +9,28 @@ function event() {
   return {listeners, addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
     emit: (...args) => [...listeners].map(fn => fn(...args))};
 }
+const rescueQuery = {value: async () => []};
 function fixture() {
   const calls = [], timers = new Set();
+  rescueQuery.value = async () => [{id: 42, windowId: 7, url: 'https://example.com/', active: true}, {id: 99, windowId: 7, url: 'https://example.com/'}];
   const chrome = {
     runtime: {id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
     tabs: {onCreated: event(), create: (properties, callback) => calls.push({properties, callback}),
-      get: async id => ({id, url: 'https://example.com/'})},
+      get: async id => ({id, windowId: 7, url: 'https://example.com/'}),
+      group: async () => 1,
+      ungroup: async () => {},
+      remove: async () => {},
+      query: (...args) => rescueQuery.value(...args)},
+    tabGroups: {
+      get: async () => { throw new Error('No tab group with id: 1.'); },
+      query: async () => [],
+      update: async () => ({}),
+      remove: async () => {},
+    },
+    windows: {
+      create: (properties, callback) => { calls.push({properties, callback}); },
+      getLastFocused: (options, callback) => callback?.(undefined)
+    },
     action: {onClicked: event(), isEnabled: async () => true, getPopup: async () => ''}
   };
   const context = vm.createContext({chrome, URL, setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)});
@@ -43,7 +59,7 @@ test('native Tab result wins and the temporary listener is removed', async () =>
   const result = chrome.tabs.create({url: 'https://example.com/'});
   calls[0].callback({id: 7});
   assert.equal((await result).id, 7);
-  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
   assert.equal(timers.size, 0);
 });
 
@@ -59,7 +75,7 @@ test('concurrent same-URL creates settle FIFO in promise and callback forms', as
   assert.equal((await first).id, 11);
   await Promise.resolve();
   assert.equal(callbackTab.id, 12);
-  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
 });
 
 test('a user-created tab is ignored and different URLs settle out of order', async () => {
@@ -77,7 +93,7 @@ test('a user-created tab is ignored and different URLs settle out of order', asy
   assert.equal((await first).id, 11);
   assert.equal(callbackTab.id, 12);
   assert.equal(timers.size, 0);
-  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
 });
 
 test('relative extension URLs match native absolute URLs before FIFO', async () => {
@@ -106,17 +122,30 @@ test('native errors reject promises and expose callback lastError only during ca
   await Promise.resolve();
   assert.equal(message, 'Callback rejection');
   assert.equal(chrome.runtime.lastError, undefined);
-  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
 });
 
 test('a denied create with no native event times out without leaking listeners', async () => {
   const {chrome, calls, timers} = fixture();
+  rescueQuery.value = async () => [];
   const result = chrome.tabs.create({url: 'https://example.com/'});
   calls[0].callback();
   for (const timer of [...timers]) timer();
   await assert.rejects(result, /timed out/);
   assert.equal(timers.size, 0);
-  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
+});
+
+test('tabs.create rescues from tabs.query when neither callback nor event fires', async () => {
+  const {chrome, calls, timers} = fixture();
+  const result = chrome.tabs.create({url: 'https://example.org/rescue'});
+  calls[0].callback();
+  // The tab exists in the live list but no onCreated reached this worker.
+  rescueQuery.value = async () => [{id: 88, windowId: 7, url: 'https://example.org/rescue'}];
+  for (const timer of [...timers]) timer();
+  const tab = await result;
+  assert.equal(tab.id, 88);
+  assert.equal(timers.size, 0);
 });
 
 test('action relay checks host identity and honors listener removal and popup changes', async () => {
@@ -135,4 +164,106 @@ test('action relay checks host identity and honors listener removal and popup ch
   chrome.action.getPopup = async () => chrome.runtime.getURL('popup.html');
   assert.match((await dispatch()).error, /Action changed/);
   assert.deepEqual(seen, [23]);
+});
+
+test('windows.create returns a window with tabs when the native result is empty', async () => {
+  const {chrome, calls} = fixture();
+  const result = chrome.windows.create({url: 'https://example.com/'});
+  // Native windows.create callback resolves without a window object (WebView2).
+  calls[0].callback(undefined);
+  chrome.tabs.onCreated.emit({id: 42, windowId: 7, url: 'https://example.com/'});
+  const win = await result;
+  assert.equal(win.id, 7);
+  assert.equal(win.tabs[0].id, 42);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
+});
+
+test('tabs.create settles from onCreated when the native callback never fires', async () => {
+  const {chrome, calls} = fixture();
+  const result = chrome.tabs.create({url: 'https://example.com/'});
+  // WebView2: callback never fires, but onCreated does.
+  chrome.tabs.onCreated.emit({id: 99, windowId: 7, url: 'https://example.com/'});
+  const tab = await result;
+  assert.equal(tab.id, 99);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
+});
+
+test('tabGroups mirror groups extension-created tabs and stamps groupId', async () => {
+  const {chrome, calls} = fixture();
+  const result = chrome.tabs.create({url: 'https://example.com/'});
+  chrome.tabs.onCreated.emit({id: 99, windowId: 7, url: 'https://example.com/'});
+  await result;
+  const gid = await chrome.tabs.group({tabIds: [99], createProperties: {windowId: 7}});
+  assert.equal(typeof gid, 'number');
+  const updated = await chrome.tabGroups.update(gid, {title: 'Alma', color: 'grey'});
+  assert.equal(updated.title, 'Alma');
+  const found = await chrome.tabGroups.query({windowId: 7});
+  assert.deepEqual([...found].map(g => g.title), ['Alma']);
+  const fetched = await chrome.tabGroups.get(gid);
+  assert.equal(fetched.id, gid);
+  const tab = await chrome.tabs.get(99);
+  assert.equal(tab.groupId, gid, 'tabs.get stamps groupId');
+  const listed = await chrome.tabs.query({windowId: 7});
+  const grouped = [...listed].find(t => t.id === 99);
+  assert.equal(grouped?.groupId, gid);
+  await chrome.tabs.ungroup({tabIds: [99]});
+  const after = await chrome.tabs.get(99);
+  assert.equal(after.groupId, undefined);
+});
+
+test('tabs.create settles from an about:blank onCreated event when the native callback never fires', async () => {
+  const {chrome} = fixture();
+  const result = chrome.tabs.create({url: 'https://example.com/'});
+  // WebView2: callback never fires; the tab is born on about:blank and its
+  // real URL arrives later, with no event the shim can track.
+  chrome.tabs.onCreated.emit({id: 77, windowId: 7, url: 'about:blank'});
+  const tab = await result;
+  assert.equal(tab.id, 77);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1); // permanent recorder stays
+});
+
+test('a user-created tab is never captured into an extension group', async () => {
+  const {chrome} = fixture();
+  // No pending tabs.create: an onCreated from the user must not group.
+  chrome.tabs.onCreated.emit({id: 55, windowId: 7, url: 'https://example.com/'});
+  const tab = await chrome.tabs.get(55);
+  assert.equal(tab.groupId, undefined);
+  assert.deepEqual([...await chrome.tabGroups.query({})], []);
+});
+
+test('tabs.group mirror installs when WebView2 exposes no native group', async () => {
+  // Fresh fixture whose tabs has no group at all, like WebView2.
+  const idle = async () => {};
+  const chrome2 = {
+    runtime: {id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
+    tabs: {onCreated: event(), create: (properties, callback) => {},
+      get: async id => ({id, windowId: 7, url: 'https://example.com/'}),
+      ungroup: idle, remove: idle,
+      query: async () => [{id: 99, windowId: 7, url: 'https://example.com/'}]},
+    tabGroups: {
+      get: async () => { throw new Error('No tab group with id: 1.'); },
+      query: async () => [], update: async () => ({}), remove: idle,
+    },
+    windows: {
+      create: (properties, callback) => {},
+      getLastFocused: (options, callback) => callback?.(undefined)
+    },
+    action: {onClicked: event(), isEnabled: async () => true, getPopup: async () => ''}
+  };
+  const timers2 = new Set();
+  const context2 = vm.createContext({chrome: chrome2, URL, setTimeout: fn => { timers2.add(fn); return fn; }, clearTimeout: fn => timers2.delete(fn)});
+  vm.runInContext(source, context2);
+  assert.equal(typeof chrome2.tabs.group, 'function');
+  const gid = await chrome2.tabs.group({tabIds: [99], createProperties: {windowId: 7}});
+  assert.equal(typeof gid, 'number');
+  const tab = await chrome2.tabs.get(99);
+  assert.equal(tab.groupId, gid);
+});
+
+test('windows.getLastFocused synthesizes a window from the active tab', async () => {
+  const {chrome} = fixture();
+  const win = await chrome.windows.getLastFocused({windowTypes: ['normal']});
+  assert.equal(win.id, 7);
+  assert.equal(win.tabs[0].id, 42);
+  assert.equal(win.focused, true);
 });

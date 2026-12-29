@@ -207,9 +207,9 @@ impl Shell {
         active: bool,
     ) -> ExtensionBrowserRequestSettlement {
         // The current product model owns one extension-visible window per
-        // profile and exposes no background-window focus primitive. Refuse an
-        // ambiguous or inactive creation rather than mutating whichever
-        // window happens to be focused.
+        // profile and exposes no background-window focus primitive. Refuse
+        // an ambiguous creation rather than mutating whichever window
+        // happens to be focused.
         let Some(window) = self.windows.focused() else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         };
@@ -218,13 +218,34 @@ impl Shell {
         {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         }
-        if !active {
-            return rejected(ExtensionBrowserRequestRejection::Unsupported);
-        }
-        #[allow(unused_mut)]
-        let Some((tab, mut effects)) = self.open_tab_with_id() else {
-            return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+        // Agents create their tabs in the background, behind the user's tab.
+        // Give such a tab the dedicated "Alma" space up front, and never
+        // activate it (or anything else) in the user's current space, so
+        // their tabs, focus and history stay untouched. A foreground create
+        // keeps the old behavior: current space, focused.
+        let background = !active;
+        let space = if background {
+            let Some(space) = self.extension_alma_space(profile) else {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            };
+            space
+        } else {
+            window.space
         };
+        let tab = ItemId::generate();
+        let placement = Placement::Space {
+            space,
+            section: SpaceSection::Today,
+        };
+        if !self.items.insert_tab(tab, placement) {
+            return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+        }
+        let mut effects = Vec::new();
+        if active {
+            effects = self.focus_tab(tab);
+        } else {
+            self.items.set_lifecycle(tab, Lifecycle::Inactive);
+        }
         #[cfg(not(target_os = "macos"))]
         if let Some(url) = url {
             effects.extend(self.items.navigate(tab, url));
@@ -271,11 +292,37 @@ impl Shell {
         profile: ProfileId,
         tab: ItemId,
     ) -> ExtensionBrowserRequestSettlement {
-        if !self.extension_tab_in_scope(tab, profile) || !self.item_in_focused_scope(tab) {
+        if !self.extension_tab_in_scope(tab, profile) {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         }
-        let _ = self.operation_activate(tab);
-        applied()
+        // A background extension tab lives in its own space; bringing it
+        // forward shows that space with the tab in front, like the
+        // picture-in-picture return does. In-scope tabs keep working.
+        if self.item_in_focused_scope(tab) {
+            let _ = self.operation_activate(tab);
+            return applied();
+        }
+        let tab_space = if self.profile_of_item(tab) == Some(profile) {
+            match self.items.get(tab).map(|item| item.placement) {
+                Some(Placement::Space { space, .. } | Placement::Favorites { space }) => Some(space),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(space) = tab_space else {
+            return rejected(ExtensionBrowserRequestRejection::InvalidScope);
+        };
+        let (effects, blank) = self.show_space_at(space, tab);
+        let native = self.commit(effects);
+        if let Some(stale) = blank {
+            self.close_in_any_space(stale);
+        }
+        if native.rejected {
+            rejected(ExtensionBrowserRequestRejection::NativeAdmissionFailed)
+        } else {
+            applied()
+        }
     }
 
     fn extension_close_tab(

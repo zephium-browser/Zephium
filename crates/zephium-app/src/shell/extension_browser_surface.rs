@@ -10,6 +10,9 @@ pub(super) struct ExtensionBrowserSurfaceState {
     retry_profiles: zephium_core::extensions::ExtensionActiveProfiles,
     retiring_profiles: zephium_core::extensions::ExtensionActiveProfiles,
     published: HashMap<ProfileId, ExtensionBrowserSurface>,
+    // Tabs already present when a profile's extension surface first
+    // published. Only tabs created afterwards can be rehomed to Alma.
+    baseline: HashMap<ProfileId, std::collections::HashSet<ItemId>>,
 }
 
 #[derive(Default)]
@@ -94,6 +97,13 @@ impl ExtensionBrowserSurfaceState {
     }
 
     fn record_published(&mut self, surface: ExtensionBrowserSurface) {
+        let profile = surface.profile();
+        let ids: std::collections::HashSet<ItemId> = surface
+            .windows()
+            .iter()
+            .flat_map(|window| window.tabs().iter().map(|tab| tab.id()))
+            .collect();
+        self.baseline.entry(profile).or_insert(ids);
         self.retry_profiles.remove(surface.profile());
         self.published.insert(surface.profile(), surface);
     }
@@ -129,7 +139,94 @@ impl Shell {
         let mut settlement = self.retire_extension_browser_surfaces();
         let profiles = self.extension_browser_surfaces.active_profiles();
         settlement.merge(self.sync_extension_browser_surface_profiles(profiles));
+        self.rehome_new_extension_tabs();
         settlement
+    }
+
+
+    /// Windows extension tabs are created by WebView2, not by the Shell, so
+    /// a background tab arrives in the window's current space. Move tabs
+    /// created through the extension browser model (extension-owned
+    /// markers, and web tabs the extension surface has never published
+    /// since the profile was activated) into the dedicated "Alma" space
+    /// (creating it on first use) without touching the window's active
+    /// tab, so the user's space and focus stay untouched. Tabs already
+    /// published in the surface (the user's own tabs) are never moved.
+    fn rehome_new_extension_tabs(&mut self) {
+        let profiles = self.extension_browser_surfaces.active_profiles();
+        if profiles.is_empty() {
+            return;
+        }
+        let mut moves: Vec<(ItemId, SpaceId)> = Vec::new();
+        for profile in profiles.iter() {
+            let known: std::collections::HashSet<ItemId> = self
+                .extension_browser_surfaces
+                .published(profile)
+                .map(|surface| {
+                    surface
+                        .windows()
+                        .iter()
+                        .flat_map(|window| window.tabs().iter().map(|tab| tab.id()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(alma) = self.extension_alma_space(profile) else {
+                continue;
+            };
+            let baseline: std::collections::HashSet<ItemId> = self
+                .extension_browser_surfaces
+                .baseline
+                .get(&profile)
+                .cloned()
+                .unwrap_or_default();
+            let ever_published = self
+                .extension_browser_surfaces
+                .baseline
+                .contains_key(&profile)
+                || self
+                    .extension_browser_surfaces
+                    .published(profile)
+                    .is_some();
+            let mut candidates: Vec<ItemId> = Vec::new();
+            for space in self.spaces.iter().filter(|space| space.profile == profile) {
+                if space.id == alma {
+                    continue;
+                }
+                for placement in zephium_core::session::space_placements(space.id) {
+                    for &id in self.items.roots(placement) {
+                        let extension_owned = self
+                            .items
+                            .tab(id)
+                            .is_some_and(|tab| {
+                                matches!(tab.content, zephium_core::item::TabContent::ExtensionOwned)
+                            });
+                        if (extension_owned || !baseline.contains(&id)) && ever_published && !known.contains(&id)
+                            && !known.contains(&id)
+                            && self.items.tab(id).is_some()
+                            && self.profile_of_item(id) == Some(profile)
+                        {
+                            candidates.push(id);
+                        }
+                    }
+                }
+            }
+            for tab in candidates {
+                moves.push((tab, alma));
+            }
+        }
+        if moves.is_empty() {
+            return;
+        }
+        for (tab, alma) in moves {
+            let destination = Placement::Space {
+                space: alma,
+                section: SpaceSection::Today,
+            };
+            if self.items.move_tab_to_root(tab, destination, None) {
+                self.items.set_lifecycle(tab, Lifecycle::Inactive);
+            }
+        }
+        self.schedule_persist();
     }
 
     /// Reads toolbar actions for each newly published surface. Windows binds
