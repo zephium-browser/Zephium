@@ -1629,7 +1629,8 @@ fn purchase_price(before: &str, after: &str) -> bool {
 fn amounts(text: &str) -> Vec<(String, i128)> {
     let text = formula::joined(text);
     let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';'))
+        .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';' | '"'))
+        .filter(|word| !word.is_empty())
         .collect();
     let mut out = Vec::new();
     for (i, word) in words.iter().enumerate() {
@@ -1640,7 +1641,13 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
             let word = at.and_then(|at| words.get(at));
             word.is_some_and(|w| !w.contains(|c: char| c.is_ascii_digit()) && money::currency(w))
         };
-        if money::currency(word) || beside(i.checked_sub(1)) || beside(i.checked_add(1)) {
+        // "1699,00zł" has it right behind the figure.
+        let own = word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        if money::currency(word)
+            || money::currency(own)
+            || beside(i.checked_sub(1))
+            || beside(i.checked_add(1))
+        {
             for part in word.split(['-', '/']) {
                 if let Some(n) = formula::amount(part) {
                     out.push((word.trim_matches(['.', ',', ':']).to_owned(), n));
