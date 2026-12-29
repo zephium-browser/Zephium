@@ -228,16 +228,24 @@ fn bootstrap_hydrates_restored_tab_icons_without_native_callbacks() {
 #[test]
 fn positive_cache_eviction_allows_later_rehydration() {
     let (mut shell, _engine, _screen) = setup();
-    let profile = ProfileId::from(91_000);
+    shell.handle(Command::Bootstrap);
+    let profile = shell.windows.focused().unwrap().profile;
     let rgba = vec![83; zephium_core::icon::RGBA32_BYTES];
     let first = (profile, "https://icon-0.example".to_owned());
 
     for index in 0..=ICON_CACHE_CAPACITY {
         let key = (profile, format!("https://icon-{index}.example"));
         assert!(shell.cache_icon(key.clone(), &rgba));
+        assert!(shell
+            .icon_ref_for(zephium_ipc::IconSurface::Chrome, profile, &key.1)
+            .is_some());
         shell.favicons.icons_checked.insert(key);
     }
 
+    assert_eq!(
+        shell.favicons.undelivered.borrow().len(),
+        ICON_CACHE_CAPACITY
+    );
     assert!(!shell.favicons.icon_values.contains_key(&first));
     assert!(
         !shell.favicons.icons_checked.contains(&first),

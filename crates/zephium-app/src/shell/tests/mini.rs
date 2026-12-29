@@ -254,6 +254,34 @@ fn the_mini_toolbar_verifies_the_page_before_it_appears_in_its_window() {
 }
 
 #[test]
+fn mini_title_changes_queue_one_copy_of_a_pending_icon() {
+    let mut mini = mini(true);
+    let (_, id) = mini.open_shown("https://example.com/inbox");
+    let profile = mini.shell.profile_of_item(id).unwrap();
+    let icon = (profile, "https://example.com".to_owned());
+    assert!(mini
+        .shell
+        .cache_icon(icon, &[1; zephium_core::icon::RGBA32_BYTES]));
+
+    for count in 1..=4 {
+        mini.shell
+            .handle(Command::Engine(EngineEvent::TitleChanged {
+                id,
+                title: format!("Inbox ({count})"),
+            }));
+    }
+    assert_eq!(mini.shell.favicons.undelivered.borrow().len(), 1);
+    mini.shell.publish_icons();
+    assert!(mini.shell.favicons.undelivered.borrow().is_empty());
+    mini.shell
+        .handle(Command::Engine(EngineEvent::TitleChanged {
+            id,
+            title: "Inbox".into(),
+        }));
+    assert!(mini.shell.favicons.undelivered.borrow().is_empty());
+}
+
+#[test]
 fn a_mini_window_lays_out_only_once_its_native_window_exists() {
     let mut mini = mini(true);
     mini.shell
