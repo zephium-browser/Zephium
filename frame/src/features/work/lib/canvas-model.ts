@@ -461,9 +461,9 @@ export function absolutePosition(
 ): CanvasPosition {
   if (!node.parentId) return { ...node.position };
   const parent =
-    nodes instanceof Map
+    "get" in nodes
       ? nodes.get(node.parentId)
-      : (nodes as readonly WorkNode[]).find((candidate) => candidate.id === node.parentId);
+      : nodes.find((candidate) => candidate.id === node.parentId);
   return parent
     ? { x: node.position.x + parent.position.x, y: node.position.y + parent.position.y }
     : { ...node.position };

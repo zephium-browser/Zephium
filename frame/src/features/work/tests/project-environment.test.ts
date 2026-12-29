@@ -2,6 +2,21 @@ import { expect, test } from "vitest";
 import { projection, snapshot } from "./environment-fixtures";
 import { environmentItems } from "../lib/project-environment";
 import { boardOf } from "../lib/board/adapter";
+import { laneElement, objectiveElementIds } from "../lib/project-environment-board";
+
+test("the lane index keeps an artifact with its request until that request leaves", () => {
+  const artifact = snapshot.elements[1]!;
+  const loose = { ...snapshot, elements: [artifact] };
+  expect(laneElement(snapshot, artifact, objectiveElementIds(snapshot))).toBe(true);
+  expect(laneElement(loose, artifact, objectiveElementIds(loose))).toBe(false);
+  for (const scene of [snapshot, loose]) {
+    const ids = objectiveElementIds(scene);
+    for (const element of scene.elements) {
+      expect(laneElement(scene, element, ids)).toBe(laneElement(scene, element));
+    }
+  }
+});
+
 test("joins exact objective and historical artifact identities without replacing originals", () => {
   // A result whose request left the canvas is a card of its own.
   const loose = { ...snapshot, elements: [snapshot.elements[1]!] };

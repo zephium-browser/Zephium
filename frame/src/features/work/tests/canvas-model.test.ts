@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  absolutePosition,
   applyRemoteView,
   clipText,
   containingArea,
@@ -26,6 +27,40 @@ test("a semantic update preserves unrelated identity and user geometry", () => {
   expect(next[0]!.position).toEqual({ x: 12, y: 27 });
   expect(next[0]!.ariaLabel).toContain("Needs review");
   expect(reconcileNodes(next, [{ ...items[0]!, status: "Needs review" }, items[1]!])).toBe(next);
+});
+test("reordered fact keys keep the node, but a price change updates only its card", () => {
+  const card = item("offer");
+  const other = item("other");
+  const nodes = reconcileNodes([], [{ ...card, facts: [{ label: "Price", value: "$20" }] }, other]);
+  const same = reconcileNodes(nodes, [
+    { ...card, facts: [{ value: "$20", label: "Price" }] },
+    other,
+  ]);
+  expect(same).toBe(nodes);
+
+  const changed = reconcileNodes(same, [
+    { ...card, facts: [{ value: "$15", label: "Price" }] },
+    other,
+  ]);
+  expect(changed[0]).not.toBe(nodes[0]);
+  expect(changed[0]!.data).toMatchObject({ facts: [{ label: "Price", value: "$15" }] });
+  expect(changed[1]).toBe(nodes[1]);
+});
+test("missing source notes are ignored but the order of the sources matters", () => {
+  const sources = [
+    { key: "a", title: "First", url: "https://a.example", where: "a" },
+    { key: "b", title: "Second", url: "https://b.example", where: "b" },
+  ];
+  const card = item("sources");
+  const nodes = reconcileNodes([], [{ ...card, sources }]);
+  const same = reconcileNodes(nodes, [
+    { ...card, sources: sources.map((source) => ({ ...source, note: undefined })) },
+  ]);
+  expect(same).toBe(nodes);
+
+  const reversed = [...sources].reverse();
+  const next = reconcileNodes(nodes, [{ ...card, sources: reversed }]);
+  expect(next[0]!.data).toMatchObject({ sources: reversed });
 });
 test("rejects duplicate identities, oversized scenes and dangling relationships", () => {
   expect(validScene([item("same"), item("same")], [])).toBe(false);
@@ -100,10 +135,16 @@ test("areas render first as parents and members keep absolute durable positions"
   expect(nodes[0]!.position).toEqual({ x: 100, y: 100 });
   expect(nodes[1]!.parentId).toBe("area:sources");
   expect(nodes[1]!.position).toEqual({ x: 60, y: 80 });
+  expect(nodes[0]!.data).toMatchObject({ count: 1 });
+  const parents = new Map([[nodes[0]!.id, nodes[0]!]]);
+  expect(absolutePosition(nodes[1]!, parents)).toEqual(absolutePosition(nodes[1]!, nodes));
+  expect(absolutePosition(nodes[1]!, parents)).toEqual({ x: 160, y: 180 });
+  expect(absolutePosition(nodes[2]!, parents)).toEqual({ x: 900, y: 40 });
   expect(nodes[2]!.parentId).toBeUndefined();
   expect(containingArea(nodes[1]!, nodes)).toBe("sources");
   expect(containingArea(nodes[2]!, nodes)).toBeNull();
   const moved = reconcileNodes(nodes, [item("a"), item("b")], {}, {}, areas, placements);
+  expect(moved[0]!.data).toMatchObject({ count: 0 });
   expect(moved[1]!.parentId).toBeUndefined();
   expect(moved[1]!.position).toEqual({ x: 160, y: 180 });
   const remote = applyRemoteView(
