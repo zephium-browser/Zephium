@@ -540,7 +540,7 @@ mod tests {
             check,
             inputs,
             #[cfg(windows)]
-            std::future::pending,
+            &|| Box::pin(std::future::pending()),
         )
         .await
     }
