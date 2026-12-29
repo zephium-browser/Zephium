@@ -74,7 +74,7 @@ impl Shell {
         });
     }
 
-    fn typed_words(&self, cx: &gpui::App) -> String {
+    pub(super) fn typed_words(&self, cx: &gpui::App) -> String {
         let field = self.working.field.as_ref();
         field.map_or_else(String::new, |f| f.input.read(cx).value().to_string())
     }
@@ -215,7 +215,12 @@ impl Shell {
     }
 
     /// A number pressed on the canvas answers what the chosen one asks.
-    pub(in crate::shell) fn session_answers(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(in crate::shell) fn session_answers(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(card) = self.working.chosen else {
             return false;
         };
@@ -227,7 +232,7 @@ impl Shell {
         else {
             return false;
         };
-        self.answer_session(card, at, cx);
+        self.answer_session(card, at, window, cx);
         true
     }
 
@@ -286,7 +291,7 @@ impl Shell {
             .and_then(|n| layer.answered_by(card, n, cx))
         {
             cx.stop_propagation();
-            self.answer_session(card, at, cx);
+            self.answer_session(card, at, window, cx);
         }
     }
 

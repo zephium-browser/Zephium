@@ -250,7 +250,15 @@ impl Shell {
                 self.open_menu(super::menu::Subject::Row(key), *at, window, cx);
             }
             SessionIntent::Open(card) => self.open_whole(*card, None, window, cx),
-            SessionIntent::Answer(card, n) => self.answer_session(*card, *n, cx),
+            SessionIntent::Look(card) => {
+                self.open_whole(*card, None, window, cx);
+                self.session_layer.update(cx, |l, _| {
+                    if let Some(whole) = &mut l.whole {
+                        whole.brief = true;
+                    }
+                });
+            }
+            SessionIntent::Answer(card, n) => self.answer_session(*card, *n, window, cx),
             SessionIntent::File(card, n) => self.open_whole(*card, Some(*n), window, cx),
             SessionIntent::Link(url) => {
                 self.session_layer.update(cx, |l, cx| l.open(None, cx));

@@ -551,6 +551,7 @@ impl Shell {
         &mut self,
         card: CardId,
         n: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.answer_visit(card, super::asks::Pick::Choice(n), cx) {
@@ -564,6 +565,10 @@ impl Shell {
         });
         if let Some(answer) = answer {
             self.respond(card, answer, cx);
+            // Back to where they came from only to answer.
+            if self.session_layer.read(cx).brief(card) && self.typed_words(cx).is_empty() {
+                self.close_whole(window, cx);
+            }
         }
     }
 

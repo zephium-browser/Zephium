@@ -661,7 +661,7 @@ impl Shell {
         let plain = !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt);
         if plain
             && let Some(text) = &key.key_char
-            && self.session_answers(text, cx)
+            && self.session_answers(text, window, cx)
         {
             return true;
         }

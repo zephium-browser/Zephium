@@ -12,6 +12,10 @@ use zephium_host::cards::outside::{PersonalAnswer, TaskQuestion};
 const NEAR: usize = 10;
 /// Signs in one line there, about.
 const LINE: usize = 50;
+/// The same of a change: it is said yes to where it stands, so more of it is
+/// shown, also where the words have less room beside a page.
+const CHANGE: usize = 18;
+const SHORT: usize = 34;
 
 /// From how far it is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,6 +44,8 @@ pub(in crate::shell) enum Pick {
 pub(in crate::shell) struct Asking {
     pub request: Request,
     asks: asks::Asks,
+    /// What of it is shown on the canvas, before anything is cut off.
+    near: String,
     /// It asks this in turn. None where it wants to do something.
     questions: Vec<Question>,
     picks: Vec<Pick>,
@@ -110,8 +116,14 @@ impl Asking {
             RequestKind::Question { questions } => questions.iter().map(Question::of).collect(),
             _ => vec![],
         };
+        let asks = asks::read(&request, project.unwrap_or(Path::new("")));
+        let near = match asks.about {
+            About::Files if rows(&asks.exact, SHORT) > CHANGE => only_changed(&asks.exact),
+            _ => asks.exact.clone(),
+        };
         Self {
-            asks: asks::read(&request, project.unwrap_or(Path::new(""))),
+            asks,
+            near,
             request,
             questions,
             picks: vec![],
@@ -148,22 +160,61 @@ impl Asking {
         self.since.elapsed() >= zephium_ui::tokens::motion::settles()
     }
 
-    fn lines(&self) -> usize {
-        let each = self.asks.exact.lines();
-        each.map(|l| l.chars().count().div_ceil(LINE).max(1)).sum()
-    }
-
     /// Everything that is asked can be seen from here.
     fn seen(&self, reading: Reading) -> bool {
         match (reading, &self.request.kind) {
             (Reading::Whole, _) => true,
             (_, RequestKind::Question { .. }) => true,
-            (Reading::Near, _) => self.lines() <= NEAR,
+            (Reading::Near, _) if self.asks.about == About::Files => {
+                rows(&self.near, SHORT) <= CHANGE
+            }
+            (Reading::Near, _) => rows(&self.near, LINE) <= NEAR,
             (Reading::Far, _) => {
-                self.asks.about == About::Command && self.asks.told && self.lines() <= 2
+                self.asks.about == About::Command && self.asks.told && rows(&self.near, LINE) <= 2
             }
         }
     }
+}
+
+/// How many rows of so many signs it takes.
+fn rows(words: &str, line: usize) -> usize {
+    let each = words.lines();
+    each.map(|l| l.chars().count().div_ceil(line).max(1)).sum()
+}
+
+/// A change without the lines around it that stay as they are. Each stretch
+/// of it says from which line on it is.
+fn only_changed(exact: &str) -> String {
+    let (mut out, mut at, mut follows) = (vec![], None, false);
+    // The files stand first, up to an empty line.
+    let mut change = exact;
+    if let Some((files, rest)) = exact.split_once("\n\n") {
+        out.extend([files.to_owned(), String::new()]);
+        change = rest;
+    }
+    for line in change.lines() {
+        if let Some(head) = line.strip_prefix("@@") {
+            let from = head.split_once(" +").map(|(_, l)| l);
+            let from = from.and_then(|l| l.split([',', ' ']).next()?.parse::<usize>().ok());
+            (at, follows) = (from, false);
+            if from.is_none() {
+                out.push(line.to_owned());
+            }
+            continue;
+        }
+        if line.is_empty() || line.starts_with(' ') {
+            at = at.map(|n| n + 1);
+            follows = false;
+            continue;
+        }
+        if let Some(n) = at.filter(|_| !follows) {
+            out.push(format!("@@ -{n} +{n} @@"));
+        }
+        follows = true;
+        at = at.map(|n| n + usize::from(!line.starts_with('-')));
+        out.push(line.to_owned());
+    }
+    out.join("\n")
 }
 
 impl Question {
@@ -259,6 +310,7 @@ impl Work {
             format!("in {}", name.rsplit(['/', '\\']).next().unwrap_or(name))
         });
         let (exact, more) = match asking.seen(reading) {
+            true if reading == Reading::Near => (asking.near.clone(), 0),
             true => (asks.exact.clone(), 0),
             false => {
                 let mut room = NEAR - 2;
@@ -463,6 +515,50 @@ mod tests {
         work.asks(request, Some(Path::new(HERE)));
         let asking = work.asking.as_mut().unwrap();
         asking.since = Instant::now() - Duration::from_secs(9);
+    }
+
+    #[test]
+    fn a_small_change_is_shown_whole_without_what_stays() {
+        let long = "x".repeat(SHORT * 2);
+        let same = |n: usize| format!(" {long}{n}\n").repeat(6);
+        let diff = format!(
+            "@@ -36,14 +36,15 @@\n{}-a\n+b\n+{long}\n{}-c\n@@ -80 +81 @@\n-d\n+e\n",
+            same(1),
+            same(2)
+        );
+        let asking = |diff: &str| {
+            let request = Request {
+                id: RequestId("1".into()),
+                item: None,
+                kind: RequestKind::Edit {
+                    files: vec!["index.html".into()],
+                    diff: Some(diff.into()),
+                    reason: None,
+                },
+                options: vec![RequestOption {
+                    native: "once".into(),
+                    kind: OptionKind::AllowOnce,
+                    label: "Allow".into(),
+                }],
+            };
+            let mut work = Work::new(CardId::from(1u128), &agent::Provider::Codex, "", "");
+            work.asks(request, Some(Path::new(HERE)));
+            work
+        };
+        let work = asking(&diff);
+        let told = work.tells(Reading::Near).unwrap();
+        let shown = format!(
+            "index.html\n\n@@ -42 +42 @@\n-a\n+b\n+{long}\n@@ -50 +50 @@\n-c\n@@ -81 +81 @@\n-d\n+e"
+        );
+        assert_eq!((&*told.exact, told.more), (shown.as_str(), 0));
+        assert_eq!(work.choices(Reading::Near)[0].name, "Change it");
+        // In full there is all of it.
+        let whole = work.tells(Reading::Whole).unwrap().exact;
+        assert!(whole.contains(&long) && whole.contains("36,14"));
+        // What changes in more lines than that is looked at first.
+        let work = asking(&format!("@@ -0,0 +1,40 @@\n{}", "+a\n".repeat(40)));
+        assert!(work.tells(Reading::Near).unwrap().more > 0);
+        assert!(work.choices(Reading::Near).is_empty());
     }
 
     #[test]

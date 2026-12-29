@@ -228,6 +228,11 @@ fn tool(asks: &mut Asks, name: &str, input: &str, project: &Path) {
         let edits = given.get("edits").and_then(Value::as_array);
         let single = Value::Object(given.clone());
         for edit in edits.map_or(std::slice::from_ref(&single), Vec::as_slice) {
+            let words = |key: &str| edit.get(key).and_then(Value::as_str);
+            if let (Some(old), Some(new)) = (words("old_string"), words("new_string")) {
+                replaced(old, new, &mut said);
+                continue;
+            }
             for (key, sign) in [
                 ("old_string", '-'),
                 ("new_string", '+'),
@@ -251,6 +256,27 @@ fn tool(asks: &mut Asks, name: &str, input: &str, project: &Path) {
         if input.contains("http://") || input.contains("https://") {
             asks.facts.push(Fact::Network);
         }
+    }
+}
+
+/// Both as lines, where those they have in common stand once.
+fn replaced(old: &str, new: &str, said: &mut impl FnMut(char, &str)) {
+    let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+    let same =
+        |all: &mut dyn Iterator<Item = (&&str, &&str)>| all.take_while(|(a, b)| a == b).count();
+    let head = same(&mut old.iter().zip(&new));
+    let tail = same(&mut old[head..].iter().rev().zip(new[head..].iter().rev()));
+    let (went, came) = (old.len() - tail, new.len() - tail);
+    for (sign, lines) in [
+        (' ', &old[..head]),
+        ('-', &old[head..went]),
+        ('+', &new[head..came]),
+        (' ', &old[went..]),
+    ] {
+        // An empty line is one, too.
+        lines
+            .iter()
+            .for_each(|line| said(sign, &format!("{line}\n")));
     }
 }
 

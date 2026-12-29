@@ -581,7 +581,7 @@ impl Walk<'_> {
             let card = s.working.chosen.or(layer.works.last().map(|w| w.card));
             let card = card.context("no piece of work")?;
             match what {
-                "yes" => s.answer_session(card, 0, cx),
+                "yes" => s.answer_session(card, 0, w, cx),
                 "point" => {
                     let page = s.points_at(cx).context("no page to point at")?;
                     s.pick_spot(page, w, cx);

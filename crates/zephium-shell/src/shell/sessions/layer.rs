@@ -32,6 +32,8 @@ pub enum SessionIntent {
     /// It is the one that is spoken to now.
     Choose(CardId),
     Open(CardId),
+    /// Shows all of what it asks, only to be answered.
+    Look(CardId),
     /// What else can be done with it, where the pointer is.
     Menu(CardId, gpui::Point<gpui::Pixels>),
     /// The choice of the request that is open, from 0.
@@ -150,7 +152,12 @@ impl SessionLayer {
 
     pub fn change(&mut self, card: CardId, change: impl FnOnce(&mut Work), cx: &mut Context<Self>) {
         if let Some(work) = self.works.iter_mut().find(|w| w.card == card) {
+            let had = work.page.is_some();
             change(work);
+            let made = !had && work.page.is_some();
+            if let Some(whole) = self.whole.as_mut().filter(|w| made && w.card == card) {
+                whole.made();
+            }
             cx.notify();
         }
     }
@@ -242,6 +249,13 @@ impl SessionLayer {
             self.marks.clear();
         }
         cx.notify();
+    }
+
+    /// Whether it is only open so that `card` could be answered.
+    pub fn brief(&self, card: CardId) -> bool {
+        self.whole
+            .as_ref()
+            .is_some_and(|w| w.card == card && w.brief)
     }
 
     /// The page the open one serves, and where it belongs in the window.

@@ -744,6 +744,47 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_new_note_left_without_a_word_is_gone_again() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        let add = |b: &mut Bench, had: usize| {
+            b.update(|s, _, _| s.new_note(String::new()))?;
+            b.settle(
+                |_| true,
+                |s| s.cards().len() > had && s.notes.len() > had && s.focus_note.is_none(),
+            )?;
+            for _ in 0..3 {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.cx.run_until_parked();
+            }
+            anyhow::Ok(())
+        };
+        let press = |b: &mut Bench, key: &'static str| {
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))
+        };
+        add(b, 0)?;
+        press(b, "escape")?;
+        b.settle(|_| true, |s| s.cards().is_empty())?;
+        // One that held a word stays, also when nothing is left of it.
+        add(b, 0)?;
+        press(b, "a")?;
+        press(b, "backspace")?;
+        press(b, "escape")?;
+        b.cx.run_until_parked();
+        assert_eq!(b.read(|s| (s.cards().len(), s.fresh_note)), (1, None));
+        // So does one that was there before.
+        add(b, 1)?;
+        b.update(|s, _, _| s.fresh_note = None)?;
+        press(b, "escape")?;
+        b.cx.run_until_parked();
+        assert_eq!(b.read(|s| s.cards().len()), 2);
+        Ok(())
+    })
+}
+
+#[test]
 fn the_second_page_comes_and_goes_without_a_jump() -> anyhow::Result<()> {
     run(|b| {
         let ids = notes(b, 2)?;
