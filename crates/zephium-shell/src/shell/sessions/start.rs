@@ -242,8 +242,7 @@ impl Shell {
     /// Looks how the next one would begin where it is to work, so that the
     /// field says it before it does.
     pub(super) fn look_begins(&mut self, cx: &mut Context<Self>) {
-        let (Some(outside), Some(new)) = (self.connected.outside.clone(), &mut self.working.new)
-        else {
+        let Some(new) = &mut self.working.new else {
             return;
         };
         new.begins = None;
@@ -253,6 +252,9 @@ impl Shell {
                 freely: agent::reads_little(&new.provider),
                 may: true,
             });
+            return;
+        };
+        let Some(outside) = self.connected.outside.clone() else {
             return;
         };
         let (provider, place) = (new.provider.clone(), new.place);

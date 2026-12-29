@@ -4,7 +4,7 @@
 use super::sessions::{look, put, rect, session, session_on, Teller};
 use super::*;
 use crate::model::Open;
-use crate::shell::sessions::Copy;
+use crate::shell::sessions::{Copy, SessionIntent};
 use zephium_host::cards::outside::protocol::{
     self as agent, AttachmentKind as Kind, FileChangeKind as How, ItemStatus,
 };
@@ -287,7 +287,24 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         asks.wants(change, &answers);
         tell(shots, asks, Some(made), camera, name)?;
     }
-    Ok(())
+    // The new file as a whole.
+    tell(shots, sink(card, 10), Some(made), camera, "made")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.session_intent(&SessionIntent::File(card, 0), w, cx))?;
+    shots.take("file")?;
+    // The next one, before it begins: once nothing is known, once its model.
+    let told = sink(card, 1).work.can.clone();
+    begin(shots, "Rain")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.begin_session(agent::Provider::Codex, w, cx))?;
+    shots.take("begins-first")?;
+    shots.bench.update(|s, _, cx| {
+        s.working.has_told(agent::Provider::Codex, told, "GPT-6.3");
+        cx.notify();
+    })?;
+    shots.take("begins")
 }
 
 /// A program that runs in its own window comes in with a task.

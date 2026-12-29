@@ -191,6 +191,18 @@ impl Working {
         self.ways.push((provider, ways));
     }
 
+    /// As if one of this maker had begun and said so.
+    #[cfg(test)]
+    pub(super) fn has_told(
+        &mut self,
+        provider: protocol::Provider,
+        can: protocol::Capabilities,
+        model: &str,
+    ) {
+        let model = Some(model.into());
+        self.ways.push((provider, Ways { can, model }));
+    }
+
     fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {
         let mut set = self.set(provider);
         match change {
