@@ -1280,4 +1280,6 @@ pub(in crate::cards) async fn recover(
 }
 
 #[cfg(test)]
+mod asked;
+#[cfg(test)]
 mod tests;
