@@ -383,14 +383,15 @@ impl Launcher {
         let mut stage = self.large(&large, cx);
         if about.is_none() {
             (stage.does, stage.more) = self.does_for(&large, cx);
-            stage.press = Some(self.press(cx, move |this, window, cx| {
-                this.pick(large.clone(), window, cx);
-            }))
-            .filter(|_| {
-                !matches!(
-                    stage.face,
-                    Some(zephium_ui::parts::launcher::Face::Switch { .. })
-                )
+            // A switch is pressed itself.
+            let is_switch = matches!(
+                stage.face,
+                Some(zephium_ui::parts::launcher::Face::Switch { .. })
+            );
+            stage.press = (!is_switch).then(|| {
+                self.press(cx, move |this, window, cx| {
+                    this.pick(large.clone(), window, cx);
+                })
             });
         }
         // The first one stands there already.
