@@ -148,7 +148,7 @@ overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, sp
 # at full white, and the far edge falls into shade.
 [light]
 sidebar_cover = 0.0
-launcher_cover = 0.92
+launcher_cover = 0.95
 buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"
