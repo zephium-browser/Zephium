@@ -2099,6 +2099,46 @@ mod tests {
         root
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn settings_before_the_first_page_cannot_choose_its_storage() {
+        use super::super::profiles::bind_profile_persistence_class;
+        use zephium_core::ports::engine::Partition::{Ephemeral, Persistent};
+
+        let _root = install_empty_host_for_release_test();
+        assert!(try_with(|host| {
+            let private = ProfileId::generate();
+            host.prepare_profile(Ephemeral(private));
+            host.site_permission_snapshot(private, Box::new(|rows| assert!(rows.is_none())));
+            let a = ProfileId::generate();
+            let b = ProfileId::generate();
+            let c = ProfileId::generate();
+            let d = ProfileId::generate();
+            for (source, target, wrong) in [
+                (Ephemeral(a), Ephemeral(b), Persistent(b)),
+                (Ephemeral(b), Ephemeral(a), Persistent(a)),
+                (Persistent(c), Persistent(d), Ephemeral(d)),
+                (Persistent(d), Persistent(c), Ephemeral(c)),
+            ] {
+                host.prepare_profile(source);
+                let id = target.profile();
+                // Settings may arrive before preparation or after it.
+                host.site_permission_snapshot(id, Box::new(|rows| assert!(rows.is_none())));
+                host.prepare_profile(target);
+                host.site_permission_snapshot(id, Box::new(|rows| assert!(rows.is_none())));
+                let classes = &mut host.profile_persistence_classes;
+                assert!(!bind_profile_persistence_class(classes, wrong));
+                assert!(bind_profile_persistence_class(classes, target));
+                assert!(!bind_profile_persistence_class(
+                    classes,
+                    Persistent(private)
+                ));
+                assert!(bind_profile_persistence_class(classes, Ephemeral(private)));
+            }
+        }));
+        make_unavailable_for_test();
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn temporary_spare_release_waits_for_loop_turn_with_a_free_host() {

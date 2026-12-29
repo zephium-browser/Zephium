@@ -249,6 +249,17 @@ pub(super) fn bind_profile_persistence_class(
     true
 }
 
+#[cfg(target_os = "windows")]
+impl EngineHost {
+    /// Settings can request saved permissions before the first page exists.
+    /// Only the profile owner knows which store that page will use.
+    pub(crate) fn prepare_profile(&mut self, partition: Partition) {
+        if !self.erasure_tombstones.contains(&partition.profile()) {
+            bind_profile_persistence_class(&mut self.profile_persistence_classes, partition);
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn profile_scoped_value<T: Clone, E>(
     values: &mut HashMap<ProfileId, T>,

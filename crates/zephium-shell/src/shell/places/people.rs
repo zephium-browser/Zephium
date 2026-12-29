@@ -30,6 +30,19 @@ use crate::shell::{side, Shell};
 /// the person, not one of several.
 const UNNAMED: &str = "Personal";
 
+pub(in crate::shell) fn open_profile(id: ProfileId) -> impl Fn(&mut Window, &mut App) {
+    // The flyout runs inside the active window's update. Looking it up
+    // again through App at that point can silently drop the action.
+    #[cfg(windows)]
+    {
+        move |window, cx| window.dispatch_action(Box::new(OpenProfile(id)), cx)
+    }
+    #[cfg(not(windows))]
+    {
+        move |_, cx| cx.dispatch_action(&OpenProfile(id))
+    }
+}
+
 /// The profiles there are, for the Mac's menu bar.
 #[derive(Default, PartialEq)]
 pub(in crate::shell) struct People(pub Vec<(ProfileId, SharedString)>);
@@ -218,7 +231,7 @@ impl Shell {
                     // Already here: it only closes the menu.
                     item.ticked().on_press(|_, _| {})
                 } else {
-                    item.on_press(move |_, cx| cx.dispatch_action(&OpenProfile(id)))
+                    item.on_press(open_profile(id))
                 }
             }));
         }
@@ -297,10 +310,7 @@ impl Shell {
                 .kind(ButtonKind::Bare)
                 .size(ButtonSize::Small)
         };
-        let open = (!here).then(|| {
-            button("profile-open", "Open")
-                .on_press(move |_, cx| cx.dispatch_action(&OpenProfile(id)))
-        });
+        let open = (!here).then(|| button("profile-open", "Open").on_press(open_profile(id)));
         let change = button("profile-change", "Change")
             .on_press(act(cx, move |this, window, cx| {
                 this.change_profile(id, window, cx)
