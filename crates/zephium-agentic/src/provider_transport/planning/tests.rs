@@ -552,7 +552,7 @@ async fn planning_drop_cancels_dispatched_generation_and_releases_shared_slot() 
 }
 
 #[tokio::test]
-async fn rig_mapped_generation_retains_response_byte_ceiling_and_unknown_settlement() {
+async fn mapped_generation_retains_response_byte_ceiling_and_unknown_settlement() {
     let server = Server::new(vec![
         br#"{"object":"response.input_tokens","input_tokens":100}"#.to_vec(),
         vec![b' '; MAX_BODY as usize + 1],

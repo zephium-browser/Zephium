@@ -20,6 +20,7 @@ pub(crate) struct SseFramer {
     data: String,
     has_data: bool,
     skip_lf: bool,
+    started: bool,
     bytes: usize,
     events: u32,
     trailer: Option<String>,
@@ -73,11 +74,16 @@ impl SseFramer {
     }
 
     fn line_end(&mut self, out: &mut Vec<SseEvent>) -> Result<(), WorkModelError> {
-        if self.line.is_empty() {
+        let line = std::mem::take(&mut self.line);
+        let mut line = line.as_slice();
+        // One byte order mark may open the stream.
+        if !std::mem::replace(&mut self.started, true) {
+            line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+        }
+        if line.is_empty() {
             return self.dispatch(out);
         }
-        let line = std::mem::take(&mut self.line);
-        let line = std::str::from_utf8(&line).map_err(|_| WorkModelError::Protocol)?;
+        let line = std::str::from_utf8(line).map_err(|_| WorkModelError::Protocol)?;
         if let Some(comment) = line.strip_prefix(':') {
             // Zephium Cloud's accounting comment; never a provider event.
             if comment.trim_start().starts_with("zephium") && line.len() <= MAX_TRAILER_BYTES {
