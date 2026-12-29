@@ -1,0 +1,977 @@
+//! The place where one speaks with one's agent, beside the canvas or a page:
+//! what was said above, one field at its foot, and between them what waits.
+
+use std::collections::HashSet;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    deferred, div, Anchor, AnyElement, AppContext as _, ClipboardItem, Context, Entity,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    SharedString, Styled as _, Subscription, Window,
+};
+use zephium_host::cards::runs::{self as runs, RunAsk, Selection};
+use zephium_host::page_tools::PageAsk;
+use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::parts::composer::{Along, Composer};
+use zephium_ui::parts::field::models::Models;
+use zephium_ui::parts::inline::{self, InputEvent, TextareaState};
+use zephium_ui::parts::{
+    Body, Button, ButtonKind, ButtonSize, Lead, ListRow, Menu, MenuItem, Opens, Typed as _,
+};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
+
+use super::dialogue::TalkIntent;
+use super::told::Seen;
+use crate::model::{self as m, CardId, CardKind, ResourceId};
+use crate::shell::answer::{self, AnswerIntent, RunIntent};
+use crate::shell::status::{RunLine, NOT_SET_UP_LONG};
+use crate::shell::{creature, Chrome, Place, Shell};
+
+/// So many things go along with one question.
+const MOST: usize = 8;
+
+#[derive(Default)]
+pub(in crate::shell) struct Speech {
+    line: Option<(Entity<TextareaState>, Subscription)>,
+    /// What the conversation was last told.
+    pub(super) seen: Option<Seen>,
+    /// Cards the words name, by what stands behind the @.
+    pub(in crate::shell) mentions: Vec<(CardId, String)>,
+    /// What is chosen or open and was left out.
+    left_out: HashSet<CardId>,
+    /// They choose who answers, and began to here.
+    picks: bool,
+    /// There are no models to choose from.
+    lacks: bool,
+    /// What they asked is asked in other words. It follows what came before
+    /// that, not what came of it.
+    instead: Option<ResourceId>,
+}
+
+impl Shell {
+    /// The field is there as long as the agent's place is.
+    pub(in crate::shell) fn keep_speaking(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        if let Some((line, _)) = &self.companion.line {
+            return line.clone();
+        }
+        let line = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder("Say something")
+        });
+        let sub = cx.subscribe_in(&line, w, |s, _, event: &InputEvent, w, cx| match event {
+            InputEvent::PressEnter { .. } => s.converse(None, w, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        self.companion.line = Some((line.clone(), sub));
+        line
+    }
+
+    /// Puts the keyboard into the field.
+    pub(in crate::shell) fn speak_here(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((line, _)) = &self.companion.line {
+            line.update(cx, |line, cx| line.focus(w, cx));
+        }
+    }
+
+    pub(in crate::shell) fn speaks_here(&self, w: &Window, cx: &gpui::App) -> bool {
+        let line = self.companion.line.as_ref();
+        line.is_some_and(|(line, _)| line.focus_handle(cx).is_focused(w))
+            || self.companion.picks && self.choosing(w, cx)
+    }
+
+    fn typed_here(&self, cx: &gpui::App) -> String {
+        let line = self.companion.line.as_ref();
+        line.map_or_else(String::new, |(line, _)| {
+            line.read(cx).value().trim().to_owned()
+        })
+    }
+
+    fn write_here(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let line = self.keep_speaking(w, cx);
+        line.update(cx, |line, cx| {
+            line.set_value(words.to_owned(), w, cx);
+            line.focus(w, cx);
+        });
+    }
+
+    /// What was typed is on its way.
+    pub(in crate::shell) fn sent_here(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.companion.mentions.clear();
+        self.companion.instead = None;
+        self.write_here("", w, cx);
+    }
+
+    /// The page in front, unless it was left out.
+    fn page_along(&self) -> Option<CardId> {
+        let page = self.open_page_id()?;
+        let kept = self.store.state.canvas.bindings.cards.contains_key(&page);
+        (kept && self.front.talk.is_some() && !self.companion.left_out.contains(&page))
+            .then_some(page)
+    }
+
+    /// What is chosen on the canvas and was not left out.
+    fn chosen_along(&self, cx: &gpui::App) -> Vec<CardId> {
+        if self.place != Place::Canvas || self.places.open.is_some() {
+            return vec![];
+        }
+        let mut chosen = self.canvas_selection(cx);
+        chosen.retain(|id| !self.companion.left_out.contains(id));
+        chosen.truncate(MOST);
+        chosen
+    }
+
+    /// The words with a number for every card they name, and those cards
+    /// after `ids`. A title is a page's text. Only a neutral number may enter
+    /// what is asked, even where the person chose that title.
+    pub(in crate::shell) fn named(&self, mut words: String, ids: &mut Vec<CardId>) -> String {
+        for (card, name) in &self.companion.mentions {
+            let said = format!("@{name}");
+            if words.contains(&said) && !ids.contains(card) && ids.len() < MOST {
+                words = words.replace(&said, &format!("@{}", ids.len() + 1));
+                ids.push(*card);
+            }
+        }
+        words
+    }
+
+    /// Something is said to the agent: typed here where there are no words
+    /// given, or spoken. Everything that is said to it goes this way. It is
+    /// told to the one that works, asked of the page in front, or asked on
+    /// from what was answered last.
+    pub(in crate::shell) fn converse(
+        &mut self,
+        spoken: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = spoken.is_none();
+        let words = spoken.clone().unwrap_or_else(|| self.typed_here(cx));
+        if words.is_empty() {
+            return;
+        }
+        if self.store.link.private {
+            return self.notice("Agents are off in private windows.", cx);
+        }
+        if words.len() > runs::MOST_WORDS {
+            return self.notice(crate::shell::connect::agent::TOO_LONG, cx);
+        }
+        if self.tells_worker(&words, cx) {
+            if typed {
+                self.sent_here(w, cx);
+            }
+            return;
+        }
+        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+            return self.notice("Finish the current run first.", cx);
+        }
+        self.dialogue.update(cx, |d, _| d.follow());
+        if self.page_along().is_some() {
+            return self.submit_talk(spoken, w, cx);
+        }
+        let mut ids = self.chosen_along(cx);
+        let words = self.named(words, &mut ids);
+        let before = self.answer_before(None, cx);
+        if ids.is_empty()
+            && let Some(card) = before
+            && self.connected.agent.answer == Some(card)
+            && self.waits_for_reply(card, cx)
+        {
+            // It asked something back, and this is the answer.
+            if let Some(key) = self.connected.agent.key {
+                let more = words.clone().into();
+                self.dialogue.update(cx, |d, _| d.say_more(key.run, more));
+            }
+            self.go_through_again(words, w, cx);
+        } else {
+            ids.extend(before);
+            let bindings = &self.store.state.canvas.bindings;
+            let about = ids.into_iter().filter_map(|card| {
+                Some(Selection {
+                    card,
+                    changed: *bindings.cards.get(&card)?,
+                    quote: None,
+                })
+            });
+            let about = about.collect();
+            self.begin_agent(words, None, (about, typed), w, cx);
+        }
+        if typed {
+            self.sent_here(w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Tells it to the run that works now. False where none does.
+    pub(in crate::shell) fn tells_worker(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+        let agent = &self.connected.agent;
+        let Some(key) = agent.key.filter(|_| agent.live && agent.start.is_none()) else {
+            return false;
+        };
+        let said = SharedString::from(words.to_owned());
+        self.dialogue.update(cx, |d, _| d.say_more(key.run, said));
+        self.then(
+            m::Ask::Run(RunAsk::Steer(key, words.to_owned())),
+            |s, done, _, cx| {
+                if done.is_none() {
+                    s.notice("The run could not accept that change", cx)
+                }
+            },
+        );
+        cx.notify();
+        true
+    }
+
+    /// The answer a new question goes on from: the last one in this
+    /// conversation, or the last beside `page`.
+    pub(in crate::shell) fn answer_before(
+        &self,
+        page: Option<CardId>,
+        cx: &gpui::App,
+    ) -> Option<CardId> {
+        let here = page.map(|page| self.turns(page));
+        let dialogue = self.dialogue.read(cx);
+        let mut all = dialogue.runs();
+        if let Some(instead) = self.companion.instead {
+            all.find(|run| *run == instead);
+        }
+        let bindings = &self.store.state.canvas.bindings.cards;
+        all.filter(|run| {
+            here.as_ref()
+                .is_none_or(|h| h.iter().any(|k| k.run == *run))
+        })
+        .filter_map(|run| self.store.state.runs.entries.get(&run))
+        .find(|row| row.state == zephium_core::product::TaskState::Done)?
+        .answer
+        .filter(|card| bindings.contains_key(card))
+    }
+
+    /// What a person does in the conversation.
+    pub(in crate::shell) fn talk_intent(
+        &mut self,
+        intent: &TalkIntent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use TalkIntent as T;
+        match intent {
+            T::Load(run) => {
+                if let Some(key) = self.run_key(*run)
+                    && !self.store.state.runs.entries.contains_key(run)
+                {
+                    self.enqueue(m::Ask::Run(RunAsk::Inspect(key)));
+                }
+            }
+            T::Cite(run, n, goes) => self.go_to_passage(*run, *n, *goes, w, cx),
+            T::Link(run, url) => {
+                let origin = self
+                    .store
+                    .state
+                    .runs
+                    .entries
+                    .get(run)
+                    .and_then(|r| r.answer);
+                let origin = origin.map_or(m::Origin::Field, m::Origin::Card);
+                self.open_page(url.clone(), origin);
+            }
+            T::Show(run) => {
+                if self.connected.agent.key.map(|k| k.run) == Some(*run) {
+                    return self.face_answer(cx);
+                }
+                self.view_agent(*run, w, cx);
+                self.connected.agent.face_soon();
+            }
+            T::Copy(run) => {
+                if let Some(words) = self.answer_words(*run, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(words));
+                    self.confirmed("Answer copied", cx);
+                }
+            }
+            T::Keep(run) => {
+                let answer = self.answer_card(*run, cx);
+                if let (Some(card), Some(words)) = (answer, self.answer_words(*run, cx)) {
+                    self.enqueue(m::Ask::KeepNote(card, words));
+                }
+            }
+            T::Kept(note) => self.open_kept(*note, w, cx),
+            T::Task(run) => {
+                let asked = self.dialogue.read(cx).came(*run).map(|(asked, _)| asked);
+                if let (Some(asked), Some(card)) = (asked, self.answer_card(*run, cx)) {
+                    cx.emit(AnswerIntent::Task(card, asked.to_string()));
+                }
+            }
+            T::Change(run) => {
+                let asked = self.dialogue.read(cx).came(*run).map(|(asked, _)| asked);
+                let Some(asked) = asked.map(ToString::to_string) else {
+                    return;
+                };
+                self.write_here(&asked, w, cx);
+                self.companion.instead = Some(*run);
+            }
+            T::Earlier => self.talk_anew(false, w, cx),
+        }
+        cx.notify();
+    }
+
+    fn answer_card(&self, run: ResourceId, cx: &gpui::App) -> Option<CardId> {
+        let (_, came) = self.dialogue.read(cx).came(run)?;
+        came.view.as_ref().map(|v| v.card)
+    }
+
+    /// An answer as one takes it along, with the page it was asked beside.
+    fn answer_words(&self, run: ResourceId, cx: &gpui::App) -> Option<String> {
+        let (_, came) = self.dialogue.read(cx).came(run)?;
+        let view = came.view.as_ref()?;
+        let mut words = view.kept();
+        let page = self.thread_page(run);
+        let source = page.and_then(|page| view.sources.iter().rev().find(|s| s.card == Some(page)));
+        if let Some((source, url)) = source.and_then(|s| Some((s, s.url.as_ref()?))) {
+            let title = source.title.clone();
+            let title = match self.card(page?) {
+                Some(card) if !card.title.trim().is_empty() => card.title.clone().into(),
+                _ => title,
+            };
+            words.push_str(&format!("\n\n{title}\n{url}"));
+        }
+        Some(words)
+    }
+
+    fn talk_anew(&mut self, anew: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.dialogue.update(cx, |d, cx| d.begin_anew(anew, cx));
+        self.companion.instead = None;
+        self.speak_here(w, cx);
+        cx.notify();
+    }
+
+    /// The list of models was opened from here and is closed again. It gives
+    /// the keyboard to the field at the top, which was not open.
+    pub(in crate::shell) fn keep_picking(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let chooses = self.field.models.open && !self.field.open && self.aside_out();
+        if chooses && !self.companion.picks {
+            self.companion.picks = true;
+            self.companion.lacks = false;
+        } else if self.companion.picks && !self.field.models.open {
+            self.companion.picks = false;
+            self.field.close(w, cx);
+            if self.aside_out() && self.places.open.is_none() {
+                self.speak_here(w, cx);
+            }
+        }
+    }
+
+    /// With no models there is nothing to find, and the field at the top takes
+    /// the keyboard back to its words. Asked for here, it belongs to these.
+    pub(in crate::shell) fn keep_spoken(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let taken = |s: &Self| s.field.input.focus_handle(cx).is_focused(w);
+        if self.companion.picks && !self.field.open && taken(self) {
+            self.companion.lacks = true;
+            self.speak_here(w, cx);
+        }
+    }
+
+    fn put_models_away(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.companion.picks {
+            self.close_models(w, cx);
+        }
+    }
+
+    /// What waits for the person here, with its answers. While the agent's
+    /// place is open the island leaves this to it.
+    pub(in crate::shell) fn waits_here(
+        &self,
+        wide: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(sheet) = self.stop_sheet(cx) {
+            return Some(sheet.width(wide).bare().into_any_element());
+        }
+        let line = self.run_line()?;
+        let says = match &line {
+            RunLine::Asking { .. } | RunLine::Failed { .. } | RunLine::Stopped { .. } => {
+                line.step()
+            }
+            RunLine::NotSetUp { .. } => NOT_SET_UP_LONG.into(),
+            _ => return None,
+        };
+        let look = cx.look();
+        let acts = self.run_actions(&line, cx);
+        Some(
+            div()
+                .px(space::s8())
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::s8())
+                        .child(creature::at_work(line.mark()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .step(text::title())
+                                .text_color(look.ink.primary)
+                                .child(says),
+                        ),
+                )
+                .child(div().pl(size::icon_l() + space::s8()).child(acts))
+                .into_any_element(),
+        )
+    }
+
+    fn talk_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.companion.picks {
+            return self.models_key(e, w, cx);
+        }
+        let key = e.keystroke.key.as_str();
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        let words = self.typed_here(cx);
+        if key == "tab"
+            && let Some((id, _)) = self.mention_choices(&words).first()
+        {
+            self.add_mention(*id, w, cx);
+            return cx.stop_propagation();
+        }
+        if key == "up" && words.is_empty() {
+            let dialogue = self.dialogue.read(cx);
+            let last = dialogue.runs().next().and_then(|run| dialogue.came(run));
+            if let Some(last) = last.map(|(asked, _)| asked.to_string()) {
+                self.write_here(&last, w, cx);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    fn mention_choices(&self, words: &str) -> Vec<(CardId, String)> {
+        let Some((before, after)) = words.rsplit_once('@') else {
+            return vec![];
+        };
+        if !before.is_empty() && !before.ends_with(char::is_whitespace)
+            || after.len() > 100
+            || after.ends_with(char::is_whitespace)
+        {
+            return vec![];
+        }
+        let filter = after.to_lowercase();
+        let page = self.open_page_id();
+        self.cards()
+            .iter()
+            .filter(|c| {
+                Some(c.id) != page
+                    && matches!(
+                        c.kind,
+                        CardKind::Page(_) | CardKind::Note(_) | CardKind::Task(_)
+                    )
+                    && !c.title.is_empty()
+                    && c.title.to_lowercase().contains(&filter)
+            })
+            .take(5)
+            .map(|c| (c.id, answer::short(&c.title, 60).to_string()))
+            .collect()
+    }
+
+    fn add_mention(&mut self, id: CardId, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card(id) else { return };
+        let other_page = matches!(card.kind, CardKind::Page(_)) && self.open_page_id().is_some();
+        let name = answer::short(&card.title, 60).to_string();
+        let words = self.typed_here(cx);
+        let Some((before, _)) = words.rsplit_once('@') else {
+            return;
+        };
+        let mentions = &mut self.companion.mentions;
+        mentions.retain(|(card, n)| *card != id && before.contains(&format!("@{n}")));
+        if mentions.len() >= MOST {
+            return self.notice("Choose up to eight references.", cx);
+        }
+        if mentions.iter().any(|(_, n)| *n == name) {
+            return self.notice("These cards have the same name. Choose just one.", cx);
+        }
+        if other_page && let Some(talk) = &mut self.front.talk {
+            if (mentions.iter()).any(|(other, _)| Some(*other) == talk.compare) {
+                return self.notice("Compare with one other page at a time.", cx);
+            }
+            talk.compare = Some(id);
+            self.canvas.update(cx, |_, cx| cx.notify());
+        }
+        mentions.push((id, name.clone()));
+        let next = format!("{before}@{name} ");
+        self.write_here(&next, w, cx);
+    }
+
+    /// How a card is known where it goes along.
+    fn known_as(&self, card: CardId) -> Option<(Lead, String)> {
+        let kind = &self.card(card)?.kind;
+        let board = self.board.borrow();
+        let face = board.faces.get(&card);
+        let title = face.map_or_else(String::new, |f| f.title.to_string());
+        let title = match title.trim() {
+            "" if matches!(kind, CardKind::Page(_)) => "Untitled page".to_owned(),
+            "" => "A note".to_owned(),
+            title => title.to_owned(),
+        };
+        let site = face.and_then(|f| f.site.as_deref());
+        let sign = crate::shell::field::card_sign(kind);
+        let lead = match kind {
+            CardKind::Page(_) => board
+                .icon(card, site)
+                .map_or(Lead::Sign(sign), Lead::Picture),
+            _ => Lead::Sign(sign),
+        };
+        Some((lead, title))
+    }
+
+    fn along(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut ids: Vec<CardId> = self.page_along().into_iter().collect();
+        ids.extend(self.chosen_along(cx));
+        let each = ids.into_iter().filter_map(|id| {
+            let (lead, name) = self.known_as(id)?;
+            let el_id = zephium_ui::element_id(b"alng", u128::from_be_bytes(id.bytes()));
+            let along =
+                Along::new(el_id, lead, &name).on_leave(self.on_shell(cx, move |s, w, cx| {
+                    s.companion.left_out.insert(id);
+                    s.speak_here(w, cx);
+                    cx.notify();
+                }));
+            Some(along.into_any_element())
+        });
+        each.collect()
+    }
+
+    /// What was left out goes along again once it is chosen or opened anew.
+    fn forget_left_out(&mut self, cx: &gpui::App) {
+        if self.companion.left_out.is_empty() {
+            return;
+        }
+        let page = self.open_page_id();
+        let chosen = self.canvas_selection(cx);
+        let there = |id: &CardId| Some(*id) == page || chosen.contains(id);
+        self.companion.left_out.retain(there);
+    }
+
+    fn can_add(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut items = vec![];
+        let page = self.open_page_id();
+        if let Some(page) = page.filter(|p| self.companion.left_out.contains(p)) {
+            items.push(
+                MenuItem::new("add-page", "This page").on_press(self.on_shell(
+                    cx,
+                    move |s, w, cx| {
+                        s.companion.left_out.remove(&page);
+                        s.speak_here(w, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        items.push(
+            MenuItem::new("add-card", "Something from the canvas").on_press(self.on_shell(
+                cx,
+                |s, w, cx| {
+                    let words = s.typed_here(cx);
+                    let next = match words.is_empty() {
+                        true => "@".to_owned(),
+                        false => format!("{words} @"),
+                    };
+                    s.write_here(&next, w, cx);
+                },
+            )),
+        );
+        if page.is_none() && self.place == Place::Canvas {
+            items.push(
+                MenuItem::new("add-file", "A file…")
+                    .on_press(self.on_shell(cx, |s, w, cx| s.give_files(w, cx))),
+            );
+        }
+        Opens::new(
+            "talk-add",
+            |_, key| {
+                Button::icon("talk-add-button", Sign::Add, "Add something")
+                    .on_press(move |w, cx| key(w, cx))
+            },
+            Body::Menu(Menu::new("talk-add-menu", size::menu_wide()).group(items)),
+        )
+        .anchor(Anchor::BottomLeft)
+        .into_any_element()
+    }
+
+    /// A file lies on the canvas from then on, where it can be asked about.
+    fn give_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update_in(cx, |s, w, cx| {
+                    let at = s.well().center();
+                    s.drop_files(paths, at, w, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Where words are written, and what else is said with them.
+    fn composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (line, _) = self.companion.line.as_ref()?;
+        let words = line.read(cx).value().trim().to_owned();
+        let agent = &self.connected.agent;
+        let works = agent.start.is_some() || agent.live;
+        let end = if !words.is_empty() {
+            Button::icon("talk-send", Sign::Send, "Send")
+                .kind(ButtonKind::Main)
+                .on_press(self.on_shell(cx, |s, w, cx| s.converse(None, w, cx)))
+        } else if works {
+            let serial = self.running.as_ref().map_or(0, |r| r.view.id);
+            Button::icon("talk-stop", Sign::Stop, "Stop")
+                .kind(ButtonKind::Usual)
+                .on_press(self.on_shell(cx, move |s, w, cx| {
+                    s.run_intent(RunIntent::Stop(serial), w, cx)
+                }))
+        } else {
+            Button::icon("talk-aloud", Sign::Speak, "Speak")
+                .on_press(self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx)))
+        };
+        let names = self.mention_choices(&words).into_iter().enumerate();
+        let names = names.map(|(n, (id, name))| {
+            ListRow::new(("talk-mention", n), name)
+                .on_press(self.on_shell(cx, move |s, w, cx| s.add_mention(id, w, cx)))
+                .into_any_element()
+        });
+        let names = names.collect();
+        let written = div()
+            .capture_key_down(cx.listener(Self::talk_key))
+            .child(inline::composer(line, "Say something to the agent"));
+        Some(
+            Composer {
+                waits: vec![],
+                along: self.along(cx),
+                names,
+                mark: None,
+                words: written.into_any_element(),
+                tools: vec![self.can_add(cx), self.model_button(cx)],
+                ends: vec![end.into_any_element()],
+                bare: false,
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// The list of who can answer, over the field it was opened from.
+    fn picks_here(&self, room: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.companion.picks || !self.field.models.open {
+            return None;
+        }
+        let look = cx.look();
+        let high = match self.companion.lacks {
+            true => Models::height_without(),
+            false => Models::height(),
+        };
+        let panel = div()
+            .id("talk-models")
+            .h(high.min(room))
+            .overflow_hidden()
+            .occlude()
+            .bg(look.tone.overlay)
+            .shadow(look.shadow(Depth::Overlay))
+            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+            .capture_key_down(cx.listener(Self::models_key))
+            .on_mouse_down_out(cx.listener(|s, _, w, cx| s.put_models_away(w, cx)))
+            .child(self.models_card(cx));
+        let above = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_full()
+            .pb(space::s8())
+            .child(panel);
+        Some(deferred(above).into_any_element())
+    }
+
+    /// Why nothing can be asked of the page in front, or not yet.
+    fn page_says(&self) -> Option<&'static str> {
+        let page = self.open_page_id()?;
+        let talk = self.front.talk.as_ref()?;
+        let tools = &self.front.tools;
+        let stopped = self.page_state(page).is_some_and(|p| p.failed || p.gone);
+        let about = tools.about.as_ref();
+        if self.store.link.private {
+            Some("Agents are off in private windows. You can still find text on this page.")
+        } else if !self.store.state.canvas.bindings.cards.contains_key(&page) {
+            Some("This app has no workspace card. Open the page in a workspace to ask about it.")
+        } else if stopped {
+            Some("This page stopped. Copy its link or reload it to ask a question.")
+        } else if self.companion.left_out.contains(&page) {
+            None
+        } else if about.is_some_and(|a| a.failure.is_some()) {
+            Some("Couldn’t read this page. You can paste a passage below.")
+        } else if about.is_some_and(|a| a.questions.is_empty()) {
+            let address = self.page_address(page);
+            Some(
+                match address.is_some_and(|u| u.to_lowercase().contains(".pdf")) {
+                    true => "This PDF has no readable text. Paste a passage to ask about it.",
+                    false => "No readable text here. Paste a passage to ask about it.",
+                },
+            )
+        } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
+            Some("This page isn’t ready to read. You can still copy its link.")
+        } else if about.is_none() {
+            talk.reads_long().then_some("Reading the page…")
+        } else if talk.changed && !self.turns(page).is_empty() {
+            Some("The page changed. New questions use this page.")
+        } else {
+            None
+        }
+    }
+
+    /// What makes sense to ask with exactly what is open or chosen now.
+    fn suggestions(&self, cx: &gpui::App) -> Vec<&'static str> {
+        let agent = &self.connected.agent;
+        if agent.start.is_some() || agent.live || !self.typed_here(cx).is_empty() {
+            return vec![];
+        }
+        if let Some(page) = self.page_along() {
+            let about = self.front.tools.about.as_ref();
+            let asked = !self.turns(page).is_empty();
+            let about = about.filter(|a| !asked && a.marked.is_none());
+            return about.map_or(vec![], |a| a.questions.to_vec());
+        }
+        let chosen = self.chosen_along(cx);
+        let reads = |id: &CardId| {
+            let kind = self.card(*id).map(|c| &c.kind);
+            matches!(kind, Some(CardKind::Page(_) | CardKind::Note(_)))
+        };
+        match chosen.len() {
+            0 => vec![],
+            _ if !chosen.iter().all(reads) => vec![],
+            1 => vec!["What is this about?", "What should I know about it?"],
+            _ => vec!["Compare these", "What do they have in common?"],
+        }
+    }
+
+    /// The words that are marked on the page, which a question would be about.
+    fn marked_here(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.page_along()?;
+        let marked = self.front.tools.about.as_ref()?.marked.as_ref()?;
+        let look = cx.look();
+        let watch = Button::new("watch-marked", "Watch this")
+            .size(ButtonSize::Small)
+            .on_press(self.on_shell(cx, |s, w, cx| {
+                if let Some(id) = s.open_page_id() {
+                    s.watch_card(id, "this changes", None, w, cx)
+                }
+            }));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(space::s8())
+                .px(space::s12())
+                .py(space::s8())
+                .rounded(radius::card())
+                .bg(look.fill.quiet)
+                .child(
+                    div()
+                        .step(text::body())
+                        .text_color(look.ink.secondary)
+                        .child(answer::short(marked, 240)),
+                )
+                .child(watch)
+                .into_any_element(),
+        )
+    }
+
+    /// All of it, in a place this large. Its first line leaves the face's
+    /// place free.
+    pub(in crate::shell) fn speaking_place(
+        &mut self,
+        room: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.forget_left_out(cx);
+        let look = cx.look();
+        let pad = space::s8();
+        let wide = room.width - pad * 2.;
+        let dialogue = self.dialogue.read(cx);
+        let (empty, earlier) = (dialogue.is_empty(), dialogue.is_anew());
+        let bar = |id, sign, name: &'static str, anew: bool, cx: &mut Context<Self>| {
+            Button::icon(id, sign, name)
+                .on_press(self.on_shell(cx, move |s, w, cx| s.talk_anew(anew, w, cx)))
+        };
+        let back = (empty && earlier).then(|| bar("talk-back", Sign::Back, "Earlier", false, cx));
+        let anew = (!empty).then(|| bar("talk-new", Sign::Add, "Start anew", true, cx));
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .h(size::field_bar())
+            // On Windows the face stands above, beside the system's buttons.
+            .when(self.chrome == Chrome::Mac, |el| {
+                el.pr(size::control_m() + space::s12())
+            })
+            .children(back)
+            .children(anew);
+        let says = self.page_says().map(|words| {
+            div()
+                .px(space::s8())
+                .step(text::body())
+                .text_color(look.ink.secondary)
+                .child(self.tr(words))
+        });
+        let asks = self.suggestions(cx);
+        let asks = (!asks.is_empty()).then(|| {
+            let asks = asks.into_iter().enumerate().map(|(i, question)| {
+                Button::new(("ask-page", i), question)
+                    .kind(ButtonKind::Usual)
+                    .on_press(self.on_shell(cx, move |s, w, cx| {
+                        s.write_here(question, w, cx);
+                        s.converse(None, w, cx);
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(space::s6())
+                .children(asks)
+        });
+        let marked = self.marked_here(cx);
+        let waits = self.waits_here(wide, cx);
+        let can_ask = !self.store.link.private;
+        let composer = can_ask.then(|| self.composer(cx)).flatten();
+        let picks = self.picks_here(room.height - size::field_bar() * 3., cx);
+        let above = match empty {
+            true => div().flex_1().into_any_element(),
+            false => div()
+                .flex_1()
+                .min_h_0()
+                .px(space::s8())
+                .child(
+                    self.dialogue
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                )
+                .into_any_element(),
+        };
+        // Nobody is greeted who only has something else to look at.
+        let greets = empty && waits.is_none() && (says.is_some() || asks.is_some());
+        let greets = greets.then(|| {
+            let face = creature::tile(creature::chosen(), size::control_l() * 2.);
+            div().px(space::s4()).child(face)
+        });
+        div()
+            .size_full()
+            .px(pad)
+            .pb(pad)
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(above)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .gap(space::s12())
+                    .pt(space::s12())
+                    .children(greets)
+                    .children(says)
+                    .children(asks)
+                    .children(marked)
+                    .children(waits)
+                    .child(
+                        div()
+                            .relative()
+                            .when(can_ask, |el| el.children(composer))
+                            .children(picks),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Leads to what an answer rests on, or only marks it on the page.
+    fn go_to_passage(
+        &mut self,
+        run: ResourceId,
+        n: answer::Cite,
+        goes: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i = usize::from(n).wrapping_sub(1);
+        let row = self.store.state.runs.entries.get(&run);
+        let found = row.and_then(|row| row.document.as_ref()).and_then(|doc| {
+            let source = doc.sources.get(i)?;
+            let (url, _) = source.page.as_ref()?;
+            let words = &source.text;
+            let quote = words[..words.floor_char_boundary(2048)].to_owned();
+            Some((source.card, url.clone(), quote))
+        });
+        // One that is no longer held says at least where it was.
+        let found = found.or_else(|| {
+            let (_, came) = self.dialogue.read(cx).came(run)?;
+            let source = came.view.as_ref()?.sources.get(i)?;
+            Some((source.card?, source.url.clone()?.to_string(), String::new()))
+        });
+        let Some((card, url, quote)) = found else {
+            return;
+        };
+        let page = self.open_page_id();
+        if Some(card) == page {
+            let current =
+                crate::shell::page::talk::same_page(self.page_address(card).as_deref(), &url);
+            if !current {
+                if goes {
+                    self.notice("This passage belongs to the previous page.", cx);
+                }
+                return;
+            }
+            let epoch = self.front.tools.epoch;
+            self.ask_page(
+                PageAsk::Passage {
+                    quote,
+                    scroll: goes,
+                    epoch,
+                },
+                cx,
+            );
+        } else if goes && self.card(card).is_some() {
+            self.open_card(card, w, cx)
+        } else if goes {
+            self.open_page(url, m::Origin::Field);
+        }
+    }
+
+    /// How the face looks while the place is closed or open: what the agent is
+    /// at, for anybody who only glances at it.
+    pub(in crate::shell) fn face_state(&self) -> creature::State {
+        use creature::State;
+        if self.flow.stop.is_some() {
+            return State::Asks;
+        }
+        let seen = |id| self.island.had == Some(id);
+        match self.run_line() {
+            Some(RunLine::Asking { .. } | RunLine::NotSetUp { .. }) => State::Asks,
+            Some(RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Stopping) => {
+                State::Reads
+            }
+            Some(RunLine::Done { id, .. }) if !seen(id) => State::Found,
+            _ if !self.store.state.runs.active.is_empty() => State::Reads,
+            _ => State::Rests,
+        }
+    }
+}

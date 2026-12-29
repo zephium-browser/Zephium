@@ -8,7 +8,7 @@ use zephium_host::cards::runs::{spoken, Section, Span, Style};
 use zephium_ui::parts::answer::{
     self as look, Grid, GridCell, Hears, Lines, Mark, Prose, Quote, Run, Scale, Snippet, Trace,
 };
-use zephium_ui::tokens::{space, text, Look, Step};
+use zephium_ui::tokens::{radius, space, text, Look, Step};
 
 use super::pace::Seen;
 
@@ -35,7 +35,7 @@ fn runs(words: &[Span]) -> Vec<Run> {
 }
 
 /// The room between two parts of one message.
-pub(in crate::shell) fn between(before: &Section, after: &Section) -> gpui::Pixels {
+fn between(before: &Section, after: &Section) -> gpui::Pixels {
     match (before, after) {
         (Section::Heading { .. }, _) => space::s6(),
         (_, Section::Heading { .. }) => space::s24(),
@@ -78,6 +78,11 @@ impl Page {
         let drawn = self.section(place(id, n), part, text::reading())?;
         let drawn = div().min_w_0().pt(self.scale.of(gap)).child(drawn);
         Some(drawn.into_any_element())
+    }
+
+    /// One part by itself.
+    pub fn said(&self, section: &Section) -> Option<AnyElement> {
+        self.section(0, section, text::reading())
     }
 
     fn section(&self, id: u16, section: &Section, step: Step) -> Option<AnyElement> {
@@ -176,6 +181,29 @@ impl Page {
             self.scale,
         )
     }
+}
+
+/// What the person said, on a ground of its own: it is theirs, and what is
+/// answered stands free. `about` is what it was said beside.
+pub(in crate::shell) fn yours(
+    words: impl IntoElement,
+    about: Option<SharedString>,
+    look: &Look,
+) -> gpui::Div {
+    let about =
+        about.map(|about| look::words(about, text::small(), 1, look.ink.tertiary, Scale(1.)));
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .max_w_full()
+        .gap(space::s2())
+        .px(space::s12())
+        .py(space::s8())
+        .rounded(radius::card())
+        .bg(look.fill.quiet)
+        .children(about)
+        .child(words)
 }
 
 /// Nothing to point at: what an agent says names no sources.

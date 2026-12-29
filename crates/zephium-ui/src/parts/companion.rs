@@ -1,6 +1,4 @@
-//! What stands beside the canvas or a page where the agent is: the line to
-//! say something in, the question that waits, and what is worked on or ready
-//! elsewhere.
+//! A piece of work where the agent speaks of it: it leads to where that lies.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,45 +12,7 @@ use gpui::{
 
 use super::{Handler, Held, Touch, Typed as _};
 use crate::material::focus_ring;
-use crate::tokens::{line, radius, size, space, text, ActiveLook};
-
-/// The line to say something in. `end` stands at its end: to speak, or to
-/// send what is written.
-#[derive(IntoElement)]
-pub struct Speaking {
-    pub words: AnyElement,
-    pub end: AnyElement,
-}
-
-impl RenderOnce for Speaking {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_end()
-            .gap(space::s4())
-            .pl(space::s6())
-            .pr(space::s6())
-            .py(space::s2())
-            .min_h(size::control_l())
-            .rounded(size::control_l() / 2.)
-            .bg(look.fill.quiet)
-            .child(div().flex_1().min_w_0().child(self.words))
-            .child(div().flex_none().pb(space::s4()).child(self.end))
-    }
-}
-
-/// The name over several of them.
-pub fn over(name: impl Into<SharedString>, cx: &App) -> impl IntoElement {
-    div()
-        .px(space::s8())
-        .pb(space::s6())
-        .step(text::small())
-        .text_color(cx.look().ink.tertiary)
-        .child(name.into())
-}
+use crate::tokens::{line, radius, space, text, ActiveLook};
 
 /// A piece of work as it is known by: what it looks like, what it is and
 /// where it stands.

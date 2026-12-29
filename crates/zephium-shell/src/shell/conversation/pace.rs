@@ -16,7 +16,7 @@ const LAST: f32 = 0.25;
 /// How soon it takes on another pace, so that a lump is not seen as one.
 const EASES: f32 = 0.18;
 /// What is no text counts as so many letters: it is there or not.
-const WHOLE: usize = 48;
+pub(in crate::shell) const WHOLE: usize = 48;
 
 /// How the words come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +93,7 @@ impl Flow {
         (whole, shown - from)
     }
 
-    pub fn calm(&self) -> bool {
+    pub fn is_calm(&self) -> bool {
         self.calm
     }
 }
@@ -234,7 +234,7 @@ pub(in crate::shell) fn cut(part: &Section, n: usize, calm: bool) -> Option<Sect
                 shown.push(item.clone());
                 left -= long;
             }
-            (!shown.is_empty()).then(|| Section::List {
+            (!shown.is_empty()).then_some(Section::List {
                 style: *style,
                 items: shown,
             })
@@ -355,6 +355,10 @@ mod tests {
         format!("{:?}{:?}", seen.whole, seen.last)
     }
 
+    fn frame() -> Duration {
+        Duration::from_secs(1) / 60
+    }
+
     #[test]
     fn words_come_whole_and_all_of_them_come() {
         let mut telling = Telling::default();
@@ -365,24 +369,16 @@ mod tests {
         for (n, word) in words.iter().enumerate() {
             text.push_str(word);
             telling.take(&text, false);
-            telling.step(
-                begins + Duration::from_millis(16 * n as u64),
-                false,
-                Manner::Words,
-            );
+            telling.step(begins + frame() * n as u32, false, Manner::Words);
             let shown = said(&telling);
             assert!(!shown.contains("minut\""), "half a word in {shown}");
             assert!(telling.long() >= before);
             before = telling.long();
         }
         telling.take(&text, true);
-        let from = begins + Duration::from_millis(16 * words.len() as u64);
+        let from = begins + frame() * words.len() as u32;
         let mut frames = 0;
-        while telling.step(
-            from + Duration::from_millis(16 * frames),
-            true,
-            Manner::Words,
-        ) {
+        while telling.step(from + frame() * frames, true, Manner::Words) {
             frames += 1;
             assert!(frames < 120, "the end does not come");
         }
@@ -406,7 +402,7 @@ mod tests {
         let mut speeds = vec![];
         for n in 1..60 {
             let before = telling.flow.pace.shown;
-            telling.step(now + Duration::from_millis(8 * n), false, Manner::Words);
+            telling.step(now + frame() / 2 * n, false, Manner::Words);
             let step = telling.flow.pace.shown - before;
             speeds.push(step);
             most = step.max(most);

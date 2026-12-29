@@ -14,7 +14,6 @@ mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
-mod companion;
 mod connect;
 mod conversation;
 pub mod creature;
@@ -441,7 +440,8 @@ pub struct Shell {
     field: FieldState,
     blank: blank::Blank,
     island: island::IslandState,
-    companion: companion::Companion,
+    companion: conversation::ask::Speech,
+    dialogue: Entity<conversation::dialogue::Dialogue>,
     /// What lies over the middle, the last to open at the end.
     layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
@@ -769,6 +769,14 @@ impl Shell {
                 }
             },
         ));
+        let dialogue = cx.new(|_| conversation::dialogue::Dialogue::new(answer_layer.clone()));
+        subs.push(cx.subscribe_in(
+            &dialogue,
+            window,
+            |this: &mut Self, _, e: &conversation::dialogue::TalkIntent, window, cx| {
+                this.talk_intent(e, window, cx)
+            },
+        ));
         let session_layer = {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
@@ -868,6 +876,7 @@ impl Shell {
             held: Default::default(),
             island: Default::default(),
             companion: Default::default(),
+            dialogue,
             layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),

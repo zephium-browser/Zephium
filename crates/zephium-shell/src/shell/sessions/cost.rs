@@ -3,7 +3,12 @@
 
 use super::*;
 use crate::shell::bench::run_on;
+use crate::shell::conversation::dialogue::Came;
 use protocol::{Item, ItemBody, ItemId, ItemStatus, Provider, SessionEvent, State, TurnId};
+use zephium_host::cards::runs;
+
+/// Half a frame of the screen.
+const HALF: Duration = Duration::from_secs(1).checked_div(120).unwrap();
 
 const SAID: &str = "The page holds seats for **ten minutes** while somebody fills in the form. If a chair is taken in the meantime, the form stays as it is and only that chair is asked for again, as `holdSeats` says.\n\n- two people who press *Book* in the same second\n- a form that is left open over night\n- going back from `/booked`\n\n```ts\nconst held = await holdSeats(seats, HOLD);\nif (held.taken) return setTaken(held.taken);\n```\n\n| Entry | Saved |\n|---|---|\n| One | today |\n| Two | on Friday |\n\n";
 
@@ -102,12 +107,17 @@ fn frames(
                 w.simulate_next_frame(cx);
                 w.draw(cx).clear(cx);
             })?;
-            b.cx.advance_clock(Duration::from_millis(8));
+            b.cx.advance_clock(HALF);
         }
         if n > 4 {
             took.push(began.elapsed() / 2);
         }
     }
+    tell(name, took);
+    Ok(())
+}
+
+fn tell(name: &str, took: Vec<Duration>) {
     let last = &took[took.len() * 3 / 4..];
     let mean = |t: &[Duration]| t.iter().sum::<Duration>() / t.len() as u32;
     let mut sorted = took.clone();
@@ -118,6 +128,69 @@ fn frames(
         mean(last),
         sorted[sorted.len() * 99 / 100]
     );
+}
+
+/// The same with one's own agent, beside everything that was said before.
+#[test]
+#[ignore = "measures, for people to look at"]
+fn what_the_lead_costs() -> anyhow::Result<()> {
+    let stage = crate::shell::bench::Stage {
+        wide: 1440.,
+        high: 900.,
+        ..Default::default()
+    };
+    for turns in [1_u128, 40, 300] {
+        run_on(stage, |b| {
+            let live = |words: &str| Came {
+                live: true,
+                streaming: words.to_owned().into(),
+                ..Came::default()
+            };
+            b.update(|s, w, cx| {
+                s.toggle_talk(w, cx);
+                s.dialogue.update(cx, |d, cx| {
+                    for n in 0..turns {
+                        let came = Came {
+                            short: Some(runs::Section::Text {
+                                words: vec![runs::Span::Plain(SAID[..240].to_owned())],
+                            }),
+                            read: "Read 3 pages".into(),
+                            ..Came::default()
+                        };
+                        let asked = format!("What about the {n}th thing?").into();
+                        d.pretend(n.into(), asked, (None, None), came);
+                    }
+                    cx.notify();
+                })
+            })?;
+            let long: Vec<char> = SAID.repeat(16).chars().collect();
+            let mut said = String::new();
+            let mut took = vec![];
+            for (n, lump) in long.chunks(24).enumerate() {
+                said.extend(lump);
+                let came = live(&said);
+                let began = Instant::now();
+                b.update(|s, _, cx| {
+                    s.dialogue.update(cx, |d, cx| {
+                        d.pretend(turns.into(), "And now?".into(), (None, None), came);
+                        cx.notify();
+                    })
+                })?;
+                for _ in 0..2 {
+                    b.cx.update_window(b.window, |_, w, cx| {
+                        w.simulate_next_frame(cx);
+                        w.draw(cx).clear(cx);
+                    })?;
+                    b.cx.advance_clock(HALF);
+                }
+                if n > 4 {
+                    took.push(began.elapsed() / 2);
+                }
+            }
+            tell(&format!("the lead after {turns} turns"), took);
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 

@@ -79,7 +79,7 @@ enum Voice {
 
 impl AnswerView {
     /// Whether it is written as a page, and not made of parts.
-    pub(super) fn written(&self) -> bool {
+    pub(in crate::shell) fn written(&self) -> bool {
         self.blocks.iter().any(Block::written)
     }
 
@@ -93,7 +93,7 @@ impl AnswerView {
     }
 
     /// The page's own title.
-    pub(super) fn title_of(&self) -> Option<SharedString> {
+    pub(in crate::shell) fn title_of(&self) -> Option<SharedString> {
         self.blocks.iter().find_map(|b| match section(b)? {
             Section::Title { text } => Some(text.clone().into()),
             _ => None,
@@ -101,11 +101,49 @@ impl AnswerView {
     }
 
     /// What it says first.
-    pub(super) fn opening(&self) -> Option<SharedString> {
+    pub(in crate::shell) fn opening(&self) -> Option<SharedString> {
         self.blocks.iter().find_map(|b| match section(b)? {
             Section::Text { words } => Some(spoken(words).into()),
             _ => None,
         })
+    }
+}
+
+/// Blocks that stand as one: where they begin, and how many they are.
+pub(in crate::shell) type Stretch = (usize, usize);
+
+/// What of a written page stands below one another.
+pub(in crate::shell) fn stretches(doc: &AnswerView) -> Vec<Stretch> {
+    let mut out: Vec<Stretch> = vec![];
+    for (i, block) in doc.blocks.iter().enumerate() {
+        if matches!(section(block), Some(Section::Next { .. })) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((at, many)) if *at + *many == i && shows(block) && shows(&doc.blocks[*at]) => {
+                *many += 1;
+            }
+            _ => out.push((i, 1)),
+        }
+    }
+    out
+}
+
+/// How the block at `at` is said. A few words that are the whole answer are
+/// read before anything.
+fn voice(doc: &AnswerView, at: usize) -> Voice {
+    let next = |b: &&Block| !matches!(section(b), Some(Section::Next { .. }));
+    let titled = doc.title_of().is_some();
+    let text = |b: &&Block| matches!(section(b), Some(Section::Text { .. }));
+    let first = doc.blocks.iter().filter(next).position(|b| text(&b));
+    let opens = first.is_some_and(|i| i <= usize::from(titled));
+    let letters: usize = (doc.blocks.iter().filter(next))
+        .map(|b| b.part.letters())
+        .sum();
+    match opens && doc.blocks.iter().position(|b| text(&b)) == Some(at) {
+        true if !titled && letters <= GLANCE => Voice::Glance,
+        true if titled || letters <= 320 => Voice::Opens,
+        _ => Voice::Goes,
     }
 }
 
@@ -383,38 +421,41 @@ impl AnswerLayer {
             let asked = look::words(asked, text::small(), 2, sight.look.ink.tertiary, s);
             page = page.child(asked.pb(s.of(space::s6())));
         }
-        let next = |b: &&Block| !matches!(section(b), Some(Section::Next { .. }));
-        let blocks: Vec<&Block> = doc.blocks.iter().filter(next).collect();
-        let titled = doc.title_of().is_some();
-        let opening = blocks
-            .iter()
-            .position(|b| matches!(section(b), Some(Section::Text { .. })))
-            .filter(|i| *i <= usize::from(titled));
-        // A few words that are the whole answer are read before anything.
-        let letters: usize = blocks.iter().map(|b| b.part.letters()).sum();
-        let voice = |i: usize| match opening == Some(i) {
-            true if !titled && letters <= GLANCE => Voice::Glance,
-            true if titled || letters <= 320 => Voice::Opens,
-            _ => Voice::Goes,
-        };
-        let mut before: Option<&Block> = None;
-        let mut i = 0;
-        while let Some(block) = blocks.get(i) {
-            let same = blocks[i..].iter().take_while(|b| shows(b)).count();
-            let drawn = if same > 1 {
-                let list = blocks[i..i + same].iter().copied();
-                self.strip(doc, block.id, list, (room, None), sight, cx)
-            } else {
-                self.piece(doc, block, room, voice(i), (sight, trace), live, cx)
-            };
-            i += same.max(1);
-            if let Some(drawn) = drawn {
-                let gap = before.map_or(gpui::px(0.), |b| between(b, block));
-                page = page.child(div().pt(s.of(gap)).child(drawn));
-                before = Some(block);
+        let mut before = None;
+        for part in stretches(doc) {
+            let at = (part, before, None);
+            if let Some(drawn) = self.stretch(doc, at, room, (sight, trace), live, cx) {
+                page = page.child(drawn);
+                before = Some(part.0);
             }
         }
         page.into_any_element()
+    }
+
+    /// One stretch of the page with the room before it, given the block that
+    /// stands before. `last` is what there is so far of its only block.
+    pub(super) fn stretch(
+        &mut self,
+        doc: &AnswerView,
+        ((at, many), before, last): (Stretch, Option<usize>, Option<&Block>),
+        room: f32,
+        (sight, trace): (&Sight, &Trace),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let blocks = doc.blocks.get(at..at + many)?;
+        let drawn = if many > 1 {
+            let id = blocks[0].id;
+            self.strip(doc, id, blocks.iter(), (room, None), sight, cx)?
+        } else {
+            let block = last.unwrap_or(&blocks[0]);
+            let voice = voice(doc, at);
+            self.piece(doc, block, room, voice, (sight, trace), live, cx)?
+        };
+        let before = before.and_then(|n| doc.blocks.get(n));
+        let gap = before.map_or(gpui::px(0.), |b| between(b, &blocks[0]));
+        let drawn = div().pt(sight.scale.of(gap)).child(drawn);
+        Some(drawn.into_any_element())
     }
 
     /// What is known of one thing, each with the page it is from. Short ones

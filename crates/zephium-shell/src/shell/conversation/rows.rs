@@ -55,16 +55,16 @@ impl<K: Copy + PartialEq> Rows<K> {
         self.list.is_following_tail()
     }
 
+    /// There is more over what is in sight.
+    pub fn is_above(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        top.item_ix > 0 || top.offset_in_item > gpui::px(0.)
+    }
+
     pub fn list(
         &self,
         row: impl FnMut(usize, &mut gpui::Window, &mut gpui::App) -> gpui::AnyElement + 'static,
     ) -> gpui::List {
         list(self.list.clone(), row)
-    }
-
-    /// Hears when one scrolls, to say whether the end is in sight.
-    pub fn on_scroll(&self, heard: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static) {
-        self.list
-            .set_scroll_handler(move |_, window, cx| heard(window, cx));
     }
 }

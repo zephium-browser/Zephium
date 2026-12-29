@@ -82,6 +82,13 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
 
+impl Agent {
+    /// The view goes to the answer as soon as it is drawn.
+    pub(in crate::shell) fn face_soon(&mut self) {
+        self.faces = true;
+    }
+}
+
 impl Shell {
     pub(in crate::shell) fn start_agent(
         &mut self,
@@ -126,10 +133,15 @@ impl Shell {
             .or_else(|| resume.and_then(|key| self.thread_page(key.run)));
         self.connected.agent.page = page;
         if page.is_none() {
-            if self.place != Place::Canvas {
+            // What comes is said where the agent stands, so whoever has it
+            // open stays where they are.
+            let beside = self.aside_out();
+            if self.place != Place::Canvas && !beside {
                 self.go_back(window, cx)
             }
-            self.focus_canvas(window, cx);
+            if self.place == Place::Canvas && !self.speaks_here(window, cx) {
+                self.focus_canvas(window, cx);
+            }
         }
         if resume.is_none() {
             if page.is_none()
@@ -238,7 +250,7 @@ impl Shell {
     }
 
     /// Whether this is the answer in front, and it asks them something.
-    fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
+    pub(in crate::shell) fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
         let agent = &self.connected.agent;
         let layer = self.answer_layer.read(cx);
         agent.answer == Some(card)
@@ -249,7 +261,12 @@ impl Shell {
 
     /// Goes through the answer again with their reply to what it asks. It
     /// stays where it is, and as it is until the new one is whole.
-    fn go_through_again(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn go_through_again(
+        &mut self,
+        words: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.connected.agent.key else {
             return;
         };
@@ -513,7 +530,7 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
-    fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+    pub(in crate::shell) fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
         let session = self
             .run_cards()
             .values()

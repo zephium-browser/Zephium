@@ -5,13 +5,14 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{Anchor, AppContext as _, ClipboardItem, Focusable as _, Pixels};
 use gpui_component::input::{InputEvent, TextareaState};
 use zephium_host::cards::outside::protocol as agent;
+use zephium_ui::parts::composer::{Along, Composer};
 use zephium_ui::parts::session::Mark;
 use zephium_ui::parts::{
-    inline::composer, Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens,
-    RunState, Typed as _,
+    inline::composer, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
+    Opens, RunState, Typed as _,
 };
-use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{radius, size, space, text};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{size, space, text};
 
 use super::model::known;
 use super::*;
@@ -464,19 +465,19 @@ impl Shell {
             .collect();
 
         let chips = given.iter().enumerate().map(|(i, g)| {
-            chip(i, g, &look)
-                .child(
-                    Button::icon(("given-off", i), Sign::Close, "Leave it out")
-                        .size(ButtonSize::Small)
-                        .on_press(self.on_shell(cx, move |s, _, cx| {
-                            if let Some(field) = &mut s.working.field
-                                && i < field.given.len()
-                            {
-                                field.given.remove(i);
-                            }
-                            cx.notify();
-                        })),
-                )
+            let sign = match g {
+                Given::Card { sign, .. } => *sign,
+                Given::File(_) => Sign::File,
+            };
+            Along::new(("given", i), Lead::Sign(sign), &g.title())
+                .on_leave(self.on_shell(cx, move |s, _, cx| {
+                    if let Some(field) = &mut s.working.field
+                        && i < field.given.len()
+                    {
+                        field.given.remove(i);
+                    }
+                    cx.notify();
+                }))
                 .into_any_element()
         });
         let mut along: Vec<AnyElement> = chips.collect();
@@ -540,84 +541,89 @@ impl Shell {
         let later = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
         let files = self.on_shell(cx, |s, _, cx| s.pick_files(cx));
         let words = div()
-            .flex()
-            .items_start()
-            .gap(space::s8())
             .capture_key_down(cx.listener(Self::words_key))
-            .child(Mark { maker, state, side })
-            .child(div().flex_1().min_w_0().child(composer(&input, spoken)));
-        let foot = div()
-            .flex()
-            .items_center()
-            .gap(space::s4())
-            .pl(side + space::s2())
-            .child(
-                Button::icon("session-give", Sign::Add, "Give it a file")
-                    .size(ButtonSize::Small)
-                    .on_press(files),
-            )
-            .child(quiet)
-            .child(div().flex_1())
-            .when(works && typed && steers, |el| {
-                el.child(
-                    Button::new("session-later", "When it is done")
-                        .size(ButtonSize::Small)
-                        .kind(ButtonKind::Bare)
-                        .keys(if cfg!(target_os = "macos") {
-                            "⌘↩"
-                        } else {
-                            "Ctrl ↩"
-                        })
-                        .on_press(later),
-                )
-            })
-            .when(meets.is_some(), |el| {
-                el.child(
-                    Button::new("session-beside", "Start anyway")
-                        .size(ButtonSize::Small)
-                        .kind(ButtonKind::Bare)
-                        .disabled(!typed)
-                        .on_press(beside),
-                )
-            })
-            .child(if meets.is_some() {
-                Button::new("session-after", "Start after it")
-                    .kind(if typed {
-                        ButtonKind::Main
-                    } else {
-                        ButtonKind::Usual
-                    })
-                    .size(ButtonSize::Small)
+            .child(composer(&input, spoken));
+        let give = Button::icon("session-give", Sign::Add, "Give it a file").on_press(files);
+        let small = |id: &'static str, name: &'static str| {
+            Button::new(id, name)
+                .size(ButtonSize::Small)
+                .kind(ButtonKind::Bare)
+        };
+        let kind = match typed {
+            true => ButtonKind::Main,
+            false => ButtonKind::Usual,
+        };
+        let mut ends = vec![];
+        if works && typed && steers {
+            let keys = match cfg!(target_os = "macos") {
+                true => "⌘↩",
+                false => "Ctrl ↩",
+            };
+            ends.push(
+                small("session-later", "When it is done")
+                    .keys(keys)
+                    .on_press(later),
+            );
+        }
+        if meets.is_some() {
+            ends.push(
+                small("session-beside", "Start anyway")
                     .disabled(!typed)
-                    .on_press(send)
-            } else if stops && !typed {
+                    .on_press(beside),
+            );
+            ends.push(
+                small("session-after", "Start after it")
+                    .kind(kind)
+                    .disabled(!typed)
+                    .on_press(send),
+            );
+        } else if stops && !typed {
+            ends.push(
                 Button::icon("session-stop", Sign::Stop, "Stop")
                     .kind(ButtonKind::Usual)
-                    .size(ButtonSize::Medium)
-                    .on_press(stop)
-            } else {
+                    .on_press(stop),
+            );
+        } else {
+            let starts = self.working.starting;
+            ends.push(
                 Button::icon("session-send", Sign::Send, "Send")
-                    .kind(if typed {
-                        ButtonKind::Main
-                    } else {
-                        ButtonKind::Usual
-                    })
-                    .size(ButtonSize::Medium)
-                    .busy(
-                        self.working
-                            .starting
-                            .then_some(zephium_ui::parts::Turning::Going),
-                    )
-                    .on_press(send)
-            });
+                    .kind(kind)
+                    .busy(starts.then_some(zephium_ui::parts::Turning::Going))
+                    .on_press(send),
+            );
+        }
+        let mut before = vec![];
+        if !waits.is_empty() {
+            let back = small("session-take-back", "Take back")
+                .on_press(self.on_shell(cx, |s, w, cx| s.take_back(w, cx)));
+            before.push(
+                div()
+                    .flex()
+                    .items_start()
+                    .pl(space::s4())
+                    .child(div().flex_1().min_w_0().children(waits))
+                    .child(back)
+                    .into_any_element(),
+            );
+        }
+        let names = names.map(IntoElement::into_any_element).into_iter();
+        let field = Composer {
+            waits: before,
+            along,
+            names: (names.chain(meets.map(IntoElement::into_any_element))).collect(),
+            mark: Some(Mark { maker, state, side }.into_any_element()),
+            words: words.into_any_element(),
+            tools: vec![give.into_any_element(), quiet],
+            ends: ends
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect(),
+            bare: true,
+        };
         Some(
             div()
                 .id("session-field")
                 .w(wide)
-                .flex()
-                .flex_col()
-                .gap(space::s8())
-                .p(space::s8())
                 .on_drop(
                     cx.listener(|s, carry: &zephium_ui::parts::sidebar::Carry, _, cx| {
                         if let zephium_ui::parts::sidebar::Carry::Row { id, .. } = *carry {
@@ -631,28 +637,7 @@ impl Shell {
                     s.give(paths.paths().iter().cloned().map(Given::File).collect(), cx);
                     cx.stop_propagation();
                 }))
-                .when(!waits.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .pl(space::s4())
-                            .child(div().flex_1().min_w_0().children(waits))
-                            .child(
-                                Button::new("session-take-back", "Take back")
-                                    .size(ButtonSize::Small)
-                                    .kind(ButtonKind::Bare)
-                                    .on_press(self.on_shell(cx, |s, w, cx| s.take_back(w, cx))),
-                            ),
-                    )
-                })
-                .when(!along.is_empty(), |el| {
-                    el.child(div().flex().flex_wrap().gap(space::s4()).children(along))
-                })
-                .children(names)
-                .children(meets)
-                .child(words)
-                .child(foot)
+                .child(field)
                 .into_any_element(),
         )
     }
@@ -917,31 +902,4 @@ pub(super) fn clip(title: &str) -> String {
         Some((at, _)) => format!("{}…", title[..at].trim_end()),
         None => title.to_owned(),
     }
-}
-
-fn chip(i: usize, given: &Given, look: &zephium_ui::tokens::Look) -> gpui::Stateful<gpui::Div> {
-    let sign = match given {
-        Given::Card { sign, .. } => *sign,
-        Given::File(_) => Sign::File,
-    };
-    div()
-        .id(("given", i))
-        .flex()
-        .items_center()
-        .gap(space::s6())
-        .h(size::control_m())
-        .pl(space::s8())
-        .rounded(radius::row())
-        .bg(look.fill.quiet)
-        .child(
-            Glyph::new(sign)
-                .size(size::key_sign())
-                .color(look.ink.tertiary),
-        )
-        .child(
-            div()
-                .step(text::label())
-                .text_color(look.ink.primary)
-                .child(clip(&given.title())),
-        )
 }

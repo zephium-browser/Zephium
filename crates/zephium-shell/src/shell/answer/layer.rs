@@ -254,6 +254,26 @@ impl AnswerLayer {
             .collect()
     }
 
+    /// One stretch of a written answer, where it stands among others as a row
+    /// of a conversation.
+    pub(in crate::shell) fn margin_part(
+        &mut self,
+        doc: &AnswerView,
+        part: (super::Stretch, Option<usize>, Option<&Block>),
+        width: f32,
+        trace: &Trace,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let sight = Sight {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale: Scale(1.),
+            look: cx.look(),
+        };
+        self.free = false;
+        self.stretch(doc, part, width, (&sight, trace), false, cx)
+    }
+
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
         Self {
             canvas: Some(canvas.downgrade()),

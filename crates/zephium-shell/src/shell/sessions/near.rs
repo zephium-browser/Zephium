@@ -7,12 +7,12 @@ use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Answered, Asked, ChangedFile, Changes, Head, Plate, Step, Steps};
 use zephium_ui::parts::Turning;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text};
+use zephium_ui::tokens::{size, space, text};
 
 use super::asks::Reading;
 use super::layer::{SessionIntent, SessionLayer, HIGH, WIDE};
 use super::model::{File, Row};
-use super::page::fading;
+use super::page::{fading, yours};
 use super::*;
 
 /// The words, and the room between them and what was done.
@@ -540,7 +540,18 @@ impl SessionLayer {
         let item = |n: usize| work.items.get(n);
         let asked = |words: &str| {
             let words = words.trim().to_owned();
-            look::words(words, text::title(), 12, page.look.ink.primary, page.scale)
+            let words = look::words(
+                words,
+                text::reading(),
+                12,
+                page.look.ink.primary,
+                page.scale,
+            );
+            div()
+                .flex()
+                .justify_end()
+                .pl(size::control_s())
+                .child(yours(words, None, &page.look).flex_shrink_1().min_w_0())
         };
         let drawn = match row {
             Row::Brings => {

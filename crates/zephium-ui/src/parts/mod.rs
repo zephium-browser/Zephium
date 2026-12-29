@@ -9,6 +9,7 @@ pub mod card;
 mod choice;
 mod coming;
 pub mod companion;
+pub mod composer;
 mod dial;
 mod download;
 pub mod field;

@@ -3,8 +3,8 @@
 //! that opens its place closes it.
 
 use gpui::{
-    div, point, px, AnyElement, Bounds, Context, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window,
+    div, point, px, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
+    Pixels, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_ui::parts::Button;
 use zephium_ui::sign::Sign;
@@ -68,9 +68,7 @@ impl Shell {
 
     /// Whether the keyboard is in the card.
     pub(super) fn writes_aside(&self, window: &Window, cx: &gpui::App) -> bool {
-        let talk = self.front.talk.as_ref();
         self.speaks_here(window, cx)
-            || talk.is_some_and(|talk| talk.input.focus_handle(cx).is_focused(window))
     }
 
     /// The card stays while the person goes from page to page, and is about
@@ -79,6 +77,8 @@ impl Shell {
         if self.aside_out() {
             self.keep_speaking(window, cx);
         }
+        self.keep_picking(window, cx);
+        self.tell_dialogue(cx);
         let open = self.aside_out();
         let talks = self.front.talk.is_some();
         if !open && talks && !self.tools.aside.moving() {
@@ -176,7 +176,7 @@ impl Shell {
             return None;
         }
         let card = self.aside_at(whole);
-        let content = self.aside_card(card.size, cx);
+        let content = self.speaking_place(card.size, cx);
         let el = div().absolute().inset_0().child(
             div()
                 .id("aside")
@@ -193,25 +193,5 @@ impl Shell {
                 .children(passes(&self.tools.aside).then(untouched)),
         );
         Some(el.into_any_element())
-    }
-
-    /// What stands in the card. Its first line leaves the face's place free.
-    fn aside_card(&mut self, room: gpui::Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let Some(talk) = self.render_talk(room, cx) else {
-            return self.beside_canvas(room, cx);
-        };
-        // Beside a page the question of a run stands under what was said.
-        let waits = self.flow.stop.is_some().then(|| {
-            let pad = space::s8();
-            let waits = self.waits_here(room.width - pad * 2., cx);
-            div().flex_none().px(pad).pb(space::s8()).children(waits)
-        });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(talk))
-            .children(waits)
-            .into_any_element()
     }
 }

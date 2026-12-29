@@ -26,6 +26,7 @@ mod library;
 mod search;
 mod sessions;
 mod settings;
+mod talk;
 mod tools;
 mod window;
 
@@ -64,6 +65,7 @@ const SCENES: &[(&str, Play)] = &[
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("talk", talk::scenes),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
     ("time", tools::time),

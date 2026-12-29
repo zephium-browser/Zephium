@@ -97,7 +97,7 @@ fn workspace(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
     )
 }
 
-fn fill(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn fill(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "Tokyo in January")?;
     workspace(shots, LONG)?;
     workspace(shots, "Headphones")?;
@@ -141,7 +141,7 @@ fn fill(shots: &mut Shots) -> anyhow::Result<()> {
     })
 }
 
-fn tell(
+pub(super) fn tell(
     shots: &mut Shots,
     step: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
 ) -> anyhow::Result<()> {

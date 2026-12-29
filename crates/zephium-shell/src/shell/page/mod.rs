@@ -7,7 +7,7 @@ mod find;
 mod reading;
 pub(super) mod screen;
 mod site;
-mod talk;
+pub(super) mod talk;
 mod tiles;
 
 use std::sync::Arc;
@@ -44,8 +44,6 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
-    /// What was being written to the agent beside the page before this one.
-    draft: Option<gpui::Entity<zephium_ui::parts::inline::TextareaState>>,
     pub beside: Option<beside::Beside>,
     sides: beside::Sides,
     /// The field's way to the side it belongs to.
@@ -110,7 +108,6 @@ impl Shell {
                 field: was.field,
                 file_task: was.file_task,
                 close_task: was.close_task,
-                draft: was.talk.map(|talk| talk.input).or(was.draft),
                 ..Default::default()
             };
         }
