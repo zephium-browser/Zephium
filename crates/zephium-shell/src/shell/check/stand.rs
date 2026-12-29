@@ -120,7 +120,6 @@ impl<H: Capture> Check<'_, H> {
             self.key("escape")?;
             self.key("escape")?;
             for (tool, state) in [
-                (Tool::Bell, "bell"),
                 (Tool::Tasks, "tasks"),
                 (Tool::Notes, "notes"),
                 (Tool::Time, "time"),

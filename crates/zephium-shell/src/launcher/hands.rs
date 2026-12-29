@@ -60,6 +60,9 @@ impl Launcher {
                 return true;
             }
         }
+        if self.gives.is_some() {
+            return self.key_give(stroke, window, cx);
+        }
         let words = self.typed.trim().to_owned();
         let some = !words.is_empty();
         // Words about one thing are for that thing.
@@ -123,7 +126,7 @@ impl Launcher {
             }
             "k" if keys.secondary(cx) => self.more(window, cx),
             "down" | "up" | "left" | "right" | "home" | "end" => {
-                if !self.walk(key, some || self.listed()) {
+                if !self.walk(key, some || self.listed(), cx) {
                     return false;
                 }
                 self.read_beside(cx);
@@ -236,7 +239,7 @@ impl Launcher {
     }
 
     /// The arrows. Among words they belong to the words, but for up and down.
-    fn walk(&mut self, key: &str, some: bool) -> bool {
+    fn walk(&mut self, key: &str, some: bool, cx: &Context<Self>) -> bool {
         self.by_keys = true;
         if some {
             let many = self.many();
@@ -254,7 +257,7 @@ impl Launcher {
                 _ => return false,
             });
             if self.rests.is_none() {
-                self.under_chosen();
+                self.under_chosen(cx);
             }
             self.scroll_to_chosen();
             return true;

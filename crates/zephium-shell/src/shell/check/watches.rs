@@ -53,7 +53,7 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.wait("watch changed", |s| {
             matches!(s.findings().as_slice(), [(_,f)] if f.before.as_deref()==Some("949 USD") && f.after=="849 USD")
         }).await?);
-        self.update(|s, _, cx| s.show_panel(Some(places::Panel::Needs), cx))?;
+        self.update(|s, _, cx| s.show_bell(cx))?;
         self.picture("watch-finding", None).await?;
         let at = self
             .update(|s, _, _| s.connected.watch.seen.get())?

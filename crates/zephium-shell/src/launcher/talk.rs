@@ -54,8 +54,21 @@ impl Launcher {
                     talk.run = Some(run);
                 }
                 this.heard(cx);
+                this.show_what_waits(window, cx);
             });
         }));
+    }
+
+    /// The line is for a question, and nothing else is there.
+    pub(super) fn begin_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to_talk("".into(), None, window, cx);
+        if let Some(talk) = &mut self.talk {
+            talk.told.going = false;
+        }
+    }
+
+    pub(super) fn asks_first(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.asked.is_empty())
     }
 
     /// Reads what came of a run.
@@ -67,6 +80,21 @@ impl Launcher {
         }
         self.turn_to_talk(run.name.clone().into(), Some(id), window, cx);
         self.heard(cx);
+        self.show_what_waits(window, cx);
+    }
+
+    /// The answer waits for a page or a yes, and no window is there for it.
+    pub(super) fn needs_window(&self) -> bool {
+        let waits = self.talk.as_ref().is_some_and(|talk| talk.told.waits);
+        waits && self.doing.is_none() && self.around.alone()
+    }
+
+    /// Opens the window at this answer, which says what it waits for. Nobody
+    /// who is somewhere else is taken there: then it waits in the launcher.
+    pub(super) fn show_what_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_window() {
+            self.talk_there(window, cx);
+        }
     }
 
     fn turn_to_talk(
@@ -205,6 +233,9 @@ impl Launcher {
         let Some(talk) = &self.talk else {
             return div().into_any_element();
         };
+        if talk.asked.is_empty() {
+            return self.nothing("The answer comes here. It goes on when you leave.", cx);
+        }
         let quiet = |words: SharedString| {
             div()
                 .step(text::body())
@@ -297,6 +328,10 @@ impl Launcher {
             press,
         };
         let mut left = Vec::with_capacity(3);
+        if talk.asked.is_empty() {
+            let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
+            left.push(deed("do-back", "Back", Sign::Back, "Esc".into(), back));
+        }
         if !talk.told.going && !talk.told.words.is_empty() {
             let copy = self.press(cx, |this, _, cx| this.copy_answer(cx));
             left.push(deed("do-copy", "Copy", Sign::Copy, "↩".into(), copy));

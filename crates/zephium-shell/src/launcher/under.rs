@@ -97,7 +97,7 @@ impl Launcher {
     }
 
     /// The words rest, or the keys went on to another row.
-    pub(super) fn under_chosen(&mut self) {
+    pub(super) fn under_chosen(&mut self, cx: &gpui::App) {
         let At::Row(at) = self.at else { return };
         if at >= self.rows.len() || !self.is_few() {
             return;
@@ -111,8 +111,11 @@ impl Launcher {
             return;
         }
         let (does, of) = if self.has_more(&of) && !matches!(of.what, What::Files(_)) {
-            let all = self.all(&of, "").into_iter().skip(1);
-            let does = all.filter(|row| row.what != What::Do(Doing::AskWord));
+            let all = self.all(&of, "", cx).into_iter().skip(1);
+            let does = all.filter(|row| {
+                use Doing::{AskWord, Keys, NoKeys};
+                !matches!(row.what, What::Do(AskWord | Keys(_) | NoKeys))
+            });
             (does.take(DEEDS).collect(), Some(of))
         } else {
             (Vec::new(), None)

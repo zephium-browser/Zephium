@@ -2,6 +2,7 @@
 //! material: the line one types in, a page at a glance, something that was
 //! copied, and the foot. All of it has one size that never changes.
 
+mod keys;
 mod list;
 mod piece;
 
@@ -22,6 +23,7 @@ use crate::parts::{Handler, Held, KeyHint, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook};
 
+pub use keys::KeyCaps;
 pub use list::{Choice, Kept, KeptDay};
 pub use piece::{Origin, Piece, PieceLook};
 

@@ -1239,7 +1239,7 @@ impl<H: Capture> Check<'_, H> {
             "proposal waits",
             !self.update(|s, _, _| s.has_places().1)?
         ));
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.update(|s, _, cx| s.show_bell(cx))?;
         self.picture("20-needs", None).await?;
         self.update(|s, w, cx| {
             let keep = PlaceIntent::Decide {

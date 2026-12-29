@@ -27,6 +27,7 @@ use zephium_shell::launcher::{
 
 use super::{front, CardHost, Closing, Desktop, Link, Rescue, State};
 
+mod keys;
 #[cfg(feature = "measure")]
 mod walk;
 
@@ -41,6 +42,8 @@ pub(super) struct Launch {
     reader: RefCell<Option<(u64, zephium_core::ids::ProfileId, Rc<Reader>)>>,
     /// Where the last window was, for when none is open.
     scope: Cell<Option<Scope>>,
+    /// What was asked while no window was open, and wasn't read yet.
+    asked: Rc<RefCell<Vec<ResourceId>>>,
     sites: Pictures,
     /// Pages as they were seen last, by their address.
     pages: Pictures,
@@ -55,6 +58,7 @@ impl Launch {
             private_origin: None,
             reader: RefCell::new(None),
             scope: Cell::new(None),
+            asked: Rc::default(),
             sites: Rc::default(),
             pages: Rc::default(),
         }
@@ -277,20 +281,64 @@ impl Around for Launch {
     }
 
     fn works(&self, cx: &App) -> Vec<Work> {
-        self.shell(cx, |shell| shell.over_works())
-            .unwrap_or_default()
+        if let Some(works) = self.shell(cx, |shell| shell.over_works()) {
+            return works;
+        }
+        let Some(over) = self.over() else {
+            return Vec::new();
+        };
+        let asked = self.asked.borrow();
+        let runs = over.runs().borrow().clone();
+        let own = runs.entries.values().rev();
+        // What waits for a yes is a question already.
+        let own = own.filter(|run| run.by.is_none() && run.permission.is_none());
+        let own = own.filter(|run| run.live || asked.contains(&run.key.run));
+        own.map(|run| zephium_shell::launcher::work_of(run))
+            .collect()
     }
 
     fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>> {
-        self.shell(cx, |shell| shell.over_ask(words, cx))
+        if let Some(asked) = self.shell(cx, |shell| shell.over_ask(words, cx)) {
+            return Some(asked);
+        }
+        self.over()?;
+        let (at, words, asked) = (self.at(), words.to_owned(), self.asked.clone());
+        Some(cx.spawn(async move |_| {
+            let (over, scope) = at.await?;
+            let run = over.ask(scope, words).await?.run;
+            asked.borrow_mut().push(run);
+            Some(run)
+        }))
     }
 
     fn told(&self, run: ResourceId, cx: &App) -> Option<Told> {
-        self.shell(cx, |shell| shell.over_told(run))?
+        if let Some(told) = self.shell(cx, |shell| shell.over_told(run)) {
+            return told;
+        }
+        let runs = self.over()?.runs().borrow().clone();
+        let told = zephium_shell::launcher::told_of(runs.entries.get(&run)?);
+        if !told.going {
+            // It is being read.
+            self.asked.borrow_mut().retain(|asked| *asked != run);
+        }
+        Some(told)
+    }
+
+    fn alone(&self) -> bool {
+        self.window().is_none()
     }
 
     fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
-        let app = self.window()?.app.upgrade()?;
+        let Some(window) = self.window() else {
+            let mut runs = self.over()?.runs();
+            let hears = cx.spawn(async move |cx| {
+                while runs.changed().await.is_ok() {
+                    cx.update(|cx| news(cx));
+                }
+            });
+            return Some(Subscription::new(move || drop(hears)));
+        };
+        let app = window.app.upgrade()?;
         let shell = app.read(cx).shell.clone();
         Some(zephium_shell::Shell::over_hear(&shell, news, cx))
     }
@@ -420,6 +468,15 @@ impl Around for Launch {
                 let shell = app.read(cx).shell.clone();
                 shell.update(cx, |shell, cx| shell.over_focus(round, cx));
                 Task::ready(true)
+            }
+            Change::NoKeys(command) => {
+                use zephium_host::settings::SettingChange;
+                let none = SettingChange::Bind {
+                    command: command.to_owned(),
+                    accelerator: None,
+                    replace: None,
+                };
+                settles(profile.settings.ask(none), cx)
             }
             Change::Window(_)
             | Change::Settings(_)
@@ -720,47 +777,8 @@ impl Desktop {
         if !keys {
             return;
         }
-        // Keep the origin immutable through asynchronous clipboard actions and
-        // a second shortcut that switches the already open panel to history.
         self.0.borrow_mut().launcher = Some(panel.clone());
-        let private = RefCell::new(None::<Panel>);
-        zephium_shell::launcher::install(cx, move |command, cx| {
-            let Some(desktop) = launch.desktop.upgrade() else {
-                return;
-            };
-            let origin = {
-                let Ok(state) = desktop.try_borrow() else {
-                    return;
-                };
-                let Some(session) = &state.session else {
-                    return;
-                };
-                if state.requests.is_closed() {
-                    return;
-                }
-                let active = cx.active_window();
-                session
-                    .windows
-                    .iter()
-                    .find(|w| Some(w.handle) == active)
-                    .or_else(|| session.windows.last())
-                    .filter(|w| w.private)
-                    .map(|w| w.profile)
-            };
-            if !panel.is_open() && !private.borrow().as_ref().is_some_and(Panel::is_open) {
-                private.replace(origin.map(|id| {
-                    let mut around = Launch::new(&Desktop(desktop));
-                    around.private_origin = Some(id);
-                    Panel::new(Rc::new(around), Computer::default())
-                }));
-            }
-            let panel = private.borrow().clone().unwrap_or_else(|| panel.clone());
-            if command == zephium_core::commands::CLIPBOARD {
-                panel.toggle_copied(cx);
-            } else {
-                panel.toggle(cx);
-            }
-        });
+        keys::install(core, launch, panel, cx);
     }
 
     /// Only the first window can consume this, and only once. Frame callbacks

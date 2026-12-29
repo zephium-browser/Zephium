@@ -27,7 +27,7 @@ use zephium_ui::parts::{menus_open, Avatar, Body, Button, Ground, Menu, Opens, P
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space};
 
-use super::places::{settings::Group, Panel};
+use super::places::{bell::Bell, settings::Group, Panel};
 use super::side::drag_area;
 use super::{Chrome, Shell};
 use crate::model as m;
@@ -45,7 +45,6 @@ pub(in crate::shell) enum Tool {
     Downloads,
     Extensions,
     Passwords,
-    Bell,
 }
 
 impl Tool {
@@ -64,7 +63,7 @@ impl Tool {
     fn in_card(self) -> bool {
         matches!(
             self,
-            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Extensions | Self::Bell
+            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Extensions
         )
     }
 
@@ -91,7 +90,6 @@ impl Tool {
             Self::Downloads => "Downloads",
             Self::Extensions => "Extensions",
             Self::Passwords => "Passwords",
-            Self::Bell => "Notifications",
         }
     }
 
@@ -106,7 +104,6 @@ impl Tool {
             Self::Downloads => Sign::DownloadsFull,
             Self::Extensions => Sign::ExtensionsFull,
             Self::Passwords => Sign::PasswordsFull,
-            Self::Bell => Sign::BellFull,
         }
     }
 
@@ -118,7 +115,7 @@ impl Tool {
             Self::History => "tool.history",
             Self::Bookmarks => "tool.bookmarks",
             Self::Downloads => "tool.downloads",
-            Self::Home | Self::Extensions | Self::Passwords | Self::Bell => "",
+            Self::Home | Self::Extensions | Self::Passwords => "",
         }
     }
 
@@ -153,7 +150,6 @@ impl Tool {
             Self::Bookmarks => Panel::Bookmarks,
             Self::Downloads => Panel::Downloads,
             Self::Extensions => Panel::Extensions,
-            Self::Bell => Panel::Needs,
         })
     }
 }
@@ -177,6 +173,7 @@ pub(in crate::shell) struct Tools {
     pub(super) presses: usize,
     pub(super) saved: usize,
     slip: Place,
+    pub(super) bell: Bell,
     /// How often the person's menu was asked for by key.
     pub(super) person_asked: usize,
     /// How far the system's buttons reach into the window from the left.
@@ -186,7 +183,7 @@ pub(in crate::shell) struct Tools {
 }
 
 impl Tools {
-    pub(super) fn new(hidden: bool, pins: &PreferenceValue) -> Self {
+    pub(super) fn new(hidden: bool, pins: &PreferenceValue, cx: &mut Context<Shell>) -> Self {
         let way = |there: bool| {
             let way = Opening::sidebar();
             if there {
@@ -207,6 +204,7 @@ impl Tools {
             presses: 0,
             saved: 0,
             slip: Place::default(),
+            bell: Bell::new(cx),
             person_asked: 0,
             corner: px(0.),
             #[cfg(windows)]
@@ -334,7 +332,7 @@ impl Shell {
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match tool {
             Tool::Home => self.home_card(window, cx),
-            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
+            Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
                 let Some(panel) = tool.whole() else {
                     return div().into_any_element();
                 };
@@ -597,7 +595,6 @@ impl Shell {
         Tool::FIRST
             .into_iter()
             .chain(Tool::MORE)
-            .chain([Tool::Bell])
             .find(|tool| tool.whole() == Some(open) || group.is_some() && tool.settings() == group)
     }
 
@@ -733,7 +730,12 @@ impl Shell {
             .group(rows.collect())
     }
 
-    fn tool_line(&self, out: f32, cx: &Context<Self>) -> impl IntoElement {
+    fn tool_line(
+        &mut self,
+        out: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let private = self.store.link.private;
         let chosen = self.chosen_tool();
         // What would be kept is not offered where nothing is.
@@ -773,9 +775,20 @@ impl Shell {
         .asked(self.tools.person_asked);
         let bell = (!private).then(|| {
             let (waits, happened) = self.bell(cx);
-            self.tool_button(Tool::Bell, chosen == Tool::Bell, cx)
-                .waits(waits > 0)
-                .news(happened > 0)
+            let (most, list) = self.bell_panel(window, cx);
+            Opens::new(
+                "bell",
+                move |open, press| {
+                    ToolButton::new("Notifications", Sign::BellFull)
+                        .waits(waits > 0)
+                        .news(happened > 0)
+                        .open(open)
+                        .on_press(move |window, cx| press(window, cx))
+                },
+                Body::Fits(most, list),
+            )
+            .beside(true)
+            .kept(&self.tools.bell.flyout)
         });
         let rest = div().id("side-rest").flex_1().w_full();
         div()
@@ -842,7 +855,7 @@ impl Shell {
         } else {
             self.side.put_away();
         }
-        side.child(self.tool_line(layout.out, cx))
+        side.child(self.tool_line(layout.out, window, cx))
             .child(self.corner_button(window, cx))
             .child(self.follow_pointer(cx))
             .into_any_element()

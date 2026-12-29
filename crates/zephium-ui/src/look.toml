@@ -356,6 +356,9 @@ menu_wide = 220
 menu_max = 440
 # A workspace at a glance.
 peek = 296
+# What comes out of the bell, and how high it may grow.
+notices = 340
+notices_high = 560
 indent = 26
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.
@@ -431,6 +434,8 @@ launcher_line = 58
 # Something large where one thing is shown, and the mark in the line.
 launcher_app = 44
 launcher_mark = 26
+# A key that is being given to something.
+launcher_key = 52
 # The picture of the chosen page, in the room a short list leaves.
 launcher_picture = [256, 160]
 # The list of what was copied. The chosen thing has the rest.

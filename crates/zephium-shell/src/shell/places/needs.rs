@@ -8,7 +8,7 @@ use zephium_host::watching::{Key as WatchKey, WatchAsk};
 use zephium_ui::parts::{ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
 
-use super::{Panel, PlaceIntent, TaskState};
+use super::{PlaceIntent, TaskState};
 use crate::model::{CardId, ResourceId, SpaceId, WorkspaceId};
 use crate::shell::ask::{self, Question};
 use crate::shell::connect::agent;
@@ -59,6 +59,22 @@ pub(in crate::shell) enum Act {
     Watch(WatchAsk),
     Got(SharedString),
     Notification(u64, crate::shell::page_notices::Response),
+}
+
+impl Act {
+    /// Whether it leads somewhere else, and is not dealt with on the spot.
+    pub(super) fn goes(&self) -> bool {
+        use crate::shell::page_notices::Response;
+        matches!(
+            self,
+            Self::Open(_)
+                | Self::Page(_)
+                | Self::Task(_)
+                | Self::Space(_)
+                | Self::Finding(_, _, true)
+                | Self::Notification(_, Response::Open)
+        )
+    }
 }
 
 /// One line of the bell.
@@ -248,7 +264,7 @@ impl Shell {
         if let Some(card) = page.next() {
             self.need_act(&Act::Page(card), window, cx);
         } else if self.answers_here(run) {
-            self.bring(Panel::Needs, cx);
+            self.show_bell(cx);
         } else {
             self.place_intent(PlaceIntent::OpenTask(run), window, cx);
         }

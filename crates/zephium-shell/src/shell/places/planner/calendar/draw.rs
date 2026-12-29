@@ -443,6 +443,37 @@ impl Shell {
             };
             div().ml(-space::s4()).child(head)
         });
+        let most = size::row() * (FEW as f32 + 1.5)
+            + if count > 0 {
+                place::row()
+            } else {
+                Pixels::ZERO
+            };
+        // Near an edge the list goes on past, a row is only half seen.
+        let here = here.into_iter().map(|row| (size::row(), row));
+        let head = head.map(|head| (place::row(), head.into_any_element()));
+        let rows = rows.into_iter().map(|row| (size::row(), row));
+        let lines: Vec<_> = here.chain(head).chain(rows).collect();
+        let full: Pixels = lines.iter().map(|(high, _)| *high).sum();
+        let gone = -cal.above.offset().y;
+        let mut top = -gone;
+        let lines: Vec<_> = lines
+            .into_iter()
+            .map(|(high, line)| {
+                let over = high * 1.5;
+                let mut seen: f32 = 1.;
+                if side && full > most {
+                    if gone > Pixels::ZERO {
+                        seen = seen.min((top + high) / over);
+                    }
+                    if gone < full - most {
+                        seen = seen.min((most - top) / over);
+                    }
+                }
+                top += high;
+                div().flex_none().opacity(seen.clamp(0., 1.)).child(line)
+            })
+            .collect();
         let lists = div()
             .id("without-an-hour")
             .role(gpui::Role::List)
@@ -452,13 +483,10 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .when(side, |el| {
-                el.flex_none()
-                    .max_h(size::row() * (FEW as f32 + 1.5) + place::row())
+                el.flex_none().max_h(most).track_scroll(&cal.above)
             })
             .when(!side, |el| el.flex_1())
-            .children(here)
-            .children(head)
-            .children(rows);
+            .children(lines);
         list.child(lists).into_any_element()
     }
 

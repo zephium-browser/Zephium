@@ -670,7 +670,12 @@ impl Shell {
                     move |this, _, cx| {
                         this.browse_then(
                             Wish::Profiles(ProfileAsk::Remove(id)),
-                            |this, done, cx| this.profile_gone(done, cx),
+                            move |this, done, cx| {
+                                if done.is_ok() {
+                                    crate::launcher::left(id, cx);
+                                }
+                                this.profile_gone(done, cx)
+                            },
                             cx,
                         )
                     },

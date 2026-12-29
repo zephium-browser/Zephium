@@ -8,6 +8,7 @@ mod big;
 pub mod clipboard;
 pub mod files;
 pub mod helper;
+pub mod keyboard;
 mod lines;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -28,11 +29,11 @@ use self::windows as system;
 #[cfg(target_os = "macos")]
 use mac as system;
 
-#[cfg(target_os = "windows")]
-pub use system::round;
-pub use system::Front;
 #[cfg(target_os = "macos")]
-pub use system::SpaceKey;
+pub use system::OwnKey;
+#[cfg(target_os = "windows")]
+pub use system::{named_here, round, writes, Ear};
+pub use system::{Before, Front};
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
 /// covers what is below, already multiplied.

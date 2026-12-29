@@ -26,6 +26,7 @@ mod library;
 mod search;
 mod sessions;
 mod settings;
+mod side;
 mod tools;
 mod window;
 
@@ -98,6 +99,7 @@ const SCENES: &[(&str, Play)] = &[
     ("passwords", settings::passwords),
     ("everywhere", settings::everywhere),
     ("blank", blank::scenes),
+    ("side", side::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),

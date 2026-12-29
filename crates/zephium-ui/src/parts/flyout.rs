@@ -260,8 +260,27 @@ impl Flyout {
         self.open
     }
 
+    /// The same while it still fades away.
+    pub fn is_out(&self) -> bool {
+        self.open || self.opening.shown().seen > 0.
+    }
+
+    /// Opens at its button, asked for from elsewhere.
+    pub fn open(&mut self, window: &mut Window, cx: &mut App) {
+        self.turn(true, window, cx);
+    }
+
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
         self.turn(false, window, cx);
+    }
+
+    /// The menu of something inside it is out, so a press there is still
+    /// about it.
+    fn holds(&self, at: Point<Pixels>) -> bool {
+        MENUS.with_borrow(|menus| {
+            let mut there = menus.iter().filter_map(Weak::upgrade);
+            there.any(|menu| !Rc::ptr_eq(&menu, &self.out) && menu.get().contains(&at))
+        })
     }
 
     /// Opens where the pointer is.
@@ -293,6 +312,8 @@ pub enum Body {
     Menu(Menu),
     /// Anything of a known size.
     Panel(Size<Pixels>, AnyElement),
+    /// Anything as high as it needs, up to the height given here.
+    Fits(Size<Pixels>, AnyElement),
 }
 
 /// The side of its button it comes from.
@@ -315,6 +336,12 @@ pub(super) fn panel(
     content: impl IntoElement,
     cx: &App,
 ) -> Div {
+    raised(shown, from, content, cx)
+        .w(whole.width)
+        .h(whole.height)
+}
+
+fn raised(shown: Shown, from: From, content: impl IntoElement, cx: &App) -> Div {
     let look = cx.look();
     let left = 1. - shown.way;
     let rise = motion::menu_rise() * left;
@@ -331,8 +358,6 @@ pub(super) fn panel(
         .flex()
         .flex_col()
         .flex_none()
-        .w(whole.width)
-        .h(whole.height)
         .opacity(shown.seen)
         .bg(look.tone.overlay)
         .shadow(look.shadow(Depth::Overlay))
@@ -582,6 +607,10 @@ fn surface(
     let mut going = None;
     let content = match body {
         Body::Panel(size, content) => panel(size, shown, from, content, cx).into_any_element(),
+        Body::Fits(most, content) => raised(shown, from, content, cx)
+            .w(most.width)
+            .max_h(most.height)
+            .into_any_element(),
         Body::Menu(mut menu) => {
             lines = menu.lines();
             let rows = flyout.read(cx).rows.clone();
@@ -657,7 +686,8 @@ fn surface(
             })
             .on_mouse_down_out(move |event, window, cx| {
                 let on = |bounds: &Cell<Bounds<Pixels>>| bounds.get().contains(&event.position);
-                if !out.read(cx).open || on(&trigger) || on(&seen) {
+                let mine = out.read(cx);
+                if !mine.open || on(&trigger) || on(&seen) || mine.holds(event.position) {
                     return;
                 }
                 // A press outside only closes the menu, unless it is meant
@@ -718,6 +748,7 @@ pub struct Opens {
     body: Body,
     asked: usize,
     beside: Option<Align>,
+    flyout: Option<Entity<Flyout>>,
 }
 
 impl Opens {
@@ -735,7 +766,14 @@ impl Opens {
             body,
             asked: 0,
             beside: None,
+            flyout: None,
         }
+    }
+    /// Its owner keeps what it remembers, to know when it is out and to close
+    /// it.
+    pub fn kept(mut self, flyout: &Entity<Flyout>) -> Self {
+        self.flyout = Some(flyout.clone());
+        self
     }
     /// Stands to the right of the button, their tops in one line, or their
     /// feet when the button is at the foot of the window.
@@ -758,8 +796,9 @@ impl Opens {
 
 impl RenderOnce for Opens {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let flyout =
-            window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx));
+        let flyout = self.flyout.unwrap_or_else(|| {
+            window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx))
+        });
         let heard = window.use_keyed_state((self.id.clone(), "asked"), cx, |_, _| self.asked);
         if *heard.read(cx) != self.asked {
             heard.update(cx, |heard, _| *heard = self.asked);

@@ -911,10 +911,6 @@ impl Books {
 
 impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(in crate::shell) fn notes_kept(&self) -> usize {
-        self.books.items.len()
-    }
-    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
             .note
@@ -926,6 +922,7 @@ impl super::PlacesState {
 
 #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
 impl Shell {
+    #[cfg(test)]
     pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.show_notes(w, cx)
     }

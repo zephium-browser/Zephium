@@ -56,4 +56,5 @@ pub mod memory;
 pub mod migration;
 pub mod moments;
 pub mod over;
+pub mod own_keys;
 pub mod voice;

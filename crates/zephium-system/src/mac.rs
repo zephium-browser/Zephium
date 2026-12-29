@@ -35,7 +35,7 @@ pub use board::{
     ask_to_paste, grab, in_front, keep_out_of_backups, may_paste, named, paste, untouched, Board,
     NOT_FOR_HISTORY,
 };
-pub use keys::SpaceKey;
+pub use keys::{holding, is_kept, pressed, sign, OwnKey};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use signed::signed;
@@ -319,6 +319,30 @@ fn look(words: &[String], within: Option<&str>, many: usize) -> Option<Vec<File>
         }
     }
     Some(found)
+}
+
+/// The program a person was in, to bring it forward again later. There is
+/// none while they are in this one.
+pub struct Before(String);
+
+impl Before {
+    pub fn now() -> Option<Self> {
+        autoreleasepool(|_| {
+            let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            let own = front.processIdentifier() == std::process::id().cast_signed();
+            id_of(&front).filter(|_| !own).map(Self)
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether it is still there to go back to.
+    pub fn go_back(&self) -> bool {
+        let path = autoreleasepool(|_| Some(of(&self.0)?.bundleURL()?.path()?.to_string()));
+        path.map(|path| open(&path, true)).is_some()
+    }
 }
 
 /// Where the person was. A panel over other apps never takes that from them
