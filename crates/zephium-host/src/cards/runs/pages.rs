@@ -29,6 +29,8 @@ pub(super) struct Web {
     /// Reads waiting for that; showing a page gives way to them.
     pub wanted: Arc<AtomicUsize>,
     pub held: Held,
+    /// Pages the reader was at that may be opened as well.
+    opens: std::sync::Mutex<HashSet<String>>,
 }
 
 /// The page whose offers the run may still take up. No other page comes into
@@ -151,7 +153,32 @@ impl Web {
             watched: Arc::default(),
             wanted: Arc::default(),
             held,
+            opens: Default::default(),
         }
+    }
+
+    pub fn opens(&self, url: &str) -> bool {
+        self.opens.lock().is_ok_and(|urls| urls.contains(url))
+    }
+
+    /// Reads a page that kept the reader out as the page it is.
+    pub async fn open(&self, key: Key, url: &url::Url, runs: &Runs) -> Result<Found> {
+        let asked = self.opens.lock().map(|mut urls| urls.remove(url.as_str()));
+        if !asked.unwrap_or_default() {
+            return Err(Error::Unavailable);
+        }
+        let real = real::Real {
+            engine: &runs.engine,
+            partition: runs.search.partition(),
+            native: runs.jobs.actions.get().ok_or(Error::Unavailable)?,
+            reader: self.reader().await,
+            sites: &runs.jobs.sites,
+            refuses_cookies: runs.rules().refuses_cookies(),
+        };
+        let admits = |to: &str| {
+            url::Url::parse(to).is_ok_and(|to| public_page(&to)) && runs.allowed_site(to)
+        };
+        real.read(key, url, &admits).await
     }
 
     pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -182,7 +209,17 @@ impl Web {
         other: Option<zephium_search::ResultReader>,
         runs: &Runs,
     ) -> Result<Found> {
+        if runs.jobs.sites.is_shut(url.as_str()) {
+            return Err(Error::Unavailable);
+        }
         let deadline = Instant::now() + Duration::from_secs(8);
+        let opens = || {
+            if let Ok(mut urls) = self.opens.lock()
+                && urls.len() < 64
+            {
+                urls.insert(url.to_string());
+            }
+        };
         let own = match fetch::read_page(self.reader().await, url.clone(), deadline, &|u| {
             public_page(u) && runs.allowed_site(u.as_str())
         })
@@ -198,9 +235,18 @@ impl Web {
             Err(PageRefusal::Read(ReadRefusal::Status(StatusRefusal::Missing))) => {
                 return Err(Error::Missing)
             }
-            Err(PageRefusal::Robots | PageRefusal::Read(_)) => return Err(Error::Unavailable),
+            Err(why) => {
+                if why == PageRefusal::Read(ReadRefusal::Status(StatusRefusal::Challenge)) {
+                    runs.jobs.sites.shut(url.as_str());
+                }
+                if real::may_open(&why) {
+                    opens();
+                }
+                return Err(Error::Unavailable);
+            }
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();
+        opens();
         if own.as_ref().is_some_and(|f| length(f) >= ENOUGH) {
             return own.ok_or(Error::Unavailable);
         }
@@ -353,6 +399,23 @@ fn offers(records: &[String]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The press that refuses optional cookies, where the page offers one plainly.
+/// The policy that judges every click has to call it harmless too.
+pub(super) fn plain_refusal(read: &page_reader::PageRead) -> Option<steps::PlannedStep> {
+    let look = read.observation();
+    let target = consent::refusal(look)?;
+    let step = StepRequest {
+        verb: Verb::Click,
+        read: read.id(),
+        target: None,
+        direction: None,
+        value: None,
+    };
+    steps::plan(look, read.frame(), Some(target), &step)
+        .ok()
+        .filter(|plan| matches!(plan.resolved.effect, StepEffect::Read))
 }
 
 impl Runs {
@@ -575,22 +638,7 @@ impl Runs {
                     Ok(Banner::None)
                 }
             };
-            let Some(target) = consent::refusal(look).filter(|_| may) else {
-                return stays();
-            };
-            let step = StepRequest {
-                verb: Verb::Click,
-                read: read.read,
-                target: None,
-                direction: None,
-                value: None,
-            };
-            // The same policy that judges every click has to call this one
-            // harmless too.
-            let Some(plan) = steps::plan(look, kept.frame(), Some(target), &step)
-                .ok()
-                .filter(|plan| matches!(plan.resolved.effect, StepEffect::Read))
-            else {
+            let Some(plan) = plain_refusal(&kept).filter(|_| may) else {
                 return stays();
             };
             if !self.untouched(page).await {

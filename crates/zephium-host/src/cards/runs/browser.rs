@@ -213,6 +213,9 @@ impl Host {
                 && !visible.holds(s.card)
                 && asked.is_some_and(|t| t.elapsed() > PATIENCE)
             {
+                if mode == ReadMode::Public && self.web.opens(&url) {
+                    return Err(Error::Missing);
+                }
                 // Its workspace is closed, or the window has no room for it.
                 waiting = Some(NeedsPage::say(s.card, &self.events)?);
             }
@@ -794,6 +797,16 @@ impl w::Host for Host {
         self.runs.check(key)?;
         Ok(found)
     }
+    fn opens(&self, url: &str) -> bool {
+        self.web.opens(&page_url(url))
+    }
+    async fn open_result(&self, key: Key, url: String) -> Result<w::Found> {
+        self.runs.check(key)?;
+        let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
+        let found = self.web.open(key, &address, &self.runs).await?;
+        self.runs.check(key)?;
+        Ok(found)
+    }
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
@@ -844,7 +857,17 @@ impl w::Host for Host {
                     let words = found.passages.iter().map(|p| p.text.as_str());
                     return reading(words.collect::<Vec<_>>().join("\n"));
                 }
-                let read = self.page(key, mode, s, url);
+                let read = async {
+                    match self.page(key, mode, s, url.clone()).await {
+                        // No window has room for it, and it needs none.
+                        Err(Error::Missing) if mode == ReadMode::Public && self.opens(&url) => {
+                            let found = self.open_result(key, url).await?;
+                            let words = found.passages.iter().map(|p| p.text.as_str());
+                            reading(words.collect::<Vec<_>>().join("\n"))
+                        }
+                        read => read,
+                    }
+                };
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
                     read = read => read,

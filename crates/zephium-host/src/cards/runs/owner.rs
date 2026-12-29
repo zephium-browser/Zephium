@@ -113,6 +113,9 @@ pub struct RunView {
     pub asks: Option<w::Asks>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
+    /// Pages being read that show themselves only to a browser, and are open
+    /// in one where nobody looks.
+    pub opening: Vec<String>,
     /// The step of the plan each search serves, counted from 0.
     pub serves: HashMap<CardId, usize>,
     pub reading: Option<CardId>,
@@ -754,6 +757,7 @@ impl RunView {
             asks,
             read,
             results,
+            opening,
             serves,
             reading,
             needs_page,
@@ -796,6 +800,7 @@ impl RunView {
             || !findings.iter().eq(&before.findings)
             || *read != before.read
             || *results != before.results
+            || *opening != before.opening
             || *serves != before.serves
     }
     // Charge checkpoint payload once, outside the watch lock. Count bytes
@@ -922,6 +927,7 @@ impl RunView {
             serves: HashMap::new(),
             reading: None,
             needs_page: None,
+            opening: vec![],
             waiting: vec![],
             show: None,
             permission: None,
@@ -1164,8 +1170,12 @@ impl RunView {
                 }
             }
             Update::Agent(Event::Result(id, url, fetch)) => {
+                self.opening.retain(|open| *open != url);
+                if matches!(fetch, Fetch::Opening) {
+                    self.opening.push(url.clone());
+                }
                 let fate = match fetch {
-                    Fetch::Reading => Fate::Reading,
+                    Fetch::Reading | Fetch::Opening => Fate::Reading,
                     Fetch::Read(_) => Fate::Read,
                     Fetch::Failed => Fate::Failed,
                 };
@@ -1197,6 +1207,7 @@ impl RunView {
                 self.needs_page = None;
                 self.waiting.clear();
                 self.reading = None;
+                self.opening.clear();
                 self.show = None;
                 self.error = result.err();
                 self.state = result.unwrap_or(TaskState::Waiting);

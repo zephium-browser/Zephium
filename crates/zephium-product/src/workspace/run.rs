@@ -658,6 +658,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             work: flow::Work::default(),
             queries: vec![],
             familiar: None,
+            opened: 0,
             began: std::time::Instant::now(),
             waited: Duration::ZERO,
         }
@@ -1078,6 +1079,8 @@ pub struct Run<H> {
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
     familiar: Option<Vec<String>>,
+    /// Results that were opened in a browser so far.
+    opened: u8,
     began: std::time::Instant,
     waited: Duration,
 }

@@ -55,19 +55,96 @@ const SERVICE: &str = "http://127.0.0.1:8787";
 const SEARCH: usize = 5_000;
 static SPENT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "macos")]
+mod browser;
+
 /// What was read once is read again from here, after as long as it took.
 struct Web {
     reader: zephium_public_fetch::PublicReader,
     routes: zephium_public_fetch::RouteSource,
     plain: reqwest::Client,
     kept: PathBuf,
+    #[cfg(target_os = "macos")]
+    pages: Arc<browser::Pages>,
+    sites: real::Sites,
+}
+fn told(found: Found) -> Value {
+    let passages = found.passages.iter().map(|p| json!([p.heading, p.text]));
+    json!({"title": found.title, "dated": found.dated, "picture": found.picture,
+        "passages": passages.collect::<Vec<_>>()})
+}
+fn found(page: &Value) -> Result<Found> {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let passages = page["passages"].as_array().ok_or(Error::Unavailable)?;
+    Ok(Found {
+        title: text(&page["title"]).unwrap_or_default(),
+        dated: text(&page["dated"]),
+        picture: text(&page["picture"]),
+        passages: (passages.iter())
+            .map(|p| Passage {
+                heading: p[0].as_bool().unwrap_or_default(),
+                text: text(&p[1]).unwrap_or_default(),
+            })
+            .collect(),
+    })
 }
 impl Web {
-    async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
+    fn new(kept: PathBuf, #[cfg(target_os = "macos")] pages: Arc<browser::Pages>) -> Self {
+        let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+        routes.set_app_proxy(None);
+        Self {
+            reader: zephium_public_fetch::PublicReader::new(Default::default(), routes.clone()),
+            routes,
+            plain: reqwest::Client::new(),
+            kept,
+            #[cfg(target_os = "macos")]
+            pages,
+            sites: Default::default(),
+        }
+    }
+    /// Whether an earlier look at it said that a browser may open it.
+    fn opens(&self, url: &str) -> bool {
+        let kept = std::fs::read(self.file("page", url)).ok();
+        let kept = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok());
+        kept.is_some_and(|kept| kept["is"]["opens"] == true)
+    }
+    #[cfg(target_os = "macos")]
+    async fn open(&self, key: Key, url: &str) -> Value {
+        self.kept("real", url, async {
+            let real = real::Real {
+                engine: &self.pages.engine,
+                partition: self.pages.partition,
+                native: &self.pages.native,
+                reader: &self.reader,
+                sites: &self.sites,
+                refuses_cookies: true,
+            };
+            let admits = |to: &str| {
+                url::Url::parse(to).is_ok_and(|to| super::super::pages::public_page(&to))
+            };
+            let address = url::Url::parse(url).unwrap();
+            match real.read(key, &address, &admits).await {
+                Ok(found) => told(found),
+                Err(why) => {
+                    println!("{url}: opened, {why:?}");
+                    Value::Null
+                }
+            }
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    async fn open(&self, _: Key, _: &str) -> Value {
+        Value::Null
+    }
+    fn file(&self, kind: &str, of: &str) -> PathBuf {
         use sha2::Digest;
         let name = sha2::Sha256::digest(of.as_bytes());
         let name: String = name.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        let file = self.kept.join(format!("{kind}-{name}.json"));
+        self.kept.join(format!("{kind}-{name}.json"))
+    }
+    async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
+        let file = self.file(kind, of);
         if let Ok(bytes) = std::fs::read(&file) {
             let kept: Value = serde_json::from_slice(&bytes).unwrap();
             let took = Duration::from_millis(kept["ms"].as_u64().unwrap());
@@ -82,7 +159,8 @@ impl Web {
     }
     async fn search(&self, query: &str) -> Value {
         self.kept("search", query, async {
-            let ask = json!({"query": query, "mode": "everything", "parts": ["web"]});
+            let ask = json!({"query": query, "mode": "everything", "parts": ["web"],
+                "country": "PL", "language": "en"});
             let mut found = vec![];
             // It takes only so many at once.
             for _ in 0..12 {
@@ -115,18 +193,16 @@ impl Web {
                 Ok(read) => read,
                 Err(why) => {
                     println!("{url}: {why:?}");
-                    return Value::Null;
+                    return json!({"opens": real::may_open(&why)});
                 }
             };
             if zephium_agentic::wall_address_reason(&at).is_some() {
                 return Value::Null;
             }
             let found = super::super::pages::found(page);
-            let passages: Vec<_> = (found.passages.iter())
-                .map(|p| json!([p.heading, p.text]))
-                .collect();
-            json!({"title": found.title, "dated": found.dated, "picture": found.picture,
-                "passages": passages})
+            let mut page = told(found);
+            page["opens"] = true.into();
+            page
         })
         .await
     }
@@ -185,7 +261,10 @@ impl w::Host for Asked {
                 let View::Page { url, .. } = get(Query::Page(id)).await? else {
                     return Err(Error::Missing);
                 };
-                let found = self.read_result(key, None, url).await?;
+                let found = match self.opens(&url) {
+                    true => self.open_result(key, url).await?,
+                    false => self.read_result(key, None, url).await?,
+                };
                 let words = found.passages.into_iter().map(|p| p.text);
                 words.collect::<Vec<_>>().join("\n")
             }
@@ -204,20 +283,13 @@ impl w::Host for Asked {
         true
     }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
-        let page = self.1.page(&url).await;
-        let text = |v: &Value| v.as_str().map(str::to_owned);
-        let passages = page["passages"].as_array().ok_or(Error::Unavailable)?;
-        Ok(Found {
-            title: text(&page["title"]).unwrap_or_default(),
-            dated: text(&page["dated"]),
-            picture: text(&page["picture"]),
-            passages: (passages.iter())
-                .map(|p| Passage {
-                    heading: p[0].as_bool().unwrap_or_default(),
-                    text: text(&p[1]).unwrap_or_default(),
-                })
-                .collect(),
-        })
+        found(&self.1.page(&url).await)
+    }
+    fn opens(&self, url: &str) -> bool {
+        self.1.opens(url)
+    }
+    async fn open_result(&self, key: Key, url: String) -> Result<Found> {
+        found(&self.1.open(key, &url).await)
     }
 }
 
@@ -650,6 +722,14 @@ async fn once(lead: &LeadModel, web: Arc<Web>, index: usize, out: &std::path::Pa
 #[test]
 #[ignore = "asks the live model of a local service, and the open web"]
 fn twelve_everyday_questions() {
+    #[cfg(target_os = "macos")]
+    browser::alone("questions");
+    #[cfg(not(target_os = "macos"))]
+    questions();
+}
+
+fn questions() {
+    at_home();
     let folder = |name: &str| {
         let folder = PathBuf::from(std::env::var(name).unwrap());
         std::fs::create_dir_all(&folder).unwrap();
@@ -662,32 +742,92 @@ fn twelve_everyday_questions() {
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(async {
-        let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
-        routes.set_app_proxy(None);
-        let web = Arc::new(Web {
-            reader: zephium_public_fetch::PublicReader::new(Default::default(), routes.clone()),
-            routes,
-            plain: reqwest::Client::new(),
-            kept,
-        });
-        let lead = live().await;
-        let next = AtomicUsize::new(0);
-        let worker = || async {
-            loop {
-                let index = next.fetch_add(1, Ordering::SeqCst);
-                if index >= ASKED.len() {
-                    break;
-                }
-                if !cases.is_empty() && !cases.contains(&(index + 1)) {
-                    continue;
-                }
-                let told = once(&lead, web.clone(), index, &out).await;
-                let file = out.join(format!("{:02}.json", index + 1));
-                std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
-            }
-        };
-        tokio::join!(worker(), worker(), worker());
-    });
+    #[cfg(target_os = "macos")]
+    browser::with(&runtime, |pages| ask(cases, out, kept, pages));
+    #[cfg(not(target_os = "macos"))]
+    runtime.block_on(ask(cases, out, kept));
     eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
+}
+
+/// Somebody in Poland whose computer speaks English.
+fn at_home() {
+    zephium_search::Home {
+        country: "PL".into(),
+        currency: "PLN".into(),
+        name: "Poland".into(),
+        there: vec!["Polska".into()],
+        signs: vec!["zł".into()],
+    }
+    .set();
+}
+
+async fn ask(
+    cases: Vec<usize>,
+    out: PathBuf,
+    kept: PathBuf,
+    #[cfg(target_os = "macos")] pages: Arc<browser::Pages>,
+) {
+    let web = Arc::new(Web::new(
+        kept,
+        #[cfg(target_os = "macos")]
+        pages,
+    ));
+    let lead = live().await;
+    let next = AtomicUsize::new(0);
+    let worker = || async {
+        loop {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            if index >= ASKED.len() {
+                break;
+            }
+            if !cases.is_empty() && !cases.contains(&(index + 1)) {
+                continue;
+            }
+            let told = once(&lead, web.clone(), index, &out).await;
+            let file = out.join(format!("{:02}.json", index + 1));
+            std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+        }
+    };
+    tokio::join!(worker(), worker(), worker());
+}
+
+/// Reads the addresses in the file `ASKED_PAGES` as a run would, first with
+/// the reader and then, where that is turned away, in a browser.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens pages of the open web"]
+fn pages_that_want_a_browser() {
+    browser::alone("pages");
+}
+
+#[cfg(target_os = "macos")]
+fn pages() {
+    let list = std::fs::read_to_string(std::env::var("ASKED_PAGES").unwrap()).unwrap();
+    let kept = PathBuf::from(std::env::var("ASKED_WEB").unwrap());
+    std::fs::create_dir_all(&kept).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    browser::with(&runtime, |pages| async move {
+        let web = Arc::new(Web::new(kept, pages));
+        let key = Key {
+            profile: zephium_core::ids::ProfileId::generate(),
+            space: p::SpaceId::generate(),
+            workspace: WorkspaceId::generate(),
+            run: ResourceId::generate(),
+        };
+        let mut reads = tokio::task::JoinSet::new();
+        for url in list.lines().map(str::to_owned) {
+            let web = web.clone();
+            reads.spawn(async move {
+                let began = Instant::now();
+                let (mut page, mut how) = (web.page(&url).await, "read");
+                if web.opens(&url) {
+                    (page, how) = (web.open(key, &url).await, "opened");
+                }
+                let words =
+                    found(&page).map_or(0, |f| f.passages.iter().map(|p| p.text.len()).sum());
+                println!("{how} {words} bytes in {:?}: {url}", began.elapsed());
+            });
+        }
+        while reads.join_next().await.is_some() {}
+    });
 }

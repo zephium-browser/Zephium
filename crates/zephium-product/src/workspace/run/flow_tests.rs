@@ -22,6 +22,8 @@ struct Web {
     turns: Mutex<Option<Shown>>,
     /// Sites the person lets be opened as them when they name them.
     enters: Mutex<Vec<String>>,
+    /// Pages a browser may open, and what they say in it.
+    opens: Mutex<Vec<(String, &'static str)>>,
 }
 
 impl Checkpoints for Web {
@@ -63,6 +65,26 @@ impl Host for Web {
     fn watch(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
         let shown = self.turns.lock().unwrap().take();
         async move { shown.unwrap_or(Shown::Clear) }
+    }
+    fn opens(&self, url: &str) -> bool {
+        self.opens.lock().unwrap().iter().any(|(u, _)| u == url)
+    }
+    async fn open_result(&self, _: Key, url: String) -> Result<Found> {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let opens = self.opens.lock().unwrap();
+        let (_, says) = opens.iter().find(|(u, _)| *u == url).unwrap();
+        if says.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Found {
+            title: "In a browser".into(),
+            dated: None,
+            picture: None,
+            passages: vec![Passage {
+                heading: false,
+                text: says.repeat(12),
+            }],
+        })
     }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
@@ -242,6 +264,7 @@ async fn run(
             stands: Mutex::default(),
             turns: Mutex::default(),
             enters: Mutex::default(),
+            opens: Mutex::default(),
         }),
     );
     let request = Request {
@@ -1351,6 +1374,54 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
     through(&mut put, &lead).await;
     assert!(!listed(put.key().run).await && listed(hello.key().run).await);
     service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_that_keeps_the_reader_out_is_opened_and_stands_with_the_others() {
+    let answer = vec![("say", json!("# Take the fifth kettle"))];
+    let (_dir, service, mut run, lead, _) = run(vec![look(), (40, answer)]).await;
+    let kept_out = "https://site1.example.com/kettle".to_owned();
+    let says = "Kettle 1 costs 249 zł today. ";
+    *run.host.opens.lock().unwrap() = vec![(kept_out.clone(), says)];
+    let mut told = vec![];
+    while !run.status_now().closed() {
+        for event in run.advance(&lead).await.unwrap() {
+            if let Event::Result(_, url, fetch) = event
+                && url == kept_out
+            {
+                told.push(fetch);
+            }
+        }
+    }
+    assert!(
+        matches!(told[..], [Fetch::Reading, Fetch::Opening, Fetch::Read(_)]),
+        "{told:?}"
+    );
+    let page = &run.state.sources[source_of(&run, "249 zł") - 1];
+    assert_eq!(page.page.as_ref().unwrap().0, kept_out);
+    // The next result was read meanwhile.
+    assert!(run.pages() > 3);
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_page_that_sells_and_names_no_price_hides_it() {
+    let page = |says: &str| Found {
+        title: "Plans".into(),
+        dated: None,
+        picture: None,
+        passages: vec![Passage {
+            heading: false,
+            text: says.into(),
+        }],
+    };
+    let plans = "https://app.example.com/pricing";
+    assert!(page("Everything in Pro").hides_prices(plans));
+    assert!(!page("Pro, 45 zł a month").hides_prices(plans));
+    assert!(!page("Pro, 45zł a month").hides_prices(plans));
+    assert!(!page("Everything in Pro").hides_prices("https://app.example.com/blog/why"));
+    assert!(evidence::asks_price("Sony WH-1000XM6 cena"));
+    assert!(!evidence::asks_price("Sony WH-1000XM6 review"));
 }
 
 #[tokio::test]

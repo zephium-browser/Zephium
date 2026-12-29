@@ -327,6 +327,16 @@ pub trait Host: Send + Sync {
     ) -> impl Future<Output = Result<Found>> + Send {
         async { Err(Error::Unavailable) }
     }
+    /// Whether a page that could not be read just now shows itself to a
+    /// browser, and may be opened for that.
+    fn opens(&self, _url: &str) -> bool {
+        false
+    }
+    /// Read such a page as what it is: opened whole, signed out, where nobody
+    /// looks, and left again.
+    fn open_result(&self, _key: Key, _url: String) -> impl Future<Output = Result<Found>> + Send {
+        async { Err(Error::Unavailable) }
+    }
     /// A page the run opened for the person to see: bring it into view,
     /// refuse its cookie banner, and say how it stands. The run goes on.
     fn present(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
@@ -568,6 +578,8 @@ impl Activity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fetch {
     Reading,
+    /// It shows itself only to a browser, and is opened in one.
+    Opening,
     Read(Citation),
     Failed,
 }
