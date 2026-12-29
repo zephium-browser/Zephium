@@ -99,7 +99,7 @@ fn shortly(view: &AnswerView) -> Option<Section> {
 }
 
 /// What takes a question up again where it stopped.
-fn goes_on(row: &RunView) -> Option<SharedString> {
+pub(super) fn goes_on(row: &RunView) -> Option<SharedString> {
     use runs::Error as E;
     use zephium_core::work::model::WorkModelError as M;
     if row.live || row.by.is_some() || row.state.closed() {
@@ -214,6 +214,9 @@ impl Shell {
             (starts && seen.current.is_none() && !seen.said.is_empty()).then_some(seen.said);
         let ask = self.running.is_some().then_some(seen.current).flatten();
         self.dialogue.update(cx, |dialogue, cx| {
+            // First what they said themselves, or its run is taken for one
+            // from elsewhere.
+            dialogue.stands(ask, sending, fault, cx);
             if anew {
                 dialogue.list(asked);
             }
@@ -235,7 +238,6 @@ impl Shell {
             }
             #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
             let _ = sample;
-            dialogue.stands(ask, sending, fault, cx);
         });
     }
 

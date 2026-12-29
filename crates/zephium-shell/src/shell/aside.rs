@@ -60,9 +60,10 @@ impl Shell {
 
     pub(super) fn show_aside(&mut self, open: bool, cx: &mut Context<Self>) {
         let reduce = self.reduce();
-        let before = self.settled_well().size.width;
+        let (before, sight) = (self.settled_well().size.width, self.seen_across(cx));
         self.tools.aside.turn(open, reduce);
         self.bear_sides(before, cx);
+        self.give_way(open, sight, cx);
         self.moves(cx);
         cx.notify();
     }

@@ -465,6 +465,8 @@ pub struct Shell {
     /// The view is where it was left, and whether anything lies there is not
     /// known yet.
     unsure: bool,
+    /// Where the view went to make room for the agent, and from where.
+    gave_way: Option<(Camera, Camera)>,
     /// Where the view came to rest at what was asked last.
     rests: Option<rest::Rests>,
     /// Looks again once nothing in it moves any more.
@@ -878,6 +880,7 @@ impl Shell {
             side_aside: false,
             followed: None,
             unsure: false,
+            gave_way: None,
             rests: None,
             looks_again: None,
             cleared: gpui::px(0.),
@@ -1765,6 +1768,10 @@ impl Shell {
                 }
                 self.place = Place::Canvas;
                 self.board.borrow_mut().open = None;
+                let agent = &self.connected.agent;
+                if agent.done || self.answer_layer.read(cx).says() {
+                    self.face_waiting(cx);
+                }
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }

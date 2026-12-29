@@ -3713,3 +3713,58 @@ fn a_question_over_a_page_takes_the_page_along() -> anyhow::Result<()> {
         })
     })
 }
+
+/// What lies on the canvas is found again where the view was left empty, and
+/// keeps its place beside the agent.
+#[test]
+fn the_view_keeps_what_was_in_sight() -> anyhow::Result<()> {
+    run(|b| {
+        let cards = notes(b, 1)?;
+        let card = cards[0].1.rect();
+        let sees = move |s: &Shell, cx: &gpui::App| {
+            camera::shows(s.canvas.read(cx).camera(), card, s.area())
+        };
+        let from = b.update(|s, _, cx| {
+            let far = Camera::new(card.center() + Point::new(9000., 0.), 1.);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(far, cx);
+                c.untouch();
+            });
+            s.unsure = true;
+            s.find_sight(cx);
+            assert!(sees(s, cx));
+
+            // At the edge the agent is about to take.
+            let (area, now) = (s.area(), s.canvas.read(cx).camera());
+            let edge = now.project(card, area.view).end().x - area.free.end().x;
+            let from = Camera::new(now.center + Point::new(edge / now.zoom(), 0.), now.zoom());
+            s.canvas.update(cx, |c, cx| c.set_camera(from, cx));
+            assert!(sees(s, cx));
+            from
+        })?;
+        let turned = |b: &mut Bench, out: bool| -> anyhow::Result<()> {
+            b.update(|s, w, cx| s.toggle_talk(w, cx))?;
+            for _ in 0..200 {
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+                b.update(|_, _, cx| cx.notify())?;
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                if b.read(|s| !s.tools.aside.moving()) {
+                    break;
+                }
+            }
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            assert!(b.read(|s| s.aside_out() == out && !s.tools.aside.moving()));
+            Ok(())
+        };
+        turned(b, true)?;
+        b.update(|s, _, cx| assert!(sees(s, cx), "the agent lies over it"))?;
+        turned(b, false)?;
+        b.update(|s, _, cx| {
+            let back = s.canvas.read(cx).camera();
+            assert!(
+                (back.center - from.center).x.abs() < 1.,
+                "it did not go back"
+            );
+        })
+    })
+}

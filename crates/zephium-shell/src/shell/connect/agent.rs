@@ -734,7 +734,7 @@ impl Shell {
     /// The last question asked on the canvas, whose answer stands there. The
     /// canvas does not say of one with pages whether it was asked beside the
     /// first of them, so that is read.
-    fn last_on_canvas(&mut self) -> Option<p::ResourceId> {
+    pub(in crate::shell) fn last_on_canvas(&mut self) -> Option<p::ResourceId> {
         let state = self.store.state.clone();
         let pages = &state.canvas.bindings.pages;
         let of_page = |c: &p::Card| matches!(c.origin, p::Origin::Card(id) if pages.contains(&id));
@@ -1323,18 +1323,9 @@ impl Shell {
             // What it only began may be taken back, and the question with its
             // view returns. So the view waits for what it comes to.
             let begun = self.connected.agent.live && !self.answer_layer.read(cx).says();
-            let agent = &mut self.connected.agent;
-            if !begun
-                && (std::mem::take(&mut agent.faces) || agent.live && grew)
-                && !self.canvas.read(cx).touched()
-                && self.place == Place::Canvas
-            {
-                self.face_answer(cx);
-                if self.connected.place.review == Some(key.run) && self.connected.agent.done {
-                    self.connected.place.review = None;
-                    self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
-                    ended = false;
-                }
+            self.connected.agent.faces |= !begun && self.connected.agent.live && grew;
+            if !begun && self.face_waiting(cx) {
+                ended = false;
             }
             // One line they saw come leaves nothing to come back to, and no row
             // that says so.
@@ -1352,6 +1343,25 @@ impl Shell {
                 .collect();
             self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));
         }
+    }
+    /// Goes to an answer that came, and says whether it is seen with that. One
+    /// that came while a page was open waits for the canvas.
+    pub(in crate::shell) fn face_waiting(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.place != Place::Canvas
+            || !std::mem::take(&mut self.connected.agent.faces)
+            || self.canvas.read(cx).touched()
+        {
+            return false;
+        }
+        self.face_answer(cx);
+        let run = self.connected.agent.key.map(|key| key.run);
+        let reviewed = run
+            .filter(|run| self.connected.agent.done && self.connected.place.review == Some(*run));
+        if let Some(run) = reviewed {
+            self.connected.place.review = None;
+            self.enqueue(m::Ask::Edit(p::Intent::Reviewed(run)));
+        }
+        reviewed.is_some()
     }
     /// Asks once per site for the icons results and sources are drawn with.
     fn ask_icons(&mut self, urls: Vec<String>) {
@@ -1874,6 +1884,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
     if let Some(site) = site.filter(|_| reads) {
         return format!("Reading {site} as you").into();
     }
+    let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
+    let looked = row.activity.iter().any(looks);
     match row.activity.last() {
         None | Some(Activity::Started(_) | Activity::Corrected) => "Thinking it through".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),
@@ -1886,13 +1898,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         Some(Activity::Visited(_)) => "Reading as you".into(),
         Some(Activity::Checking) => "Checking it against the pages".into(),
         Some(Activity::Model(_)) if written => "Writing the answer".into(),
-        Some(Activity::Model(_)) if row.pages.is_empty() => {
-            let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
-            match row.activity.iter().any(looks) {
-                true => "Looking for pages".into(),
-                false => "Thinking it through".into(),
-            }
-        }
+        Some(Activity::Model(_)) if !looked => "Thinking it through".into(),
+        Some(Activity::Model(_)) if row.pages.is_empty() => "Looking for pages".into(),
         Some(Activity::Model(_)) => "Comparing what the pages say".into(),
         _ if row.status.is_empty() => "Working on it".into(),
         _ => row.status.clone().into(),

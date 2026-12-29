@@ -187,8 +187,6 @@ pub struct Dialogue {
     _drawn: Subscription,
     turns: IndexMap<ResourceId, Turn>,
     front: Front,
-    /// The first question of what is shown, as it was laid out last.
-    shown: Option<ResourceId>,
     /// The last one in front.
     last: Option<ResourceId>,
     /// What is said now goes on from this one.
@@ -315,7 +313,6 @@ impl Dialogue {
             small,
             turns: IndexMap::new(),
             front: Front::default(),
-            shown: None,
             last: None,
             from: None,
             joined: HashMap::new(),
@@ -361,11 +358,12 @@ impl Dialogue {
     pub fn list(&mut self, mut all: Vec<Listed>) {
         // The canvas has them in the order in which they lie there.
         all.sort_by_key(|one| one.run);
+        let reads = self.in_front();
         let mut before = std::mem::take(&mut self.turns);
         let newest = all.last().map(|l| l.run);
         if let Some(run) = newest.filter(|run| !before.contains_key(run)) {
             let mine = self.sending.is_some() || self.from.is_some() || self.current == Some(run);
-            match (mine, self.shown) {
+            match (mine, reads) {
                 // What comes from elsewhere takes nobody out of what they are
                 // reading.
                 (false, Some(first)) => self.front = Front::Of(first),
@@ -610,7 +608,6 @@ impl Dialogue {
         let mut rows = vec![];
         let last = self.runs().next();
         self.last = last;
-        self.shown = first;
         for (&run, turn) in self.turns.iter().filter(|(_, t)| Some(t.first) == first) {
             rows.push(Row::Asked(run));
             let came = &turn.came;

@@ -84,7 +84,7 @@ impl Element for Softened {
             let part = (slice as f32 + 0.5) / SLICES as f32;
             for (row, at) in upper.iter().filter(|(_, at)| at.intersects(&there)) {
                 let mut again = div()
-                    .id(("soft", slice))
+                    .id(("soft", row * SLICES + slice))
                     .w(at.size.width)
                     .opacity(part * part * (3. - 2. * part))
                     // Only to be seen. The row itself is there to be read out.

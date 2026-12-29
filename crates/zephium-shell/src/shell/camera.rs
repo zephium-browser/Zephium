@@ -67,6 +67,37 @@ pub fn found(camera: Camera, all: &[Rect], area: Area) -> Option<Camera> {
     away.then(|| fit(near.expand(Point::new(40., 40.)), area, 0.4, 1.))
 }
 
+/// Whether `world` is seen from its left edge to its right one, and any of its
+/// height.
+pub fn sees_across(camera: Camera, world: Rect, area: Area) -> bool {
+    let (r, v) = (camera.project(world, area.view), area.view);
+    r.origin.x >= v.origin.x - 1.
+        && r.end().x <= v.end().x + 1.
+        && r.origin.y < v.end().y
+        && r.end().y > v.origin.y
+}
+
+/// The view that has all of these between its sides, moved as little as that
+/// takes. Where they are too wide for it, it steps back, but not so far that
+/// they could no longer be read.
+pub fn make_room(camera: Camera, seen: &[Rect], area: Area) -> Camera {
+    const LEAST: f32 = 0.6;
+    let Some(left) = seen.iter().map(|r| r.origin.x).reduce(f32::min) else {
+        return camera;
+    };
+    let right = seen.iter().map(|r| r.end().x).fold(left, f32::max);
+    let (free, z) = (area.free, camera.zoom());
+    let room = free.size.x / (right - left).max(1.);
+    let to = room.clamp((z * LEAST).min(z), z);
+    let at = |x: f32| area.view.center().x + (x - camera.center.x) * to;
+    let by = (at(right) - free.end().x).max(0.);
+    if by == 0. && to == z {
+        return camera;
+    }
+    let by = by.min((at(left) - free.origin.x).max(0.)) - (free.origin.x - at(left)).max(0.);
+    Camera::new(camera.center + Point::new(by / to, 0.), to)
+}
+
 /// Where to land after leaving `card`: the view from before when it still
 /// shows the card and its neighbours, else the nearest view that does.
 pub fn landing(before: Camera, card: Rect, near: Rect, area: Area) -> Camera {
@@ -107,6 +138,31 @@ mod tests {
         let part = Camera::new(Point::new(3700., 0.), 1.);
         assert!(found(part, &all, area()).is_none());
         assert!(found(empty, &[], area()).is_none());
+    }
+
+    #[test]
+    fn what_was_in_sight_stays_so_beside_the_agent() {
+        // The right third is taken.
+        let less = Area {
+            view: Rect::new(232., 0., 648., 820.),
+            free: Rect::new(260., 20., 592., 716.),
+        };
+        let seen = |camera: Camera, card: Rect| {
+            let r = camera.project(card, less.view);
+            r.origin.x >= less.free.origin.x - 1. && r.end().x <= less.free.end().x + 1.
+        };
+        let now = Camera::new(Point::new(0., 0.), 1.);
+        let card = Rect::new(100., -100., 480., 394.);
+        let to = make_room(now, &[card], less);
+        assert!(seen(to, card) && to.zoom() == 1. && to.center.y == 0.);
+        // Two that have no room beside each other are seen from further off.
+        let two = [card, Rect::new(-340., -100., 400., 394.)];
+        let to = make_room(now, &two, less);
+        assert!(two.iter().all(|card| seen(to, *card)));
+        // Where there is room, nothing moves.
+        let here = Rect::new(-200., 0., 300., 200.);
+        assert_eq!(make_room(now, &[here], less).center, now.center);
+        assert_eq!(make_room(now, &[], less).center, now.center);
     }
 
     #[test]

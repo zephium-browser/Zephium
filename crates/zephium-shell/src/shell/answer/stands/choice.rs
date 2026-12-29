@@ -188,6 +188,7 @@ fn whence(known: &Known) -> Option<&'static str> {
     match known.basis() {
         Basis::Page(_) | Basis::Here(_) => None,
         Basis::Asked => Some("From your own words"),
+        Basis::Before => Some("From the answer before"),
         Basis::Worked => Some("Worked out from the values beside it"),
     }
 }

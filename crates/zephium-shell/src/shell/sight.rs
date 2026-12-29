@@ -111,6 +111,60 @@ impl Shell {
         }
     }
 
+    /// Where the view is or is going, and what of the canvas is seen there
+    /// from one side to the other.
+    pub(super) fn seen_across(&self, cx: &gpui::App) -> (Camera, Vec<Rect>) {
+        let (now, area) = (self.canvas.read(cx).heading(), self.area());
+        let mut all = self.lies(cx);
+        // What came before it may be out of sight.
+        all.extend(self.answer_bounds(cx));
+        all.retain(|world| camera::sees_across(now, *world, area));
+        (now, all)
+    }
+
+    /// The agent takes a part of the canvas. What was in sight stays in sight,
+    /// and the view goes back once there is room again and nobody moved it.
+    pub(super) fn give_way(
+        &mut self,
+        open: bool,
+        (from, sight): (Camera, Vec<Rect>),
+        cx: &mut Context<Self>,
+    ) {
+        let gave = self.gave_way.take();
+        // What it came to rest at finds its new place by itself.
+        if self.place != Place::Canvas || self.is_at_rest(cx) {
+            return;
+        }
+        let to = if open {
+            let canvas = self.canvas.read(cx);
+            let mut now = canvas.heading();
+            if !canvas.travelling() {
+                // It is taken along a frame at a time while the side slides.
+                let rest = f32::from(self.settled_well().size.width - self.held.width) / 2.;
+                now = Camera::new(now.center + Point::new(rest / now.zoom(), 0.), now.zoom());
+            }
+            let to = camera::make_room(now, &sight, self.area());
+            if super::rest::same(now, to) {
+                return;
+            }
+            self.gave_way = Some((to, from));
+            to
+        } else {
+            match gave.filter(|(to, _)| super::rest::same(*to, from)) {
+                Some((_, back)) => back,
+                None => return,
+            }
+        };
+        let there = self.before_sides(to);
+        self.canvas.update(cx, |c, cx| {
+            c.glide(to, cx);
+            // One that is there at once goes along with the side.
+            if !c.travelling() {
+                c.set_camera(there, cx);
+            }
+        });
+    }
+
     /// The same while the side slides. A window that changes its size keeps
     /// what is in its middle, and a search somebody reads its first words.
     pub(super) fn hold_sides(&mut self, resized: bool, cx: &mut Context<Self>) {
@@ -426,8 +480,23 @@ impl Shell {
         self.unsure = true;
     }
 
+    /// Where everything lies that the canvas shows.
+    fn lies(&self, cx: &gpui::App) -> Vec<Rect> {
+        let search = self.search.read(cx);
+        (self.cards().iter())
+            .filter(|c| self.laid(c))
+            .map(|c| self.surroundings(c.id).map_or(c.bounds.rect(), |s| s.1))
+            .chain(self.answer_layer.read(cx).span(cx))
+            .chain(self.connected.workflow.rect)
+            .chain(search.bounds())
+            .chain(search.open_bounds())
+            .chain(self.day_rect())
+            .collect()
+    }
+
     /// Goes to what is nearest once where the view was left turns out to be
-    /// empty. Answers come after the cards, so it waits for them.
+    /// empty. Answers come after the cards, so it waits for them. One that goes
+    /// on from another is put elsewhere after a restart, and is what they saw.
     pub(super) fn find_sight(&mut self, cx: &mut Context<Self>) {
         if !self.unsure || self.place != Place::Canvas {
             return;
@@ -440,20 +509,15 @@ impl Shell {
             return;
         }
         self.unsure = false;
-        let search = self.search.read(cx);
-        let all: Vec<Rect> = (self.cards().iter())
-            .filter(|c| self.laid(c))
-            .map(|c| self.surroundings(c.id).map_or(c.bounds.rect(), |s| s.1))
-            .chain(self.answer_layer.read(cx).span(cx))
-            .chain(self.connected.workflow.rect)
-            .chain(search.bounds())
-            .chain(search.open_bounds())
-            .chain(self.day_rect())
-            .collect();
+        let all = self.lies(cx);
         let now = self.canvas.read(cx).camera();
-        if let Some(to) = camera::found(now, &all, self.area()) {
-            self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+        let Some(to) = camera::found(now, &all, self.area()) else {
+            return;
+        };
+        if self.answer_bounds(cx).is_some() {
+            return self.come_to(Asked::Answer, Some(Duration::ZERO), cx);
         }
+        self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
     }
 
     /// A workspace comes in from where it stands in the list, seen from the
