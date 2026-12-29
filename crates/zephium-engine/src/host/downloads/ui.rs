@@ -24,13 +24,16 @@ impl Downloads {
                 .iter()
                 .find(|(owner, key, _)| *owner == partition && key.to_string() == *id)
                 .map(|(_, _, url)| url.clone());
-            done.finish(url.map_or(
-                DownloadResponse::Error {
+            if let Some(url) = url {
+                done.finish(DownloadResponse::Restart(url));
+                return;
+            }
+            if volatile_history(partition) {
+                done.finish(DownloadResponse::Error {
                     error: DownloadError::Source,
-                },
-                DownloadResponse::Restart,
-            ));
-            return;
+                });
+                return;
+            }
         }
         if matches!(call, DownloadCall::RetryCleanup) {
             self.schedule_recovery(partition.profile());
@@ -139,6 +142,10 @@ impl Downloads {
         self.ensure_timer();
         let private = matches!(partition, Partition::Ephemeral(_));
         match call {
+            DownloadCall::Restart { id } => {
+                let id = DownloadId::parse(&id).expect("validated download id");
+                self.ui_store(token, partition, DownloadStoreCall::Get(id));
+            }
             DownloadCall::List { before, limit } => {
                 if volatile_history(partition) {
                     self.ui_reply(token, DownloadStoreReply::Page(Vec::new()));
@@ -243,7 +250,6 @@ impl Downloads {
             }
             DownloadCall::Cancel { .. }
             | DownloadCall::Pause { .. }
-            | DownloadCall::Restart { .. }
             | DownloadCall::Resume { .. }
             | DownloadCall::Keep { .. }
             | DownloadCall::Discard { .. }
@@ -285,6 +291,20 @@ impl Downloads {
             return;
         }
         match (call, reply) {
+            (DownloadCall::Restart { id }, DownloadStoreReply::Record(Some(record))) => {
+                let url = record
+                    .restart
+                    .filter(|_| {
+                        record.id.to_string() == id && record.state == DownloadState::PausedRestart
+                    })
+                    .and_then(|route| route_address(&record, route));
+                done.finish(url.map_or(
+                    DownloadResponse::Error {
+                        error: DownloadError::Source,
+                    },
+                    DownloadResponse::Restart,
+                ));
+            }
             (DownloadCall::List { before, limit }, DownloadStoreReply::Page(mut records)) => {
                 let full = records.len() == limit as usize;
                 for (owner, record) in self.recent.borrow().iter() {

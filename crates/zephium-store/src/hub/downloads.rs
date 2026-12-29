@@ -3,6 +3,17 @@
 use super::*;
 use zephium_core::downloads::*;
 
+// Listing can beat background recovery. Both paths retire the old writer
+// without treating a pause as a failure or authorizing its partial file.
+const RETIRE_ORPHANS: &str = "
+    UPDATE downloads SET terminal=1, revision=min(revision+1,4294967295),
+        payload=json_set(payload,'$.revision',min(revision+1,4294967295),
+            '$.state',CASE json_extract(payload,'$.state')
+                WHEN 'paused' THEN 'paused_restart' ELSE 'interrupted' END,
+            '$.error',CASE json_extract(payload,'$.state')
+                WHEN 'paused' THEN NULL ELSE 'unavailable' END)
+    WHERE terminal=0 AND (session<>?1 OR id NOT IN (SELECT value FROM json_each(?2)))";
+
 impl Hub {
     pub(crate) fn download_recovery_profiles(&self) -> DownloadStoreReply {
         if self.recovery_required.is_some()
@@ -78,7 +89,7 @@ impl Hub {
                         return Ok(DownloadStoreReply::Error(DownloadError::Invalid));
                     }
                 } else {
-                    tx.execute("DELETE FROM downloads WHERE id IN (SELECT id FROM downloads WHERE terminal=1 ORDER BY id ASC LIMIT max(0,(SELECT count(*) FROM downloads)-9999))", [])?;
+                    tx.execute("DELETE FROM downloads WHERE id IN (SELECT id FROM downloads WHERE terminal=1 AND json_extract(payload,'$.state')<>'paused_restart' ORDER BY id ASC LIMIT max(0,(SELECT count(*) FROM downloads)-9999))", [])?;
                     let count: i64 =
                         tx.query_row("SELECT count(*) FROM downloads", [], |row| row.get(0))?;
                     if count >= MAX_DOWNLOAD_HISTORY as i64 {
@@ -122,7 +133,7 @@ impl Hub {
                 // not pretend its transfer resumed, or leave it active forever.
                 let active = serde_json::to_string(&active)
                     .map_err(|_| invalid_data("invalid active download cohort"))?;
-                conn.execute("UPDATE downloads SET terminal=1,revision=min(revision+1,4294967295),payload=json_set(payload,'$.revision',min(revision+1,4294967295),'$.state','interrupted','$.error','unavailable') WHERE terminal=0 AND (session<>?1 OR id NOT IN (SELECT value FROM json_each(?2)))", params![session.to_string(),active])?;
+                conn.execute(RETIRE_ORPHANS, params![session.to_string(), active])?;
                 let mut query = conn.prepare_cached("SELECT payload FROM downloads WHERE (?1 IS NULL OR id<?1) ORDER BY id DESC LIMIT ?2")?;
                 let rows = query
                     .query_map(params![before.map(|id| id.to_string()), limit], |row| {
@@ -145,7 +156,7 @@ impl Hub {
                 }
                 let active = serde_json::to_string(&active)
                     .map_err(|_| invalid_data("invalid active download cohort"))?;
-                conn.execute("UPDATE downloads SET terminal=1,revision=min(revision+1,4294967295),payload=json_set(payload,'$.revision',min(revision+1,4294967295),'$.state','interrupted','$.error','unavailable') WHERE terminal=0 AND (session<>?1 OR id NOT IN (SELECT value FROM json_each(?2)))", params![session.to_string(),active])?;
+                conn.execute(RETIRE_ORPHANS, params![session.to_string(), active])?;
                 let mut query = conn.prepare_cached("SELECT payload FROM download_cleanup WHERE (?1 IS NULL OR id>?1) AND (session<>?2 OR terminal=1 OR id NOT IN (SELECT value FROM json_each(?3))) ORDER BY id LIMIT ?4")?;
                 let rows = query.query_map(
                     params![
@@ -336,6 +347,7 @@ mod tests {
             staging_identity: None,
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         }
@@ -427,7 +439,13 @@ mod tests {
                 panic!("missing history")
             };
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].view().state, DownloadState::Interrupted);
+            let expected = if state == DownloadState::Paused {
+                DownloadState::PausedRestart
+            } else {
+                DownloadState::Interrupted
+            };
+            assert_eq!(rows[0].view().state, expected);
+            assert_eq!((rows[0].received, rows[0].total), (12, Some(80)));
             assert!(rows[0].identity.is_none() && !rows[0].writer_released);
             let receipts = recovery(&mut hub, profile, session, vec![]);
             assert_eq!(receipts[0].staging_identity, partial.staging_identity);
@@ -557,6 +575,84 @@ mod tests {
             DownloadStoreReply::Record(None)
         ));
         assert_eq!(recovery(&mut hub, profile, record.session, vec![]).len(), 1);
+    }
+
+    #[test]
+    fn a_pause_survives_view_release_quit_reopen_and_stage_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Hub::open(temp.path().canonicalize().unwrap()).unwrap();
+        let mut hub = open();
+        let profile = ProfileId::from(1);
+        hub.save(&SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Named,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        // One view released cleanly. The other lost its process before the
+        // last writer acknowledgement. Both had checkpointed their pause.
+        for id in [1, 2] {
+            let mut row = staged_record();
+            row.id = DownloadId::from(id);
+            row.received = 8192;
+            row.total = Some(65536);
+            row.restart = Some(DownloadRoute::File);
+            row.state = DownloadState::Paused;
+            assert!(matches!(
+                hub.download_call(profile, DownloadStoreCall::Save(Box::new(row.clone()))),
+                DownloadStoreReply::Saved
+            ));
+            assert!(recovery(&mut hub, profile, row.session, vec![row.id])
+                .iter()
+                .all(|r| r.id != row.id));
+            if id == 1 {
+                row.state = DownloadState::PausedRestart;
+                row.revision += 1;
+                row.writer_released = true;
+                assert!(matches!(
+                    hub.download_call(profile, DownloadStoreCall::Save(Box::new(row))),
+                    DownloadStoreReply::Saved
+                ));
+            }
+        }
+        drop(hub);
+        let mut hub = open();
+        let session = DownloadId::generate();
+        let receipts = recovery(&mut hub, profile, session, vec![]);
+        assert_eq!(receipts.len(), 2);
+        for row in receipts {
+            assert!(matches!(
+                hub.download_call(
+                    profile,
+                    DownloadStoreCall::ClearStaging {
+                        id: row.id,
+                        expected: row.staging_identity.unwrap(),
+                    }
+                ),
+                DownloadStoreReply::Saved
+            ));
+        }
+        let DownloadStoreReply::Page(rows) = hub.download_call(
+            profile,
+            DownloadStoreCall::List {
+                before: None,
+                limit: 10,
+                session,
+                active: vec![],
+            },
+        ) else {
+            panic!("missing history")
+        };
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.state, DownloadState::PausedRestart);
+            assert_eq!((row.received, row.total), (8192, Some(65536)));
+            assert_eq!(row.restart, Some(DownloadRoute::File));
+            assert!(row.staging.is_none() && row.identity.is_none() && row.error.is_none());
+        }
     }
 
     #[test]

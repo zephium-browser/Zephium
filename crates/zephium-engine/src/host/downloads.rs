@@ -94,6 +94,8 @@ enum DecisionPhase {
     ResumableInterruption,
     /// A download the person paused themselves.
     UserPaused,
+    /// Releasing a native writer without cancelling the person's pause.
+    ReleasingPause,
     /// A finished download of a type that must be confirmed, waiting to be
     /// kept or deleted.
     KeepDecision,
@@ -118,7 +120,7 @@ impl DecisionDeadline {
                 Duration::from_secs(30)
             }
             DecisionPhase::ResumableInterruption => Duration::from_secs(5 * 60),
-            DecisionPhase::UserPaused => {
+            DecisionPhase::UserPaused | DecisionPhase::ReleasingPause => {
                 return Self {
                     phase,
                     expires: None,
@@ -217,6 +219,46 @@ fn retry_address(url: &str) -> Option<RetryAddress> {
         && zephium_core::navigation::is_allowed_str(url))
     .then(|| RetryAddress(parsed.to_string()))
 }
+
+fn route_address(record: &DownloadRecord, route: DownloadRoute) -> Option<RetryAddress> {
+    if record.source_is_context || !record.validate() {
+        return None;
+    }
+    let mut url = zephium_core::navigation::web_address(&record.source)?;
+    {
+        let mut path = url.path_segments_mut().ok()?;
+        path.clear();
+        match route {
+            DownloadRoute::File => {}
+            DownloadRoute::Files => {
+                path.push("files");
+            }
+            DownloadRoute::Download | DownloadRoute::Endpoint => {
+                path.push("download");
+            }
+            DownloadRoute::Downloads => {
+                path.push("downloads");
+            }
+        }
+        if route != DownloadRoute::Endpoint {
+            path.push(&record.filename);
+        }
+    }
+    retry_address(url.as_str())
+}
+
+fn restart_route(record: &DownloadRecord, retry: &RetryAddress) -> Option<DownloadRoute> {
+    use DownloadRoute::*;
+    [File, Files, Download, Downloads, Endpoint]
+        .into_iter()
+        .find(|&route| route_address(record, route).is_some_and(|url| url.0 == retry.0))
+}
+
+fn durable_pause(partition: Partition, state: DownloadState, user_pausing: bool) -> bool {
+    (state == DownloadState::Paused || (user_pausing && state == DownloadState::Receiving))
+        && !volatile_history(partition)
+}
+
 struct Transfer {
     retry: Option<RetryAddress>,
     partition: Partition,
@@ -255,6 +297,14 @@ struct Transfer {
     /// A native user gesture or the person's answer for this transfer.
     confirmed: bool,
     deadline: DecisionDeadline,
+}
+
+impl Transfer {
+    fn paused_for_exit(&self) -> bool {
+        self.record.state == DownloadState::Paused
+            || (self.user_pausing && self.record.state == DownloadState::Receiving)
+            || self.deadline.phase == DecisionPhase::ReleasingPause
+    }
 }
 
 enum Message {
@@ -337,7 +387,7 @@ impl Downloads {
         self.active.try_borrow().map_or(true, |active| {
             active
                 .values()
-                .any(|transfer| !transfer.record.state.terminal())
+                .any(|transfer| !transfer.record.state.terminal() && !transfer.paused_for_exit())
         })
     }
 
@@ -491,12 +541,37 @@ impl Downloads {
         self.changed(partition.profile());
     }
 
+    // The native pause callback can arrive after the window has closed.
+    // Checkpoint the request now, without offering Resume until it settles.
+    fn checkpoint_pause(&self, id: DownloadId) {
+        let mut active = self.active.borrow_mut();
+        let Some(transfer) = active.get_mut(&id).filter(|t| {
+            t.user_pausing && t.record.state == DownloadState::Receiving && !t.cancelling
+        }) else {
+            return;
+        };
+        transfer.record.revision += 1;
+        drop(active);
+        self.persist(id);
+    }
+
     fn persist(&self, id: DownloadId) {
-        let entry = self
-            .active
-            .borrow()
-            .get(&id)
-            .map(|transfer| (transfer.partition, transfer.record.clone()));
+        let entry = self.active.borrow().get(&id).map(|transfer| {
+            let mut record = transfer.record.clone();
+            if transfer.user_pausing && record.state == DownloadState::Receiving {
+                record.state = DownloadState::Paused;
+            }
+            if matches!(
+                record.state,
+                DownloadState::Paused | DownloadState::PausedRestart
+            ) {
+                record.restart = transfer
+                    .retry
+                    .as_ref()
+                    .and_then(|url| restart_route(&record, url));
+            }
+            (transfer.partition, record)
+        });
         let Some((partition, record)) = entry else {
             return;
         };
@@ -701,8 +776,18 @@ impl Downloads {
                 return;
             }
             transfer.record.writer_released = true;
-            (transfer.record.state, transfer.record.error) =
-                terminal_outcome(state, transfer.record.error, error);
+            (transfer.record.state, transfer.record.error) = if transfer.deadline.phase
+                == DecisionPhase::ReleasingPause
+                || (state == DownloadState::Failed
+                    && durable_pause(
+                        transfer.partition,
+                        transfer.record.state,
+                        transfer.user_pausing,
+                    )) {
+                (DownloadState::PausedRestart, None)
+            } else {
+                terminal_outcome(state, transfer.record.error, error)
+            };
             transfer.record.revision += 1;
             transfer.persisting_terminal = true;
             (transfer.destination.take(), transfer.on_started.take())
@@ -865,7 +950,7 @@ impl Downloads {
             }
         }
         for (id, error) in cancel {
-            self.cancel(id, Some(error));
+            self.release_transfer(id, Some(error));
         }
         // Retry queued pickers on the existing pending-transfer timer. Taking
         // the request before entering native UI prevents reentrant presentation.
@@ -1085,7 +1170,9 @@ impl Downloads {
                         }
                         if matches!(
                             transfer.record.state,
-                            DownloadState::Failed | DownloadState::Interrupted
+                            DownloadState::Failed
+                                | DownloadState::Interrupted
+                                | DownloadState::PausedRestart
                         ) && !self.retired.borrow().contains(&profile)
                             && let Some(url) = transfer.retry.take()
                         {
@@ -1137,7 +1224,7 @@ impl Downloads {
                         self.changed(profile);
                     }
                 } else {
-                    self.cancel(id, Some(DownloadError::Storage));
+                    self.release_transfer(id, Some(DownloadError::Storage));
                 }
             }
             Message::Finalized(id, result) => match result {
@@ -1206,6 +1293,7 @@ fn refused_download_record(
         staging_identity: None,
         identity: None,
         writer: None,
+        restart: None,
         writer_released: true,
         insecure: false,
     })
@@ -1595,6 +1683,86 @@ mod state_tests {
         }
         let deadline = DecisionDeadline::new(DecisionPhase::UserPaused, now);
         assert!(!deadline.pause_expired(now + Duration::from_secs(365 * 24 * 60 * 60), true));
+    }
+
+    #[test]
+    fn closing_or_quitting_keeps_only_durable_pauses() {
+        let profile = ProfileId::from(1);
+        for owner in [Partition::Default(profile), Partition::Persistent(profile)] {
+            assert!(durable_pause(owner, DownloadState::Paused, false));
+            assert!(durable_pause(owner, DownloadState::Receiving, true));
+            assert!(!durable_pause(owner, DownloadState::Receiving, false));
+            assert!(!durable_pause(owner, DownloadState::Cancelling, true));
+        }
+        let private = Partition::Ephemeral(profile);
+        assert!(!durable_pause(private, DownloadState::Paused, false));
+        assert!(!durable_pause(private, DownloadState::Receiving, true));
+    }
+
+    #[test]
+    fn a_missing_or_substituted_stage_cannot_supply_a_restart() {
+        use crate::host::download_files::recover_staging;
+        let directory = tempfile::tempdir().unwrap();
+        let mut row = refused_download_record(
+            DownloadId::generate(),
+            "https://files.example",
+            DownloadError::Unavailable,
+        )
+        .unwrap();
+        row.filename = "report.txt".into();
+        row.source_is_context = false;
+        row.state = DownloadState::PausedRestart;
+        row.error = None;
+        let target = directory.path().join(&row.filename);
+        let pending = Destination::prepare(row.id, target.clone(), None).unwrap();
+        let stage = pending.staging_path.clone();
+        row.staging = Some(stage.clone());
+        row.staging_identity = Some(pending.staging_identity.clone());
+        row.destination = Some(target.clone());
+        let url = retry_address("https://files.example/report.txt").unwrap();
+        let route = restart_route(&row, &url).unwrap();
+        drop(pending);
+        assert!(!stage.exists());
+        recover_staging(&row).unwrap();
+        assert_eq!(route_address(&row, route).unwrap().0, url.0);
+
+        std::fs::create_dir(&stage).unwrap();
+        let payload = stage.join("payload");
+        std::fs::write(&payload, b"unrelated").unwrap();
+        // Even a filesystem that reuses the same inode must see a mismatch.
+        row.staging_identity.as_mut().unwrap().file_high ^= 1;
+        assert_eq!(recover_staging(&row), Err(DownloadError::ChangedFile));
+        assert_eq!(route_address(&row, route).unwrap().0, url.0);
+        assert_eq!(std::fs::read(payload).unwrap(), b"unrelated");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_restart_uses_only_an_exact_original_link_and_a_new_keep_decision() {
+        let mut row = refused_download_record(
+            DownloadId::generate(),
+            "https://files.example",
+            DownloadError::Unavailable,
+        )
+        .unwrap();
+        row.filename = "setup.exe".into();
+        row.source_is_context = false;
+        row.state = DownloadState::PausedRestart;
+        row.error = None;
+        let url = retry_address("https://files.example/downloads/setup.exe").unwrap();
+        row.restart = restart_route(&row, &url);
+        assert_eq!(row.restart, Some(DownloadRoute::Downloads));
+        assert!(needs_confirmation(false, &row.filename, row.insecure));
+        assert_eq!(route_address(&row, row.restart.unwrap()).unwrap().0, url.0);
+        for link in [
+            "https://files.example/secret/setup.exe",
+            "https://other.example/downloads/setup.exe",
+            "https://files.example/downloads/different.exe",
+        ] {
+            assert!(restart_route(&row, &retry_address(link).unwrap()).is_none());
+        }
+        row.source_is_context = true;
+        assert!(route_address(&row, DownloadRoute::File).is_none());
     }
 
     #[test]

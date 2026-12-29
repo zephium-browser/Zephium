@@ -163,7 +163,13 @@ impl Downloads {
         let mtm = MainThreadMarker::new();
         let profile = {
             let mut active = self.active.borrow_mut();
-            let Some(transfer) = active.get_mut(&id).filter(|transfer| transfer.resuming) else {
+            let Some(transfer) = active.get_mut(&id).filter(|transfer| {
+                transfer.resuming
+                    && transfer.record.state == DownloadState::Paused
+                    && !transfer.cancelling
+                    && !transfer.persisting_terminal
+            }) else {
+                drop(active);
                 if let Some(download) = download {
                     unsafe { download.cancel(None) };
                 }
@@ -171,6 +177,8 @@ impl Downloads {
             };
             let (Some(download), Some(mtm)) = (download, mtm) else {
                 transfer.resuming = false;
+                drop(active);
+                self.release_transfer(id, Some(DownloadError::Unavailable));
                 return;
             };
             let delegate = DownloadDelegate::new(mtm, Rc::downgrade(self), id);
@@ -183,6 +191,7 @@ impl Downloads {
             transfer.record.revision += 1;
             transfer.partition.profile()
         };
+        self.persist(id);
         self.ensure_timer();
         self.changed(profile);
     }
@@ -220,11 +229,11 @@ impl Downloads {
             }
         });
         unsafe { native.cancel(Some(&stopped)) };
+        self.checkpoint_pause(id);
         Ok(())
     }
 
-    /// A pause the person asked for has stopped the transfer. Without data to
-    /// continue from there is nothing to keep, and it ends here.
+    /// Without usable resume data only a fresh native request is possible.
     fn paused(&self, id: DownloadId, data: Option<Retained<NSData>>) {
         let data = data.filter(|data| data.len() <= MAX_RESUME_BYTES);
         let profile = {
@@ -243,7 +252,7 @@ impl Downloads {
             }
             let Some(data) = data else {
                 drop(active);
-                self.terminal(id, DownloadState::Failed, Some(DownloadError::Unavailable));
+                self.terminal(id, DownloadState::PausedRestart, None);
                 return;
             };
             transfer.resume = Some(data);
@@ -490,6 +499,7 @@ impl Downloads {
             staging_identity: None,
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         };

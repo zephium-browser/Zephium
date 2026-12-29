@@ -636,7 +636,13 @@ impl Downloads {
                 if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
                     // The pause the person asked for. One nobody asked for
                     // falls through and ends the transfer as any other stop.
+                    let mut resumable = windows::core::BOOL::default();
+                    let can_resume = unsafe { operation.CanResume(&mut resumable) }.is_ok()
+                        && resumable.as_bool();
                     if manager.user_paused(id) {
+                        if !can_resume {
+                            manager.release_transfer(id, Some(DownloadError::Unavailable));
+                        }
                         return Ok(());
                     }
                 }
@@ -708,6 +714,7 @@ impl Downloads {
             staging_identity: None,
             identity: None,
             writer: Some(writer),
+            restart: None,
             writer_released: false,
             insecure,
         };
@@ -974,6 +981,7 @@ impl Downloads {
             }
             return Err(DownloadError::Unavailable);
         }
+        self.checkpoint_pause(id);
         Ok(())
     }
 
@@ -1039,6 +1047,9 @@ impl Downloads {
                 || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED)
             || !can_resume.as_bool()
         {
+            if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                self.release_transfer(id, Some(DownloadError::Unavailable));
+            }
             return Err(DownloadError::Unavailable);
         }
         // No RefCell borrow crosses a COM call. Resume retains the original
@@ -1056,9 +1067,12 @@ impl Downloads {
             return Err(DownloadError::Invalid);
         }
         if unsafe { operation.Resume() }.is_err() {
-            self.pause(id, DownloadError::Unavailable);
+            if self.pause(id, DownloadError::Unavailable) {
+                self.release_transfer(id, Some(DownloadError::Unavailable));
+            }
             return Err(DownloadError::Unavailable);
         }
+        self.persist(id);
         self.ensure_timer();
         self.changed(partition.profile());
         Ok(())
@@ -1166,8 +1180,9 @@ impl Downloads {
                 .ok()?
                 .iter()
                 .filter_map(|(&id, transfer)| {
-                    runs_after_close(transfer.authorized, transfer.record.state)
-                        .then_some((transfer.partition.profile(), id))
+                    (runs_after_close(transfer.authorized, transfer.record.state)
+                        && !transfer.paused_for_exit())
+                    .then_some((transfer.partition.profile(), id))
                 })
                 .collect(),
         )
@@ -1182,7 +1197,7 @@ impl Downloads {
             .borrow()
             .iter()
             .filter(|(_, transfer)| {
-                transfer.record.state == DownloadState::Paused
+                transfer.paused_for_exit()
                     && transfer.native.permit.same_generation(&view.event_permit)
             })
             .map(|(id, transfer)| {
@@ -1193,7 +1208,7 @@ impl Downloads {
             })
             .collect();
         for (id, cause) in paused {
-            self.cancel(id, Some(cause));
+            self.release_transfer(id, Some(cause));
         }
         if self.stopping.get()
             || !self.active.borrow().values().any(|transfer| {
@@ -1318,8 +1333,13 @@ impl Downloads {
                     continue;
                 }
                 self.record_failure("writer exit unconfirmed");
-                transfer.record.state = DownloadState::Interrupted;
-                transfer.record.error = Some(DownloadError::Unavailable);
+                if transfer.deadline.phase == DecisionPhase::ReleasingPause {
+                    transfer.record.state = DownloadState::PausedRestart;
+                    transfer.record.error = None;
+                } else {
+                    transfer.record.state = DownloadState::Interrupted;
+                    transfer.record.error = Some(DownloadError::Unavailable);
+                }
                 transfer.record.writer_released = false;
                 transfer.record.revision += 1;
                 transfer.persisting_terminal = true;

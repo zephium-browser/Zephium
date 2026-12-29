@@ -17,6 +17,8 @@ pub enum DownloadState {
     Receiving,
     // The retained native transfer can resume; never replay its request URL.
     Paused,
+    /// Still paused in history, but the native operation is gone.
+    PausedRestart,
     // Fully received but of a type that can harm the computer. It stays in
     // its hidden staging folder until the person keeps or deletes it.
     Held,
@@ -31,7 +33,11 @@ impl DownloadState {
     pub fn terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Cancelled | Self::Interrupted | Self::Failed
+            Self::Completed
+                | Self::Cancelled
+                | Self::Interrupted
+                | Self::Failed
+                | Self::PausedRestart
         )
     }
 }
@@ -66,6 +72,18 @@ pub enum DownloadError {
     Cancelled,
 }
 
+/// Only remember a route that exactly reproduces the original request from
+/// the existing origin and filename. An arbitrary path can itself be a secret.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadRoute {
+    File,
+    Files,
+    Download,
+    Downloads,
+    Endpoint,
+}
+
 /// Only Rust's store/native boundary sees paths and on-disk identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +95,8 @@ pub struct DownloadRecord {
     pub filename: String,
     /// An HTTP(S) origin, never a signed URL, credentials, query or blob token.
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<DownloadRoute>,
     /// For origin-less generated data, the displayed origin is page context.
     #[serde(default)]
     pub source_is_context: bool,
@@ -875,6 +895,7 @@ mod tests {
             staging_identity: None,
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         };
