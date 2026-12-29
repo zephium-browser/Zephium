@@ -74,14 +74,14 @@ impl Shell {
         };
         let keyboard = self.places.hands.at_mut(at).focus(cx);
         let lists = list;
-        let list = list.then(|| self.note_list(side, folded.then_some(room), w, cx));
+        let list = list.then(|| self.note_list(side, folded, w, cx));
         // Where the list is not on screen, the name is asked over the note.
         let over = folder.take_if(|_| list.is_none());
         let note = (!only_list && (!folded || list.is_none())).then(|| {
             let away = if side { space::s8() } else { space::s16() };
             let body = match self.note_lines(away, cx) {
                 Some(lines) => div().flex_1().min_h_0().child(lines).into_any_element(),
-                None if self.has_no_notes() => self.blank_papers(room, cx),
+                None if self.has_no_notes() => self.blank_page(away, cx),
                 None => self.empty_note(cx),
             };
             div()
@@ -94,6 +94,7 @@ impl Shell {
                 .child(self.note_head(side, folded && !apart, cx))
                 .children(over)
                 .children(self.note_trouble(cx))
+                .when(side, |el| el.gap(space::s12()))
                 .child(body)
         });
         // Trouble with the list itself has no note to stand over.

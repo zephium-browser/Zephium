@@ -226,7 +226,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
         self.pause(400).await;
         self.picture("evening-3-tasks", None).await?;
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.update(|s, _, cx| s.show_bell(cx))?;
         self.pause(400).await;
         self.picture("evening-4-bell", None).await?;
         // The same question stands in the opened task, and is answered there.

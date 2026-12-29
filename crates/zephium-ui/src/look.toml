@@ -356,6 +356,9 @@ menu_wide = 220
 menu_max = 440
 # A workspace at a glance.
 peek = 296
+# What comes out of the bell, and how high it may grow.
+notices = 340
+notices_high = 560
 indent = 26
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.

@@ -429,7 +429,7 @@ impl Shell {
                 let run = key.strip_prefix(RUN).and_then(ResourceId::parse);
                 match need.and_then(|need| need.opens).or(run.map(Act::Open)) {
                     Some(act) => self.need_act(&act, window, cx),
-                    None => self.bring(super::places::Panel::Needs, cx),
+                    None => self.show_bell(cx),
                 }
                 return None;
             }

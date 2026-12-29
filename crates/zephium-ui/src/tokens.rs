@@ -689,6 +689,8 @@ numbers! {
         menu_wide: Pixels,
         menu_max: Pixels,
         peek: Pixels,
+        notices: Pixels,
+        notices_high: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),
         pad_m: (Pixels, Pixels),

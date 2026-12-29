@@ -851,7 +851,7 @@ impl Shell {
             field,
             blank: blank::Blank::default(),
             side,
-            tools: tools::Tools::new(hidden, &pins),
+            tools: tools::Tools::new(hidden, &pins, cx),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,

@@ -46,7 +46,7 @@ pub(super) fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
         .collect()
 }
 
-fn seed(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn seed(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| {
         let today = s.today();
         let day = |n: i32| today.add_days(n);
@@ -170,7 +170,7 @@ fn seed(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// The first page fills the middle.
-fn page(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn page(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         s.quiet(cx);
         let page = s
@@ -184,7 +184,7 @@ fn page(shots: &mut Shots) -> anyhow::Result<()> {
     shots.rest()
 }
 
-fn open(shots: &mut Shots, title: &str) -> anyhow::Result<()> {
+pub(super) fn open(shots: &mut Shots, title: &str) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         if let Some(id) = s.task_named(title) {
             s.open_pin(id, w, cx);
@@ -531,8 +531,6 @@ PAGE
 Try a second proof on *warm white* paper, and look at <https://www.apple.com/iphone/> for the captions.";
 
 fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
-    use zephium_core::notes::NoteCall;
-    use zephium_host::product::Book;
     let notes = [
         "# Paper sizes\nCut four test sheets before Friday. The A2 ones go to the framer.",
         "# Gallery visit with the whole family and everyone who said that they would come along\nThe west wall catches the last light, so the big print goes there and not by the door.",
@@ -542,7 +540,14 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
         "# Lisbon in January\nFly on the 9th, back on the 14th. Alfama is steep with a suitcase.",
         EXHIBITION,
     ];
-    let count = notes.len();
+    keep_notes(shots, &notes)
+}
+
+/// Writes these notes, and waits until the list has them.
+pub(super) fn keep_notes(shots: &mut Shots, notes: &[&str]) -> anyhow::Result<()> {
+    use zephium_core::notes::NoteCall;
+    use zephium_host::product::Book;
+    let count = shots.bench.read(|s| s.notes_listed()) + notes.len();
     shots.bench.update(|s, _, _| {
         let page = s
             .cards()
@@ -561,7 +566,7 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
     for _ in 0..20 {
         shots.rest()?;
         let there = shots.bench.read(|s| s.notes_listed());
-        if there == count {
+        if there >= count {
             return Ok(());
         }
         shots.bench.update(|s, w, cx| s.list_notes_again(w, cx))?;
@@ -711,13 +716,22 @@ pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.show_bell(cx))?;
+    shots.take("00-nothing")?;
+    happens(shots)?;
+    shots.take("01-panel")?;
+    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
+    shots.film("02-watching", 4)?;
+    shots.take("03-watching")
+}
+
+/// Something of every kind the bell tells.
+pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::shell::downloads::{Downloading, Got};
     use crate::shell::places::{Outcome, Suggestion, TaskRow, TaskState as At, TasksView};
     use zephium_core::product::{Due, Reminders};
-    field::pages(shots)?;
-    page(shots)?;
-    shots.bench.update(|s, _, cx| s.bring(Panel::Needs, cx))?;
-    shots.take("00-nothing")?;
     shots.bench.update(|s, w, cx| {
         let row = |title: &str, state, detail: &str| TaskRow {
             detail: detail.to_owned().into(),
@@ -812,17 +826,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
         let watches = watches(s);
         s.pretend_rows(watches, cx);
         w.refresh();
-    })?;
-    shots.take("01-card")?;
-    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
-    shots.film("02-watching", 4)?;
-    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
-    shots.take("03-watching")?;
-    shots.bench.update(|s, _, cx| {
-        s.fold_watches(false, cx);
-        s.split_panel(Panel::Needs, cx);
-    })?;
-    shots.take("04-whole")
+    })
 }
 
 fn watches(

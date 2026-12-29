@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window,
@@ -15,13 +14,12 @@ use zephium_core::product::{Due, TaskChange as Change};
 use zephium_host::watching::WatchAsk;
 use zephium_ui::parts::place::{self, Empty, GroupHead};
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Fold, Menu, MenuItem, Opens, RunState, TellRow, Tone,
-    Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Flyout, Fold, Menu, MenuItem, Opens, RunState, TellRow,
+    Tone, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
-use super::hands::At;
 use super::needs::{Act, Need};
 use super::{act, words, Panel, TaskState};
 use crate::model::ResourceId;
@@ -40,6 +38,30 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The small panel that comes out of the bell.
+pub(in crate::shell) struct Bell {
+    pub(in crate::shell) flyout: gpui::Entity<Flyout>,
+    scroll: gpui::ScrollHandle,
+    out: bool,
+    /// It was called from elsewhere and opens with the next frame.
+    asked: bool,
+    _turns: gpui::Subscription,
+}
+
+impl Bell {
+    pub(in crate::shell) fn new(cx: &mut Context<Shell>) -> Self {
+        use gpui::AppContext as _;
+        let flyout = cx.new(|cx| Flyout::new(cx));
+        Self {
+            _turns: cx.observe(&flyout, |s, _, cx| s.bell_turned(cx)),
+            flyout,
+            scroll: Default::default(),
+            out: false,
+            asked: false,
+        }
+    }
 }
 
 /// The lines as they stood last. What was dealt with leaves a gap that closes,
@@ -346,8 +368,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // The open list shows it already.
-        let seen = self.places.open == Some(Panel::Needs);
-        if let Some(words) = said.say.filter(|_| !seen) {
+        if let Some(words) = said.say.filter(|_| !self.tools.bell.out) {
             self.say_once(words.into(), Sign::Clock, cx);
         }
         if self.places.due != said.due {
@@ -409,7 +430,14 @@ impl Shell {
         let look = cx.look();
         let key = need.key.clone();
         let id = |part: &str| SharedString::from(format!("{key}-{part}"));
-        let press = |what: Act| act(cx, move |this, window, cx| this.need_act(&what, window, cx));
+        let press = |what: Act| {
+            act(cx, move |this, window, cx| {
+                if what.goes() {
+                    this.leave_bell(window, cx);
+                }
+                this.need_act(&what, window, cx)
+            })
+        };
         let icon = if let Some(Act::Notification(serial, _)) = &need.opens {
             self.page_notices
                 .iter()
@@ -526,39 +554,64 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn bell_head(&self, side: bool, cx: &Context<Self>) -> gpui::Div {
-        self.first_line(side)
-            .when(!side, |el| el.pl(space::s12()))
-            .gap(space::s4())
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .one_line()
-                    .step(if side { text::title() } else { text::heading() })
-                    .child("Notifications"),
-            )
-            .child(
-                place::split_button("beside-bell", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Needs, cx))),
-            )
+    /// Opens the bell from elsewhere: a key, the day, the launcher.
+    pub fn show_bell(&mut self, cx: &mut Context<Self>) {
+        self.tools.bell.asked = !self.store.link.private;
+        gpui::App::notify(cx, self.side.layer.entity_id());
     }
 
-    pub(super) fn render_bell(
+    /// Goes from the bell to what one of its lines is about.
+    fn leave_bell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools.bell.flyout.update(cx, |flyout, cx| {
+            flyout.close(window, cx);
+            cx.notify();
+        });
+    }
+
+    /// The bell was opened or closed.
+    fn bell_turned(&mut self, cx: &mut Context<Self>) {
+        let out = self.tools.bell.flyout.read(cx).is_open();
+        if std::mem::replace(&mut self.tools.bell.out, out) != out {
+            // What left while nobody looked leaves no gap.
+            self.places.lines = Lines::default();
+            if out {
+                self.quiet_bell(cx);
+            }
+        }
+        gpui::App::notify(cx, self.side.layer.entity_id());
+    }
+
+    /// What comes out of the bell, and how large it may be.
+    pub(in crate::shell) fn bell_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Size<Pixels>, AnyElement) {
+        if std::mem::take(&mut self.tools.bell.asked) {
+            self.tools.bell.flyout.update(cx, |flyout, cx| {
+                flyout.open(window, cx);
+                cx.notify();
+            });
+        }
+        let room = window.viewport_size().height - space::s8() * 2.;
+        let most = gpui::size(size::notices(), room.min(size::notices_high()));
+        let content = if self.tools.bell.flyout.read(cx).is_out() {
+            self.render_bell(most.width, window, cx)
+        } else {
+            div().into_any_element()
+        };
+        (most, content)
+    }
+
+    fn render_bell(
         &mut self,
         width: Pixels,
-        side: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let wide = if side {
-            width - space::s8() * 2.
-        } else {
-            place::column(width)
-        };
+        let wide = width - space::s8() * 2.;
         let shown = window.last_input_was_keyboard() || window.last_input_was_touch();
         let (waits, news) = (self.waits(), self.news(cx));
-        let head = self.bell_head(side, cx);
         if self.reduce() {
             self.places.lines = Lines::default();
         } else {
@@ -566,13 +619,9 @@ impl Shell {
             self.places.lines.follow(&all);
         }
         let lines = &self.places.lines;
-        let mut list = div().flex().flex_col().w(wide).mx_auto().pb(if side {
-            space::s8()
-        } else {
-            space::s32()
-        });
+        let mut list = div().flex().flex_col().p(space::s8());
         if waits.is_empty() && news.is_empty() {
-            list = list.child(self.all_quiet(cx));
+            list = list.child(div().pb(space::s16()).child(self.all_quiet(cx)));
         }
         list = list.children(lines.gaps_after(None));
         for (key, name, rows) in [
@@ -630,18 +679,16 @@ impl Shell {
                     vec![body.into_any_element()],
                 ));
         }
-        self.place_frame(At::Bell, "needs-place", cx)
-            .gap(if side { space::s2() } else { space::s16() })
-            .child(div().flex_none().w(wide).mx_auto().child(head))
-            .child(
-                div()
-                    .id("needs-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.places.hands.bell.scroll)
-                    .child(list),
-            )
+        div()
+            .id("bell-list")
+            .role(gpui::Role::List)
+            .aria_label("Notifications")
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.tools.bell.scroll)
+            .step(text::body())
+            .text_color(cx.look().ink.primary)
+            .child(list)
             .into_any_element()
     }
 
@@ -653,7 +700,7 @@ impl Shell {
     #[cfg(test)]
     pub(in crate::shell) fn fold_watches(&mut self, open: bool, cx: &mut Context<Self>) {
         self.places.watching = open;
-        self.places.hands.bell.scroll.scroll_to_bottom();
+        self.tools.bell.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -672,7 +719,10 @@ impl Shell {
         empty.action(
             Button::new("see-tasks", "Show them")
                 .size(ButtonSize::Small)
-                .on_press(act(cx, |this, _, cx| this.bring(Panel::Tasks, cx))),
+                .on_press(act(cx, |this, window, cx| {
+                    this.leave_bell(window, cx);
+                    this.bring(Panel::Tasks, cx)
+                })),
         )
     }
 }
