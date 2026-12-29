@@ -13,6 +13,16 @@ const OTHERS: [&str; 2] = [
 ];
 const CODE: &str = "https://github.com/rust-lang/rust";
 
+/// How long it is listened to.
+#[derive(Clone, Copy)]
+enum Until {
+    Over,
+    /// Milliseconds.
+    After(u128),
+    /// Letters on the screen.
+    Shown(usize),
+}
+
 /// Words on their way: when, how many came from the network and how many
 /// were on the screen.
 type Came = Vec<(u128, usize, usize)>;
@@ -65,11 +75,11 @@ impl<H: Capture> Check<'_, H> {
 
     /// Looks on until nothing is on its way, and says what came when. Every
     /// so often `film` keeps a picture of it.
-    async fn hears(&mut self, name: &str, film: bool, until: Option<u128>) -> Result<bool> {
+    async fn hears(&mut self, name: &str, film: bool, until: Until) -> Result<bool> {
         let started = Instant::now();
         let mut came: Came = vec![];
         let mut frames: Vec<image::RgbaImage> = vec![];
-        let mut last = 0;
+        let (mut last, mut writes) = (0, false);
         let done = loop {
             self.host()?.borrow_mut().hold_active();
             let at = started.elapsed().as_millis();
@@ -86,7 +96,7 @@ impl<H: Capture> Check<'_, H> {
             {
                 came.push((at, words, shown));
             }
-            let writes = words > 0 || shown > 0;
+            writes |= words > 0 || shown > 0;
             if film && writes && at >= last + 60 && frames.len() < 240 {
                 last = at;
                 let image = self.cx.update(|w, cx| {
@@ -102,7 +112,12 @@ impl<H: Capture> Check<'_, H> {
             if over && at > 400 && still {
                 break ok;
             }
-            if until.is_some_and(|ms| at > ms) || at > 300_000 {
+            let enough = match until {
+                Until::Over => false,
+                Until::After(ms) => at > ms,
+                Until::Shown(letters) => shown > letters,
+            };
+            if enough || at > 300_000 {
                 break false;
             }
             self.pause(8).await;
@@ -189,13 +204,14 @@ impl<H: Capture> Check<'_, H> {
 
         // The first of what it offers, filmed.
         self.say_here("What does it come down to?")?;
-        let ok = self.hears("page", true, None).await?;
-        record("a page is told in short", ok);
+        let ok = self.hears("page", true, Until::Over).await?;
+        // Without an answer the others would be asked for nothing.
+        ensure!(record("a page is told in short", ok));
         self.picture("03-page-said", None).await?;
 
         // Asked on beside the page, and stopped while it writes.
         self.say_here("What went wrong while it was built, one after another?")?;
-        self.pause(4500).await;
+        self.hears("long", true, Until::Shown(160)).await?;
         self.picture("04-page-works", None).await?;
         self.update(|s, w, cx| {
             let id = s.running.as_ref().map_or(0, |r| r.view.id);
@@ -205,8 +221,8 @@ impl<H: Capture> Check<'_, H> {
         self.picture("05-page-stopped", None).await?;
         self.spent(0).await?;
 
-        self.back().await?;
-        self.pause(900).await;
+        self.update(|s, w, cx| s.go_back(w, cx))?;
+        self.pause(1500).await;
         self.update(|s, w, cx| {
             s.canvas.update(cx, |c, cx| {
                 c.selection.ids = cards.iter().map(|id| canvas_id(*id)).collect();
@@ -219,11 +235,11 @@ impl<H: Capture> Check<'_, H> {
 
         // One that takes several steps, and is told something meanwhile.
         self.say_here("Which one should I take?")?;
-        self.hears("canvas", false, Some(7000)).await?;
+        self.hears("asks", false, Until::After(1200)).await?;
         self.say_here("We have two small children and only a morning.")?;
         self.pause(1200).await;
         self.picture("07-canvas-told", None).await?;
-        let ok = self.hears("canvas", false, None).await?;
+        let ok = self.hears("canvas", true, Until::Over).await?;
         record("three pages held against each other", ok);
         self.pause(1200).await;
         self.picture("08-canvas-said", None).await?;
@@ -242,7 +258,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| s.talk_of(None, w, cx))?;
         self.pause(500).await;
         self.picture("09-code-begins", None).await?;
-        self.back().await?;
+        self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
         Ok(())
     }
@@ -299,7 +315,7 @@ impl<H: Capture> Check<'_, H> {
         self.pause(1500).await;
         self.picture("13-first-again", None).await?;
         self.say_here("Say it in one sentence, for a postcard.")?;
-        let ok = self.hears("again", true, None).await?;
+        let ok = self.hears("again", true, Until::Over).await?;
         record("asked on after a restart", ok);
         self.pause(800).await;
         self.picture("14-asked-on", None).await?;

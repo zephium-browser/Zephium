@@ -202,6 +202,12 @@ async fn seek(engine: Weak<WebviewEngine>, id: ItemId, epoch: u64, spot: Spot) {
 /// The front page of a repository: whose it is and its name, on a site that
 /// holds nothing else.
 fn is_repository(path: &str) -> bool {
+    repository(path).is_some()
+}
+
+/// The repository whose first page this is, as `owner/name`.
+pub fn repository(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next()?;
     let sites = [
         "https://github.com/",
         "https://gitlab.com/",
@@ -217,13 +223,11 @@ fn is_repository(path: &str) -> bool {
         "topics",
         "explore",
     ];
-    rest.is_some_and(|rest| {
-        let mut parts = rest.trim_end_matches('/').split('/');
-        let whose = parts.next().unwrap_or_default();
-        parts.next().is_some_and(|name| !name.is_empty())
-            && parts.next().is_none()
-            && !own.contains(&whose)
-    })
+    let rest = rest?.trim_end_matches('/');
+    let mut parts = rest.split('/');
+    let whose = parts.next().unwrap_or_default();
+    let names = parts.next().is_some_and(|name| !name.is_empty());
+    (names && parts.next().is_none() && !own.contains(&whose)).then_some(rest)
 }
 
 fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {

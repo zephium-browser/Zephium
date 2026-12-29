@@ -98,7 +98,7 @@ fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
                 let runs = |d: &super::dialogue::Dialogue| d.runs().collect::<Vec<_>>();
                 let ids = |of: &[u128]| of.iter().map(|n| ResourceId::from(*n)).collect::<Vec<_>>();
                 d.list(vec![one(1, None), one(2, Some(1)), one(3, None)]);
-                d.stands(None, None, cx);
+                d.stands(None, None, None, cx);
                 assert_eq!(runs(d), ids(&[3]), "the latest is there after a restart");
                 let firsts: Vec<_> = d.conversations().iter().map(|c| c.first).collect();
                 assert_eq!(firsts, ids(&[3, 1]));
@@ -106,9 +106,9 @@ fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
                 d.bring(Some(1.into()), cx);
                 assert_eq!(runs(d), ids(&[2, 1]));
                 d.go_on();
-                d.stands(None, Some("Question 4".into()), cx);
+                d.stands(None, Some("Question 4".into()), None, cx);
                 assert_eq!(runs(d), ids(&[2, 1]), "it is said here");
-                d.stands(Some(4.into()), None, cx);
+                d.stands(Some(4.into()), None, None, cx);
                 let four = |after| vec![one(1, None), one(2, Some(1)), one(3, None), one(4, after)];
                 d.list(four(None));
                 assert_eq!(runs(d), ids(&[4, 2, 1]));

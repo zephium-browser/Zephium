@@ -348,6 +348,14 @@ impl Shell {
                     cx.emit(AnswerIntent::Task(card, asked.to_string()));
                 }
             }
+            // It never got through, so it is asked again with what is here now.
+            T::Help(RunIntent::TryAgain(_)) if self.connected.agent.key.is_none() => {
+                let words = self.connected.agent.words.clone();
+                self.set_run(None, w, cx);
+                self.write_here(&words, w, cx);
+                self.converse(None, w, cx);
+            }
+            T::Help(intent) => self.run_intent(intent.clone(), w, cx),
             T::Change(run) => {
                 let asked = self.dialogue.read(cx).came(*run).map(|(asked, _)| asked);
                 let Some(asked) = asked.map(ToString::to_string) else {
@@ -390,6 +398,11 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What never got through belongs to the one that is left.
+        let agent = &self.connected.agent;
+        if agent.start.is_none() && agent.key.is_none() && self.running.is_some() {
+            self.set_run(None, w, cx);
+        }
         self.dialogue.update(cx, |d, cx| d.bring(first, cx));
         self.companion.instead = None;
         self.speak_here(w, cx);
@@ -489,9 +502,7 @@ impl Shell {
         }
         let line = self.run_line()?;
         let says = match &line {
-            RunLine::Asking { .. } | RunLine::Failed { .. } | RunLine::Stopped { .. } => {
-                line.step()
-            }
+            RunLine::Asking { .. } => line.step(),
             RunLine::NotSetUp { .. } => NOT_SET_UP_LONG.into(),
             _ => return None,
         };
@@ -607,6 +618,17 @@ impl Shell {
         self.write_here(&next, w, cx);
     }
 
+    /// What a page is called where its site is told otherwise.
+    pub(super) fn called(&self, card: CardId, title: &str) -> String {
+        let url = self.card_url(card).unwrap_or_default();
+        if let Some(name) = page_tools::repository(&url) {
+            return name.to_owned();
+        }
+        let host = url::Url::parse(&url).ok();
+        let host = host.as_ref().and_then(|url| url.host_str());
+        zephium_core::item::title_without_site(title, host.unwrap_or_default()).to_owned()
+    }
+
     /// How a card is known where it goes along.
     fn known_as(&self, card: CardId) -> Option<(Lead, String)> {
         let kind = &self.card(card)?.kind;
@@ -616,7 +638,7 @@ impl Shell {
         let title = match title.trim() {
             "" if matches!(kind, CardKind::Page(_)) => "Untitled page".to_owned(),
             "" => "A note".to_owned(),
-            title => title.to_owned(),
+            title => self.called(card, title),
         };
         let site = face.and_then(|f| f.site.as_deref());
         let sign = crate::shell::field::card_sign(kind);

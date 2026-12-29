@@ -27,7 +27,7 @@ use super::page::{yours, Page};
 use super::rows::Rows;
 use super::soft::Softened;
 use crate::model::{CardId, ResourceId};
-use crate::shell::answer::{self, AnswerLayer, AnswerView, Block, Cite, Part};
+use crate::shell::answer::{self, AnswerLayer, AnswerView, Block, Cite, Part, RunIntent};
 
 /// What a person does in it. The shell knows what that leads to.
 #[derive(Clone, Debug)]
@@ -45,6 +45,15 @@ pub enum TalkIntent {
     Task(ResourceId),
     /// Asks the same once more, in other words.
     Change(ResourceId),
+    /// What helps where one did not come to its end.
+    Help(RunIntent),
+}
+
+/// What stands where an answer would, and what helps.
+#[derive(Clone, Default)]
+pub(in crate::shell) struct Fault {
+    pub what: SharedString,
+    pub helps: Vec<(SharedString, RunIntent)>,
 }
 
 /// Something it did on the way.
@@ -76,6 +85,8 @@ pub(in crate::shell) struct Came {
     pub view: Option<Rc<AnswerView>>,
     /// The same in a sentence or two, for where the answer lies in sight.
     pub short: Option<Section>,
+    /// That is all of it, a sentence or two, wherever it was asked.
+    pub brief: bool,
     pub lies: Option<Lies>,
     /// Words of its own before there is an answer.
     pub streaming: Arc<str>,
@@ -155,6 +166,8 @@ enum Row {
     Lies(ResourceId),
     Asks(ResourceId),
     Ended(ResourceId),
+    /// The one the shell speaks of did not come to its end.
+    Fault,
     After(ResourceId),
     Sending,
 }
@@ -175,6 +188,7 @@ pub struct Dialogue {
     /// What went on from what, before the canvas says so.
     joined: HashMap<ResourceId, ResourceId>,
     sending: Option<SharedString>,
+    fault: Option<Fault>,
     /// The one the shell speaks of in its own words.
     current: Option<ResourceId>,
     rows: Rows<Row>,
@@ -230,7 +244,7 @@ impl Turn {
 
     /// Said shortly here, because the answer itself is in sight.
     fn is_short(&self) -> bool {
-        self.page.is_none()
+        self.page.is_none() || self.came.brief
     }
 
     fn count(&mut self) {
@@ -244,6 +258,23 @@ impl Turn {
         }
         self.telling
             .take(&self.came.streaming, !self.came.live && !self.writes());
+    }
+
+    /// The answer begins with what it said until now. That stays, and the
+    /// rest follows.
+    fn goes_on_from_told(&mut self) {
+        let said = match (&self.came.short, &self.came.view) {
+            (Some(short), _) if self.is_short() => pace::plain(short),
+            (_, Some(view)) => match view.blocks.first().map(|b| &b.part) {
+                Some(Part::Written(section)) => pace::plain(section),
+                _ => return,
+            },
+            _ => return,
+        };
+        let told = self.telling.told();
+        if !told.is_empty() && said.starts_with(&told) {
+            self.flow.goes_on(&self.telling);
+        }
     }
 
     /// Its answer stands here, and not only what it says on the way.
@@ -282,6 +313,7 @@ impl Dialogue {
             joined: HashMap::new(),
             again: false,
             sending: None,
+            fault: None,
             current: None,
             rows: Rows::new(size::ask()),
             told: false,
@@ -419,8 +451,12 @@ impl Dialogue {
         turn.heard(&came.said);
         turn.about = about;
         turn.row = Some(row);
+        let wrote = turn.writes();
         turn.came = came;
         turn.count();
+        if !wrote && turn.writes() {
+            turn.goes_on_from_told();
+        }
         if stood {
             turn.step(now, Manner::Now);
         }
@@ -440,9 +476,13 @@ impl Dialogue {
         &mut self,
         current: Option<ResourceId>,
         sending: Option<SharedString>,
+        fault: Option<Fault>,
         cx: &mut Context<Self>,
     ) {
+        let what = |fault: &Option<Fault>| fault.as_ref().map(|f| f.what.clone());
         self.told |= self.current != current || self.sending != sending;
+        self.told |= what(&self.fault) != what(&fault);
+        self.fault = fault;
         // The run is known by now, and the canvas may be told of it later.
         if let Some(run) = current.filter(|run| !self.turns.contains_key(run))
             && let Some(from) = self.from.take()
@@ -469,9 +509,11 @@ impl Dialogue {
     /// How many letters of an answer are on the screen, while it is written.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub fn told_of(&self, run: ResourceId) -> usize {
-        self.turns
-            .get(&run)
-            .map_or(0, |turn| turn.telling.letters())
+        let of = |turn: &Turn| match turn.writes() {
+            true => turn.flow.letters(),
+            false => turn.telling.letters(),
+        };
+        self.turns.get(&run).map_or(0, of)
     }
 
     #[cfg(test)]
@@ -590,14 +632,19 @@ impl Dialogue {
             if all && came.asks.is_some() && (short || came.live) {
                 rows.push(Row::Asks(run));
             }
-            if came.ended.is_some() && self.current != Some(run) {
+            if self.current == Some(run) && self.fault.is_some() {
+                rows.push(Row::Fault);
+            } else if came.ended.is_some() && self.current != Some(run) {
                 rows.push(Row::Ended(run));
             }
             if all && !came.live && came.view.as_ref().is_some_and(|v| !v.blocks.is_empty()) {
                 rows.push(Row::After(run));
             }
         }
-        rows.extend(self.sending.is_some().then_some(Row::Sending));
+        if self.sending.is_some() {
+            rows.push(Row::Sending);
+            rows.extend(self.fault.is_some().then_some(Row::Fault));
+        }
         self.rows.set(rows);
     }
 
@@ -678,7 +725,7 @@ impl Dialogue {
         let row = self.rows.get(n)?;
         let before = self.rows.before(n);
         let run = match row {
-            Row::Sending => None,
+            Row::Sending | Row::Fault => None,
             Row::Asked(run)
             | Row::More(run, _)
             | Row::Did(run)
@@ -701,6 +748,7 @@ impl Dialogue {
                 }
                 self.of_turn(run, row, n, cx)?
             }
+            None if row == Row::Fault => self.fault(cx)?,
             None => self.asked(self.sending.as_ref()?, None, n, cx),
         };
         let asks = |row: Row| matches!(row, Row::Asked(_) | Row::Sending);
@@ -785,7 +833,13 @@ impl Dialogue {
         let came = &turn.came;
         let wide = f32::from(self.wide);
         Some(match row {
-            Row::Asked(_) => self.asked(&turn.asked, Some((run, turn.about.clone())), n, cx),
+            Row::Asked(_) => {
+                // Said once, for as long as it stays the same page.
+                let before = self.before(run);
+                let before = before.is_some_and(|before| before.page == turn.page);
+                let about = turn.about.clone().filter(|_| !before);
+                self.asked(&turn.asked, Some((run, about)), n, cx)
+            }
             Row::More(_, at) => {
                 let mut said = came.said.iter().chain(&turn.more);
                 self.asked(said.nth(usize::from(at))?, None, n, cx)
@@ -869,8 +923,44 @@ impl Dialogue {
             )
             .into_any_element(),
             Row::After(_) => self.after(run, came, cx),
-            Row::Sending => return None,
+            Row::Sending | Row::Fault => return None,
         })
+    }
+
+    /// The one before it in its conversation.
+    fn before(&self, run: ResourceId) -> Option<&Turn> {
+        let at = self.turns.get_index_of(&run)?;
+        let first = self.turns.get(&run)?.first;
+        let mut before = self.turns.values().take(at).rev();
+        before.find(|turn| turn.first == first)
+    }
+
+    /// Why there is no answer, where it would have been, and what helps.
+    fn fault(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let fault = self.fault.as_ref()?;
+        let ink = cx.look().ink.secondary;
+        let helps = fault.helps.iter().enumerate();
+        let helps = helps.map(|(n, (name, intent))| {
+            Button::new(("talk-help", n), name.clone())
+                .kind(ButtonKind::Usual)
+                .size(ButtonSize::Small)
+                .on_press(self.does(TalkIntent::Help(intent.clone()), cx))
+        });
+        let helps: Vec<_> = helps.collect();
+        let what = look::words(fault.what.clone(), text::reading(), 4, ink, Scale(1.));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::s12())
+                .child(what)
+                .when(!helps.is_empty(), |el| {
+                    // Room for what a button casts, which the list would cut.
+                    let row = div().flex().flex_wrap().gap(space::s8());
+                    el.child(row.pl(space::s2()).pb(space::s8()).children(helps))
+                })
+                .into_any_element(),
+        )
     }
 
     /// What it is at, or what it did: one line that opens.

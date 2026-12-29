@@ -93,6 +93,18 @@ impl Flow {
         (whole, shown - from)
     }
 
+    /// Goes on where this one is.
+    pub fn goes_on(&mut self, from: &Telling) {
+        self.pace = from.flow.pace;
+        self.pace.shown = from.letters() as f32;
+    }
+
+    /// So many letters are on the screen.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn letters(&self) -> usize {
+        self.pace.shown as usize
+    }
+
     pub fn is_calm(&self) -> bool {
         self.calm
     }
@@ -169,8 +181,14 @@ impl Telling {
         }
     }
 
+    /// The words of it that are on the screen.
+    pub fn told(&self) -> String {
+        let seen = self.seen();
+        let whole = seen.whole.iter().map(|part| plain(part));
+        whole.chain(seen.last.as_ref().map(plain)).collect()
+    }
+
     /// So many letters of it are on the screen.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub fn letters(&self) -> usize {
         let (whole, into) = self.flow.at();
         let parts = self.reading.parts();
@@ -212,6 +230,20 @@ pub(in crate::shell) fn letters(part: &Section) -> usize {
         _ => WHOLE,
     };
     long.max(1)
+}
+
+/// The words of a text and nothing else.
+pub(in crate::shell) fn plain(part: &Section) -> String {
+    let one = |span: &Span| match span {
+        Span::Plain(s) | Span::Strong(s) | Span::Soft(s) | Span::Code(s) => s.clone(),
+        Span::Link { words, .. } => words.clone(),
+        _ => String::new(),
+    };
+    match part {
+        Section::Text { words } | Section::Turned { words } => words.iter().map(one).collect(),
+        Section::Title { text } | Section::Heading { text } => text.clone(),
+        _ => String::new(),
+    }
 }
 
 /// The first `n` letters of a part, back to where a word, a sentence or a

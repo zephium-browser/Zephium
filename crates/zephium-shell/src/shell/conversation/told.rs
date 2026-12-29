@@ -10,12 +10,13 @@ use zephium_host::cards::runs::{self as runs, Activity, RunView, Section, Span, 
 use zephium_host::product as p;
 use zephium_ui::sign::Sign;
 
-use super::dialogue::{Came, Did, Lies, Listed};
+use super::dialogue::{Came, Did, Fault, Lies, Listed};
 use super::pace;
 use crate::media;
 use crate::model::{CardId, ResourceId};
-use crate::shell::answer::{self, AnswerView};
+use crate::shell::answer::{self, AnswerView, Remedy, RunIntent};
 use crate::shell::connect::agent::{doing, said_of};
+use crate::shell::status::RunLine;
 use crate::shell::Shell;
 
 /// Longer than this nothing is said beside what lies in sight.
@@ -36,13 +37,15 @@ pub(in crate::shell) struct Seen {
     starts: bool,
     said: SharedString,
     notes: usize,
+    fault: Option<(SharedString, usize)>,
     sample: bool,
 }
 
 impl PartialEq for Seen {
     fn eq(&self, o: &Self) -> bool {
         let seen = |s: &Self| (s.revision, s.page, s.current, s.starts, s.notes, s.sample);
-        Arc::ptr_eq(&self.cards, &o.cards) && seen(self) == seen(o) && self.said == o.said
+        let words = |s: &Self| (s.said.clone(), s.fault.clone());
+        Arc::ptr_eq(&self.cards, &o.cards) && seen(self) == seen(o) && words(self) == words(o)
     }
 }
 
@@ -62,6 +65,17 @@ fn answers(cards: &Cards) -> HashMap<CardId, ResourceId> {
 
 /// The first of what an answer says, no longer than a glance.
 fn shortly(view: &AnswerView) -> Option<Section> {
+    // All it says is a sentence or two, and none of it is left out.
+    if let Some(layout) = (view.stands.as_deref()).filter(|l| matches!(l.stands, Stands::Said))
+        && !layout.words.is_empty()
+    {
+        let mut words = layout.words[0].clone();
+        for more in &layout.words[1..] {
+            words.push(Span::Plain("\n".into()));
+            words.extend(more.iter().cloned());
+        }
+        return Some(Section::Text { words });
+    }
     let words = match view.stands.as_deref() {
         Some(layout) if !layout.words.is_empty() => layout.words[0].clone(),
         Some(layout) => vec![Span::Plain(layout.head.clone()?)],
@@ -112,6 +126,7 @@ impl Shell {
         let sample = self.front.talk.as_ref().and_then(|t| t.sample.clone());
         #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
         let sample: Option<(AnswerView, String)> = None;
+        let fault = self.fault();
         let seen = Seen {
             cards: state.canvas.run_cards.clone(),
             revision: state.runs.revision,
@@ -123,6 +138,7 @@ impl Shell {
                 false => SharedString::default(),
             },
             notes: self.cards().len(),
+            fault: fault.as_ref().map(|f| (f.what.clone(), f.helps.len())),
             sample: sample.is_some(),
         };
         if self.companion.seen.as_ref() == Some(&seen) {
@@ -200,8 +216,28 @@ impl Shell {
             }
             #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
             let _ = sample;
-            dialogue.stands(ask, sending, cx);
+            dialogue.stands(ask, sending, fault, cx);
         });
+    }
+
+    /// Why there is no answer to what was asked last, and what helps.
+    fn fault(&self) -> Option<Fault> {
+        let (what, helps) = match self.run_line()? {
+            RunLine::Stopped { id, what } => {
+                (what, vec![("Continue".into(), RunIntent::Continue(id))])
+            }
+            RunLine::Failed { id, what, remedies } => {
+                let help = |remedy| match remedy {
+                    Remedy::TryAgain => ("Try again".into(), RunIntent::TryAgain(id)),
+                    Remedy::Continue => ("Continue".into(), RunIntent::Continue(id)),
+                    Remedy::Open(card, name) => (name, RunIntent::Open(card)),
+                    Remedy::SetUp => ("Choose a model".into(), RunIntent::SetUp),
+                };
+                (what, remedies.into_iter().map(help).collect())
+            }
+            _ => return None,
+        };
+        Some(Fault { what, helps })
     }
 
     /// The run whose answer was at hand when this was asked: this goes on
@@ -233,7 +269,7 @@ impl Shell {
             Some(source.page.as_ref()?.1.clone())
         });
         let title = read.or_else(|| self.card(page).map(|c| c.title.clone()))?;
-        (!title.trim().is_empty()).then(|| title.trim().to_owned().into())
+        (!title.trim().is_empty()).then(|| self.called(page, &title).into())
     }
 
     fn came(&self, row: &RunView, page: Option<CardId>) -> Came {
@@ -270,6 +306,10 @@ impl Shell {
                 },
             }
         });
+        let brief = short.is_some()
+            && view.as_ref().is_some_and(|v| {
+                (v.stands.as_deref()).is_some_and(|l| matches!(l.stands, Stands::Said))
+            });
         let asks = row.asks.clone().map(|words| vec![Span::Plain(words)]);
         let back = view.as_ref().and_then(|v| v.stands.as_ref()?.asks.clone());
         let (did, read) = self.did(row);
@@ -284,6 +324,7 @@ impl Shell {
             read,
             did,
             short,
+            brief,
             lies,
             streaming: row.streaming.clone(),
             asks: back.or(asks).map(|words| Section::Text { words }),

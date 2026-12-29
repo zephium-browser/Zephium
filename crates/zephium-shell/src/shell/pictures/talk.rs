@@ -226,6 +226,25 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     tell(shots, |s, _, cx| talks(s, None, Some(page), cx))?;
     shots.take("08-page-said")?;
+    // The words never got through.
+    tell(shots, |s, w, cx| {
+        let asked = "What do people who own it say after a year?";
+        s.connected.agent.key = None;
+        s.connected.agent.words = asked.into();
+        let lost = answer::RunView {
+            id: 40,
+            asked: asked.into(),
+            now: answer::Now::Failed {
+                what: "Can’t reach the answer service. Check your connection.".into(),
+                remedies: vec![answer::Remedy::TryAgain],
+            },
+            pages: vec![],
+        };
+        s.dialogue.update(cx, |d, _| d.go_on());
+        s.set_run(Some(lost), w, cx);
+    })?;
+    shots.take("08b-lost")?;
+    tell(shots, |s, w, cx| s.set_run(None, w, cx))?;
     tell(shots, |s, _, _| s.chrome = Chrome::Windows)?;
     shots.take("09-windows")
 }
