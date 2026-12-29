@@ -44,6 +44,8 @@ pub enum TalkIntent {
     Task(ResourceId),
     /// Asks the same once more, in other words.
     Change(ResourceId),
+    /// Ends this one where others work beside it.
+    Stop(ResourceId),
     /// What helps where one did not come to its end.
     Help(RunIntent),
     /// Takes up one that stopped, and is not the one at hand.
@@ -1081,12 +1083,30 @@ impl Dialogue {
             true => each.collect(),
             false => vec![],
         };
+        // One alone is stopped at the foot of the conversation.
+        let lives = |run: &ResourceId| self.turns.get(run).is_some_and(|t| t.came.live);
+        let several = came.live && self.runs().filter(lives).count() > 1;
+        let stop = several.then(|| {
+            let id = zephium_ui::element_id(b"stop", u128::from_be_bytes(run.bytes()));
+            Button::icon(id, Sign::Stop, "Stop this one")
+                .size(ButtonSize::Small)
+                .on_press(self.does(TalkIntent::Stop(run), cx))
+        });
+        let line = Steps {
+            id: "talk-did".into(),
+            steps: vec![line],
+            scale: Scale(1.),
+        };
+        let line = div().flex_1().min_w_0().child(line);
         div()
-            .child(Steps {
-                id: "talk-did".into(),
-                steps: vec![line],
-                scale: Scale(1.),
-            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(space::s8())
+                    .child(line)
+                    .children(stop),
+            )
             .when(!each.is_empty(), |el| {
                 el.child(div().pl(space::s24()).child(Steps {
                     id: "talk-each".into(),

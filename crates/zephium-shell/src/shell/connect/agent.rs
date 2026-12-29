@@ -87,6 +87,15 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
 
+/// Something they asked, to be begun with.
+pub(in crate::shell) struct Later {
+    words: String,
+    resume: Option<runs::Key>,
+    with: (Vec<runs::Selection>, bool, bool),
+}
+/// So many of them wait their turn. Each takes a moment to begin.
+const MOST_LATER: usize = 4;
+
 /// So many questions are read in search of the last one on the canvas.
 const LOOKS: usize = 12;
 
@@ -103,6 +112,9 @@ fn asks_to_pay(what: &str, site: &str, cost: Option<&str>) -> String {
 }
 
 impl Agent {
+    pub(in crate::shell) fn serial(&self) -> u64 {
+        self.serial
+    }
     /// This is how it stood before they replied, and says nothing new.
     fn is_before(&self, row: &runs::RunView) -> bool {
         let rests =
@@ -151,9 +163,17 @@ impl Shell {
             self.field_accepted(false, window, cx);
             return self.notice(TOO_LONG, cx);
         }
-        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+        let waits = self.connected.agent.start.is_some();
+        if self.connected.workflow.busy() || waits && self.connected.later.len() == MOST_LATER {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
+        }
+        if waits {
+            return self.connected.later.push_back(Later {
+                words,
+                resume,
+                with: (selected, typed, aside),
+            });
         }
         let page = selected
             .first()
@@ -273,6 +293,23 @@ impl Shell {
             cx,
         );
     }
+    /// What was asked meanwhile, once the one before it has begun. Where that
+    /// did not get through, nothing after it would, and it is theirs again.
+    fn ask_later(&mut self, begun: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if begun {
+            if let Some(next) = self.connected.later.pop_front() {
+                self.begin_agent(next.words, next.resume, next.with, w, cx);
+            }
+            return;
+        }
+        let all = std::mem::take(&mut self.connected.later);
+        let said = all.into_iter().filter(|one| one.with.2 && one.with.1);
+        let said: Vec<_> = said.map(|one| one.words).collect();
+        if !said.is_empty() && self.aside_out() {
+            self.write_here(&said.join("\n"), w, cx);
+        }
+    }
+
     /// Asks on from a finished answer. What comes stands beside it.
     fn ask_on(
         &mut self,
@@ -354,6 +391,32 @@ impl Shell {
     }
 
     pub(in crate::shell) fn run_settled(
+        &mut self,
+        ticket: Ticket,
+        result: &Outcome,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connected.agent.start == Some(ticket) {
+            self.start_settled(ticket, result, w, cx);
+            let begun = matches!(result, Outcome::Done(_));
+            return self.ask_later(begun, w, cx);
+        }
+        let agent = &mut self.connected.agent;
+        if agent.edit == Some(ticket) {
+            agent.edit = None;
+            self.connected.agent.projected = None;
+            self.restore_agent(w, cx);
+        } else if agent.load == Some(ticket) {
+            agent.load = None;
+            if !matches!(result, Outcome::Done(_)) {
+                self.notice("Could not read the answer", cx)
+            }
+        }
+    }
+
+    /// Whether what they asked got through.
+    fn start_settled(
         &mut self,
         ticket: Ticket,
         result: &Outcome,
@@ -484,15 +547,6 @@ impl Shell {
                 } else {
                     RunAsk::Pause(k)
                 }));
-            }
-        } else if agent.edit == Some(ticket) {
-            agent.edit = None;
-            self.connected.agent.projected = None;
-            self.restore_agent(w, cx);
-        } else if agent.load == Some(ticket) {
-            agent.load = None;
-            if !matches!(result, Outcome::Done(_)) {
-                self.notice("Could not read the answer", cx)
             }
         }
     }
@@ -904,11 +958,13 @@ impl Shell {
 
     pub(in crate::shell) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.keep_needed(cx);
+        self.hear_talks();
         if self.connected.agent.start.is_some() {
             return;
         }
+        self.turn_to_whoever_asks(cx);
         if self.connected.agent.aside && !self.follow_talk(w, cx) {
-            return;
+            return self.canvas_goes_on(w, cx);
         }
         self.restore_canvas(w, cx);
         self.take_up_talk(w, cx);
@@ -951,7 +1007,7 @@ impl Shell {
         }
         agent.answer = row.answer;
         let permission = row.permission.as_ref().map(|q| q.id);
-        if agent.permission != permission {
+        if agent.permission != permission && !self.connected.aback {
             agent.permission = permission;
             self.connected.workflow.waiting = false;
             let view = row.permission.as_ref().map(|q| self.stop_view(row, q));

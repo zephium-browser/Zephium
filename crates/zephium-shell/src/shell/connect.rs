@@ -21,6 +21,13 @@ pub(super) struct Connected {
     pub(super) agent: agent::Agent,
     /// What the canvas had at hand while the chat has the agent.
     behind: Option<agent::Behind>,
+    /// The canvas is followed now while the chat has the agent. What it asks
+    /// waits until it has the agent itself.
+    aback: bool,
+    /// Asked before the one before it had begun. They come right after it.
+    later: std::collections::VecDeque<agent::Later>,
+    /// What was at work for the chat when it was last heard of.
+    talks: std::collections::HashSet<p::ResourceId>,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
     together: kept::Together,
@@ -102,6 +109,8 @@ impl Shell {
         self.quiet(cx);
         self.connected.agent = Default::default();
         self.connected.behind = None;
+        self.connected.later.clear();
+        self.connected.talks.clear();
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
         self.connected.watch = Default::default();

@@ -239,15 +239,6 @@ impl Shell {
         if self.store.link.private {
             return self.notice("Agents are off in private windows.", cx);
         }
-        if self.works_elsewhere(cx) {
-            return;
-        }
-        if self.tells_worker(&words, cx) {
-            if typed {
-                self.sent_here(w, cx);
-            }
-            return;
-        }
         if self.replies(&words, w, cx) {
             if typed {
                 self.sent_here(w, cx);
@@ -257,7 +248,7 @@ impl Shell {
         if !self.front.tools.presented || self.front.tools.about.is_none() {
             return self.notice("Wait for the page to finish opening.", cx);
         }
-        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+        if self.connected.workflow.busy() {
             return self.notice("Finish the current run first.", cx);
         }
         if words.len() > zephium_host::cards::runs::MOST_WORDS {

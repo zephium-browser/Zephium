@@ -128,6 +128,66 @@ impl Shell {
         self.come_back(cx)
     }
 
+    /// What the canvas has at work goes on there while the chat has the agent.
+    pub(super) fn canvas_goes_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let has = |Behind(own, _): &mut Behind| own.key.is_some();
+        let Some(Behind(own, running)) = self.connected.behind.take_if(has) else {
+            return;
+        };
+        let chat = std::mem::replace(&mut self.connected.agent, own);
+        let said = std::mem::replace(&mut self.running, running);
+        self.connected.aback = true;
+        self.restore_canvas(w, cx);
+        self.connected.aback = false;
+        let own = std::mem::replace(&mut self.connected.agent, chat);
+        let running = std::mem::replace(&mut self.running, said);
+        self.connected.behind = Some(Behind(own, running));
+    }
+
+    /// Nothing they were asked may wait unseen because another one has the
+    /// agent. One that asks nothing goes on without it.
+    pub(super) fn turn_to_whoever_asks(&mut self, cx: &mut Context<Self>) {
+        let agent = &self.connected.agent;
+        if agent.permission.is_some() || self.flow.stop.is_some() || self.connected.workflow.busy()
+        {
+            return;
+        }
+        let scope = self.store.state.canvas.scope;
+        let asks = |r: &&std::sync::Arc<runs::RunView>| {
+            r.live && r.by.is_none() && r.permission.is_some() && r.key.scope() == scope
+        };
+        let mut asking = self.store.state.runs.entries.values().filter(asks);
+        let Some(first) = asking.next() else { return };
+        // The one at hand comes before the others.
+        if Some(first.key) == agent.key || asking.any(|r| Some(r.key) == agent.key) {
+            return;
+        }
+        let (key, talks) = (first.key, first.aside || first.beside);
+        let own = self.connected.behind.as_ref();
+        if talks {
+            self.turn_aside(cx);
+            self.question_serial += 1;
+            let agent = &mut self.connected.agent;
+            (agent.key, agent.serial) = (Some(key), self.question_serial);
+        } else if own.is_some_and(|Behind(own, _)| own.key == Some(key)) {
+            self.come_back(cx);
+        }
+    }
+
+    /// An answer that came while the chat was closed is told of, whichever of
+    /// its questions it is for.
+    pub(super) fn hear_talks(&mut self) {
+        let runs = &self.store.state.runs.entries;
+        let talks = runs.values().filter(|r| r.by.is_none() && r.aside);
+        let live: std::collections::HashSet<_> =
+            talks.filter(|r| r.live).map(|r| r.key.run).collect();
+        let before = std::mem::replace(&mut self.connected.talks, live);
+        let came = before
+            .iter()
+            .any(|run| (runs.get(run)).is_some_and(|r| !r.live && r.state == p::TaskState::Done));
+        self.companion.found |= came && !self.aside_out();
+    }
+
     /// One the chat waits for goes on while the canvas works. It is taken up
     /// once the canvas rests.
     pub(super) fn take_up_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {

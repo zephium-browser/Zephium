@@ -193,8 +193,9 @@ impl Shell {
 
     /// Something is said to the agent: typed here where there are no words
     /// given, or spoken. Everything that is said to it goes this way. It is
-    /// told to the one that works, asked of the page in front, or asked on
-    /// from what was answered last.
+    /// asked of the page in front, or asked on from what was answered last.
+    /// What still works goes on: whether these words belong to that is known
+    /// once they were read.
     pub(in crate::shell) fn converse(
         &mut self,
         spoken: Option<String>,
@@ -218,16 +219,7 @@ impl Shell {
             }
             return self.give_over(handed, w, cx);
         }
-        if self.works_elsewhere(cx) {
-            return;
-        }
-        if self.tells_worker(&words, cx) {
-            if typed {
-                self.sent_here(w, cx);
-            }
-            return;
-        }
-        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+        if self.connected.workflow.busy() {
             return self.notice("Finish the current run first.", cx);
         }
         if typed {
@@ -263,42 +255,21 @@ impl Shell {
         cx.notify();
     }
 
-    /// The one that works belongs to another conversation than the one they
-    /// speak in, and must not hear this as its own.
-    pub(in crate::shell) fn works_elsewhere(&mut self, cx: &mut Context<Self>) -> bool {
-        let agent = &self.connected.agent;
-        let works = agent.key.filter(|_| agent.live && agent.start.is_none());
-        let elsewhere = works.is_some_and(|key| {
-            let dialogue = self.dialogue.read(cx);
-            !dialogue.shows(key.run) && dialogue.came(key.run).is_some()
-        });
-        if elsewhere {
-            self.notice("It still works in another conversation.", cx);
-        }
-        elsewhere
+    /// What works in the conversation in front, the one asked last first.
+    fn works_here(&self, cx: &gpui::App) -> Option<runs::Key> {
+        let entries = &self.store.state.runs.entries;
+        let mut all = self.dialogue.read(cx).runs();
+        let works = all.find_map(|run| entries.get(&run).filter(|row| row.live));
+        works.map(|row| row.key)
     }
 
-    /// Tells it to the run that works now. False where none does.
-    pub(in crate::shell) fn tells_worker(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+    /// Stops one of them. The others go on.
+    fn stop_here(&mut self, key: runs::Key, w: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
-        let Some(key) = agent.key.filter(|_| agent.live && agent.start.is_none()) else {
-            return false;
-        };
-        let said = SharedString::from(words.to_owned());
-        self.dialogue.update(cx, |d, _| d.say_more(key.run, said));
-        let ask = m::Ask::Run(RunAsk::Steer(key, words.to_owned()));
-        let words = words.to_owned();
-        self.then(ask, move |s, done, _, cx| {
-            if done.is_none() {
-                s.dialogue.update(cx, |d, cx| {
-                    d.unsay(key.run, &words);
-                    cx.notify();
-                });
-                s.notice("The run could not accept that change", cx)
-            }
-        });
-        cx.notify();
-        true
+        if agent.key == Some(key) {
+            return self.run_intent(RunIntent::Stop(agent.serial()), w, cx);
+        }
+        self.enqueue(m::Ask::Run(RunAsk::Pause(key)));
     }
 
     /// The answer a new question goes on from: the last one in the
@@ -396,6 +367,11 @@ impl Shell {
                     self.view_agent(*run, w, cx);
                 }
                 self.start_agent(words, Some(key), w, cx);
+            }
+            T::Stop(run) => {
+                if let Some(key) = self.run_key(*run) {
+                    self.stop_here(key, w, cx);
+                }
             }
             T::Change(run) => {
                 let asked = self.dialogue.read(cx).came(*run).map(|(asked, _)| asked);
@@ -778,17 +754,19 @@ impl Shell {
         let (line, _) = self.companion.line.as_ref()?;
         let words = line.read(cx).value().trim().to_owned();
         let agent = &self.connected.agent;
-        let works = agent.start.is_some() || agent.live;
+        let begins = agent.aside && agent.start.is_some();
+        let works = self.works_here(cx);
         let end = if !words.is_empty() {
             Button::icon("talk-send", Sign::Send, "Send")
                 .kind(ButtonKind::Main)
                 .on_press(self.on_shell(cx, |s, w, cx| s.converse(None, w, cx)))
-        } else if works {
-            let serial = self.running.as_ref().map_or(0, |r| r.view.id);
+        } else if begins || works.is_some() {
+            let serial = agent.serial();
             Button::icon("talk-stop", Sign::Stop, "Stop")
                 .kind(ButtonKind::Usual)
-                .on_press(self.on_shell(cx, move |s, w, cx| {
-                    s.run_intent(RunIntent::Stop(serial), w, cx)
+                .on_press(self.on_shell(cx, move |s, w, cx| match works {
+                    Some(key) if !begins => s.stop_here(key, w, cx),
+                    _ => s.run_intent(RunIntent::Stop(serial), w, cx),
                 }))
         } else {
             Button::icon("talk-aloud", Sign::Speak, "Speak")
@@ -888,8 +866,8 @@ impl Shell {
     /// What is open or chosen now, and what a person may well want of it.
     /// Known from the thing itself, without asking anybody.
     fn begins_with(&self, cx: &gpui::App) -> Option<Begins> {
-        let agent = &self.connected.agent;
-        if agent.start.is_some() || agent.live || !self.typed_here(cx).is_empty() {
+        let begins = self.connected.agent.start.is_some();
+        if begins || self.works_here(cx).is_some() || !self.typed_here(cx).is_empty() {
             return None;
         }
         let site = |card: CardId| {
