@@ -282,8 +282,12 @@ impl Canvas {
                 let at = project(self.shown_shape(shape));
                 self.cards.group(shape, at, zoom, window, cx);
             }
+            let end = |id: Id| {
+                let other = || self.scene.others.iter().find(|(other, _)| *other == id);
+                self.shown(id).or_else(|| Some(other()?.1))
+            };
             for &(a, b) in &self.scene.connections {
-                if let (Some(a), Some(b)) = (self.shown(a), self.shown(b)) {
+                if let (Some(a), Some(b)) = (end(a), end(b)) {
                     let (a, b) = (project(a), project(b));
                     if join(a, b).overlaps(self.viewport) {
                         self.cards.link(a, b, window, cx);

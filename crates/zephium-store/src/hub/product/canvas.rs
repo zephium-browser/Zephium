@@ -991,6 +991,7 @@ impl Edit<'_> {
                     params![key, from.to_string(), self.next],
                 )?;
                 self.changes.push(Change::Card(w, from));
+                self.changes.push(Change::Groups(w));
             }
             Intent::RenameGroup(id, name) => {
                 require(bounded(&name, 1024))?;
