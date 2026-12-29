@@ -372,10 +372,10 @@ impl FixtureServer {
         // Wake the blocking accept promptly. No bytes are sent and this
         // connection remains loopback-only.
         let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(50));
-        if let Some(thread) = self.thread.take() {
-            if thread.join().is_err() {
-                FixtureWorkerFailure::Panicked.record(&self.failure);
-            }
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            FixtureWorkerFailure::Panicked.record(&self.failure);
         }
     }
 }
