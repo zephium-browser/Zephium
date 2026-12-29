@@ -108,6 +108,7 @@ impl Shell {
         self.find_spot();
         self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
+        self.keep_spoken(window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
@@ -727,8 +728,12 @@ impl Render for Shell {
 impl Shell {
     /// Takes the words along that are marked in an answer.
     fn copy_said(&mut self, cx: &mut Context<Self>) -> bool {
-        let beside = self.front.talk.as_ref().and_then(|t| t.marks.words());
-        let Some(words) = beside.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
+        let beside = self.dialogue.read(cx).marks.words();
+        let beside = beside.filter(|_| self.aside_out());
+        let sessions = self.session_layer.read(cx);
+        let session = sessions.whole.as_ref().and_then(|_| sessions.marks.words());
+        let marked = beside.or(session);
+        let Some(words) = marked.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
             return false;
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));

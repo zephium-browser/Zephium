@@ -7,17 +7,19 @@ use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Answered, Asked, ChangedFile, Changes, Head, Plate, Step, Steps};
 use zephium_ui::parts::Turning;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text};
+use zephium_ui::tokens::{size, space, text};
 
 use super::asks::Reading;
 use super::layer::{SessionIntent, SessionLayer, HIGH, WIDE};
-use super::model::{File, Stretch};
-use super::words::fading;
+use super::model::{File, Row};
+use super::page::{fading, yours};
 use super::*;
 
 /// The words, and the room between them and what was done.
 const SAID: f32 = 448.;
 const GAP: f32 = 48.;
+/// More letters than the words have room for.
+const FITS: usize = 1600;
 /// How high its head is, with the room under it.
 const HEAD: f32 = 62.;
 
@@ -430,7 +432,7 @@ impl SessionLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
-        let page = self.page(s, cx);
+        let page = self.page(s, Default::default(), cx);
         let head = Head {
             whole: false,
             maker: work.maker,
@@ -448,9 +450,9 @@ impl SessionLayer {
             .filter(|(words, _)| words.trim() != work.title.trim())
             .map(|(words, _)| page.asked(words, 2));
         let said = work.said().map(|i| (i.id.clone(), i.seq));
-        let said = said.map(|(id, seq)| {
-            let sections = work.sections(&id);
-            page.message(seq, &sections, text::lead())
+        let said = said.and_then(|(id, seq)| {
+            let seen = work.seen(&id)?.first(FITS);
+            Some(page.message(seq, &seen, text::lead()))
         });
         let high = self.high.entry(work.card).or_default().clone();
         let (long, has) = high.get();
@@ -528,85 +530,97 @@ impl SessionLayer {
         self.opens(work.card, "work", body, cx)
     }
 
-    /// Everything it was asked, said and did, in its order.
-    pub(super) fn told(
-        &self,
-        work: &mut Work,
-        page: &super::words::Page,
-        // The stretches that are shown one by one.
-        opened: &HashSet<u64>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let s = page.scale;
-        let ids: Vec<_> = work
-            .items
-            .iter()
-            .filter(|i| matches!(i.body, agent::ItemBody::Agent { .. }) && !work.asked_as(i))
-            .map(|i| i.id.clone())
-            .collect();
-        let read: HashMap<_, _> = ids
-            .into_iter()
-            .map(|id| (id.clone(), work.sections(&id)))
-            .collect();
-        let mut out: Vec<AnyElement> = Vec::new();
-        if work.brings {
-            let words = format!(
-                "This project brings a setup of its own for {}. Its servers and hooks stay off.",
-                work.who
+    /// One row of the talk, laid out only while it is in sight.
+    pub(super) fn row(&self, n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let whole = self.whole.as_ref()?;
+        let work = self.work(whole.card)?;
+        let (row, before) = (whole.talk.get(n)?, whole.talk.before(n));
+        let page = &self.page(Scale(1.), self.marks.row(n), cx);
+        let item = |n: usize| work.items.get(n);
+        let asked = |words: &str| {
+            let words = words.trim().to_owned();
+            let words = look::words(
+                words,
+                text::reading(),
+                12,
+                page.look.ink.primary,
+                page.scale,
             );
-            out.push(page.asked(&words, 2).into_any_element());
-        }
-        let turns = work.turns();
-        for turn in turns {
-            if let Some((words, _)) = turn.asked {
-                let words = words.trim().to_owned();
-                out.push(
-                    look::words(words, text::title(), 12, page.look.ink.primary, s)
-                        .into_any_element(),
+            div()
+                .flex()
+                .justify_end()
+                .pl(size::control_s())
+                .child(yours(words, None, &page.look).flex_shrink_1().min_w_0())
+        };
+        let drawn = match row {
+            Row::Brings => {
+                let words = format!(
+                    "This project brings a setup of its own for {}. Its servers and hooks stay off.",
+                    work.who
                 );
+                page.asked(&words, 2).into_any_element()
             }
-            for part in turn.parts {
-                out.push(match part {
-                    Stretch::Words(item) => match &item.body {
-                        agent::ItemBody::User { text: words, .. } => look::words(
-                            words.trim().to_owned(),
-                            text::title(),
-                            12,
-                            page.look.ink.primary,
-                            s,
-                        )
-                        .into_any_element(),
-                        _ => match read.get(&item.id) {
-                            Some(read) => page
-                                .message(item.seq, read, text::reading())
-                                .into_any_element(),
-                            None => continue,
-                        },
-                    },
-                    Stretch::Did(items) => {
-                        let first = items[0].seq;
-                        let mut step = work.together(&items, self.turning);
-                        step.press = Some(self.unfolds(first, cx));
-                        let open = opened.contains(&first);
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(steps(first, vec![step], s))
-                            .when(open, |el| el.child(self.each(work, &items, page)))
-                            .into_any_element()
-                    }
-                    Stretch::Plan(entries) => plan(entries, page).into_any_element(),
-                    Stretch::Notice(words) => page.asked(words, 3).into_any_element(),
-                });
+            Row::Asked(n) => match &item(n)?.body {
+                agent::ItemBody::User { text, .. } => asked(text).into_any_element(),
+                _ => return None,
+            },
+            Row::Sending => asked(work.sending.as_ref()?).into_any_element(),
+            Row::Said(n, part) => {
+                let item = item(n)?;
+                page.part(item.seq, part, &work.seen(&item.id)?)?
             }
-            if turn.id.is_some_and(|id| work.undone.contains(id)) {
-                out.push(page.asked(BACK, 2).into_any_element());
+            Row::Did(first, last) => {
+                let items = work.stretch(first, last);
+                let first = items.first()?.seq;
+                let mut step = work.together(&items, self.turning);
+                step.press = Some(self.unfolds(first, cx));
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(steps(first, vec![step], page.scale))
+                    .when(whole.opened.contains(&first), |el| {
+                        el.child(self.each(work, &items, page))
+                    })
+                    .into_any_element()
             }
-        }
-        if let Some(asked) = self.asked(work, true, s, cx) {
-            out.push(asked.into_any_element());
-        }
-        out
+            Row::Plan(n) => match &item(n)?.body {
+                agent::ItemBody::Plan { entries } => plan(entries, page).into_any_element(),
+                _ => return None,
+            },
+            Row::Notice(n) => match &item(n)?.body {
+                agent::ItemBody::Notice { text, .. } => page.asked(text, 3).into_any_element(),
+                _ => return None,
+            },
+            Row::Undone(_) => page.asked(BACK, 2).into_any_element(),
+            Row::Asks => div()
+                .flex()
+                .flex_col()
+                .gap(space::s16())
+                .children(self.asked(work, true, page.scale, cx))
+                .children(self.trouble(work, page.scale, cx))
+                .into_any_element(),
+            Row::After => {
+                let calm = self.trouble(work, page.scale, cx).is_none();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s16())
+                    .children(self.after(work, cx).filter(|_| calm))
+                    .children(self.next(work, page.scale, cx))
+                    .into_any_element()
+            }
+            Row::Foot => div().h(whole.foot).into_any_element(),
+        };
+        // What was asked begins something. The parts of one message know
+        // their own room.
+        let gap = match (before, row) {
+            (None, _) => space::s8(),
+            (Some(Row::Said(a, _)), Row::Said(b, _)) if a == b => px(0.),
+            (_, Row::Asked(_) | Row::Sending) => space::s32(),
+            (_, Row::Foot) => px(0.),
+            _ => space::s16(),
+        };
+        Some(div().pt(gap).child(drawn).into_any_element())
     }
 }
 
@@ -646,7 +660,7 @@ impl SessionLayer {
     }
 
     /// Everything of one stretch, each with what came of it.
-    fn each(&self, work: &Work, items: &[&agent::Item], page: &super::words::Page) -> gpui::Div {
+    fn each(&self, work: &Work, items: &[&agent::Item], page: &super::page::Page) -> gpui::Div {
         let (look, s) = (&page.look, page.scale);
         let rows = items.iter().map(|item| {
             let step = work.together(&[*item], self.turning);
@@ -741,7 +755,7 @@ impl SessionLayer {
     }
 }
 
-fn plan(entries: &[agent::PlanEntry], page: &super::words::Page) -> gpui::Div {
+fn plan(entries: &[agent::PlanEntry], page: &super::page::Page) -> gpui::Div {
     use zephium_ui::parts::{RunMark, RunState};
     use zephium_ui::sign::Glyph;
     use zephium_ui::tokens::size;

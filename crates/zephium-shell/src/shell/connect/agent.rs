@@ -60,6 +60,9 @@ pub(in crate::shell) struct Agent {
     waits: bool,
     /// The view is to go to the answer as soon as it is drawn.
     faces: bool,
+    /// The pages on the canvas it was asked of. They are read in sight, so
+    /// the view stays with them until there is an answer.
+    of_pages: Vec<CardId>,
     /// The page of the run the view last went to.
     /// The card the view went to, and where the pages of a program from
     /// outside lay then: they are followed where it puts them.
@@ -80,6 +83,25 @@ pub(in crate::shell) struct Agent {
     road: road::Road,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
+}
+
+/// What is about to be paid for, where, and how much it is.
+fn asks_to_pay(what: &str, site: &str, cost: Option<&str>) -> String {
+    let mut does = what.trim_end_matches(['.', '?', '!']).to_owned();
+    if !does.contains(site) {
+        does.push_str(&format!(" at {site}"));
+    }
+    if let Some(cost) = cost.filter(|cost| !does.contains(cost)) {
+        does.push_str(&format!(" for {cost}"));
+    }
+    does
+}
+
+impl Agent {
+    /// The view goes to the answer as soon as it is drawn.
+    pub(in crate::shell) fn face_soon(&mut self) {
+        self.faces = true;
+    }
 }
 
 impl Shell {
@@ -126,12 +148,21 @@ impl Shell {
             .or_else(|| resume.and_then(|key| self.thread_page(key.run)));
         self.connected.agent.page = page;
         if page.is_none() {
-            if self.place != Place::Canvas {
+            // What comes is said where the agent stands, so whoever has it
+            // open stays where they are.
+            let beside = self.aside_out();
+            if self.place != Place::Canvas && !beside {
                 self.go_back(window, cx)
             }
-            self.focus_canvas(window, cx);
+            if self.place == Place::Canvas && !self.speaks_here(window, cx) {
+                self.focus_canvas(window, cx);
+            }
         }
         if resume.is_none() {
+            // They ask where they look now, so the view goes along.
+            if page.is_none() {
+                self.canvas.update(cx, |c, _| c.untouch());
+            }
             if page.is_none()
                 && self
                     .connected
@@ -142,8 +173,6 @@ impl Shell {
                 let at = self.next_turn(cx).unwrap_or_default();
                 self.answer_layer
                     .update(cx, |l, cx| l.extend_answer(words.clone().into(), at, cx));
-                // They asked for it, so the view goes along.
-                self.canvas.update(cx, |c, _| c.untouch());
                 self.face_question(at, cx);
             } else {
                 self.answer_layer
@@ -161,6 +190,10 @@ impl Shell {
             agent.answer = None;
             agent.document = None;
         }
+        let pages = &self.store.state.canvas.bindings.pages;
+        let of_pages = selected.iter().map(|s| s.card);
+        let of_pages = of_pages.filter(|id| page.is_none() && pages.contains(id));
+        self.connected.agent.of_pages = of_pages.collect();
         let request = runs::Request {
             words: words.clone(),
             typed,
@@ -238,7 +271,7 @@ impl Shell {
     }
 
     /// Whether this is the answer in front, and it asks them something.
-    fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
+    pub(in crate::shell) fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
         let agent = &self.connected.agent;
         let layer = self.answer_layer.read(cx);
         agent.answer == Some(card)
@@ -249,7 +282,12 @@ impl Shell {
 
     /// Goes through the answer again with their reply to what it asks. It
     /// stays where it is, and as it is until the new one is whole.
-    fn go_through_again(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn go_through_again(
+        &mut self,
+        words: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.connected.agent.key else {
             return;
         };
@@ -301,6 +339,10 @@ impl Shell {
             let ok = matches!(result, Outcome::Done(_));
             if let Some((_, RunAsk::Reply(_, words))) = pending.as_ref().filter(|_| !ok) {
                 // The answer stands as it did.
+                if let Some(key) = agent.key {
+                    self.dialogue.update(cx, |d, _| d.unsay(key.run, words));
+                }
+                let agent = &mut self.connected.agent;
                 (agent.live, agent.done, agent.said) = (false, true, None);
                 let full = matches!(
                     result,
@@ -513,7 +555,29 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
-    fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+    /// Whether one of the pages it was asked of is in sight and not read yet.
+    /// It would be lost if the view left it now.
+    fn still_reads(&self, row: &runs::RunView) -> bool {
+        let read = |id: &CardId| {
+            (row.activity.iter()).any(|step| matches!(step, Activity::Read(card, _) if card == id))
+        };
+        let skipped = row
+            .activity
+            .iter()
+            .filter(|step| **step == Activity::Refused);
+        let pages = self.pages.borrow();
+        let of = &self.connected.agent.of_pages;
+        let open = of.iter().filter(|id| pages.presented(**id) && !read(id));
+        open.count() > skipped.count()
+    }
+
+    /// The page a run was asked beside. One that was asked of cards on the
+    /// canvas begins at the first of them too, and is none.
+    pub(in crate::shell) fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+        let known = self.store.state.runs.entries.get(&run);
+        if known.is_some_and(|row| !row.beside) {
+            return None;
+        }
         let session = self
             .run_cards()
             .values()
@@ -706,8 +770,9 @@ impl Shell {
         {
             return self.select_agent(next.key.run, w, cx);
         }
-        if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
-            self.connected.agent.page = self.thread_page(key.run);
+        if self.connected.agent.projected.is_none() {
+            let page = self.connected.agent.page.filter(|_| row.beside);
+            self.connected.agent.page = page.or_else(|| self.thread_page(key.run));
         }
         let agent = &mut self.connected.agent;
         let changed = agent
@@ -762,6 +827,7 @@ impl Shell {
                             why: None,
                             site: "".into(),
                             target: None,
+                            cost: None,
                             always: None,
                             kind: C::LetRead,
                         };
@@ -776,6 +842,7 @@ impl Shell {
                             why: None,
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            cost: None,
                             always: q
                                 .target
                                 .strip_prefix("https://")
@@ -784,10 +851,17 @@ impl Shell {
                             kind,
                         };
                     }
+                    let does = match kind {
+                        C::Pay => asks_to_pay(&q.preview, &site, q.cost.as_deref()),
+                        _ => q.preview.clone(),
+                    };
                     flow::StopView {
                         command: "".into(),
                         site: site.into(),
                         target: None,
+                        cost: (kind == C::Pay && q.cost.is_none()).then(|| {
+                            "The page names no single total. Look there before you answer.".into()
+                        }),
                         always: None,
                         kind,
                         page: q
@@ -806,12 +880,12 @@ impl Shell {
                             .filter(|why: &SharedString| !why.is_empty()),
                         step: match &row.by {
                             Some(by) => {
-                                let mut does = q.preview.chars();
+                                let mut does = does.chars();
                                 let first = does.next().map(|c| c.to_lowercase().to_string());
                                 let does = first.unwrap_or_default() + does.as_str();
                                 format!("{by} wants to {does}").into()
                             }
-                            None => format!("{}?", q.preview).into(),
+                            None => format!("{does}?").into(),
                         },
                     }
                 });
@@ -905,6 +979,21 @@ impl Shell {
                     None => self.follow_card(page, cx),
                 }
             }
+        }
+        // A page of theirs is only read in their sight. The view goes to one
+        // that is waited for, and not before: another may be read right now.
+        let waits = row.needs_page.filter(|_| row.by.is_none());
+        let waits = waits.and_then(|id| Some((id, self.card(id)?.bounds.rect())));
+        if let Some((id, page)) = waits
+            && self.connected.agent.shown != Some((id, None))
+            && self.place == Place::Canvas
+            && !self.canvas.read(cx).touched()
+            && !state.canvas.bindings.anonymous.contains(&id)
+            && !self.pages.borrow().presented(id)
+            && !self.still_reads(row)
+        {
+            self.connected.agent.shown = Some((id, None));
+            self.look_near(page, board::READABLE, cx);
         }
         let Some(parent) = cards
             .values()
@@ -1119,6 +1208,7 @@ impl Shell {
             && !self.canvas.read(cx).touched()
             && agent.live
             && agent.shown.is_none()
+            && agent.of_pages.is_empty()
             && self.place == Place::Canvas
         {
             let at = question.at;
@@ -1359,8 +1449,10 @@ impl Shell {
             _ => return,
         };
         if let Some(ask) = result {
-            self.then(m::Ask::Run(ask), |s, d, _, cx| {
-                if d.is_none() {
+            // One that ended in the meantime has nothing left to stop.
+            let stops = matches!(i, Stop(_) | Cancel(_));
+            self.then(m::Ask::Run(ask), move |s, d, _, cx| {
+                if d.is_none() && !(stops && !s.connected.agent.live) {
                     s.notice("The run could not accept that change", cx)
                 }
             });

@@ -1,4 +1,4 @@
-//! What an agent says, drawn as the words of an answer are.
+//! What an agent says in plain words, drawn as those of an answer are.
 
 use std::rc::Rc;
 
@@ -8,10 +8,12 @@ use zephium_host::cards::runs::{spoken, Section, Span, Style};
 use zephium_ui::parts::answer::{
     self as look, Grid, GridCell, Hears, Lines, Mark, Prose, Quote, Run, Scale, Snippet, Trace,
 };
-use zephium_ui::tokens::{space, text, Look, Step};
+use zephium_ui::tokens::{radius, space, text, Look, Step};
+
+use super::pace::Seen;
 
 /// What words are set with.
-pub(super) struct Page {
+pub(in crate::shell) struct Page {
     pub scale: Scale,
     pub look: Look,
     pub trace: Trace,
@@ -32,6 +34,7 @@ fn runs(words: &[Span]) -> Vec<Run> {
     words.iter().filter_map(run).collect()
 }
 
+/// The room between two parts of one message.
 fn between(before: &Section, after: &Section) -> gpui::Pixels {
     match (before, after) {
         (Section::Heading { .. }, _) => space::s6(),
@@ -40,16 +43,20 @@ fn between(before: &Section, after: &Section) -> gpui::Pixels {
     }
 }
 
+fn place(id: u64, n: usize) -> u16 {
+    (id as u16) << 6 | (n as u16 & 63)
+}
+
 impl Page {
-    /// One message, the first words of it in `first`.
-    pub fn message(&self, id: u64, sections: &[Section], first: Step) -> gpui::Div {
+    /// What of a message is there, the first words of it in `first`.
+    pub fn message(&self, id: u64, seen: &Seen, first: Step) -> gpui::Div {
         let s = self.scale;
         let mut before: Option<&Section> = None;
         let mut page = div().flex().flex_col().min_w_0();
-        for (i, section) in sections.iter().enumerate() {
-            let place = (id as u16) << 6 | (i as u16 & 63);
+        let parts = seen.whole.iter().map(|p| &**p).chain(&seen.last);
+        for (i, section) in parts.enumerate() {
             let step = if i == 0 { first } else { text::reading() };
-            let Some(drawn) = self.section(place, section, step) else {
+            let Some(drawn) = self.section(place(id, i), section, step) else {
                 continue;
             };
             let gap = before.map_or(gpui::px(0.), |b| between(b, section));
@@ -57,6 +64,25 @@ impl Page {
             before = Some(section);
         }
         page
+    }
+
+    /// The `n`th part of a message alone.
+    pub fn part(&self, id: u64, n: usize, seen: &Seen) -> Option<AnyElement> {
+        let all = |n: usize| match seen.whole.get(n) {
+            Some(part) => Some(&**part),
+            None => seen.last.as_ref().filter(|_| n == seen.whole.len()),
+        };
+        let part = all(n)?;
+        let before = n.checked_sub(1).and_then(all);
+        let gap = before.map_or(gpui::px(0.), |b| between(b, part));
+        let drawn = self.section(place(id, n), part, text::reading())?;
+        let drawn = div().min_w_0().pt(self.scale.of(gap)).child(drawn);
+        Some(drawn.into_any_element())
+    }
+
+    /// One part by itself.
+    pub fn said(&self, section: &Section) -> Option<AnyElement> {
+        self.section(0, section, text::reading())
     }
 
     fn section(&self, id: u16, section: &Section, step: Step) -> Option<AnyElement> {
@@ -157,8 +183,31 @@ impl Page {
     }
 }
 
+/// What the person said, on a ground of its own: it is theirs, and what is
+/// answered stands free. `about` is what it was said beside.
+pub(in crate::shell) fn yours(
+    words: impl IntoElement,
+    about: Option<SharedString>,
+    look: &Look,
+) -> gpui::Div {
+    let about =
+        about.map(|about| look::words(about, text::small(), 1, look.ink.tertiary, Scale(1.)));
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .max_w_full()
+        .gap(space::s2())
+        .px(space::s12())
+        .py(space::s8())
+        .rounded(radius::card())
+        .bg(look.fill.quiet)
+        .children(about)
+        .child(words)
+}
+
 /// Nothing to point at: what an agent says names no sources.
-pub(super) fn traceless() -> Trace {
+pub(in crate::shell) fn traceless() -> Trace {
     Trace {
         lit: None,
         over: Rc::new(|_, _, _| {}),
@@ -169,7 +218,7 @@ pub(super) fn traceless() -> Trace {
 }
 
 /// The lower end of something that goes on, where it is cut.
-pub(super) fn fading(high: gpui::Pixels, look: &Look, up: bool) -> impl IntoElement {
+pub(in crate::shell) fn fading(high: gpui::Pixels, look: &Look, up: bool) -> impl IntoElement {
     let ground = look.tone.well;
     let (from, to) = (ground.opacity(0.), ground);
     div()

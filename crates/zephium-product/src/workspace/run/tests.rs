@@ -52,6 +52,7 @@ impl Host for Fixture {
                     effect: Effect::Irreversible,
                     target: "https://example.org".into(),
                     preview: "Compare body".into(),
+                    cost: None,
                 }],
             });
         }
@@ -70,6 +71,7 @@ impl Host for Fixture {
                 effect: Effect::Send,
                 target: "https://example.org".into(),
                 preview: "Send the draft to Alex".into(),
+                cost: None,
             }],
         })
     }
@@ -291,6 +293,24 @@ async fn stale_approval_and_restart_cannot_repeat_a_lost_send() {
     let log = format!("{history:?}");
     assert!(!log.contains("Ignore") && !log.contains("letters") && !log.contains("hidden"));
     service.product.close().await.unwrap();
+}
+
+/// What they say to it while it works is there again after a restart, in
+/// its order and once, although nothing was answered yet.
+#[tokio::test]
+async fn what_was_said_to_it_outlives_the_app() {
+    let (dir, service, scope, request) = setup().await;
+    let mut run = service.start(scope, request.clone()).await.unwrap();
+    for words in ["Only the last week", "And in euros"] {
+        run.command(Command::Correct(words.into())).await.unwrap();
+    }
+    let key = run.key();
+    drop(run);
+    let product = crate::tests::reopen(&dir, service.product.clone(), scope).await;
+    let (asked, _, said) = self::service(product.clone()).said(key).await.unwrap();
+    assert_eq!(asked, request.words);
+    assert_eq!(said, ["Only the last week", "And in euros"]);
+    product.close().await.unwrap();
 }
 
 #[tokio::test]

@@ -409,7 +409,7 @@ impl WorkspaceControl {
                     card.id,
                     Effect::Enter,
                     format!("https://{site}/"),
-                    site.clone(),
+                    (site.clone(), None),
                 )
                 .await?;
             if !yes {
@@ -509,7 +509,7 @@ impl WorkspaceControl {
                         authority::Decision::Allowed => false,
                         authority::Decision::NeedsYou(effect) => {
                             let target = action.target.clone();
-                            let preview = line(&action.preview, 512);
+                            let preview = (line(&action.preview, 512), action.cost.clone());
                             if !self
                                 .ask(
                                     at.execution.name(),

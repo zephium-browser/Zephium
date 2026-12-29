@@ -123,6 +123,7 @@ impl AnswerLayer {
             trace,
             width,
             free: self.free,
+            led: false,
         };
         self.note((title, text), on, cx)
     }

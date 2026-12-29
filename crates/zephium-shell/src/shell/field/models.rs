@@ -205,7 +205,7 @@ impl Shell {
     }
 
     /// What the field says about who answers.
-    pub(super) fn model_choice(&self, small: bool, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn model_choice(&self, small: bool, cx: &Context<Self>) -> AnyElement {
         let id = self.preference(P::AnswerModel);
         let (mark, name, thinking) = if id == OWN {
             (Maker::Own, "Your own".to_owned(), None)

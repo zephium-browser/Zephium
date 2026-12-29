@@ -27,6 +27,7 @@ pub(super) mod search;
 mod sessions;
 mod settings;
 mod side;
+mod talk;
 mod tools;
 mod voice;
 mod window;
@@ -53,6 +54,7 @@ const SCENES: &[(&str, Play)] = &[
                     why: Some("So you hear when the Paperwhite is back in stock".into()),
                     target: None,
                     kind: flow::Consequence::Irreversible,
+                    cost: None,
                     always: None,
                 }),
                 cx,
@@ -68,6 +70,7 @@ const SCENES: &[(&str, Play)] = &[
     ("field", field::scenes),
     ("source-added", field::added),
     ("asking-film", field::film),
+    ("talk", talk::scenes),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
     ("time", tools::time),

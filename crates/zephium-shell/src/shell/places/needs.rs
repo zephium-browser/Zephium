@@ -98,6 +98,8 @@ pub(in crate::shell) struct Need {
     /// In reading order; the last is the safe one or the plain next step.
     pub answers: Vec<(SharedString, ButtonKind, Act)>,
     pub waits: bool,
+    /// The site they can say yes to once and for all, by its own name.
+    pub always: Option<SharedString>,
     /// The plan that stands under it.
     pub plan: Option<ResourceId>,
     /// The run of a connected program whose question stands under it.
@@ -124,6 +126,7 @@ impl Need {
             place: None,
             answers: vec![],
             waits: false,
+            always: None,
             plan: None,
             asked: None,
             opens: None,
@@ -282,55 +285,66 @@ impl Shell {
             .map(|key| key.run)
     }
 
+    /// The step the person's own agent stopped before.
+    pub(super) fn stop_need(&self) -> Option<Need> {
+        let stop = self.flow.stop.as_ref()?;
+        let manual = self.connected.workflow.manual;
+        let mut answers = vec![];
+        if !manual {
+            answers.push((
+                stop.kind.allow().into(),
+                ButtonKind::Usual,
+                Act::Flow(FlowIntent::AllowOnce(self.flow_serial())),
+            ));
+        }
+        answers.push((
+            stop.kind.refuse(manual).into(),
+            ButtonKind::Usual,
+            Act::Flow(FlowIntent::DoItMyself(self.flow_serial())),
+        ));
+        answers.insert(
+            0,
+            (
+                "Stop the run".into(),
+                ButtonKind::Bare,
+                Act::Flow(FlowIntent::Stop(self.flow_serial())),
+            ),
+        );
+        let mut facts = stop.facts();
+        if !manual
+            && !self.connected.workflow.waiting
+            && let Some(words) = self.spoken_agreement(stop)
+        {
+            facts.push(("Say", words.into()));
+        }
+        let about = Some(stop.command.clone()).filter(|c| !c.is_empty());
+        Some(Need {
+            place: self.workspace(),
+            tone: stop.kind.tone(),
+            about: about
+                .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone()))
+                .unwrap_or_default(),
+            means: if manual {
+                "Complete this step yourself, then continue.".into()
+            } else {
+                stop.kind.means().into()
+            },
+            facts,
+            always: stop.always.clone(),
+            answers,
+            waits: self.connected.workflow.waiting,
+            ..Need::new(
+                format!("stop-{}", self.flow_serial()),
+                stop.kind.sign(),
+                stop.step.clone(),
+            )
+        })
+    }
+
     /// Everything that waits, the most pressing first: steps that would
     /// change something, pages, agents elsewhere, files, things to remember.
     pub(in crate::shell) fn needs(&self) -> Vec<Need> {
-        let mut needs = Vec::new();
-        if let Some(stop) = &self.flow.stop {
-            let manual = self.connected.workflow.manual;
-            let mut answers = vec![];
-            if !manual {
-                answers.push((
-                    stop.kind.allow().into(),
-                    ButtonKind::Usual,
-                    Act::Flow(FlowIntent::AllowOnce(self.flow_serial())),
-                ));
-            }
-            answers.push((
-                stop.kind.refuse(manual).into(),
-                ButtonKind::Usual,
-                Act::Flow(FlowIntent::DoItMyself(self.flow_serial())),
-            ));
-            answers.insert(
-                0,
-                (
-                    "Stop the run".into(),
-                    ButtonKind::Bare,
-                    Act::Flow(FlowIntent::Stop(self.flow_serial())),
-                ),
-            );
-            let about = Some(stop.command.clone()).filter(|c| !c.is_empty());
-            needs.push(Need {
-                place: self.workspace(),
-                tone: stop.kind.tone(),
-                about: about
-                    .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone()))
-                    .unwrap_or_default(),
-                means: if manual {
-                    "Complete this step yourself, then continue.".into()
-                } else {
-                    stop.kind.means().into()
-                },
-                facts: stop.facts(),
-                answers,
-                waits: self.connected.workflow.waiting,
-                ..Need::new(
-                    format!("stop-{}", self.flow_serial()),
-                    stop.kind.sign(),
-                    stop.step.clone(),
-                )
-            });
-        }
+        let mut needs: Vec<Need> = self.stop_need().into_iter().collect();
         for asking in &self.asking {
             // An offer, or what the person is choosing from just now, is no
             // reason to come back to a page.

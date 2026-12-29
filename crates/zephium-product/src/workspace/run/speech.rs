@@ -193,12 +193,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.write_on(done).await?;
             }
             // A thing that is still being written shows once it is whole.
-            let said = match inside {
+            // Beside a page it is told line by line, and a head is no line of it.
+            let heads = self.state.request.beside && rest.trim_start().starts_with('#');
+            let said = match inside || heads {
                 true => String::new(),
                 false => written::growing(rest, &self.paper()),
             };
             self.events.push(Event::Text(said));
-        } else {
+        } else if !(self.state.request.beside && text.trim_start().starts_with('#')) {
             self.events
                 .push(Event::Text(written::growing(text, &self.paper())));
         }

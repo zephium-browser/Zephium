@@ -1,19 +1,17 @@
 //! One piece of work of a coding agent, kept as it is told.
 
-use std::rc::Rc;
-
 use gpui::SharedString;
 use zephium_host::cards::outside::asks as commands;
 use zephium_host::cards::outside::protocol::{
     self as agent, FileChangeKind, Item, ItemBody, ItemStatus, SessionEvent, State, TurnId,
 };
-use zephium_host::cards::outside::{read_begun, read_words, Feed};
-use zephium_host::cards::runs::Section;
+use zephium_host::cards::outside::Feed;
 use zephium_ui::maker::Maker;
 use zephium_ui::parts::session::{Changed, Counts};
 use zephium_ui::parts::{RunState, Turning};
 
 use super::asks::Asking;
+use super::pace::{Manner, Seen, Telling};
 use super::*;
 
 /// The agents a person knows by name.
@@ -81,10 +79,8 @@ pub(in crate::shell) struct Work {
     pub used: Option<(u64, u64)>,
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
-    /// What was read of each message, by how much of it there was.
-    read: HashMap<agent::ItemId, (usize, bool, Rc<Vec<Section>>)>,
-    /// How much of the message it writes now is on the screen, in bytes.
-    shown: Option<(agent::ItemId, f32, Instant)>,
+    /// What was read of each message, and how much of it is on the screen.
+    said: HashMap<agent::ItemId, Telling>,
     /// Counts up with everything that is told.
     pub count: u64,
 }
@@ -289,19 +285,33 @@ fn unlinked(line: &str) -> String {
     out + rest
 }
 
-/// A stretch of a turn, in its order.
-pub(in crate::shell) enum Stretch<'a> {
-    Words(&'a Item),
-    /// What was done between two things that were said.
-    Did(Vec<&'a Item>),
-    Plan(&'a [agent::PlanEntry]),
-    Notice(&'a str),
+/// A row of the talk, by the place of what it shows among all that was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Row {
+    /// Its folder has a set-up of its own.
+    Brings,
+    Asked(usize),
+    /// One part of what it said.
+    Said(usize, usize),
+    /// What was done between two things that were said, from the first to
+    /// the last.
+    Did(usize, usize),
+    Plan(usize),
+    Notice(usize),
+    /// What was changed in the turn above was taken back.
+    Undone(usize),
+    /// Said to it, and it has not heard yet.
+    Sending,
+    /// What it asks, or what went wrong.
+    Asks,
+    /// What can be done with it, and what waits for it.
+    After,
+    /// The room the field stands over.
+    Foot,
 }
 
-pub(in crate::shell) struct Turn<'a> {
-    pub id: Option<&'a TurnId>,
-    pub asked: Option<(&'a str, &'a [agent::AttachmentRef])>,
-    pub parts: Vec<Stretch<'a>>,
+fn is_said(item: &Item) -> bool {
+    matches!(item.body, ItemBody::Agent { .. })
 }
 
 const FULL: &str = "Full access";
@@ -372,8 +382,7 @@ impl Work {
             began: None,
             used: None,
             since: HashMap::new(),
-            read: HashMap::new(),
-            shown: None,
+            said: HashMap::new(),
             count: 0,
         }
     }
@@ -400,11 +409,8 @@ impl Work {
         }
         self.queued.truncate(feed.queued);
         // What was said before anybody looked is simply there.
-        let last = self
-            .items
-            .iter()
-            .rfind(|i| matches!(i.body, ItemBody::Agent { .. }));
-        self.shown = last.map(|i| (i.id.clone(), f32::MAX, Instant::now()));
+        self.said.clear();
+        self.write_on(Instant::now(), Manner::Now);
         if let Some(usage) = &feed.usage {
             self.take(usage);
         }
@@ -422,6 +428,7 @@ impl Work {
     pub fn rest(&mut self, items: Vec<Item>) {
         if !items.is_empty() || self.items.is_empty() {
             self.items = self.with_older(items);
+            self.said.clear();
         }
         self.asking = None;
         self.since.clear();
@@ -510,7 +517,17 @@ impl Work {
                 }
                 let known = self.items.iter().rposition(|i| i.id == item.id);
                 match known {
-                    Some(n) if self.items[n].rev <= item.rev => self.items[n] = item.clone(),
+                    Some(n) if self.items[n].rev <= item.rev => {
+                        // Told once more in full, it may say something else.
+                        if let (ItemBody::Agent { markdown: was }, ItemBody::Agent { markdown }) =
+                            (&self.items[n].body, &item.body)
+                            && !markdown.starts_with(was.as_str())
+                            && let Some(said) = self.said.get_mut(&item.id)
+                        {
+                            said.anew();
+                        }
+                        self.items[n] = item.clone();
+                    }
                     Some(_) => {}
                     None => self.items.push(item.clone()),
                 }
@@ -764,64 +781,6 @@ impl Work {
         last.map(|i| &i.turn)
     }
 
-    /// The turns, each with what was asked and what came of it in its order.
-    pub fn turns(&self) -> Vec<Turn<'_>> {
-        let mut turns: Vec<(&TurnId, Turn)> = Vec::new();
-        for item in &self.items {
-            if turns.last().is_none_or(|(id, _)| **id != item.turn) {
-                turns.push((
-                    &item.turn,
-                    Turn {
-                        id: Some(&item.turn),
-                        asked: None,
-                        parts: vec![],
-                    },
-                ));
-            }
-            let Some((_, turn)) = turns.last_mut() else {
-                continue;
-            };
-            match &item.body {
-                ItemBody::User {
-                    text, attachments, ..
-                } if turn.asked.is_none() && turn.parts.is_empty() => {
-                    turn.asked = Some((text, attachments));
-                }
-                // Said while it worked. It stands where it was said.
-                ItemBody::User { .. } | ItemBody::Agent { .. } => {
-                    turn.parts.push(Stretch::Words(item));
-                }
-                ItemBody::Plan { entries } => {
-                    let last = turn
-                        .parts
-                        .iter_mut()
-                        .rfind(|p| matches!(p, Stretch::Plan(_)));
-                    match last {
-                        Some(plan) => *plan = Stretch::Plan(entries),
-                        None => turn.parts.push(Stretch::Plan(entries)),
-                    }
-                }
-                ItemBody::Notice { text, .. } => turn.parts.push(Stretch::Notice(text)),
-                ItemBody::Reasoning { .. } => {}
-                _ if self.is_asked(item) => {}
-                _ => match turn.parts.last_mut() {
-                    Some(Stretch::Did(items)) => items.push(item),
-                    _ => turn.parts.push(Stretch::Did(vec![item])),
-                },
-            }
-        }
-        let sending = self.sending.iter().map(|words| Turn {
-            id: None,
-            asked: Some((words, &[])),
-            parts: vec![],
-        });
-        turns
-            .into_iter()
-            .map(|(_, turn)| turn)
-            .chain(sending)
-            .collect()
-    }
-
     /// What was last asked of it.
     pub fn asked(&self) -> Option<(&str, &[agent::AttachmentRef])> {
         if let Some(words) = &self.sending {
@@ -850,71 +809,103 @@ impl Work {
                 .is_some_and(|r| r.item.as_ref() == Some(&item.id))
     }
 
-    /// Words come in lumps and are shown as if they were written: a few more
-    /// with every frame, faster the more there are. True while some are left.
-    pub fn write_on(&mut self, now: Instant, at_once: bool) -> bool {
-        /// Bytes in a second at least, and how soon the rest is there.
-        const LEAST: f32 = 80.;
-        const SOON: f32 = 0.35;
-        let last = self.items.iter().rev().find_map(|i| match &i.body {
-            ItemBody::Agent { markdown } => Some((i, markdown.len())),
-            _ => None,
-        });
-        let Some((item, all)) = last.map(|(i, all)| (i, all as f32)) else {
+    /// Brings the words it writes onto the screen, a few more with every
+    /// frame. True while some are left.
+    pub fn write_on(&mut self, now: Instant, manner: Manner) -> bool {
+        let words = |i: &&Item| matches!(i.body, ItemBody::Agent { .. });
+        let Some(item) = self.items.iter().rev().find(words) else {
             return false;
         };
-        let live = item.status == ItemStatus::Running;
-        let (shown, since) = match &self.shown {
-            Some((id, shown, since)) if *id == item.id => (*shown, *since),
-            // One that was over before it was seen is simply there.
-            _ if !live => (all, now),
-            _ => (0., now),
+        let ItemBody::Agent { markdown } = &item.body else {
+            return false;
         };
-        let on = now.saturating_duration_since(since).as_secs_f32().min(0.1);
-        let shown = match at_once {
-            true => all,
-            false => (shown + on * LEAST.max((all - shown) / SOON)).min(all),
+        let over = item.status != ItemStatus::Running;
+        // One that was over before it was seen is simply there.
+        let manner = match self.said.contains_key(&item.id) || !over {
+            true => manner,
+            false => Manner::Now,
         };
-        self.shown = Some((item.id.clone(), shown, now));
-        shown < all
+        let said = self.said.entry(item.id.clone()).or_default();
+        said.take(markdown, over);
+        said.step(now, over, manner)
     }
 
-    /// Where the words end that are on the screen, never within one.
-    fn written(&self, id: &agent::ItemId, words: &str) -> usize {
-        let Some((_, shown, _)) = self.shown.as_ref().filter(|s| s.0 == *id) else {
-            return words.len();
-        };
-        let mut end = *shown as usize;
-        if end >= words.len() {
-            return words.len();
+    /// Reads the messages that nobody has read yet. They stand there in full.
+    fn read(&mut self) {
+        let last = self.items.iter().rposition(is_said);
+        for (n, item) in self.items.iter().enumerate() {
+            let ItemBody::Agent { markdown } = &item.body else {
+                continue;
+            };
+            if Some(n) == last && self.said.contains_key(&item.id) {
+                continue;
+            }
+            let said = self.said.entry(item.id.clone()).or_default();
+            said.take(markdown, true);
+            said.step(Instant::now(), true, Manner::Now);
         }
-        while !words.is_char_boundary(end) {
-            end -= 1;
-        }
-        words[..end].rfind(char::is_whitespace).unwrap_or(0)
     }
 
-    /// Its words in sections. A message that grew is read again, the others
-    /// are kept as they were read.
-    pub fn sections(&mut self, id: &agent::ItemId) -> Rc<Vec<Section>> {
-        let item = self.items.iter().rfind(|i| i.id == *id);
-        let Some(ItemBody::Agent { markdown }) = item.map(|i| &i.body) else {
-            return Rc::default();
-        };
-        let end = self.written(id, markdown);
-        let begun = end < markdown.len() || item.is_some_and(|i| i.status == ItemStatus::Running);
-        match self.read.get(id) {
-            Some((long, was, read)) if (*long, *was) == (end, begun) => read.clone(),
-            _ => {
-                let words = &markdown[..end];
-                let read = Rc::new(match begun {
-                    true => read_begun(words),
-                    false => read_words(words),
-                });
-                self.read.insert(id.clone(), (end, begun, read.clone()));
-                read
+    /// What of its words is on the screen.
+    pub fn seen(&self, id: &agent::ItemId) -> Option<Seen<'_>> {
+        self.said.get(id).map(Telling::seen)
+    }
+
+    /// So many parts of what it writes now are on the screen.
+    pub fn grown(&self) -> usize {
+        let last = self.items.iter().rev().find(|i| is_said(i));
+        let said = last.and_then(|i| self.said.get(&i.id));
+        said.map_or(0, Telling::long)
+    }
+
+    /// Everything it was asked, said and did, row by row in its order.
+    pub fn rows(&mut self) -> Vec<Row> {
+        self.read();
+        let mut rows = vec![];
+        rows.extend(self.brings.then_some(Row::Brings));
+        let mut turn: Option<&TurnId> = None;
+        let mut plan = None;
+        let undone = |turn: Option<&TurnId>| turn.is_some_and(|t| self.undone.contains(t));
+        for (n, item) in self.items.iter().enumerate() {
+            let begins = turn != Some(&item.turn);
+            if begins {
+                rows.extend(undone(turn).then_some(Row::Undone(n)));
+                (turn, plan) = (Some(&item.turn), None);
+            }
+            match &item.body {
+                ItemBody::User { .. } => rows.push(Row::Asked(n)),
+                ItemBody::Agent { .. } if self.asked_as(item) => {}
+                ItemBody::Agent { .. } => {
+                    let long = self.said.get(&item.id).map_or(0, Telling::long);
+                    rows.extend((0..long).map(|part| Row::Said(n, part)));
+                }
+                // A plan stands once in a turn, as it is now.
+                ItemBody::Plan { .. } => match plan {
+                    Some(at) => rows[at] = Row::Plan(n),
+                    None => {
+                        plan = Some(rows.len());
+                        rows.push(Row::Plan(n));
+                    }
+                },
+                ItemBody::Notice { .. } => rows.push(Row::Notice(n)),
+                ItemBody::Reasoning { .. } => {}
+                _ if self.is_asked(item) => {}
+                _ => match rows.last_mut() {
+                    Some(Row::Did(_, last)) if !begins => *last = n,
+                    _ => rows.push(Row::Did(n, n)),
+                },
             }
         }
+        rows.extend(undone(turn).then_some(Row::Undone(self.items.len())));
+        rows.extend(self.sending.is_some().then_some(Row::Sending));
+        rows
+    }
+
+    /// What was done from the `first` to the `last` thing.
+    pub fn stretch(&self, first: usize, last: usize) -> Vec<&Item> {
+        let all = self.items.get(first..=last).unwrap_or_default().iter();
+        all.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
+            .collect()
     }
 
     fn in_project<'a>(&self, path: &'a str) -> &'a str {

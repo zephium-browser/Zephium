@@ -305,6 +305,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(source)
     }
 
+    /// Takes in what they said since they asked.
+    pub(super) fn take_in(&mut self, words: String) {
+        self.state.answer.heard(&words);
+        self.events.push(Event::Heard(words.clone()));
+        self.state.corrections.push(words);
+    }
+
     pub(super) async fn command(&mut self, command: Command) -> Result<()> {
         match self.recv.interruption().unwrap_or(command) {
             command @ (Command::Pause | Command::Stop) => return self.stop_run(command).await,
@@ -321,8 +328,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.written = false;
                 self.state.chat.filling = self.state.chat.renews;
                 self.events.push(Event::Text(String::new()));
-                self.state.answer.heard(&words);
-                self.state.corrections.push(words);
+                self.take_in(words);
                 // What it takes now follows from what they said.
                 (self.state.chat.took, self.state.chat.leans) = (None, None);
                 self.events.push(Event::Leans(String::new()));
@@ -334,6 +340,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.status(TaskState::Running).await?;
                 }
                 self.log(Activity::Corrected);
+                // What they said is theirs, whatever becomes of the run.
+                self.save().await?;
             }
             Command::Decide(id, allow) => {
                 if self
@@ -555,9 +563,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     if self.state.corrections.len() >= 16 {
                         return Err(Error::Capacity);
                     }
-                    self.state.answer.heard(&words);
-                    self.state.corrections.push(words);
+                    self.take_in(words);
                     self.log(Activity::Corrected);
+                    self.save().await?;
                 }
                 Command::Decide(..) => self.log(Activity::Refused),
             }
@@ -918,6 +926,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         let card = self.state.source(source)?.card;
                         let preview = offer.action.preview.clone();
                         let target = offer.action.target.clone();
+                        let cost = offer.action.cost.clone();
                         self.status(TaskState::NeedsYou).await?;
                         self.pending = Some((id, Pending::Offer(offer)));
                         self.events.push(Event::Permission(Permission {
@@ -926,6 +935,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             effect,
                             target,
                             preview,
+                            cost,
                             why: if safe(&why, 160)
                                 && zephium_core::work::desk::desk_exact_preview(&why, 160)
                             {
@@ -1290,6 +1300,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             effect: Effect::Enter,
             target: format!("https://{site}"),
             preview: pages.join("\n"),
+            cost: None,
             why: String::new(),
         }));
         self.pending = Some((id, Pending::Pages(pages)));

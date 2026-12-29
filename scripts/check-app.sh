@@ -6,11 +6,17 @@ jobs=${CARGO_BUILD_JOBS:-4}
 features=check-app
 if [ "${ZEPHIUM_CHECK_ONLY:-}" = documents ]; then set -- documents; fi
 if [ "${ZEPHIUM_CHECK_ONLY:-}" = asks ]; then set -- asks; fi
+# A conversation, its restart in between. The model behind it costs money.
+if [ "${1:-}" = talks ]; then
+    export ZEPHIUM_CHECK_TALKS="${ZEPHIUM_CHECK_TALKS:-first}" ZEPHIUM_CHECK_ASK=talks
+    set -- asks
+fi
 if [ "${1:-}" = asks ]; then
     # Real questions, one on each line. The model behind the local service costs money.
     : "${ZEPHIUM_CHECK_ASK:?a question on each line}"
     unset ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES ZEPHIUM_SEARCH_ORIGIN
     export ZEPHIUM_CHECK_ONLY=asks ZEPHIUM_CHECK_LIVE_ONLY=1 ZEPHIUM_MODEL_ORIGIN=http://127.0.0.1:8787
+    if [ "${ZEPHIUM_CHECK_TALKS:-}" = made ]; then unset ZEPHIUM_MODEL_ORIGIN; fi
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/asks-check}"
     jobs=2
 elif [ "${1:-}" = documents ]; then

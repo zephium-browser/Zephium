@@ -133,6 +133,15 @@ pub(super) struct Sight {
 }
 
 impl Sight {
+    /// Of something that lies on no canvas.
+    pub fn still(width: f32, scale: Scale, look: Look) -> Self {
+        Self {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale,
+            look,
+        }
+    }
     pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
@@ -190,21 +199,16 @@ impl AnswerLayer {
         doc: &AnswerView,
         width: f32,
         trace: Trace,
-        marks: Vec<Vec<AnyElement>>,
+        (marks, led): (Vec<Vec<AnyElement>>, bool),
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         use zephium_ui::{
             parts::Typed as _,
             tokens::{space, text},
         };
-        let sight = Sight {
-            camera: Camera::default(),
-            view: Rect::new(0., 0., width, width),
-            scale: Scale(1.),
-            look: cx.look(),
-        };
+        let sight = Sight::still(width, Scale(1.), cx.look());
         if let Some(layout) = &doc.stands {
-            return vec![self.column(doc, layout, width, (&sight, &trace), cx)];
+            return vec![self.column(doc, layout, (width, led), (&sight, &trace), cx)];
         }
         if doc.written() {
             return vec![self.paper_of(doc, width, (&sight, &trace), (false, false), cx)];
@@ -252,6 +256,21 @@ impl AnswerLayer {
                 Some(section.into_any_element())
             })
             .collect()
+    }
+
+    /// One stretch of a written answer, where it stands among others as a row
+    /// of a conversation.
+    pub(in crate::shell) fn margin_part(
+        &mut self,
+        doc: &AnswerView,
+        part: (super::Stretch, Option<usize>, Option<&Block>),
+        width: f32,
+        trace: &Trace,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let sight = Sight::still(width, Scale(1.), cx.look());
+        self.free = false;
+        self.stretch(doc, part, width, (&sight, trace), false, cx)
     }
 
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
