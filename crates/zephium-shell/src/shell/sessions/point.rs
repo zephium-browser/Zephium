@@ -29,6 +29,18 @@ fn described(spot: &Pointed) -> String {
     words
 }
 
+/// What the person sees there, or what it is where it says nothing.
+fn called(spot: &Pointed) -> String {
+    /// As much as a name has.
+    const SHORT: usize = 28;
+    let text = spot.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match (text.chars().count(), spot.label.trim()) {
+        (1..=SHORT, _) => text,
+        (_, "") => "This part".to_owned(),
+        (_, label) => clip(label),
+    }
+}
+
 /// What is pointed at goes along with the page it stands on, one thing under
 /// the other.
 pub(super) fn point_out(selected: &mut Vec<Selected>, page: Selected, title: &str, words: &str) {
@@ -63,13 +75,18 @@ pub(super) fn about(words: &str, given: &[Given]) -> String {
 
 impl Shell {
     /// The page the chosen one made, where it can be pointed at.
-    pub(super) fn points_at(&self, cx: &gpui::App) -> Option<CardId> {
+    pub(in crate::shell) fn points_at(&self, cx: &gpui::App) -> Option<CardId> {
         let work = self.session_layer.read(cx).work(self.working.chosen?)?;
         let page = work.page.filter(|_| work.request().is_none())?;
         self.card(page).map(|c| c.id)
     }
 
-    pub(super) fn pick_spot(&mut self, page: CardId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn pick_spot(
+        &mut self,
+        page: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = self.card(page).map(|c| c.title.clone());
         let title: SharedString = title.unwrap_or_default().into();
         self.touch(page);
@@ -101,10 +118,7 @@ impl Shell {
                 s.working.pointing = None;
                 s.use_here(None, w, cx);
                 if let Some(spot) = spot {
-                    let label = match spot.label.trim() {
-                        "" => "This part".to_owned(),
-                        label => clip(label),
-                    };
+                    let label = called(&spot);
                     let words = described(&spot).into();
                     s.give(
                         vec![Given::Spot {

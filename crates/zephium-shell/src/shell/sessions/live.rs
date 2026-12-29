@@ -284,6 +284,7 @@ impl Shell {
             .iter()
             .map(|c| c.bounds.rect())
             .chain(others.iter().copied())
+            .chain(self.day_rect())
             .collect();
         let mut ways: Vec<(f32, Point)> = (-6..=6)
             .flat_map(|x| (-6..=6).map(move |y| (x as f32 * step, y as f32 * step)))

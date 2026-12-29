@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window,
+    div, px, AnyElement, App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled, Window,
 };
 
 use super::Scale;
@@ -169,7 +169,11 @@ pub struct Plate {
     /// The files it changed, and by how much.
     pub files: SharedString,
     pub changes: Option<super::Counts>,
+    /// What was checked at the end, with its sign.
+    pub checked: Option<(Sign, Hsla, SharedString)>,
     pub width: Pixels,
+    /// Something lies right beside it, so it is a column.
+    pub narrow: bool,
     /// What it asks can be answered from here.
     pub answers: Vec<AnyElement>,
 }
@@ -185,13 +189,16 @@ impl RenderOnce for Plate {
         let ink = match self.state {
             RunState::Waiting => look.status.wait.text,
             RunState::Failed => look.status.bad.text,
+            RunState::Done => look.ink.primary,
             _ => look.ink.secondary,
         };
         let ready = matches!(self.state, RunState::Done);
+        let checked = self.checked.filter(|(_, _, says)| !says.is_empty());
+        let narrow = self.narrow;
         div()
             .flex()
             .items_start()
-            .gap(space::s12())
+            .gap(if narrow { space::s8() } else { space::s12() })
             .w(self.width)
             .child(Mark {
                 maker: self.maker,
@@ -204,23 +211,23 @@ impl RenderOnce for Plate {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(space::s2())
+                    .gap(if ready { space::s6() } else { space::s2() })
                     .pt(space::s4())
                     .child(
                         div()
-                            .step(text::title())
+                            .step(if narrow { text::label() } else { text::title() })
                             .text_color(look.ink.primary)
-                            .lines(2)
+                            .lines(if narrow { 3 } else { 2 })
                             .child(self.title),
                     )
                     .child(
                         div()
                             .flex()
-                            .items_center()
                             .gap(space::s6())
                             .step(text::small())
-                            .when(ready, |el| {
-                                el.child(
+                            // It hangs beside the words, which stay in one line.
+                            .when(ready && checked.is_none(), |el| {
+                                el.ml(-(size::key_sign() + space::s6())).child(
                                     Glyph::new(Sign::Tick)
                                         .size(size::key_sign())
                                         .color(look.status.good.text),
@@ -234,7 +241,13 @@ impl RenderOnce for Plate {
                                 div()
                                     .min_w_0()
                                     .text_color(ink)
-                                    .lines(if waits { 2 } else { 1 })
+                                    // What came of it is what one looks for.
+                                    .lines(match () {
+                                        _ if narrow => 5,
+                                        _ if waits => 2,
+                                        _ if ready => 3,
+                                        _ => 1,
+                                    })
                                     .child(self.now),
                             ),
                     )
@@ -250,6 +263,16 @@ impl RenderOnce for Plate {
                                 .children(self.changes.map(|c| c.quiet())),
                         )
                     })
+                    .children(checked.map(|(sign, ink, says)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::s6())
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(Glyph::new(sign).size(size::key_sign()).color(ink))
+                            .child(div().min_w_0().lines(1).child(says))
+                    }))
                     .when(!self.exact.is_empty(), |el| {
                         el.child(
                             div()

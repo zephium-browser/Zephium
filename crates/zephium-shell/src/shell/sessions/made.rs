@@ -142,6 +142,13 @@ impl Shell {
         .detach();
     }
 
+    /// Whether this is the page a piece of work just made.
+    pub(super) fn makes(&self, page: &crate::model::Card) -> bool {
+        let by = page.origin.parent();
+        let live = by.and_then(|card| self.working.live.get(&card));
+        live.is_some_and(|l| l.made.opening.is_some() || l.made.page == Some(page.id))
+    }
+
     fn open_made(&mut self, card: CardId, file: PathBuf, before: bool, cx: &mut Context<Self>) {
         let (Some(outside), Some(live)) = (
             self.connected.outside.clone(),

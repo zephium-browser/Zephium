@@ -173,6 +173,10 @@ impl Working {
     pub(in crate::shell) fn run_of(&self, card: CardId) -> Option<ResourceId> {
         self.key_of(card).map(|k| k.run)
     }
+    /// No work of an agent from outside lies here.
+    pub(in crate::shell) fn is_empty(&self) -> bool {
+        self.live.is_empty() && self.visits.is_empty()
+    }
     pub(in crate::shell) fn knows(&self, card: CardId) -> bool {
         self.key_of(card).is_some()
     }
@@ -372,37 +376,56 @@ impl Shell {
         self.show_with(card, at, cx);
     }
 
-    /// The view goes to one that begins, and along with what it opens, for as
-    /// long as the person has not gone elsewhere themselves.
+    /// The view goes to one that begins, and along with what it opens.
     fn go_along(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let mine = |c: &&std::sync::Arc<crate::model::Card>| {
-            c.origin.parent() == Some(card) && !matches!(c.kind, crate::model::CardKind::Search(_))
-        };
-        let around =
-            |all: Option<Rect>, r: Rect| Some(all.map_or(r, |all| super::given::around(all, r)));
-        let mine: Vec<Rect> = self
-            .cards()
-            .iter()
-            .filter(mine)
-            .map(|c| c.bounds.rect())
-            .collect();
+        let opened = self.opened_by(card).count();
         let Some(visit) = self.working.visits.get_mut(&card) else {
             return;
         };
-        let began = visit.pages == 0;
-        if !began && visit.pages > mine.len() {
+        if visit.pages > opened {
             return;
         }
-        visit.pages = mine.len() + 1;
+        visit.pages = opened + 1;
+        self.show_opened(card, cx);
+    }
+
+    fn opened_by(&self, card: CardId) -> impl Iterator<Item = Rect> + '_ {
+        let mine = move |c: &&std::sync::Arc<crate::model::Card>| {
+            c.origin.parent() == Some(card) && !matches!(c.kind, crate::model::CardKind::Search(_))
+        };
+        self.cards().iter().filter(mine).map(|c| c.bounds.rect())
+    }
+
+    /// The work with all it opened, for as long as the person has not gone
+    /// elsewhere themselves.
+    fn show_opened(&mut self, card: CardId, cx: &mut Context<Self>) {
         let calm = self.place == Place::Canvas
             && self.places.open.is_none()
             && self.working.new.is_none()
             && self.working.chosen.is_none_or(|c| c == card)
             && !self.canvas.read(cx).touched();
         if calm {
-            let all = mine.into_iter().fold(None, around);
-            self.show_with(card, all, cx);
+            let all = self.opened_by(card).reduce(super::given::around);
+            self.view_with(card, all, true, cx);
         }
+    }
+
+    /// Whether a piece of work here opened this page. The view goes to both,
+    /// never to the page alone.
+    pub(in crate::shell) fn opened_at_work(
+        &mut self,
+        page: &crate::model::Card,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let by = page.origin.parent();
+        let Some(by) = by.filter(|card| self.working.knows(*card)) else {
+            return false;
+        };
+        // One that it made gets its place beside the words first.
+        if self.working.live.contains_key(&by) && !self.makes(page) {
+            self.show_opened(by, cx);
+        }
+        true
     }
 
     /// True where it was asked by a program that came in by itself.

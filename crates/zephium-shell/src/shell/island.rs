@@ -166,7 +166,12 @@ impl Shell {
             .runs
             .active
             .iter()
-            .any(|key| Some(*key) != self.connected.agent.key)
+            .any(|key| Some(*key) != self.connected.agent.key && !self.stands_here(key))
+    }
+
+    /// Whether it is told on this canvas already, as a piece of work.
+    fn stands_here(&self, key: &crate::pages::runs::Key) -> bool {
+        self.working.card_of(key.run).is_some()
     }
 
     fn island_runs(&self) -> impl Iterator<Item = &crate::pages::runs::Key> {
@@ -179,7 +184,7 @@ impl Shell {
             .runs
             .active
             .iter()
-            .filter(move |key| Some(**key) != beside)
+            .filter(move |key| Some(**key) != beside && !self.stands_here(key))
     }
 
     /// What the island holds now, and what it looks like.

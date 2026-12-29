@@ -200,7 +200,8 @@ impl Shell {
                 true => SharedString::default(),
                 false => format!("What anyone can read there, on {site}").into(),
             };
-            rows.push(row(Some(p::Along::Card(*card)), Sign::Page, title, more));
+            let sign = self.sign_of(*card);
+            rows.push(row(Some(p::Along::Card(*card)), sign, title, more));
         }
         let source = e.task.context.source.as_ref();
         if let Some(from) = source.filter(|p| !p.quote.is_empty()) {

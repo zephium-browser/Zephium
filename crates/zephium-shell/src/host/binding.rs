@@ -759,10 +759,11 @@ impl Shell {
             }
         }
         if let Some(id) = reveal
-            && let Some(card) = self.card(id)
+            && let Some(card) = self.card(id).cloned()
+            && !self.opened_at_work(&card, cx)
         {
-            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(card));
-            if self.read_for_answer(card) {
+            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(&card));
+            if self.read_for_answer(&card) {
                 // It is read where the question stands, and the view stays.
             } else if of_run {
                 self.follow_card(rect, cx);

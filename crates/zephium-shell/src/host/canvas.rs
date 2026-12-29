@@ -454,7 +454,12 @@ impl Shell {
                 let value = task.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.reads.remove(&id);
-                    if this.card(id).is_none_or(|c| c.changed != revision) {
+                    let now = this.card(id).map(|c| c.changed);
+                    if now != Some(revision) {
+                        // It was moved or written to while it was read.
+                        if now.is_some() && this.visible.contains(&id) {
+                            this.read_card(id, window, cx);
+                        }
                         return;
                     }
                     match value {

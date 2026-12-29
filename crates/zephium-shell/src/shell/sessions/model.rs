@@ -433,7 +433,7 @@ fn saying(markdown: &str) -> Option<String> {
     let paragraphs = markdown.rsplit("\n\n").map(str::trim);
     let plain = |p: &&str| p.starts_with(char::is_alphabetic);
     let said = paragraphs.filter(plain).find_map(|p| {
-        let line = &unlinked(p.lines().next()?);
+        let line = &agent::unlinked(p.lines().next()?);
         let ends = line
             .match_indices(['.', '!', '?', ':'])
             .map(|(at, _)| at + 1);
@@ -442,19 +442,6 @@ fn saying(markdown: &str) -> Option<String> {
     })?;
     let said = said.trim_end_matches(['.', ':']).replace(['*', '`'], "");
     Some(said.chars().take(96).collect())
-}
-
-/// A link says its words and not where it leads.
-fn unlinked(line: &str) -> String {
-    let (mut out, mut rest) = (String::new(), line);
-    while let Some((before, words, after)) = rest.split_once('[').and_then(|(before, on)| {
-        let (words, on) = on.split_once("](")?;
-        Some((before, words, on.split_once(')')?.1))
-    }) {
-        out.extend([before, words]);
-        rest = after;
-    }
-    out + rest
 }
 
 /// A row of the talk, by the place of what it shows among all that was told.
@@ -836,7 +823,7 @@ impl Work {
         // The answers it names may stand below its question.
         let mut lines = markdown.trim().lines().rev().map(str::trim);
         let last = lines.find(|l| !l.is_empty() && !l.starts_with("- "))?;
-        let line = unlinked(last);
+        let line = agent::unlinked(last);
         let line = line.strip_suffix('?')?;
         let begins = [". ", "! ", "? ", ": "]
             .iter()
@@ -992,21 +979,13 @@ impl Work {
     pub fn came(&self) -> Option<SharedString> {
         let over = !self.works() && self.request().is_none() && self.failure().is_none();
         let ended = matches!(self.ended, None | Some(agent::TurnOutcome::Completed));
-        if !over || !ended || self.files().is_empty() {
+        if !over || !ended || (self.files().is_empty() && !self.visitor) {
             return None;
         }
         let ItemBody::Agent { markdown } = &self.said()?.body else {
             return None;
         };
-        let line = unlinked(markdown.trim().lines().find(|l| !l.trim().is_empty())?);
-        let line = line.replace(['*', '`'], "");
-        let ends = line.match_indices(['.', '!', '?']).map(|(at, _)| at + 1);
-        let mut ends = ends.filter(|at| line[*at..].starts_with(' '));
-        let first = ends.next().map_or(line.as_str(), |at| &line[..at]);
-        let first = first
-            .trim_start_matches(['#', '-', ' '])
-            .trim_end_matches('.');
-        (!first.is_empty()).then(|| first.chars().take(240).collect::<String>().into())
+        agent::first_words(markdown).map(Into::into)
     }
 
     /// What it said last in this turn.

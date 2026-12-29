@@ -304,6 +304,7 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
         shots.take(name)
     };
     let near = Camera::new(Point::new(560., 330.), 0.92);
+    let all = Camera::new(Point::new(704., 330.), 0.56);
     let mut first = row(true);
     first.told = vec![line(0, "Looking at the task")];
     show(shots, first.clone(), None, near, "1")?;
@@ -318,7 +319,7 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
             &format!("{base}/blob/main/index.js"),
             "slugify/index.js at main",
         ),
-        rect(912, 0, 480, 360),
+        rect(928, 0, 480, 360),
     )?;
     picture(shots, issue, "issue")?;
     picture(shots, source, "source")?;
@@ -340,15 +341,17 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
         choices: vec!["Yes, join them".into(), "No, only words".into()],
         answered: false,
     };
-    show(shots, first.clone(), Some(asked), near, "60")?;
+    show(shots, first.clone(), Some(asked.clone()), near, "60")?;
+    show(shots, first.clone(), Some(asked), all, "60-all")?;
     first.live = false;
     first.state = TaskState::Done;
     first.told.push(line(2, "The rule asks for a space or the end after the apostrophe, so “Don’t!” is cut in two. It should only ask that no letter follows. The note beside the report has the line to change."));
     let left = note(
         shots,
         "Contractions before punctuation\n\nThe rule asks for a space or the end after the apostrophe, so Don't! is cut in two.\n\nIt should only ask that no letter follows.",
-        rect(408, 384, 300, 220),
+        rect(408, 400, 300, 220),
     )?;
     first.activity.push(Activity::Note(left));
-    show(shots, first, None, near, "end")
+    show(shots, first.clone(), None, near, "end")?;
+    show(shots, first, None, all, "end-all")
 }

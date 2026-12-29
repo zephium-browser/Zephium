@@ -194,6 +194,8 @@ impl Shell {
             match job.at {
                 // It is among the questions.
                 At::Asks => {}
+                // It stands on this canvas itself.
+                At::Working if self.working.card_of(job.id).is_some() => {}
                 At::Working => running.push(theirs(job, face, ms)),
                 At::Planned => planned.push((job.from, theirs(job, face, ms))),
                 // It was taken back or stopped: nothing to be told about.

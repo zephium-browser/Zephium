@@ -75,7 +75,7 @@ impl Shell {
         let sheet = self
             .is_today()
             .then(|| self.day())
-            .filter(|day| self.cards().is_empty() || !day.is_first())
+            .filter(|day| self.is_bare() || !day.is_first())
             .map(|day| {
                 std::rc::Rc::new(SheetData {
                     plan: self.day_plan(&day),
@@ -99,11 +99,14 @@ impl Shell {
         self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
+    /// No card and no work lies here yet.
+    fn is_bare(&self) -> bool {
+        self.cards().is_empty() && self.working.is_empty()
+    }
+
     /// The empty introduction goes away when the first card arrives.
     pub(super) fn shows_day(&self) -> bool {
-        !self.store.link.private
-            && self.is_today()
-            && (self.cards().is_empty() || !self.day().is_first())
+        !self.store.link.private && self.is_today() && (self.is_bare() || !self.day().is_first())
     }
 
     /// Whether the open canvas has nothing on it but the day.

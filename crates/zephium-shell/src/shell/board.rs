@@ -645,7 +645,9 @@ impl Cards for Painter {
             // A page never sets its words smaller than it can read them, so
             // made very small it would fall apart. It is laid out as wide as
             // it needs and drawn smaller as a whole.
-            if entered.is_none() && scale < WHOLE && board.seated.iter().any(|(on, _)| *on == id) {
+            let seated = || board.seated.iter().any(|(on, _)| *on == id);
+            let followed = scale < READABLE && board.in_use != Some(id);
+            if entered.is_none() && (followed || scale < WHOLE && seated()) {
                 let wide = px(board.width_of(id));
                 laid = Some(size(wide, wide * high));
                 scale = 1.;

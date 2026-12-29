@@ -94,6 +94,22 @@ pub(super) fn title(
     (title, true)
 }
 
+/// What was said beyond the sentence the work is called by.
+pub(super) fn beyond<'a>(words: &'a str, title: &str) -> &'a str {
+    let (words, title) = (words.trim(), title.trim());
+    let same = |(a, b): (char, char)| a.to_lowercase().eq(b.to_lowercase());
+    let known = words.chars().zip(title.chars()).take_while(|p| same(*p));
+    if title.is_empty() || known.count() < title.chars().count() {
+        return words;
+    }
+    let rest = words.char_indices().nth(title.chars().count());
+    let rest = rest.map_or("", |(at, _)| &words[at..]);
+    if rest.starts_with(char::is_alphanumeric) {
+        return words;
+    }
+    rest.trim_start_matches(|c: char| c.is_whitespace() || ".,:;!?".contains(c))
+}
+
 /// A page about something that is wrong or wanted.
 pub(super) fn an_issue(url: &str) -> bool {
     ["/issues/", "/pull/", "/merge_requests/"]
@@ -214,6 +230,7 @@ impl Shell {
             .iter()
             .map(|c| c.bounds.rect())
             .chain(layer.places(card))
+            .chain(self.day_rect())
             .collect();
         let free = |at: &Point| {
             let here = Rect::new(at.x - 32., at.y - 32., WIDE + 64., HIGH + 64.);
@@ -233,15 +250,30 @@ impl Shell {
         ways.into_iter().find(free)
     }
 
+    /// What it was given and the work are seen as one from the beginning.
     pub(super) fn show_beside(&mut self, card: CardId, given: &[Given], cx: &mut Context<Self>) {
-        self.show_with(card, self.around(given), cx);
+        self.view_with(card, self.around(given), true, cx);
     }
 
     /// The view goes only as far as it takes to see the work, and with what it
     /// is about where both have room.
     pub(super) fn show_with(&mut self, card: CardId, with: Option<Rect>, cx: &mut Context<Self>) {
-        /// Smaller than this it is only told of.
+        self.view_with(card, with, false, cx);
+    }
+
+    pub(super) fn view_with(
+        &mut self,
+        card: CardId,
+        with: Option<Rect>,
+        far: bool,
+        cx: &mut Context<Self>,
+    ) {
+        /// Smaller than this it is only told of, and so in a few words.
         const READ: f32 = 0.68;
+        /// From this far off those words have a size of their own.
+        const TOLD: f32 = 0.58;
+        /// Smaller than this nothing else is known again.
+        const KNOWN: f32 = 0.4;
         let Some(at) = self.session_layer.read(cx).bounds(card) else {
             return;
         };
@@ -260,13 +292,18 @@ impl Shell {
             return;
         }
         let fits = |r: &Rect| (free.size.x / (r.size.x + 64.)).min(free.size.y / (r.size.y + 48.));
-        if fits(&both) < READ {
+        let most = match fits(&both) {
+            fits if fits >= READ => 1.,
+            fits if far && fits >= KNOWN => TOLD,
+            _ => 0.,
+        };
+        if most == 0. {
             if camera.zoom() < READ || !seen(at) {
                 self.show_session(card, cx);
             }
             return;
         }
-        let zoom = fits(&both).min(1.);
+        let zoom = fits(&both).min(most);
         let off = free.center() - area.view.center();
         let center = Point::new(
             both.center().x - off.x / zoom,
@@ -309,6 +346,16 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_name_says_is_not_said_again() {
+        let words = "Make an opening. The sun sinks.";
+        assert_eq!(beyond(words, "Make an opening"), "The sun sinks.");
+        assert_eq!(beyond("make an opening", "Make an opening"), "");
+        assert_eq!(beyond(words, "Make an open"), words);
+        assert_eq!(beyond(words, "Make an…"), words);
+        assert_eq!(beyond("Slower", "Make an opening"), "Slower");
+    }
 
     fn card(n: u128, title: &str, page: bool) -> Given {
         Given::Card {

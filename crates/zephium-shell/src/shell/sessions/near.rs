@@ -277,17 +277,18 @@ impl SessionLayer {
         }
     }
 
-    /// What was checked, and the way into the folder and back.
-    fn stands(&self, work: &Work, s: Scale, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
-        let checked = work.checked();
-        let folder = &work.folder;
-        let (sign, ink, says): (_, _, SharedString) = match (&work.copy, checked) {
+    /// What was checked, or how it stands with the folder.
+    fn checks(
+        &self,
+        work: &Work,
+        look: &zephium_ui::tokens::Look,
+    ) -> (Sign, gpui::Hsla, SharedString) {
+        match (&work.copy, work.checked()) {
             (Copy::Held(why), _) => (Sign::Wrong, look.status.wait.text, why.clone()),
             (Copy::In, _) => (
                 Sign::Tick,
                 look.status.good.text,
-                format!("It is in {folder} now").into(),
+                format!("It is in {} now", work.folder).into(),
             ),
             (_, Checked::Failed(bad)) => (Sign::Wrong, look.status.bad.text, bad.into()),
             (_, Checked::Passed(good)) => (Sign::Tick, look.status.good.text, good.into()),
@@ -301,8 +302,26 @@ impl SessionLayer {
                 look.ink.tertiary,
                 "Nothing was checked after the last change".into(),
             ),
-        };
-        let way = way(work);
+        }
+    }
+
+    /// The way of what it changed into the folder, or out of it again.
+    fn way(&self, work: &Work, cx: &mut Context<Self>) -> Option<Answered> {
+        let (name, does) = way(work)?;
+        Some(Answered {
+            name: name.into(),
+            note: SharedString::default(),
+            main: work.copy == Copy::Apart && !matches!(work.checked(), Checked::Failed(_)),
+            key: None,
+            press: Some(self.tells(move || does.clone(), cx)),
+        })
+    }
+
+    /// What was checked, and the way into the folder and back.
+    fn stands(&self, work: &Work, s: Scale, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let (sign, ink, says) = self.checks(work, &look);
+        let way = self.way(work, cx);
         if says.is_empty() && way.is_none() {
             return None;
         }
@@ -328,16 +347,7 @@ impl SessionLayer {
                     look.ink.secondary,
                     s,
                 )))
-                .children(way.map(|(name, does)| {
-                    let answer = Answered {
-                        name: name.into(),
-                        note: SharedString::default(),
-                        main: work.copy == Copy::Apart && !matches!(checked, Checked::Failed(_)),
-                        key: None,
-                        press: Some(self.tells(move || does.clone(), cx)),
-                    };
-                    answer.draw(0, &look, Scale(s.0 * 0.875))
-                }))
+                .children(way.map(|way| way.draw(0, &look, Scale(s.0 * 0.875))))
                 .into_any_element(),
         )
     }
@@ -353,7 +363,14 @@ impl SessionLayer {
         let changes = counts.reduce(|a, b| a + b).filter(|c| !c.is_empty());
         let look = cx.look();
         let waits = work.request().is_some();
-        let answers: Vec<_> = match width > zephium_ui::tokens::size::menu_wide() {
+        let over = !work.works() && !waits && !files.is_empty();
+        let narrow = work.beside;
+        let answers: Vec<_> = match narrow || width > zephium_ui::tokens::size::menu_wide() {
+            true if over => {
+                let way = self.way(work, cx).into_iter();
+                way.map(|w| w.draw(0, &look, Scale(0.86)).into_any_element())
+                    .collect()
+            }
             true => {
                 let each = self.answers(work, Reading::Far, cx).into_iter().enumerate();
                 each.map(|(i, mut answer)| {
@@ -383,12 +400,14 @@ impl SessionLayer {
             },
             exact,
             facts,
+            checked: over.then(|| self.checks(work, &look)),
             changes: changes.filter(|_| !waits),
             // What it wants has to be read. Any other keeps off its neighbour.
-            width: match waits {
+            width: match waits && !narrow {
                 true => width.max(zephium_ui::tokens::size::menu_choices()),
                 false => width.max(zephium_ui::tokens::size::control_l() * 3.),
             },
+            narrow,
             answers,
         };
         self.opens(work.card, "plate", plate, cx)
@@ -630,9 +649,10 @@ impl SessionLayer {
         // Its name is often what was asked, and once is enough.
         let asked = work
             .asked()
-            .filter(|(words, _)| words.trim() != work.title.trim())
             .filter(|(words, _)| !(work.first_turn() && super::given::only_points(words)))
-            .map(|(words, _)| page.asked(words, 2));
+            .map(|(words, _)| super::given::beyond(words, &work.title))
+            .filter(|words| !words.is_empty())
+            .map(|words| page.asked(words, 2));
         let said = work.said().map(|i| (i.id.clone(), i.seq));
         let said = said.and_then(|(id, seq)| {
             let seen = work.seen(&id)?.first(FITS);
@@ -707,7 +727,8 @@ impl SessionLayer {
                     scale: s,
                 })
             })
-            .children(self.unread(work, s, cx))
+            // Once it is done, nothing hangs on what it did not read.
+            .children((!over).then(|| self.unread(work, s, cx)).flatten())
             .when(!files.is_empty(), |el| {
                 el.child(self.changed(work, &files, 5, s, cx))
             })

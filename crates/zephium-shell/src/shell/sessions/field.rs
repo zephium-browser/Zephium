@@ -498,33 +498,20 @@ impl Shell {
                 .into_any_element()
         });
         let mut along: Vec<AnyElement> = chips.collect();
-        if self.working.pointing.is_some() {
-            along.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s8())
-                    .pl(space::s8())
-                    .step(text::label())
-                    .text_color(look.ink.secondary)
-                    .child("Click what you mean on the page")
-                    .child(
-                        Button::new("point-stop", "Cancel")
-                            .size(ButtonSize::Small)
-                            .kind(ButtonKind::Bare)
-                            .on_press(self.on_shell(cx, |s, w, cx| {
-                                s.stop_pointing(w, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        } else if let Some(page) = self.points_at(cx) {
+        // The page says how, while it is pointed at.
+        let pointing = self.working.pointing.is_some();
+        if let Some(page) = self.points_at(cx) {
             along.push(
                 Button::new("point", "Point at the page")
                     .sign(Sign::Pointer)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
-                    .on_press(self.on_shell(cx, move |s, w, cx| s.pick_spot(page, w, cx)))
+                    .on(pointing)
+                    .on_press(self.on_shell(cx, move |s, w, cx| {
+                        if !s.stop_pointing(w, cx) {
+                            s.pick_spot(page, w, cx)
+                        }
+                    }))
                     .into_any_element(),
             );
         }

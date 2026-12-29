@@ -201,8 +201,11 @@ impl SessionLayer {
     }
 
     pub fn bounds(&self, card: CardId) -> Option<Rect> {
+        self.bounds_as(card, self.work(card).is_some_and(|w| w.beside))
+    }
+
+    fn bounds_as(&self, card: CardId, beside: bool) -> Option<Rect> {
         let at = self.places.get(&card)?;
-        let beside = self.work(card).is_some_and(|w| w.beside);
         let wide = if beside { super::near::SAID } else { WIDE };
         Some(Rect::new(at.x, at.y, wide, HIGH))
     }
@@ -473,7 +476,7 @@ impl Render for SessionLayer {
         let mut works = std::mem::take(&mut self.works);
         let mut kids: Vec<AnyElement> = Vec::new();
         for work in &mut works {
-            let Some(world) = self.bounds(work.card) else {
+            let Some(world) = self.bounds_as(work.card, work.beside) else {
                 continue;
             };
             let at = camera.project(world, view);
