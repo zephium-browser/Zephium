@@ -276,7 +276,7 @@ impl Shell {
     }
 
     /// How much the next one may do from its first word on.
-    pub(super) fn begins_as(&self, new: &New) -> Option<agent::ModeId> {
+    pub(in crate::shell) fn begins_as(&self, new: &New) -> Option<agent::ModeId> {
         let begins = new.begins.as_ref()?;
         let said = new.mode.clone().or(self.working.set(&new.provider).mode);
         let said = said.filter(|m| new.modes().contains(m));
