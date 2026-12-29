@@ -64,6 +64,10 @@ struct Keys {
     save: async_channel::Sender<Vec<OwnKey>>,
     /// The last change isn't on the disk.
     unsaved: bool,
+    #[cfg(windows)]
+    pending: usize,
+    #[cfg(windows)]
+    disabling_launcher: bool,
     /// Somebody gives a key right now, and hears all of them.
     hears: Weak<Hears>,
     /// Until it was said long enough that one works.
@@ -147,6 +151,15 @@ pub fn install(
 ) {
     let holds: Holds = Rc::new(|held| zephium_system::keyboard::holding() == Some(held));
     let pressed = listen(of_the_system(), holds, kept, save, Rc::new(there), cx, open);
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    if std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("ready-probe")
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|a| a == "--temporary")
+        && stands(zephium_host::own_keys::LAUNCHER, cx) == Stands::Taken
+    {
+        println!("PASS launcher registered");
+    }
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             let _ = pressed.try_send(event.id);
@@ -169,6 +182,24 @@ pub fn install(
         }
     })
     .detach();
+}
+
+/// Exercise a refused launcher key without taking any system shortcut.
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub fn check_unregistered(
+    cx: &mut App,
+    kept: Vec<OwnKey>,
+    save: impl Fn(&[OwnKey]) -> bool + Send + Sync + 'static,
+) {
+    let _ = listen(
+        Box::new(|_| None),
+        Rc::new(|_| false),
+        kept,
+        save,
+        Rc::new(|_, _| Task::ready(None)),
+        cx,
+        |_, _| {},
+    );
 }
 
 /// The same with keys that `take` gives. What is pressed is sent to it.
@@ -202,6 +233,10 @@ fn listen(
         all,
         save: send_all,
         unsaved: false,
+        #[cfg(windows)]
+        pending: 0,
+        #[cfg(windows)]
+        disabling_launcher: false,
         hears: Weak::new(),
         said: None,
     });
@@ -211,6 +246,10 @@ fn listen(
             let save = save.clone();
             let kept = cx.background_spawn(async move { save(&all) }).await;
             cx.update(|cx| {
+                #[cfg(windows)]
+                {
+                    cx.global_mut::<Keys>().pending -= 1;
+                }
                 if std::mem::replace(&mut cx.global_mut::<Keys>().unsaved, !kept) == kept {
                     cx.refresh_windows();
                 }
@@ -256,6 +295,30 @@ fn pressed(id: u32, open: &impl Fn(&OwnKey, &mut App), cx: &mut App) {
 
 fn keys(cx: &App) -> Option<&Keys> {
     cx.try_global::<Keys>()
+}
+
+/// Removing the assignment disables the launcher. A registration conflict
+/// leaves it enabled, so the notification icon must still offer it.
+#[cfg(windows)]
+pub fn enabled(cx: &App) -> bool {
+    held(zephium_host::own_keys::LAUNCHER, cx).is_some()
+}
+
+#[cfg(windows)]
+pub fn when_disabled(cx: &mut App, mut quit: impl FnMut(&mut App) + 'static) {
+    cx.observe_global::<Keys>(move |cx| {
+        let keys = cx.global::<Keys>();
+        if keys.disabling_launcher && keys.pending == 0 && !keys.unsaved {
+            cx.global_mut::<Keys>().disabling_launcher = false;
+            quit(cx);
+        }
+    })
+    .detach();
+}
+
+#[cfg(windows)]
+pub fn saving(cx: &App) -> bool {
+    keys(cx).is_some_and(|k| k.disabling_launcher && (k.pending != 0 || k.unsaved))
 }
 
 /// Everything that has a key, in the order it was given.
@@ -358,11 +421,26 @@ pub(crate) fn seen_to_work(cx: &mut App) {
 /// Changes the table, and has it kept.
 fn change<R>(cx: &mut App, does: impl FnOnce(&Take, &mut Vec<Held>) -> Option<R>) -> Option<R> {
     cx.try_global::<Keys>()?;
+    #[cfg(windows)]
+    let was_enabled = enabled(cx);
     let Keys {
         take, all, save, ..
     } = cx.global_mut::<Keys>();
     let done = does(take, all)?;
-    let _ = save.try_send(all.iter().map(|held| held.own.clone()).collect());
+    let sent = save.try_send(all.iter().map(|held| held.own.clone()).collect());
+    #[cfg(windows)]
+    {
+        let disabled = !enabled(cx);
+        let keys = cx.global_mut::<Keys>();
+        keys.disabling_launcher = disabled && (was_enabled || keys.disabling_launcher);
+        if sent.is_ok() {
+            keys.pending += 1;
+        } else {
+            keys.unsaved = true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = sent;
     cx.refresh_windows();
     Some(done)
 }

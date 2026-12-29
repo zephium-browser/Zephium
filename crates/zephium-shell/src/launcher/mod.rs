@@ -61,10 +61,14 @@ pub use crate::shell::over::{
     commands, due as due_today, reader, task as task_of, today, told as told_of, waiting, wear,
     work as work_of,
 };
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use key::check_unregistered;
 pub(crate) use key::{
     again, all as all_keys, give, hear, key_of, left, look_after, seen_to_work, shown_with, stands,
     take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
 };
+#[cfg(windows)]
+pub use key::{enabled, saving, when_disabled};
 pub use key::{found as key_found, install, Stands};
 #[cfg(test)]
 pub(crate) use key::{lent, opens_with, pretend, show};

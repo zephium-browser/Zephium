@@ -869,6 +869,18 @@ impl Profile {
     pub fn own_keys(&self) -> crate::own_keys::OwnKeys {
         crate::own_keys::OwnKeys::new(&self.store)
     }
+    #[cfg(windows)]
+    pub fn explained_ready_icon(&self) -> bool {
+        self.store.app_setting("windows.ready.explained").as_deref() == Some("1")
+    }
+
+    #[cfg(windows)]
+    pub fn remember_ready_icon(&self) -> tokio::task::JoinHandle<bool> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            store.set_app_setting("windows.ready.explained".into(), "1".into()) && store.flush()
+        })
+    }
     pub fn take_windows(&mut self) -> Vec<SavedWindow> {
         std::mem::take(&mut self.saved)
     }
@@ -1284,6 +1296,34 @@ impl CardHost {
     }
     pub fn parent(&self, window: &dyn HasWindowHandle) -> bool {
         self.engine.set_parent(window)
+    }
+    #[cfg(windows)]
+    pub fn release_windowless_views(&self, current: Arc<std::sync::atomic::AtomicBool>) -> bool {
+        // A close during initial protection must follow extension restore.
+        // The policy receipts will give the desktop another turn.
+        self.admission.borrow().is_some() && self.engine.release_windowless_views(current)
+    }
+
+    #[cfg(windows)]
+    pub async fn restore_extensions(&self) -> Result<()> {
+        let profile = self.profile.id();
+        let dir = self.profile.dir.path.clone();
+        let engine = self.engine.clone();
+        let failures = tokio::task::spawn_blocking(move || {
+            webext::WebExtensions::new(&dir).restore_cards(profile, &engine)
+        })
+        .await?;
+        for (install, why) in failures {
+            emit(
+                &self.tx,
+                Event::Page(EngineEvent::WebExtensionSettled {
+                    profile,
+                    install,
+                    result: Err(why),
+                }),
+            );
+        }
+        Ok(())
     }
     pub fn private(&self) -> bool {
         self.profile.private
