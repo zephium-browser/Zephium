@@ -3,7 +3,7 @@
 //! when every window is closed.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -45,8 +45,10 @@ pub(super) struct Launch {
     /// What was asked while no window was open, and wasn't read yet.
     asked: Rc<RefCell<Vec<ResourceId>>>,
     sites: Pictures,
-    /// Pages as they were seen last, by their address.
+    /// The tops of pages, by their address.
     pages: Pictures,
+    /// Pages of which no top is kept: as they are now, they are known too.
+    topless: Rc<RefCell<HashSet<String>>>,
 }
 
 type Pictures = Rc<RefCell<HashMap<String, Arc<RenderImage>>>>;
@@ -61,6 +63,7 @@ impl Launch {
             asked: Rc::default(),
             sites: Rc::default(),
             pages: Rc::default(),
+            topless: Rc::default(),
         }
     }
 
@@ -289,6 +292,7 @@ impl Around for Launch {
 
     fn left(&self) {
         self.pages.borrow_mut().clear();
+        self.topless.borrow_mut().clear();
     }
 
     fn works(&self, cx: &App) -> Vec<Work> {
@@ -499,21 +503,29 @@ impl Around for Launch {
     }
 
     fn picture(&self, page: &Found, cx: &App) -> Option<Arc<RenderImage>> {
-        let open = match page.what {
-            What::Card(_, card) => self.shell(cx, |shell| shell.over_picture(card)).flatten(),
+        let url = page.url.as_ref()?;
+        if let Some(top) = self.pages.borrow().get(url) {
+            return Some(top.clone());
+        }
+        match page.what {
+            What::Card(_, card) if self.topless.borrow().contains(url) => {
+                self.shell(cx, |shell| shell.over_picture(card)).flatten()
+            }
             _ => None,
-        };
-        open.or_else(|| self.pages.borrow().get(page.url.as_ref()?).cloned())
+        }
     }
 
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool> {
         let Some(over) = self.over() else {
-            return Task::ready(false);
+            self.topless.borrow_mut().insert(url.to_owned());
+            return Task::ready(true);
         };
-        let (pages, url) = (self.pages.clone(), url.to_owned());
+        let (pages, topless) = (self.pages.clone(), self.topless.clone());
+        let url = url.to_owned();
         cx.spawn(async move |_| {
             let Some(picture) = over.picture(url.clone()).await else {
-                return false;
+                topless.borrow_mut().insert(url);
+                return true;
             };
             let picture = zephium_shell::media::glance(&picture);
             hold(&pages, url, picture, PAGES);
