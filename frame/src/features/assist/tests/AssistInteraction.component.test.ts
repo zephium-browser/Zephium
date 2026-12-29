@@ -2,7 +2,11 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import type { PageAssistPickResponseV1, PageAssistStatusV1 } from "$shared/ipc/bindings";
+import type {
+  PageAssistAskResponseV1,
+  PageAssistPickResponseV1,
+  PageAssistStatusV1,
+} from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PanelStage from "./PanelStage.svelte";
@@ -24,7 +28,7 @@ import {
 const native = vi.hoisted(() => ({
   status: null as PageAssistStatusV1 | null,
   statusCalls: 0,
-  ask: vi.fn(async () => ({ reply: 2, fault: null })),
+  ask: vi.fn(async (): Promise<PageAssistAskResponseV1> => ({ reply: 2, fault: null })),
   stop: vi.fn(async () => true),
   focus: vi.fn(async () => true),
   decide: vi.fn(async () => true),
@@ -435,6 +439,42 @@ test("Not now declines the handoff on its block", async () => {
   const { screen } = await open(status([person(1, "Set it up"), reply(2, [HANDOFF()])]));
   await screen.getByRole("button", { name: "Not now" }).click();
   await expect.poll(() => native.decide.mock.calls.at(-1)).toEqual([CONVERSATION, 2, 0, "decline"]);
+});
+
+test("a page change drops the old element and leaves the question ready to send", async () => {
+  const { screen, field } = await open(status());
+  async function pick(id: string) {
+    native.pick.mockResolvedValueOnce({
+      pick: { tab: TAB, pick: id, label: "Story list", host: "news.ycombinator.com" },
+      fault: null,
+    });
+    await screen.getByRole("button", { name: "Add" }).click();
+    await page.getByRole("menuitem", { name: "Pick an element" }).click();
+    await expect.element(screen.getByText("Story list")).toBeVisible();
+  }
+  await pick("7");
+  native.ask.mockResolvedValueOnce({ reply: null, fault: { reason: "page_changed" } });
+  await field.fill("Read this list");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByText("The page changed while Zephium was reading it."))
+    .toBeVisible();
+  await expect.element(field).toHaveValue("Read this list");
+  await expect.element(screen.getByText("Story list")).not.toBeInTheDocument();
+
+  await pick("8");
+  await field.click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).toHaveValue("");
+  expect(native.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      text: "Read this list",
+      attachments: [
+        { kind: "page", tab: TAB },
+        { kind: "element", tab: TAB, pick: "8" },
+      ],
+    }),
+  );
 });
 
 test("the picker attaches what was picked; × detaches it; Escape cancels a pick", async () => {

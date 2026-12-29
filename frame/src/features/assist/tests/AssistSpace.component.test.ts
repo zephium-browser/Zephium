@@ -523,6 +523,22 @@ test.each(["admitted", "refused"] as const)(
   },
 );
 
+test("a page change only releases elements sent with the failed question", async () => {
+  allowPicks();
+  await session.pick(null);
+  session.attachTab("other");
+  const pending = pause<unknown>();
+  native.ask.mockReturnValueOnce(pending.reply);
+  const sent = session.ask("Read this section");
+  await session.pick(null);
+  pending.resume({ reply: null, fault: { reason: "page_changed" } });
+  expect(await sent).toBe(false);
+  expect(session.notice).toEqual({ reason: "page_changed" });
+  expect(session.picks.map((entry) => entry.pick)).toEqual(["2"]);
+  expect(session.others).toEqual(["other"]);
+  expect(native.detach).toHaveBeenCalledExactlyOnceWith(TAB, "1");
+});
+
 test("an invalid reply never consumes a pick or clears the draft", async () => {
   allowPicks();
   await session.pick(null);

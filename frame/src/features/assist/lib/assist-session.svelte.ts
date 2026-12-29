@@ -358,6 +358,12 @@ export class AssistSession {
       if (this.pendingQuestion !== question) return false;
       if (!admitted) {
         this.notice = response.fault ?? { reason: "unavailable" };
+        if (composed && response.reply === null && response.fault?.reason === "page_changed") {
+          // A reload can invalidate a pick without changing its URL.
+          for (const pick of sent.picks) {
+            if (this.picks.includes(pick)) this.detach(pick);
+          }
+        }
         if (response.fault?.reason === "invalid") this.refresh();
         return false;
       }
