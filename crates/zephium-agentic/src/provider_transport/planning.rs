@@ -333,8 +333,13 @@ impl<'a> OpenAiStructuredCall<'a> {
         if content.len() > zephium_core::work::agent::MAX_AGENT_CONTEXT_BYTES {
             return Err(WorkPlanningError::Capacity);
         }
-        let body =
-            super::rig::structured_request(&self.config.call, content, instructions, name, schema)?;
+        let body = super::openai_body::structured_request(
+            &self.config.call,
+            content,
+            instructions,
+            name,
+            schema,
+        )?;
         #[cfg(feature = "probe-harness")]
         let body = {
             let mut body = body;
