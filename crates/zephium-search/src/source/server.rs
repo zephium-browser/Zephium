@@ -42,6 +42,15 @@ impl Server<'_> {
         }
     }
 
+    /// What can be added to a search now, for the signed-in account. The
+    /// bearer has to be read before.
+    pub async fn offers(&self) -> Result<Offers> {
+        let (origin, token) = self.0.active_session().ok_or(Error::Refused)?;
+        let offers = offers(&origin, Some(token.expose()), None).await?;
+        self.active(&token)?;
+        Ok(offers)
+    }
+
     async fn follow<T: serde::de::DeserializeOwned>(
         &self,
         session: &Session,
@@ -134,45 +143,28 @@ impl Source for Server<'_> {
     }
 }
 
-async fn post(
-    origin: &zephium_account::Origin,
-    path: &str,
-    body: &impl serde::Serialize,
-    token: Option<&str>,
-    stream: bool,
-    routes: Option<&RouteSource>,
-) -> Result<reqwest::Response> {
+async fn client(routes: Option<&RouteSource>) -> Result<reqwest::Client> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(45));
-    let client = match routes {
+    match routes {
         Some(routes) => routes.service_client(client).await.ok(),
         None => client.proxy(zephium_public_fetch::app_proxy()).build().ok(),
     }
-    .ok_or(Error::Unavailable)?;
-    let mime = if stream {
-        "text/event-stream"
+    .ok_or(Error::Unavailable)
+}
+
+fn unreached(error: reqwest::Error) -> Error {
+    if error.is_connect() {
+        Error::Offline
     } else {
-        "application/json"
-    };
-    let request = client.post(format!("{}{path}", origin.as_str()));
-    let response = match token {
-        Some(token) => request.bearer_auth(token),
-        None => request,
+        Error::Unavailable
     }
-    .header("Accept", mime)
-    .header("Content-Type", "application/json")
-    .body(serde_json::to_vec(body).map_err(|_| Error::Invalid)?)
-    .send()
-    .await
-    .map_err(|e| {
-        if e.is_connect() {
-            Error::Offline
-        } else {
-            Error::Unavailable
-        }
-    })?;
+}
+
+/// The answer, where it is one, of the kind that was asked for.
+fn answered(response: reqwest::Response, mime: &str) -> Result<reqwest::Response> {
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(Error::Refused);
     }
@@ -189,6 +181,60 @@ async fn post(
         return Err(Error::Protocol);
     }
     Ok(response)
+}
+
+async fn offers(
+    origin: &zephium_account::Origin,
+    token: Option<&str>,
+    routes: Option<&RouteSource>,
+) -> Result<Offers> {
+    const JSON: &str = "application/json";
+    let request = client(routes)
+        .await?
+        .get(format!("{}/v1/search/sources", origin.as_str()))
+        .timeout(Duration::from_secs(10))
+        .header("Accept", JSON);
+    let request = match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    };
+    let mut reply = answered(request.send().await.map_err(unreached)?, JSON)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| Error::Unavailable)? {
+        if bytes.len() + chunk.len() > 64 * 1024 {
+            return Err(Error::Limit);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Offers::read(&bytes)
+}
+
+async fn post(
+    origin: &zephium_account::Origin,
+    path: &str,
+    body: &impl serde::Serialize,
+    token: Option<&str>,
+    stream: bool,
+    routes: Option<&RouteSource>,
+) -> Result<reqwest::Response> {
+    let client = client(routes).await?;
+    let mime = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let request = client.post(format!("{}{path}", origin.as_str()));
+    let response = match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+    .header("Accept", mime)
+    .header("Content-Type", "application/json")
+    .body(serde_json::to_vec(body).map_err(|_| Error::Invalid)?)
+    .send()
+    .await
+    .map_err(unreached)?;
+    answered(response, mime)
 }
 
 /// An explicitly configured Zephium endpoint. No account session, cookies
@@ -247,6 +293,10 @@ impl ResultReader {
 }
 
 impl ConfiguredServer {
+    pub async fn offers(&self) -> Result<Offers> {
+        offers(&self.0, None, self.1.as_ref()).await
+    }
+
     /// Search, keeping what is needed to read the results later.
     pub async fn search_reading(
         &self,
