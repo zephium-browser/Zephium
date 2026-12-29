@@ -63,8 +63,8 @@ pub use crate::shell::over::{
     work as work_of,
 };
 pub(crate) use key::{
-    again, all as all_keys, give, hear, key_of, left, look_after, seen_to_work, shown_with, stands,
-    take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
+    again, all as all_keys, give, hear, key_of, left, look_after, may_give, seen_to_work,
+    shown_with, stands, take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
 };
 pub use key::{found as key_found, install, Stands};
 #[cfg(test)]

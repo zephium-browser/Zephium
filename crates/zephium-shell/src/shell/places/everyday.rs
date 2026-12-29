@@ -98,7 +98,7 @@ pub(super) fn called(panel: Panel) -> &'static str {
 }
 
 /// What became of something asked, in the words of who was asked.
-fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
+pub(super) fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
     match outcome {
         Some(Outcome::Done(_)) => Ok(()),
         Some(Outcome::Refused(Refusal::Said(words))) => Err(words),
