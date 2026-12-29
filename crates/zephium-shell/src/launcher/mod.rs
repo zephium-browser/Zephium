@@ -281,6 +281,8 @@ pub struct Computer {
     meaning: Option<fn(&str) -> Option<String>>,
     /// What is in a file, so large. Asked away from the interface.
     document: fn(&std::path::Path, u32) -> Option<image::RgbaImage>,
+    /// Where the person's own files are.
+    home: Option<std::path::PathBuf>,
 }
 
 /// Looks for files. Asked away from the interface.
@@ -305,6 +307,7 @@ impl Computer {
             look,
             meaning: None,
             document: zephium_host::documents::picture,
+            home: std::env::home_dir(),
         }
     }
 

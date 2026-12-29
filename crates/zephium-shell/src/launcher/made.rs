@@ -1099,6 +1099,7 @@ fn made_files(words: &str) -> zephium_system::files::Read {
         ("Documents/Work/Tasks for March.pdf", false, 2),
         ("Documents/Coast/Calendar of the tides.pdf", false, 2),
         ("Developer/ferry/clipboard", true, 1),
+        ("Boat/Lease for the boat.pdf", false, 3),
         (
             "Downloads/Annual report of the committee for the protection of historic tramways and funiculars, second revised edition with appendices.pdf",
             false,
@@ -1156,6 +1157,21 @@ impl Made {
                 .map(made_app)
                 .into()
         };
-        Computer::new(apps, running, Arc::new(made_files))
+        let mut computer = Computer::new(apps, running, Arc::new(made_files));
+        computer.document = made_document;
+        computer.home = Some("/Users/maya".into());
+        computer
     }
+}
+
+/// The upper part of a page on the desk stands for what is in a document.
+fn made_document(path: &std::path::Path, _: u32) -> Option<image::RgbaImage> {
+    let desk = std::path::PathBuf::from(std::env::var("ZEPHIUM_DESK").ok()?);
+    if path.extension()? != "pdf" {
+        return None;
+    }
+    let page = image::open(desk.join("docs.png")).ok()?.to_rgba8();
+    let (wide, high) = (page.height() * 3 / 4, page.height());
+    let from = page.width() * 7 / 32;
+    Some(image::imageops::crop_imm(&page, from, 0, wide, high).to_image())
 }

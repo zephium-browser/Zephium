@@ -153,7 +153,8 @@ impl Launcher {
             What::NewTask(words) => Some(self.new_task_look(words, cx)),
             What::File(path) => Some(Beside {
                 face: Face::Seen(self.document(path, cx)??),
-                about: found.detail.clone().into(),
+                // Its row says where it is.
+                about: SharedString::default(),
             }),
             _ => {
                 let picture = self.seen(found, cx)?;

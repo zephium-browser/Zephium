@@ -112,18 +112,13 @@ fn read(kind: &Kind, path: &str) -> Option<Arc<RenderImage>> {
 /// Whether a file can be looked at without a question of the system. A Mac asks
 /// the person before an app may look into these folders, and nobody who only
 /// types a name wants to be asked.
-fn may_be_seen(path: &str) -> bool {
+fn may_be_seen(path: &str, home: Option<&Path>) -> bool {
     if cfg!(not(target_os = "macos")) {
         // A file of another computer may be a long way off.
         return !path.starts_with(r"\\");
     }
-    let Some(home) = std::env::home_dir() else {
-        return false;
-    };
-    let Ok(within) = Path::new(path).strip_prefix(home) else {
-        return false;
-    };
-    let first = within.components().next();
+    let within = home.and_then(|home| Path::new(path).strip_prefix(home).ok());
+    let first = within.and_then(|within| within.components().next());
     let first = first.map(|first| first.as_os_str().to_string_lossy().into_owned());
     first.is_some_and(|first| {
         !matches!(
@@ -227,7 +222,8 @@ impl Launcher {
         if let Some((_, document)) = self.icons.documents.iter().find(|one| known(one)) {
             return document.clone();
         }
-        if self.folders.contains(path) || !may_be_seen(path) {
+        let home = self.computer.home.as_deref();
+        if self.folders.contains(path) || !may_be_seen(path, home) {
             return Some(None);
         }
         if self.icons.documents.len() == DOCUMENTS {
@@ -344,4 +340,23 @@ impl Launcher {
         }
         None
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn no_name_that_is_typed_makes_the_system_ask() {
+    let home = Some(Path::new("/Users/maya"));
+    let may = |path| may_be_seen(path, home);
+    assert!(may("/Users/maya/Boat/Lease.pdf"));
+    for path in [
+        "/Users/maya/Documents/Lease.pdf",
+        "/Users/maya/Downloads/a/Lease.pdf",
+        "/Users/maya/Desktop/Lease.pdf",
+        "/Users/maya",
+        "/Users/tom/Boat/Lease.pdf",
+        "/Volumes/Old/Lease.pdf",
+    ] {
+        assert!(!may(path), "{path}");
+    }
+    assert!(!may_be_seen("/Users/maya/Boat/Lease.pdf", None));
 }

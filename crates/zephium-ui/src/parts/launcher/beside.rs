@@ -19,13 +19,18 @@ pub struct Beside {
 }
 
 impl Beside {
-    fn foot() -> Pixels {
-        space::s8() + text::body().line
+    /// The line under it, where there is something to say.
+    fn foot(&self) -> Pixels {
+        if self.about.is_empty() {
+            Pixels::ZERO
+        } else {
+            space::s8() + text::body().line
+        }
     }
 
     /// What is read is as tall as its words, as far as the piece holds them.
     fn face_height(&self, cx: &App) -> Pixels {
-        let most = size::launcher_piece() - size::launcher_in() * 2. - Self::foot();
+        let most = size::launcher_piece() - size::launcher_in() * 2. - self.foot();
         let own = self.face.height(cx);
         own.unwrap_or(size::launcher_face().1).min(most)
     }
@@ -44,15 +49,15 @@ impl RenderOnce for Beside {
             .w(size::launcher_face().0)
             .gap(space::s8())
             .child(face)
-            .child(
+            .children((!self.about.is_empty()).then(|| {
                 div()
                     .h(text::body().line)
                     .px(size::launcher_in())
                     .step(text::body())
                     .text_color(look.ink.secondary)
                     .one_line()
-                    .child(self.about),
-            )
+                    .child(self.about)
+            }))
     }
 }
 
@@ -62,7 +67,7 @@ pub fn page_height(rows: usize, beside: Option<&Beside>, cx: &App) -> Pixels {
     let inset = size::launcher_in();
     let most = size::launcher_piece();
     let rows = inset * 2. + Row::height() * rows as f32;
-    let beside = beside.map(|beside| inset * 2. + beside.face_height(cx) + Beside::foot());
+    let beside = beside.map(|beside| inset * 2. + beside.face_height(cx) + beside.foot());
     rows.max(beside.unwrap_or_default()).min(most)
 }
 

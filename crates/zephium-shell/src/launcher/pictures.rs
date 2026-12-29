@@ -573,6 +573,7 @@ fn few() -> anyhow::Result<()> {
             ("e-two", "handbook", &[]),
             ("f-deed", "sketch", &["down", "down"]),
             ("g-file", "annual", &[]),
+            ("g-document", "lease", &[]),
             ("h-note", "questions for", &[]),
             ("i-command", "dark mode", &[]),
             ("k-library", "hello wor", &[]),
@@ -589,7 +590,7 @@ fn few() -> anyhow::Result<()> {
         for (name, keys) in [
             (
                 "p-alike-all",
-                &["down", "down", "down", "down", "down", "enter"][..],
+                &["down", "down", "down", "down", "down", "down", "enter"][..],
             ),
             ("p-alike-typed", &["o", "l", "d"]),
             ("p-alike-one", &["tab"]),
