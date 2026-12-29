@@ -345,7 +345,7 @@ impl Shell {
     /// drawn itself.
     fn remember_page(&mut self, id: CardId, side: u32, cx: &mut Context<Self>) {
         if let Some(source) = self.store.state.canvas.documents.get(&id).cloned() {
-            if !self.board.borrow().media.needs_picture(id, side) {
+            if !self.board.borrow().media.needs_cover(id, side) {
                 return;
             }
 
@@ -362,13 +362,17 @@ impl Shell {
                     let picture = read.await;
                     let _ = this.update(cx, |s, cx| {
                         s.reads.remove(&id);
-                        if let Some(picture) = picture
-                            && s.store.state.canvas.documents.get(&id) == Some(&expected)
-                        {
-                            s.board.borrow_mut().media.card_ready(id, picture, side, cx);
-                            s.canvas.update(cx, |_, cx| cx.notify());
-                            cx.notify();
+                        if s.store.state.canvas.documents.get(&id) != Some(&expected) {
+                            return;
                         }
+                        let Some(picture) = picture else {
+                            #[cfg(windows)]
+                            s.board.borrow_mut().media.cover_failed(id);
+                            return;
+                        };
+                        s.board.borrow_mut().media.card_ready(id, picture, side, cx);
+                        s.canvas.update(cx, |_, cx| cx.notify());
+                        cx.notify();
                     });
                 }),
             );

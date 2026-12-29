@@ -768,6 +768,9 @@ def documents(binary, out):
         token = secrets.token_hex(16)
         (folder / f"zephium-check-{token}").mkdir(mode=0o700)
         with environment(out, site_type=DocumentSite) as env:
+            # The restored card uses the long path even when TEMP was an 8.3 alias.
+            if os.name == "nt":
+                temp = str(folder)
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp)
             cases = folder / "cases"
             cases.mkdir()
