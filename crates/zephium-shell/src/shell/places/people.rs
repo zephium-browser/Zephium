@@ -31,16 +31,9 @@ use crate::shell::{side, Shell};
 const UNNAMED: &str = "Personal";
 
 pub(in crate::shell) fn open_profile(id: ProfileId) -> impl Fn(&mut Window, &mut App) {
-    // The flyout runs inside the active window's update. Looking it up
-    // again through App at that point can silently drop the action.
-    #[cfg(windows)]
-    {
-        move |window, cx| window.dispatch_action(Box::new(OpenProfile(id)), cx)
-    }
-    #[cfg(not(windows))]
-    {
-        move |_, cx| cx.dispatch_action(&OpenProfile(id))
-    }
+    // The menu runs inside the active window's update. Looking that window up
+    // again through the app would silently drop the action.
+    move |window, cx| window.dispatch_action(Box::new(OpenProfile(id)), cx)
 }
 
 /// The profiles there are, for the Mac's menu bar.

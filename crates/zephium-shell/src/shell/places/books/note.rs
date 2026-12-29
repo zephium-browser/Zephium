@@ -96,6 +96,48 @@ pub(super) struct Prose {
     pub(super) source: gpui::SharedString,
     pub(super) words: std::rc::Rc<words::Words>,
 }
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum TypingTime {
+    #[default]
+    Untimed,
+    #[cfg(windows)]
+    Key(u32),
+    #[cfg(target_os = "macos")]
+    Edit(std::time::Instant),
+}
+
+impl TypingTime {
+    #[cfg(windows)]
+    pub(super) fn key(cx: &gpui::App) -> Self {
+        if cx.is_test() {
+            // Synthetic events have no Windows message. Use their virtual
+            // dispatch time in the same wrapping millisecond domain.
+            let elapsed = cx
+                .background_executor()
+                .utc_now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            Self::Key(elapsed.as_millis() as u32)
+        } else {
+            Self::Key(zephium_system::message_time())
+        }
+    }
+
+    fn paused_since(self, previous: Self) -> bool {
+        match (self, previous) {
+            #[cfg(windows)]
+            (Self::Key(now), Self::Key(last)) => now.wrapping_sub(last) > 1000,
+            #[cfg(target_os = "macos")]
+            (Self::Edit(now), Self::Edit(last)) => {
+                now.duration_since(last) > std::time::Duration::from_secs(1)
+            }
+            // Text services and synthetic input need not have a key event.
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct Document {
     pub(super) prose: std::collections::BTreeMap<usize, Prose>,
     pub(super) fences: Vec<usize>,
@@ -105,7 +147,8 @@ pub(super) struct Document {
     pub(super) choices: gpui::ScrollHandle,
     pub(super) redo: Vec<write::Step>,
     pub(super) undo: Vec<write::Step>,
-    pub(super) group: Option<std::time::Instant>,
+    pub(super) group: Option<TypingTime>,
+    pub(super) pressed: TypingTime,
     pub(super) row: usize,
     pub(super) growing: bool,
     pub(super) checked: Option<usize>,
@@ -161,6 +204,7 @@ impl Document {
             redo: vec![],
             undo: vec![],
             group: None,
+            pressed: TypingTime::Untimed,
             dirty: false,
         }
     }
@@ -200,16 +244,19 @@ impl Document {
         value: &str,
         typing: bool,
     ) -> bool {
+        let time = std::mem::take(&mut self.pressed);
         let long = self.body.len() - range.len() + value.len() > MAX_NOTE_BYTES;
         if long || value.contains('\0') || !self.summary.editable {
             return false;
         }
-        let now = std::time::Instant::now();
-        if !typing
-            || self
-                .group
-                .is_none_or(|last| now.duration_since(last) > std::time::Duration::from_secs(1))
-        {
+        // Keep the Mac's existing sampling point and precision. Only headless
+        // edits provide a virtual timestamp in place of the system clock.
+        #[cfg(target_os = "macos")]
+        let time = match time {
+            TypingTime::Untimed => TypingTime::Edit(std::time::Instant::now()),
+            edit => edit,
+        };
+        if !typing || self.group.is_none_or(|last| time.paused_since(last)) {
             if self.undo.len() == 64 {
                 self.undo.remove(0);
             }
@@ -218,7 +265,7 @@ impl Document {
         }
         self.redo.clear();
         self.choice = 0;
-        self.group = typing.then_some(now);
+        self.group = typing.then_some(time);
         self.put(range, value);
         true
     }
@@ -283,6 +330,7 @@ impl Document {
         self.list.reset(self.body.lines_len());
         self.row = to.row;
         self.group = None;
+        self.pressed = TypingTime::Untimed;
         self.dirty = true;
         Some((to.row, to.cell, to.at))
     }
@@ -799,6 +847,16 @@ pub(crate) trait Keeps: Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Windows delivers the text later, in WM_CHAR. Its message time can
+        // include all the work done while dispatching the original key.
+        #[cfg(windows)]
+        if let Some(d) = self.note_mut().doc.as_mut() {
+            d.pressed = if event.keystroke.key_char.is_some() {
+                TypingTime::key(cx)
+            } else {
+                TypingTime::Untimed
+            };
+        }
         // Capture listeners still run when GPUI bypasses bindings for
         // character input. Polish AltGr+Z must reach the editor as ż.
         if cfg!(windows) && event.prefer_character_input {

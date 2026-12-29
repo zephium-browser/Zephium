@@ -32,7 +32,7 @@ use mac as system;
 #[cfg(target_os = "macos")]
 pub use system::OwnKey;
 #[cfg(target_os = "windows")]
-pub use system::{named_here, writes, Ear};
+pub use system::{message_time, named_here, writes, Ear};
 pub use system::{Before, Front};
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
