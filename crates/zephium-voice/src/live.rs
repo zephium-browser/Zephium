@@ -206,7 +206,7 @@ pub struct Session {
     control: Arc<Control>,
     muted: watch::Sender<bool>,
     current: Arc<AtomicU64>,
-    announce: mpsc::Sender<(u64, String)>,
+    announce: mpsc::Sender<String>,
     _worker: tokio::task::JoinHandle<()>,
     #[cfg(target_os = "macos")]
     _observers: Option<audio::Observers>,
@@ -219,12 +219,11 @@ impl Drop for Session {
     }
 }
 impl Session {
-    /// Read a short answer without making it part of the command history.
+    /// Read a short answer without making it part of the command history. It
+    /// waits until nobody speaks.
     pub fn announce(&self, text: String) {
         if !self.control.stopped() && !*self.muted.borrow() && text.len() <= 2048 {
-            let _ = self
-                .announce
-                .try_send((self.current.load(Ordering::Acquire), text));
+            let _ = self.announce.try_send(text);
         }
     }
     pub fn mute(&self, on: bool) {
@@ -312,7 +311,7 @@ impl Session {
 struct Driver {
     views: mpsc::Receiver<(u64, String)>,
     audio: Arc<dyn Audio>,
-    answers: mpsc::Receiver<(u64, String)>,
+    answers: mpsc::Receiver<String>,
     control: Arc<Control>,
     events: mpsc::Sender<Event>,
     mute: watch::Receiver<bool>,
@@ -526,7 +525,7 @@ impl Driver {
                 Result(String, Status),
                 Frame(Result<audio::Frame, Fault>),
                 Wire(Message),
-                Answer(u64, String),
+                Answer(String),
                 View(u64, String),
             }
             let next = tokio::select! {
@@ -534,7 +533,7 @@ impl Driver {
                 _ = tick.tick() => Next::Tick,
                 _ = self.mute.changed(), if ready => Next::Mute,
                 Some((id,status)) = results.recv() => Next::Result(id,status),
-                Some((generation,text)) = self.answers.recv(), if ready && !muted && listening && !speaking => Next::Answer(generation,text),
+                Some(text) = self.answers.recv(), if ready && !muted && listening && !speaking && !remote && local.is_none() => Next::Answer(text),
                 Some(frame) = device.input.recv(), if ready && !muted => Next::Frame(frame),
                 msg = ws.next() => Next::Wire(msg.ok_or(Failure::Network)?.map_err(|_|Failure::Network)?),
             };
@@ -547,10 +546,8 @@ impl Driver {
                         send(ws, wire(json!({"type":"view","text":view}))).await?;
                     }
                 }
-                Next::Answer(generation, text) => {
-                    if generation == self.current.load(Ordering::Acquire) {
-                        send(ws, wire(json!({"type":"announce", "text":text}))).await?;
-                    }
+                Next::Answer(text) => {
+                    send(ws, wire(json!({"type":"announce", "text":text}))).await?;
                 }
                 Next::Tick => {
                     if renewed.elapsed() > Duration::from_secs(if ready { 20 } else { 12 }) {
@@ -582,6 +579,7 @@ impl Driver {
                     held = Held::default();
                     remote = false;
                     device.stop();
+                    while self.answers.try_recv().is_ok() {}
                     send(ws, wire(json!({"type":"mute", "on":muted}))).await?;
                     if muted {
                         self.emit(Event::Muted)?

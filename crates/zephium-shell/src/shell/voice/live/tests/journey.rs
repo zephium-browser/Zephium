@@ -171,6 +171,7 @@ struct Step {
     softly: bool,
     listen: u64,
     moves: bool,
+    late: String,
     results: bool,
     silence: u64,
     click: bool,
@@ -194,6 +195,7 @@ impl From<&serde_json::Value> for Step {
             softly: is("softly"),
             listen: v["listen"].as_u64().unwrap_or_default(),
             moves: is("moves"),
+            late: word("late"),
             results: is("results"),
             silence: v["silence"].as_u64().unwrap_or_default(),
             click: is("click"),
@@ -219,6 +221,8 @@ struct Came {
     speaking: bool,
     settled: bool,
     interrupted: bool,
+    /// What Zephium said, sentence by sentence.
+    said: Vec<String>,
     ended: Option<Failure>,
     calls: Vec<(String, String, String)>,
 }
@@ -249,6 +253,11 @@ impl Talk<'_> {
             }
             Event::Usage(micros) => self.usage = *micros,
             Event::Speaking => came.speaking = true,
+            Event::Caption {
+                own: false,
+                words,
+                complete: true,
+            } => came.said.push(words.clone()),
             Event::Interrupted => came.interrupted = true,
             Event::Waiting => came.settled = true,
             Event::Ended(e) => came.ended = Some(*e),
@@ -401,6 +410,15 @@ fn spoken() -> anyhow::Result<()> {
             while stops.try_recv().is_ok() {}
             let samples = samples.map(|p| (f32::from(i16::from_le_bytes(*p)) * part) as i16);
             start.send(samples.collect())?;
+            if !step.late.is_empty() {
+                talk.until(&mut came, Duration::from_millis(900), |_| false)?;
+                let late = step.late.clone();
+                talk.b.update(|s, _, _| {
+                    if let Some(live) = &s.voice.live {
+                        live.session.announce(late);
+                    }
+                })?;
+            }
             let (_, end) = loop {
                 if let Ok(at) = ends.try_recv() {
                     break at;
@@ -465,6 +483,12 @@ fn spoken() -> anyhow::Result<()> {
                 let after = stops.recv_timeout(Duration::from_secs(1));
                 println!("     stopped after {after:?}");
                 missed += usize::from(after.is_err());
+            }
+            if !step.late.is_empty() {
+                let most = Duration::from_secs(14);
+                let told = talk.until(&mut came, most, |c| c.said.len() > 1)?;
+                println!("     told late: {told} {:?}", came.said);
+                missed += usize::from(!told);
             }
             if step.listen > 0 && came.ended.is_none() {
                 came.interrupted = false;
