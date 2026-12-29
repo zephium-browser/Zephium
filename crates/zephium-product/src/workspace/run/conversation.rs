@@ -411,8 +411,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut parts = vec![Text(words.clone())];
         parts.extend(now.map(|now| Text(boundary.evidence(now))));
         parts.push(Text(REPLIED.into()));
-        self.state.answer.heard(&words);
-        self.state.corrections.push(words);
+        self.take_in(words);
         self.append_results()?;
         let chat = &mut self.state.chat;
         // It came as one message with what it is for.

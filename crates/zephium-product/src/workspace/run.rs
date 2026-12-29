@@ -653,6 +653,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         Ok(self.progress(key).await?.1)
     }
 
+    /// What they asked, and what they said to it since.
+    pub async fn said(&self, key: Key) -> Result<(String, Vec<String>)> {
+        let saved = self.load(key).await?;
+        Ok((saved.request.words, saved.corrections))
+    }
+
     /// The step of the plan each search serves, counted from 0.
     pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
         let saved = self.load(key).await?;
