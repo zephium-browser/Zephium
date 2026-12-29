@@ -72,8 +72,15 @@ test.each([
 ] satisfies Settlement[])("one click on Done sends one update on $outcome", async (result) => {
   native.update.mockResolvedValueOnce(result);
   const { screen, close, name, done } = await edit();
-  await name.fill("Atelier");
-  await done.click();
+  // Keep the 450 ms autosave from spending the first reply before Done.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await name.fill("Atelier");
+    await done.click();
+    await vi.advanceTimersByTimeAsync(450);
+  } finally {
+    vi.useRealTimers();
+  }
   await expect.element(screen.getByRole("alert")).toBeVisible();
   expect(native.update).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
