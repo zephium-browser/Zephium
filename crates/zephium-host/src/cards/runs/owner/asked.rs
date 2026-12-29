@@ -69,6 +69,7 @@ struct Web {
     kept: PathBuf,
     #[cfg(target_os = "macos")]
     pages: Arc<browser::Pages>,
+    #[cfg(target_os = "macos")]
     sites: real::Sites,
 }
 fn told(found: Found) -> Value {
@@ -102,6 +103,7 @@ impl Web {
             kept,
             #[cfg(target_os = "macos")]
             pages,
+            #[cfg(target_os = "macos")]
             sites: Default::default(),
         }
     }
