@@ -71,6 +71,9 @@ pub struct Hit<'a> {
     /// Its address begins with what was typed, so Return may go there. A
     /// title is the page's own words and never decides that.
     pub goes: bool,
+    /// Its title begins with it, and they know the page: it is open or kept, or
+    /// they were there more than once or twice.
+    pub named: bool,
 }
 
 /// The address as it is read, for a page of the web.
@@ -295,7 +298,7 @@ impl Memory {
         }
         let one = !typed.plain.contains(char::is_whitespace);
         let destination = zephium_search::known_site(&words);
-        let mut best: Vec<(f32, u32, bool)> = Vec::with_capacity(many + 1);
+        let mut best: Vec<(f32, u32, [bool; 2])> = Vec::with_capacity(many + 1);
         for (i, row) in self.rows.iter().enumerate() {
             if !typed.may_fit(row.letters, row.first) {
                 continue;
@@ -329,7 +332,9 @@ impl Memory {
             // The front of a site before the pages inside it.
             let front = if begins && front { 25. } else { 0. };
             let score = fit + known + used.min(45.) + front;
-            let before = |other: &(f32, u32, bool)| {
+            let named =
+                plain.starts_with(&typed.plain) && (row.known != 0 || row.weight >= KNOWN_SITE);
+            let before = |other: &(f32, u32, [bool; 2])| {
                 let address = |i: u32| {
                     let row = &self.rows[i as usize];
                     (row.address.1, self.part(row, row.address))
@@ -341,15 +346,16 @@ impl Memory {
             };
             let at = best.partition_point(before);
             if at < many {
-                best.insert(at, (score, i as u32, goes));
+                best.insert(at, (score, i as u32, [goes, named]));
                 best.truncate(many);
             }
         }
         best.into_iter()
-            .map(|(score, i, goes)| Hit {
+            .map(|(score, i, [goes, named])| Hit {
                 page: self.known(i),
                 score,
                 goes,
+                named,
             })
             .collect()
     }

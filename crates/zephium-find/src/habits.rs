@@ -94,6 +94,8 @@ pub struct Leaning<'a> {
     by_key: HashMap<&'a str, f32>,
     /// Picked for exactly these words, whatever its name is.
     pub meant: Vec<&'a str>,
+    /// Picked while these words were typed, further or not so far.
+    pub used: Vec<&'a str>,
 }
 
 impl Leaning<'_> {
@@ -265,6 +267,7 @@ impl Habits {
     pub fn leaning(&self, typed: &str, now: Moment) -> Leaning<'_> {
         let mut by_key: HashMap<&str, f32> = HashMap::new();
         let mut meant: Vec<(&str, f32)> = Vec::new();
+        let mut used = Vec::new();
         for known in &self.uses {
             let often = (1. + faded(known.count, known.last, now)).log2() * 9.;
             by_key.insert(&known.key, often.min(35.));
@@ -279,14 +282,18 @@ impl Habits {
             let all = by_key.entry(&word.key).or_default();
             // The best word counts, not every beginning of it.
             *all = all.max(strong + (*all).min(35.));
-            if exact && count > 0.4 {
-                meant.push((&word.key, count));
+            if count > 0.4 {
+                used.push(word.key.as_str());
+                if exact {
+                    meant.push((&word.key, count));
+                }
             }
         }
         meant.sort_by(|a, b| b.1.total_cmp(&a.1));
         Leaning {
             by_key,
             meant: meant.into_iter().map(|(key, _)| key).collect(),
+            used,
         }
     }
 
