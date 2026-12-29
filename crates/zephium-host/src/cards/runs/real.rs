@@ -306,14 +306,14 @@ mod tests {
     #[test]
     fn a_site_is_opened_at_a_persons_pace_and_left_once_it_turned_one_away() {
         let sites = Sites::default();
-        let (page, part) = ("https://www.shop.example/a", "https://pl.shop.example/b");
+        let (page, part) = ("https://www.example.com/a", "https://pl.example.com/b");
         assert_eq!(sites.wait(page), Some(Duration::ZERO));
         assert!(sites.wait(part).unwrap() > Duration::from_secs(2));
         assert!(sites.wait(page).unwrap() > Duration::from_secs(5));
-        assert_eq!(sites.wait("https://other.example/"), Some(Duration::ZERO));
+        assert_eq!(sites.wait("https://example.org/"), Some(Duration::ZERO));
         assert!(!sites.is_shut(page));
         sites.shut(part);
-        assert!(sites.is_shut(page) && !sites.is_shut("https://other.example/"));
+        assert!(sites.is_shut(page) && !sites.is_shut("https://example.org/"));
         assert!(sites.is_shut("not an address"));
     }
 
