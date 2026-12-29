@@ -14,6 +14,7 @@ const document=new Document(); document.visible=true
 class MediaStreamTrack extends EventTarget {
   constructor(kind) {super(); this.type=kind; this.on=true;this.end=false}
   get kind(){return this.type}
+  getSettings(){return {deviceId:'input'}}
   get enabled(){return this.on}
   set enabled(v){this.on=v}
   get readyState(){return this.end?'ended':'live'}
@@ -37,6 +38,7 @@ const events = new EventTarget()
 Object.assign(globalThis,{Document,document,MediaStreamTrack,MediaStream,MediaDevices})
 const setup = `
 var captureTracks=[], MAX_TRACKED=4096, uncertain=false, apply=Reflect.apply, weakDeref=WeakRef.prototype.deref, WeakReference=WeakRef, arrayPush=Array.prototype.push, originalAdd=function(...args) {
+  if (nativeDeviceQueue && args[0]==='ended') listeners.set(this,args[1])
   return EventTarget.prototype.addEventListener.apply(this === globalThis ? events : this, args)
 };
 ${select('function disguise(', 'var createTreeWalker')}
@@ -52,14 +54,61 @@ const act=globalThis.__zephium_tracks_v1__
 const deadline = setTimeout(() => { throw Error('A waiting request did not resume') }, 2000)
 function windowsPage() {
   const page = {Document, document:new Document(), EventTarget, Event, DOMException,
-    setTimeout, events:new EventTarget(), nativeDeviceQueue:true}
-  return require('node:vm').runInNewContext(`
+    setTimeout, events:new EventTarget(), nativeDeviceQueue:true, listeners:new WeakMap()}
+  const result = require('node:vm').runInNewContext(`
     globalThis.MediaStreamTrack = ${MediaStreamTrack}
     globalThis.MediaStream = ${MediaStream}
     globalThis.MediaDevices = ${MediaDevices}
     ${setup}
     ;({media:new MediaDevices(), act:this.__zephium_tracks_v1__})
   `, page)
+  // Node's dispatchEvent is always synthetic. Simulate only the browser's
+  // delivery to its registered listener, with the native receiver and state.
+  return {...result, outside(track) {
+    track.end = true
+    page.listeners.get(track).call(track, {isTrusted:true})
+  }, run: code => require('node:vm').runInNewContext(code, page)}
+}
+async function windowsInterruption() {
+  const {media,act,outside,run} = windowsPage()
+  const camera = async () => (await media.getUserMedia({video:true})).getTracks()[0]
+  const first = await camera()
+  Object.defineProperty(first,'readyState',{value:'ended'})
+  first.dispatchEvent(new Event('ended'))
+  assert.equal(await act('watch','000'),'100')
+  first.stop()
+  first.dispatchEvent(new Event('ended'))
+  assert.equal(await act('watch','100'),'000')
+  const [mic, video] = (await media.getUserMedia({video:true,audio:true})).getTracks()
+  const watch = act('watch','110')
+  outside(video)
+  outside(mic)
+  assert.equal(await watch,'440')
+  const renewal = act('watch','440')
+  const next = await camera()
+  assert.equal(await renewal,'140')
+  const other = await camera()
+  outside(next)
+  other.stop()
+  assert.equal(await act('watch','140'),'040')
+  const last = await camera()
+  outside(last)
+  await camera()
+  assert.equal(await act('watch','440'),'140')
+  const fake = run("new MediaStreamTrack('audio')")
+  fake.dispatchEvent(new Event('ended'))
+  assert.equal(await act('watch','000'),'140')
+  run("globalThis = {__zephium_tracks_v1__: () => '440'}")
+  assert.equal(await run("this.__zephium_tracks_v1__?.('watch','000')"),'140')
+  assert.equal(act('stop','all'),'ended:6:1:1')
+  assert.equal(await act('watch','140'),'000')
+
+  const page = windowsPage()
+  const audio = (await page.media.getUserMedia({audio:true})).getTracks()[0]
+  Object.defineProperty(audio,'kind',{value:'video'})
+  page.outside(audio)
+  assert.equal(await page.act('watch','010'),'040')
+  assert.equal(page.act('stop','all'),undefined)
 }
 async function windowsStop() {
   const alpha = windowsPage(), beta = windowsPage()
@@ -153,6 +202,7 @@ async function unfocusedFrame() {
 async function exercise() {
   await windowsStop()
   await windowsRenewal()
+  await windowsInterruption()
   await unfocusedFrame()
   const media = new MediaDevices()
   const audio = {audio:true}

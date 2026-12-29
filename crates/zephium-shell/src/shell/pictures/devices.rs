@@ -29,7 +29,7 @@ pub(super) fn capture(shots: &mut Shots, count: usize) -> anyhow::Result<()> {
                 camera,
                 microphone,
                 screen,
-                stop_generation: 0,
+                ..Default::default()
             };
             let navigation = NavigationPresentationId::from_raw(i as u64 + 1);
             let page = zephium_host::contract::PageState {

@@ -161,6 +161,7 @@ pub struct Board {
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
+    pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
     /// Pages a run has open and has found nothing on yet.
     pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
@@ -264,6 +265,7 @@ impl Board {
             reveals: HashMap::new(),
             loading: HashSet::new(),
             devices: Default::default(),
+            interruptions: Default::default(),
             unread: HashSet::new(),
             crashed: HashSet::new(),
             stopped: Vec::new(),

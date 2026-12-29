@@ -30,7 +30,7 @@ pub(crate) fn sample(view: &WKWebView) -> MediaCaptureState {
             screen: CaptureDeviceState::None,
             camera: device(view.cameraCaptureState()),
             microphone: device(view.microphoneCaptureState()),
-            stop_generation: 0,
+            ..Default::default()
         }
     }
 }

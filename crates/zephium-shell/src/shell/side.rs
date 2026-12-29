@@ -404,6 +404,12 @@ impl Shell {
             row.address = address.to_owned().into();
         }
         row.indicators = super::capture::signs(self.page_devices(id));
+        if self.shown_card() != Some(id)
+            && let Some(line) = board.interruptions.get(&id)
+        {
+            row.name = line.words.into();
+            row.described = false;
+        }
         if let Some(page) = self.page_state(id).filter(|p| p.audible) {
             let sign = if page.muted {
                 Sign::SoundOff

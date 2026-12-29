@@ -213,9 +213,21 @@ impl Tracks {
             b'2' => Some(State::Muted),
             _ => None,
         };
+        let device = |digit: &u8, was, kind| {
+            let ended = cfg!(windows) && *digit == b'4';
+            let value = state(if ended { &b'0' } else { digit }, was)?;
+            let tell = ended
+                && value == State::None
+                && self.granted(kind)
+                && self.uncertain.get() & kind == 0;
+            Some((value, tell))
+        };
+        let (camera, video) = device(a, stopped.camera, CAMERA)?;
+        let (microphone, audio) = device(b, stopped.microphone, MICROPHONE)?;
         Some(MediaCaptureState {
-            camera: state(a, stopped.camera)?,
-            microphone: state(b, stopped.microphone)?,
+            camera,
+            microphone,
+            interrupted: [video, audio],
             screen: if *c == b'3' {
                 State::Unknown
             } else {
@@ -375,7 +387,8 @@ impl EngineHost {
             return;
         };
         // 'last' is exactly three validated digits. Never interpolate page text.
-        let expression = format!("globalThis.__zephium_tracks_v1__?.('watch','{last}')");
+        let root = if cfg!(windows) { "this" } else { "globalThis" };
+        let expression = format!("{root}.__zephium_tracks_v1__?.('watch','{last}')");
         let last = last.to_owned();
         crate::platform::cosmetic_pull::evaluate(&view.view, &expression, move |answer| {
             let Some(answer) = answer.filter(|v| v.len() == 3 && *v != last) else {
@@ -525,6 +538,31 @@ fn track_loss_cannot_confirm_stop() {
     assert!(after.is_capturing());
     assert!(tracks.report(b"000extra").is_none());
     assert!(tracks.report(b"x00").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_external_end_needs_the_device_grant_and_cannot_settle_stop() {
+    let tracks = Tracks::default();
+    assert_eq!(tracks.report(b"440").unwrap().interrupted, [false, false]);
+    tracks.grant(CAMERA | MICROPHONE);
+    let both = tracks.report(b"443").unwrap();
+    assert_eq!(both.interrupted, [true, true]);
+    assert_eq!(both.screen, State::Unknown);
+    assert!(tracks.report(b"004").is_none());
+    assert!(tracks.report(b"4000").is_none());
+    tracks.frame(MICROPHONE);
+    assert_eq!(tracks.report(b"440").unwrap().interrupted, [true, false]);
+    tracks.revoke();
+    assert_eq!(tracks.report(b"400").unwrap().interrupted, [false, false]);
+    tracks.stopping.set(tracks.report(b"100").unwrap());
+    tracks.grant(CAMERA);
+    let after = tracks.report(b"400").unwrap();
+    assert_eq!(after.camera, State::Unverified);
+    assert_eq!(after.interrupted, [false, false]);
+    assert_eq!(after.stop_generation, 0);
+    tracks.reset();
+    assert_eq!(tracks.report(b"440").unwrap(), MediaCaptureState::default());
 }
 
 #[cfg(windows)]

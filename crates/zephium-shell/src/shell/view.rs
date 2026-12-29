@@ -553,6 +553,7 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
+        self.capture_changes(cx);
         self.follow_layers(window, cx);
         self.tell_extensions();
         let access = self

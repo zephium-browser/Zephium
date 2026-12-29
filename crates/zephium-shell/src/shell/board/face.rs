@@ -576,7 +576,9 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
     let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
     let devices = board.devices.get(&id);
+    let interrupted = board.interruptions.get(&id);
     if devices.is_none()
+        && interrupted.is_none()
         && watching.is_none()
         && maker.is_none()
         && !loads
@@ -597,6 +599,17 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
+        .children(interrupted.map(|line| {
+            div()
+                .min_w_0()
+                .one_line()
+                .bg(look.tone.raised)
+                .px(space::s4())
+                .step(text::small())
+                .text_size(plan.text(text::small()))
+                .text_color(look.ink.secondary)
+                .child(line.words)
+        }))
         .children(
             devices
                 .and_then(|signs| signs.draw(plan.mark(), &look))

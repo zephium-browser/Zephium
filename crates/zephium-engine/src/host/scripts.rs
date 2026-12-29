@@ -358,6 +358,8 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
     // Keep later prototype edits from hiding a clone or substituting a stream.
     sources = {has:sources.has.bind(sources), get:sources.get.bind(sources), set:sources.set.bind(sources)};
     var mediaThen = Promise.prototype.then;
+    var inputs = new WeakSet(), interrupted = 0, owns = Object.hasOwn;
+    var settings = globalThis.MediaStreamTrack && MediaStreamTrack.prototype.getSettings;
   }
   var TrackPromise = Promise, resolveTrack = Promise.resolve.bind(Promise);
   var later = globalThis.setTimeout.bind(globalThis);
@@ -369,7 +371,9 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
       var key = sources.get(track);
       if (key && values[key] !== 1) values[key] = track.enabled && !track.muted ? 1 : 2;
     });
-    return '' + values.camera + values.microphone + (frameScreen ? 3 : values.screen);
+    // A terminal reason belongs to the absent device, never to Stop proof.
+    return '' + (values.camera || (interrupted & 1 ? 4 : 0)) +
+      (values.microphone || (interrupted & 2 ? 4 : 0)) + (frameScreen ? 3 : values.screen);
   }
   function changedTrack() {
     if (!notifyTracks || wakeTracks) return;
@@ -378,16 +382,35 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
       if (notifyTracks) notifyTracks();
     }, 80);
   }
-  function trackEnded() {
+  function trackEnded(event) {
     // The page can drop its last reference before the delayed watch runs.
     // Read the native state while the track is still reachable.
-    if (nativeDeviceQueue) pruneTracked(captureTracks, endedTrack);
+    if (nativeDeviceQueue) {
+      var source = sources.get(this), last = true;
+      pruneTracked(captureTracks, endedTrack, function(other) {
+        if (sources.get(other) === source) last = false;
+      });
+      if (last && event && event.isTrusted && apply(removeOriginal, inputs, [this]) &&
+          callGetter(trackReadyState, this) === 'ended') {
+        interrupted |= source === 'camera' ? 1 : 2;
+      }
+    }
     changedTrack();
   }
   function rememberTrack(track, source) {
     if (!source || sources.has(track)) return;
     rememberTracked(captureTracks, track, endedTrack);
     sources.set(track, source);
+    if (nativeDeviceQueue && source !== 'screen') {
+      interrupted &= source === 'camera' ? ~1 : ~2;
+      // Only a native input track, never a page-created stream or display.
+      var info;
+      try { info = settings && apply(settings, track, []); } catch (_) {}
+      if (info && owns(info, 'deviceId') && info.deviceId && !owns(info, 'displaySurface') &&
+          callGetter(trackKind, track) === (source === 'camera' ? 'video' : 'audio')) {
+        apply(addOriginal, inputs, [track]);
+      }
+    }
     apply(originalAdd, track, ['ended', trackEnded]);
     for (var event of ['mute', 'unmute']) apply(originalAdd, track, [event, changedTrack]);
     changedTrack();
@@ -459,6 +482,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
           return nextReport;
         }
         if (action === 'stop') {
+          interrupted = 0;
           captureSession = {};
           usedCamera = usedMicrophone = false;
           var cancelled = waitingForFocus;
@@ -499,18 +523,22 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
   }
   function observeStream(stream, display, originals) {
     try {
+      var previous = interrupted;
       // The next Allow and its stream can beat the host's read-back. Record
       // the last empty boundary before registering any part of the stream.
       if (originals && !display) recordRetired();
       var tracks = apply(getTracks, stream, []);
       for (var i = 0; i < tracks.length; i++) {
+        var kind = nativeDeviceQueue ? callGetter(trackKind, tracks[i]) : tracks[i].kind;
         if (!display) {
           if (originals) apply(addOriginal, originals, [tracks[i]]);
-          if (tracks[i].kind === 'video') usedCamera = true;
-          if (tracks[i].kind === 'audio') usedMicrophone = true;
+          if (kind === 'video') usedCamera = true;
+          if (kind === 'audio') usedMicrophone = true;
         }
-        rememberTrack(tracks[i], display ? 'screen' : tracks[i].kind === 'video' ? 'camera' : 'microphone');
+        rememberTrack(tracks[i], display ? 'screen' : kind === 'video' ? 'camera' : 'microphone');
       }
+      // Do not wait for a background timer to retract a pending end.
+      if (previous !== interrupted && notifyTracks) notifyTracks();
     } catch (_) { uncertain = true; }
     return stream;
   }
@@ -524,7 +552,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
         function aborted() { return new DOMException('Capture stopped', 'AbortError'); }
         function start() {
           if (session !== captureSession) throw aborted();
-          var pending = resolveTrack(apply(original, self, args));
+          var pending = apply(original, self, args);
           function received(stream) {
             if (session === captureSession) return observeStream(stream, display, deviceTracks);
             // A picker or a native grant can finish after Stop.
@@ -532,7 +560,7 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
             for (var i = 0; i < tracks.length; i++) apply(stopTrack, tracks[i], []);
             throw aborted();
           }
-          return nativeDeviceQueue ? apply(mediaThen, pending, [received]) : pending.then(received);
+          return nativeDeviceQueue ? apply(mediaThen, pending, [received]) : resolveTrack(pending).then(received);
         }
         // Only the top document receives open/hide. A frame need never have
         // keyboard focus. On Windows the native queue owns the entry gate.
