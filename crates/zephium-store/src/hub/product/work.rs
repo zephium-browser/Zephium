@@ -387,7 +387,7 @@ impl Edit<'_> {
                 })?;
                 (row.task, owner, title, cards)
             }
-            Drive::Announce(client, line) => {
+            Drive::Announce(client, line, begun) => {
                 require(bounded(&line, 512) && !line.chars().any(char::is_control))?;
                 limit(
                     db.query_row(
@@ -396,9 +396,22 @@ impl Edit<'_> {
                         |r| r.get::<_, usize>(0),
                     )? < 64,
                 )?;
-                self.start_run(Owner::Agent, line.clone(), vec![])?;
-                let Some(Change::Task(run)) = self.changes.first() else {
-                    return Err(DbError::InvalidQuery);
+                let run = match begun {
+                    Some(run) => {
+                        found(db.execute(
+                            "UPDATE runs SET title=?3,changed=?4 WHERE id=?1 AND context->>'$.workspace'=?2 AND state='running' AND workflow IS NULL",
+                            params![run.to_string(), w.to_string(), line, self.next],
+                        )? == 1)?;
+                        self.changes.push(Change::Task(run));
+                        run
+                    }
+                    None => {
+                        self.start_run(Owner::Agent, line.clone(), vec![])?;
+                        let Some(Change::Task(run)) = self.changes.first() else {
+                            return Err(DbError::InvalidQuery);
+                        };
+                        *run
+                    }
                 };
                 db.execute(
                     "INSERT INTO remote_work VALUES(?1,?2,?3+300000,?4,?3)",
@@ -415,7 +428,18 @@ impl Edit<'_> {
                         params![self.now, id.to_string(), w.to_string(), client.to_string()],
                         item,
                     )?;
-                (id, Owner::Agent, row.title, vec![])
+                // What the task is about goes along, as far as it is here.
+                let mut cards = planner::detail(db, self.scope.space, id)?.context.cards;
+                let mut here = db.prepare_cached(
+                    "SELECT 1 FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
+                )?;
+                let mut there = vec![];
+                for card in cards.drain(..) {
+                    if here.exists(params![w.to_string(), card.to_string()])? {
+                        there.push(card);
+                    }
+                }
+                (id, Owner::Agent, row.title, there)
             }
             Drive::Say {
                 client,

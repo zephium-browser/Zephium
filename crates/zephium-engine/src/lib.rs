@@ -58,7 +58,7 @@ mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
 mod motion_curve;
 mod navigation_epoch;
-pub use document::{Document, PdfInput};
+pub use document::{Document, Local, PdfInput};
 mod network;
 pub use network::recognise_system_proxy;
 #[cfg(any(target_os = "windows", test))]

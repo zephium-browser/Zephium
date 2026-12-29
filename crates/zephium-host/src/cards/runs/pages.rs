@@ -119,6 +119,29 @@ impl Drop for Waiting<'_> {
 pub fn public_page(url: &url::Url) -> bool {
     page_reader::public_target(url.as_str()) && !super::super::sensitive_page(url.as_str())
 }
+/// Where a site that shows a file of code with its own frame around it has the
+/// file itself.
+pub fn file_behind(url: &url::Url) -> Option<url::Url> {
+    let mut parts: Vec<_> = url.path_segments()?.collect();
+    let mut file = url.clone();
+    file.set_query(None);
+    file.set_fragment(None);
+    match url.host_str()? {
+        "github.com" if parts.len() > 4 && parts[2] == "blob" => {
+            parts.remove(2);
+            file.set_host(Some("raw.githubusercontent.com")).ok()?;
+        }
+        "gitlab.com" => {
+            let at = parts.windows(2).position(|w| w == ["-", "blob"])?;
+            parts[at + 1] = "raw";
+        }
+        "codeberg.org" if parts.len() > 5 && parts[2] == "src" => parts[2] = "raw",
+        _ => return None,
+    }
+    file.set_path(&parts.join("/"));
+    Some(file)
+}
+
 impl Web {
     /// By the profile's own way to the network, its proxy included.
     pub fn by(routes: RouteSource, held: Held) -> Self {
@@ -140,6 +163,15 @@ impl Web {
     async fn reader(&self) -> &PublicReader {
         self.routes.settled().await;
         &self.reader
+    }
+
+    /// A file as it is written.
+    pub async fn file(&self, url: url::Url, runs: &Runs) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let allows = |u: &url::Url| public_page(u) && runs.allowed_site(u.as_str());
+        fetch::read_text(self.reader().await, url, deadline, &allows)
+            .await
+            .map_err(|_| Error::Unavailable)
     }
 
     /// A page's words, read here; when the page shows too few without being

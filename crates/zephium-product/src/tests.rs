@@ -368,6 +368,7 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
             vec![Selected {
                 card: b.card,
                 changed: 0,
+                words: None,
                 quote: None
             }]
         )
@@ -788,6 +789,7 @@ async fn conversation_stages_only_the_selected_picture_and_pages_large_entries()
         selected: vec![outside::Selected {
             card,
             changed,
+            words: None,
             quote: None,
         }],
         ..Default::default()

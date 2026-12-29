@@ -391,7 +391,10 @@ impl WorkspaceControl {
         let (card, kind, name) = visit.unless_stopped(at.step(Right::Change, save)).await?;
         web.tell(session.run, Event::Card(card, kind));
         visit.step(web.as_ref(), Activity::Answer(card));
-        self.leave(&visit.0, TaskState::Done).await;
+        // One that says how far it is ends its work itself.
+        if self.visits.untold(&at).is_some() {
+            self.leave(&visit.0, TaskState::Done).await;
+        }
         Ok(Reply::said(format!("Put answer {name} on the canvas.")))
     }
 }

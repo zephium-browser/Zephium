@@ -142,6 +142,16 @@ pub enum PageEvent {
     },
 }
 
+/// One thing on a page that the person pointed at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pointed {
+    /// What it is, in a few words.
+    pub label: String,
+    pub text: String,
+    /// How the page itself finds it.
+    pub selector: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageState {
     pub document_error: Option<crate::documents::Problem>,
@@ -1170,17 +1180,18 @@ impl MainThread {
             return false;
         }
         self.core.withdraw(id);
-        // A view is made for sites or for one extension, never for both.
-        if cfg!(target_os = "macos")
-            && self.resident(id).is_some_and(|p| {
-                let now = if p.url.is_empty() {
-                    &p.state.url
-                } else {
-                    &p.url
-                };
-                zephium_core::navigation::extension_page(now) != own
-            })
-        {
+        // A view is made for sites, for one extension or for what lies in one
+        // folder, never for two of them.
+        let other = self.resident(id).is_some_and(|p| {
+            let now = if p.url.is_empty() {
+                &p.state.url
+            } else {
+                &p.url
+            };
+            cfg!(target_os = "macos") && zephium_core::navigation::extension_page(now) != own
+                || zephium_engine::Local::of(now) != zephium_engine::Local::of(url)
+        });
+        if other {
             self.release(id);
             self.stopped.remove(&id);
             let opened = self.open(id, url, None);
@@ -1799,6 +1810,33 @@ impl Window {
                 }));
             });
         Some(recv)
+    }
+
+    /// The person points at one thing on a card's page with their own hand.
+    /// Nothing comes of it once they let it be, or the page is another one.
+    pub fn point_at(
+        &self,
+        main: &MainThread,
+        id: CardId,
+        still: bool,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<Pointed>>> {
+        let (item, nav) = self.quotable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_pick(item, nav.into_raw(), still, move |picked| {
+                let _ = send.send(picked.ok().map(|p| Pointed {
+                    label: p.label,
+                    text: p.text,
+                    selector: p.selector,
+                }));
+            });
+        Some(recv)
+    }
+    /// They point at nothing any more.
+    pub fn stop_pointing(&self, main: &MainThread, id: CardId) {
+        if let Some(page) = main.resident(id).filter(|_| self.owns(main, id)) {
+            main.engine.page_pick_cancel(page.item);
+        }
     }
 
     /// Where the words selected on a card's page stand, under the same terms

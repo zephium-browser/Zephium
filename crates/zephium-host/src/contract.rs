@@ -23,7 +23,9 @@ pub use zephium_webext_macos::SystemNotice;
 #[cfg(windows)]
 mod toast;
 pub(crate) use pages::AppViews;
-pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
+pub use pages::{
+    Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+};
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]
 pub use toast::SystemNotice;

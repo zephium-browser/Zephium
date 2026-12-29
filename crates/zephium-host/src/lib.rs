@@ -31,8 +31,8 @@ pub mod product {
     pub use crate::door::Fixture;
     pub use zephium_core::product::*;
     pub use zephium_product::{
-        paragraph, sites::site_name, words, Book, CanvasEdit, Clock, Learning, Pending, Proposal,
-        TOLD,
+        paragraph, sites::site_name, sites::site_of, words, Book, CanvasEdit, Clock, Learning,
+        Pending, Proposal, TOLD,
     };
 }
 pub mod documents;

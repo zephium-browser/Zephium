@@ -29,6 +29,14 @@ pub fn folder(path: &Path) -> Result<PathBuf, Error> {
     Ok(canonical)
 }
 
+/// Whether anything lies in it that could be harmed.
+pub fn holds_work(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        let named = entries.flatten().map(|e| e.file_name());
+        named.into_iter().any(|n| n != ".DS_Store" && n != ".git")
+    })
+}
+
 /// A folder nobody edits freely in: a disk, the home folder or one around it,
 /// and one with somebody's keys in it. What cannot be read counts as one.
 pub fn guarded(folder: &Path) -> bool {

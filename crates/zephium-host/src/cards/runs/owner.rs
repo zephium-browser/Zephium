@@ -75,6 +75,15 @@ pub struct DecisionView {
     /// What the agent wants it for, in its own words.
     pub why: String,
 }
+/// What a program from outside said, or the person to it.
+#[derive(Clone, PartialEq)]
+pub struct Line {
+    /// So many of its steps came before.
+    pub after: usize,
+    pub yours: bool,
+    pub words: String,
+}
+
 #[derive(Clone)]
 pub struct RunView {
     pub key: Key,
@@ -86,6 +95,8 @@ pub struct RunView {
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
     pub client: Option<ResourceId>,
+    /// What was said between that program and the person, in its order.
+    pub told: Vec<Line>,
     pub state: TaskState,
     pub live: bool,
     /// Live, with nothing asked of it: a program from outside between two
@@ -613,7 +624,8 @@ impl Book {
                 }
                 _ => None,
             };
-            if let Some((state, line)) = progress
+            // A program from outside says itself how far it is.
+            if let Some((state, line)) = progress.filter(|_| row.by.is_none())
                 && !line.contains("://")
                 && !zephium_agents::contains_recognized_secret(&line)
             {
@@ -708,6 +720,7 @@ impl RunView {
             beside,
             by,
             client,
+            told,
             state,
             live,
             rests,
@@ -748,6 +761,7 @@ impl RunView {
             || *beside != before.beside
             || *by != before.by
             || *client != before.client
+            || *told != before.told
             || *reading != before.reading
             || *needs_page != before.needs_page
             || *waiting != before.waiting
@@ -865,7 +879,7 @@ impl RunView {
     pub fn pages_read(&self) -> usize {
         self.read.len()
     }
-    fn new(key: Key, words: String) -> Self {
+    pub fn new(key: Key, words: String) -> Self {
         Self {
             key,
             words,
@@ -873,6 +887,7 @@ impl RunView {
             beside: false,
             by: None,
             client: None,
+            told: vec![],
             state: TaskState::Running,
             live: false,
             rests: false,
@@ -1002,6 +1017,17 @@ impl RunView {
     fn holds(&self) -> bool {
         self.permission.is_some() || self.acts
     }
+    fn line(&mut self, words: String, yours: bool) {
+        let last = self.told.last();
+        let again = last.is_some_and(|l| l.yours == yours && l.words == words);
+        if !again && self.told.len() < 64 {
+            self.told.push(Line {
+                after: self.activity.len(),
+                yours,
+                words,
+            });
+        }
+    }
     fn fold(&mut self, update: Update) {
         self.rests = match &update {
             Update::Resting(still) => *still,
@@ -1050,10 +1076,12 @@ impl RunView {
             Update::Agent(Event::Leans(words)) => {
                 self.leans = Some(words).filter(|words| !words.is_empty());
             }
+            Update::Agent(Event::Heard(words)) if self.by.is_some() => self.line(words, true),
             Update::Agent(Event::Heard(words)) => self.said.push(words),
             Update::Agent(Event::Asks(words)) => {
                 self.asks = Some(words).filter(|words| !words.is_empty());
             }
+            Update::Agent(Event::Text(line)) if self.by.is_some() => self.line(line, false),
             Update::Agent(Event::Text(text)) => {
                 if !text.is_empty() {
                     self.status = "Writing the answer".into();

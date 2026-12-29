@@ -177,6 +177,17 @@ impl Product {
         self.check(scope.profile)?;
         self.writer.conversations(scope).await
     }
+    pub(crate) async fn visits(&self, scope: Scope) -> Result<Vec<outside::Visited>, Error> {
+        self.check(scope.profile)?;
+        self.writer.visits(scope).await
+    }
+    pub(crate) async fn workplace(
+        &self,
+        key: outside::Session,
+    ) -> Result<std::path::PathBuf, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.workplace(key).await
+    }
     pub(crate) async fn entry(
         &self,
         key: outside::Session,

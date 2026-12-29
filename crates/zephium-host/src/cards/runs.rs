@@ -2,7 +2,7 @@
 mod owner;
 pub(super) use owner::recover;
 pub(crate) use owner::Book;
-pub use owner::{Fate, RunAsk, RunView, RunsView};
+pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
 mod browser;
 mod guest;
 mod pages;

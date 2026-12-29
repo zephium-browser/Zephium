@@ -228,6 +228,9 @@ pub struct Message {
     pub queue: bool,
     /// What the steps before it came to. Data, as the cards are.
     pub before: Vec<String>,
+    /// Where no copy of the folder can be made, it works in the folder itself
+    /// and asks before it changes something there.
+    pub or_there: bool,
     /// The files whose last change the person took back since. No agent finds
     /// that out by itself: it goes on with what it wrote.
     pub undone: Vec<String>,
@@ -265,7 +268,33 @@ impl Live {
     }
 }
 
+/// The work of a program that came in by itself.
+#[derive(Clone, Debug)]
+pub struct Visited {
+    pub key: Session,
+    pub who: String,
+    pub title: String,
+    /// Its own words, the last of them last. None where it only came to
+    /// look, and never said what for.
+    pub told: Vec<String>,
+    pub archived: bool,
+}
+
 impl ProductService {
+    /// The folder a session works in: its own copy, or the one it was given.
+    pub async fn workplace(&self, key: Session) -> Result<PathBuf, Error> {
+        self.on_worker(move |w| {
+            let c = &w.session(key)?.conversation;
+            let copy = c.copy.as_ref().map(|c| c.folder.clone());
+            match c.place {
+                agent::Place::OwnCopy => copy,
+                agent::Place::Folder => c.folder.clone(),
+            }
+            .ok_or(Error::Missing)
+        })
+        .await
+    }
+
     pub async fn conversations(
         &self,
         scope: Scope,
@@ -279,6 +308,28 @@ impl ProductService {
                     s.session.scope == scope && s.client.is_none() && w.session(s.session).is_ok()
                 })
                 .map(|s| (s.session, s.provider.clone(), s.conversation.clone()))
+                .collect())
+        })
+        .await
+    }
+
+    /// The programs that came in by themselves and what each said it did.
+    pub async fn visits(&self, scope: Scope) -> Result<Vec<Visited>, Error> {
+        self.on_worker(move |w| {
+            w.snapshot(scope)?;
+            let here = w.records.sessions.values().filter(|s| {
+                s.session.scope == scope && s.client.is_some() && w.session(s.session).is_ok()
+            });
+            Ok(here
+                .filter_map(|s| {
+                    Some(Visited {
+                        key: s.session,
+                        who: s.guest()?.to_owned(),
+                        title: s.conversation.title.clone(),
+                        told: s.conversation.told.clone(),
+                        archived: s.conversation.archived,
+                    })
+                })
                 .collect())
         })
         .await
@@ -423,6 +474,49 @@ impl Sessions {
             .listeners(&self.id(key)?)
             .ok_or(Error::Unavailable)
     }
+    /// The page it made, shown from the folder it works in. It has one, and that
+    /// one goes where the page is now.
+    pub async fn open_made(
+        &self,
+        key: Session,
+        url: String,
+        title: String,
+    ) -> Result<CardId, Error> {
+        self.product
+            .on_worker(move |w| {
+                w.session(key)?;
+                let base = w.store.current_revision()?;
+                let canvas = w.snapshot(key.scope)?.canvas.ok_or(Error::Missing)?;
+                let own = canvas
+                    .cards
+                    .iter()
+                    .filter(|c| c.origin == Origin::Agent(key.card));
+                for card in own {
+                    let CardKind::Page(id) = card.kind else {
+                        continue;
+                    };
+                    let View::Page {
+                        url: now, title, ..
+                    } = w.read(key.scope, Query::Page(id))?
+                    else {
+                        continue;
+                    };
+                    if !made_here(&now) {
+                        continue;
+                    }
+                    if now != url {
+                        let card = card.id;
+                        w.apply(key.scope, base, Intent::PageChanged { card, url, title })?;
+                    }
+                    return Ok(card.id);
+                }
+                let content = Open::Page { url, title };
+                let origin = Origin::Agent(key.card);
+                opened(w.apply(key.scope, base, Intent::Open { origin, content })?)
+            })
+            .await
+    }
+
     pub async fn open_preview(&self, key: Session, page: PreviewPage) -> Result<CardId, Error> {
         if page.verified.elapsed() > Duration::from_secs(2)
             || !self.listeners(key)?.same_process(&page.owner)
@@ -503,6 +597,7 @@ impl Sessions {
             review,
             undone,
             before,
+            or_there: _,
         } = message;
         let draft = (!words.contains("://")).then(|| words.clone());
         let Prompt {
