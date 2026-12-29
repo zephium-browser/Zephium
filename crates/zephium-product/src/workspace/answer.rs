@@ -1838,21 +1838,23 @@ fn name_apart(rows: &mut [Vec<Cell>]) {
     }
 }
 
+/// Cuts words that are too long after a whole one.
+fn short(words: &mut String, most: usize) {
+    if words.len() > most {
+        let mut cut = truncate(words, most - 3).0;
+        if let Some(space) = cut.rfind(' ').filter(|n| *n > most / 2) {
+            cut.truncate(space);
+        }
+        *words = cut
+            .trim_end_matches([' ', ',', ';', ':', '-', '('])
+            .to_owned()
+            + "…";
+    }
+}
+
 /// Shortens what is only a little too long and squares a table's rows, so
 /// that its shape is never why a supported part is missing.
 pub(super) fn fit(part: &mut Part) {
-    let short = |words: &mut String, most: usize| {
-        if words.len() > most {
-            let mut cut = truncate(words, most - 3).0;
-            if let Some(space) = cut.rfind(' ').filter(|n| *n > most / 2) {
-                cut.truncate(space);
-            }
-            *words = cut
-                .trim_end_matches([' ', ',', ';', ':', '-', '('])
-                .to_owned()
-                + "…";
-        }
-    };
     match part {
         Part::Text { title, values, .. } => {
             short(title, 160);

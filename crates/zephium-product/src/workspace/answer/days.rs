@@ -273,8 +273,10 @@ impl Costs {
                 summed = true;
                 continue;
             }
+            let mut name = spoken(&line(label, pages));
+            super::short(&mut name, 96);
             items.push(Cost {
-                name: truncate(&spoken(&line(label, pages)), 64).0,
+                name,
                 value: i64::try_from(value).ok().filter(|v| *v > 0)?,
                 times,
                 page,
