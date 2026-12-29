@@ -518,6 +518,8 @@ impl Service {
 
 /// The free search as it always is, and beside it what `service` adds. The
 /// free results are shown as soon as they are there and wait for nothing.
+/// The service is asked once the engine lets the search through: a question
+/// of the engine's comes first, and nothing is paid for behind it.
 async fn added(
     page: HiddenPage<'_>,
     request: Request,
@@ -528,13 +530,36 @@ async fn added(
         return Err(zephium_search::Error::Invalid);
     };
     let (free, paid) = request.apart();
+    let (through, comes) = oneshot::channel();
+    let mut through = Some(through);
+    let free = async {
+        let found = page
+            .search(free, Access::Ordinary, |s| {
+                let shows = !s.hits().is_empty() || !s.answers().is_empty();
+                if let Some(through) = through.take_if(|_| shows) {
+                    let _ = through.send(());
+                }
+                update(s);
+            })
+            .await;
+        let through = through
+            .take()
+            .filter(|_| !found.as_ref().is_err_and(asks_first));
+        if let Some(through) = through {
+            let _ = through.send(());
+        }
+        found
+    };
     let paid = async {
+        comes
+            .await
+            .map_err(|_| zephium_search::Error::Unavailable)?;
         let service = service.await.ok_or(zephium_search::Error::Unavailable)?;
         service
             .search(paid.ok_or(zephium_search::Error::Invalid)?)
             .await
     };
-    let (free, paid) = tokio::join!(page.search(free, Access::Ordinary, &mut update), paid);
+    let (free, paid) = tokio::join!(free, paid);
     let found = match (free, paid) {
         (Ok(mut free), Ok(paid)) => {
             free.join(paid);
@@ -549,6 +574,15 @@ async fn added(
     };
     update(&found);
     Ok(found)
+}
+
+/// The engine wants something from the person before it shows anything.
+fn asks_first(error: &zephium_search::Error) -> bool {
+    use zephium_search::{Error, Wall};
+    matches!(
+        error,
+        Error::Wall(Wall::Consent | Wall::Challenge | Wall::LoginRequired)
+    )
 }
 
 async fn dispatch(
@@ -1212,6 +1246,22 @@ mod tests {
     use super::*;
     use zephium_search::{Error, Mode};
 
+    /// An engine that wants its cookie question answered first.
+    struct AskingPage;
+    impl ResultsSource for AskingPage {
+        fn load(&self, _: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+            Box::pin(async {
+                Ok(ResultsPage {
+                    url: "https://consent.google.com/ml?continue=x".parse().unwrap(),
+                    truncated: false,
+                    html: "<html><body><form action=\"https://consent.google.com/save\">\
+                           <button>Reject all</button></form></body></html>"
+                        .into(),
+                })
+            })
+        }
+    }
+
     #[derive(Default)]
     struct EnginePage(std::sync::atomic::AtomicUsize);
     impl ResultsSource for EnginePage {
@@ -1450,6 +1500,21 @@ mod tests {
             assert_eq!(asked["parts"], serde_json::json!([Kind::Product]));
             assert_eq!(asked["query"], "rust async runtime");
         }
+        // Behind a question of the engine's nothing is paid for.
+        let asking = AskingPage;
+        let page = HiddenPage {
+            reader: &asking,
+            engine: SearchEngine::Google,
+        };
+        let service = async { panic!("asked the service") };
+        let found = added(page, request.clone(), service, |s| {
+            assert!(s.hits().is_empty())
+        })
+        .await;
+        assert!(matches!(
+            found,
+            Err(Error::Wall(zephium_search::Wall::Consent))
+        ));
         let engine = EnginePage::default();
         let page = HiddenPage {
             reader: &engine,
