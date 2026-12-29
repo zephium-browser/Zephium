@@ -52,9 +52,12 @@ pub fn search_query(input: &str) -> Option<Url> {
     if let Ok(parsed) = Url::parse(value) {
         let searchable = is_allowed(&parsed)
             || opaque_search_phrase(value, &parsed)
+            // A numeric payload can look like a port. The name before the
+            // colon must already be recognizable as a host on its own.
             || (parsed.cannot_be_a_base()
                 && !is_reserved_host(parsed.scheme())
-                && bare_host_with_port(value));
+                && bare_host_with_port(value)
+                && looks_like_host(parsed.scheme()));
         if !searchable {
             return None;
         }
@@ -839,6 +842,25 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_payload_does_not_make_an_application_link_searchable() {
+        for input in [
+            "custom:42",
+            "custom:42/entry",
+            "custom:42?view=compact",
+            "custom:42#section",
+        ] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
+
+        let local = "myrouter:8080/path?q=a&b";
+        assert!(search_query(local).is_none());
+        assert_eq!(
+            classify(local).unwrap().as_str(),
+            "https://myrouter:8080/path?q=a&b"
+        );
+    }
+
+    #[test]
     fn explicit_search_never_turns_host_shaped_text_into_navigation() {
         assert_eq!(
             search_query("example.com").unwrap().as_str(),
@@ -847,7 +869,7 @@ mod tests {
         for input in [
             "example.com:8080",
             "localhost:8080",
-            "myrouter:8080/path?q=a&b",
+            "myrouter.lan:8080/path?q=a&b",
         ] {
             let url = search_query(input).unwrap();
             assert_eq!(url.host_str(), Some("duckduckgo.com"));

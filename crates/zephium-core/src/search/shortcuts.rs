@@ -503,6 +503,9 @@ mod tests {
         assert!(registry
             .resolve("yt file:///secret", SearchEngine::Bing, "")
             .is_none());
+        assert!(registry
+            .resolve("!gm custom:42/place", SearchEngine::Bing, "")
+            .is_none());
     }
 
     #[test]
