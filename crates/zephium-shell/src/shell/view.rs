@@ -108,7 +108,6 @@ impl Shell {
         self.find_spot();
         self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
-        self.keep_spoken(window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);

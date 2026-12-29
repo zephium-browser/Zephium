@@ -231,7 +231,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("05b-asks")?;
     tell(shots, |s, _, cx| s.stop_before(None, cx))?;
-    tell(shots, |s, w, cx| s.open_models(w, cx))?;
+    tell(shots, |s, w, cx| s.open_models(true, w, cx))?;
     shots.take("06-models")?;
     tell(shots, |s, w, cx| {
         s.close_models(w, cx);

@@ -51,8 +51,8 @@ fn what_is_said_stands_in_the_conversation() -> anyhow::Result<()> {
     })
 }
 
-/// The list of models lives in the field at the top, which must stay closed
-/// and must not keep the keyboard when it is opened from here.
+/// Opened from here, the menu of models stays here: the field at the top stays
+/// closed and takes no keyboard.
 #[test]
 fn choosing_who_answers_leaves_the_keyboard_here() -> anyhow::Result<()> {
     run(|b| {
@@ -60,7 +60,7 @@ fn choosing_who_answers_leaves_the_keyboard_here() -> anyhow::Result<()> {
         for known in [false, true] {
             b.update(|s, w, cx| {
                 s.field.models.know(known.then(Vec::new));
-                s.open_models(w, cx);
+                s.open_models(true, w, cx);
             })?;
             draw(b)?;
             draw(b)?;
@@ -78,6 +78,27 @@ fn choosing_who_answers_leaves_the_keyboard_here() -> anyhow::Result<()> {
             })?;
         }
         Ok(())
+    })
+}
+
+/// A tap's press and release come with no frame between them, and the press
+/// outside the menu has put it away before the button opens it again.
+#[test]
+fn a_second_press_leaves_one_menu_and_the_field_closed() -> anyhow::Result<()> {
+    run(|b| {
+        open(b)?;
+        b.update(|s, w, cx| s.open_models(true, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            s.close_models(w, cx);
+            s.open_models(true, w, cx);
+        })?;
+        draw(b)?;
+        draw(b)?;
+        b.update(|s, _, _| {
+            assert!(s.field.models.open && s.field.models.beside);
+            assert!(!s.field.open, "the field opened with its own menu");
+        })
     })
 }
 

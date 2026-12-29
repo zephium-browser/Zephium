@@ -83,7 +83,7 @@ impl Shell {
     fn shows(&self, cx: &gpui::App) -> Shows {
         if !self.field.open || self.field.folded {
             Shows::Nothing
-        } else if self.field.models.open {
+        } else if self.field.models.open && !self.field.models.beside {
             Shows::Models
         } else if matches!(
             self.field.rows.first().map(|r| &r.pick),
@@ -625,7 +625,7 @@ impl Shell {
             this.field.focus(window, cx);
             this.toggle_voice(window, cx);
         }));
-        let mut piece = piece.left(self.model_choice(short, cx));
+        let mut piece = piece.left(self.model_choice(false, short, cx));
         for along in self.along(short, cx) {
             piece = piece.right(along);
         }
