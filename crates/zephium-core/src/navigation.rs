@@ -49,11 +49,20 @@ pub fn search_query(input: &str) -> Option<Url> {
     if value.is_empty() || looks_like_local_path(value) {
         return None;
     }
-    if has_leading_scheme_separator(value) || Url::parse(value).is_ok() {
-        let parsed = Url::parse(value).ok()?;
-        if !is_allowed(&parsed) && !opaque_search_phrase(value, &parsed) {
+    if let Ok(parsed) = Url::parse(value) {
+        let searchable = is_allowed(&parsed)
+            || opaque_search_phrase(value, &parsed)
+            // A numeric payload can look like a port. The name before the
+            // colon must already be recognizable as a host on its own.
+            || (parsed.cannot_be_a_base()
+                && !is_reserved_host(parsed.scheme())
+                && bare_host_with_port(value)
+                && looks_like_host(parsed.scheme()));
+        if !searchable {
             return None;
         }
+    } else if has_leading_scheme_separator(value) {
+        return None;
     }
     if !embedded_web_targets_allowed(value) {
         return None;
@@ -833,11 +842,51 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_payload_does_not_make_an_application_link_searchable() {
+        for input in [
+            "custom:42",
+            "custom:42/entry",
+            "custom:42?view=compact",
+            "custom:42#section",
+        ] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
+
+        let local = "myrouter:8080/path?q=a&b";
+        assert!(search_query(local).is_none());
+        assert_eq!(
+            classify(local).unwrap().as_str(),
+            "https://myrouter:8080/path?q=a&b"
+        );
+    }
+
+    #[test]
     fn explicit_search_never_turns_host_shaped_text_into_navigation() {
         assert_eq!(
             search_query("example.com").unwrap().as_str(),
             "https://duckduckgo.com/?q=example.com"
         );
+        for input in [
+            "example.com:8080",
+            "localhost:8080",
+            "myrouter.lan:8080/path?q=a&b",
+        ] {
+            let url = search_query(input).unwrap();
+            assert_eq!(url.host_str(), Some("duckduckgo.com"));
+            assert!(url
+                .query_pairs()
+                .any(|(key, value)| key == "q" && value == input));
+        }
+        for input in [
+            "custom:payload",
+            "example.com:payload",
+            "localhost:65536",
+            "tauri.localhost:8080",
+            "IPC.LOCALHOST.:8080/path",
+            "tel:1234",
+        ] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
         assert!(search_query("https://user:secret@example.com/").is_none());
         assert!(search_query("file:///private.txt").is_none());
         assert!(search_query("https://").is_none());
