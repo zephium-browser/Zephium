@@ -157,6 +157,11 @@ pub(super) fn walking() -> bool {
 
 /// Brings this window before every other.
 fn front(window: &mut Window, cx: &mut gpui::App) {
+    // A deferred launcher action can finish after the quit hide pass.
+    #[cfg(windows)]
+    if zephium_host::cards::ViewConstruction::current().stopping() {
+        return;
+    }
     if !walking() {
         cx.activate(true);
         window.activate_window();

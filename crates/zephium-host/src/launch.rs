@@ -192,10 +192,9 @@ impl Instance {
                 identifier(),
                 check.as_deref().unwrap_or_default()
             ))?;
-            let files = ControlFiles::open(root.join("launch"), true)?;
             let Some(task) = listen(
                 id,
-                files,
+                &root,
                 version,
                 send.clone(),
                 check.is_some(),
@@ -347,15 +346,34 @@ async fn hold_launch(
 
 async fn listen(
     id: Identity,
-    files: ControlFiles,
+    root: &Path,
     version: &str,
     send: Sender<Request>,
     check: bool,
     inputs: Option<&[String]>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
+    let files = ControlFiles::open(root.join("launch"), true)?;
     let Some(mut listener) = admit(id, &files, inputs).await? else {
         return Ok(None);
     };
+    #[cfg(windows)]
+    {
+        // On unclean exit the pipe can disappear before the writer handle.
+        // Keep the new endpoint exclusive, but accept nothing and leave page
+        // storage alone until the previous writer releases the directory.
+        let until = tokio::time::Instant::now() + WAIT;
+        loop {
+            match zephium_store::lock_legacy_store(root) {
+                Ok(_) => break,
+                Err(zephium_store::StoreOpenError::AlreadyOpen)
+                    if tokio::time::Instant::now() < until =>
+                {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     // Queue the winner's own addresses before another client can fill the queue.
     if let Some(inputs) = inputs.filter(|items| !items.is_empty()) {
         send.try_send(open(inputs.to_vec()))?;
@@ -471,20 +489,23 @@ mod tests {
     );
 
     struct Launches {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         id: Identity,
+        #[cfg(windows)]
         files: ControlFiles,
     }
 
     impl Launches {
         fn new(case: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
+            #[cfg(windows)]
             let files = ControlFiles::open(dir.path().join("launch"), true).unwrap();
             let id =
                 Identity::parse(&format!("app.zephium.{case}-{}", std::process::id())).unwrap();
             Self {
-                _dir: dir,
+                dir,
                 id,
+                #[cfg(windows)]
                 files,
             }
         }
@@ -493,7 +514,7 @@ mod tests {
             let (send, requests) = async_channel::bounded(2);
             let task = listen(
                 self.id.clone(),
-                self.files.clone(),
+                self.dir.path(),
                 "test",
                 send,
                 true,
@@ -509,11 +530,11 @@ mod tests {
 
         fn launch(&self, address: &'static str) -> tokio::task::JoinHandle<Result<Option<Owner>>> {
             let id = self.id.clone();
-            let files = self.files.clone();
+            let root = self.dir.path().to_owned();
             tokio::spawn(async move {
                 let (send, requests) = async_channel::bounded(4);
                 let inputs = [address.to_owned()];
-                Ok(listen(id, files, "test", send, true, Some(&inputs))
+                Ok(listen(id, &root, "test", send, true, Some(&inputs))
                     .await?
                     .map(|task| (task, requests)))
             })
@@ -521,17 +542,12 @@ mod tests {
 
         async fn quit_check(&self) {
             let (send, _requests) = async_channel::bounded(2);
-            assert!(listen(
-                self.id.clone(),
-                self.files.clone(),
-                "test",
-                send,
-                true,
-                None
-            )
-            .await
-            .unwrap()
-            .is_none());
+            assert!(
+                listen(self.id.clone(), self.dir.path(), "test", send, true, None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 
@@ -542,7 +558,7 @@ mod tests {
         let views = zephium_engine::ViewConstruction::current();
         let owner = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -613,7 +629,7 @@ mod tests {
         let (send, requests) = async_channel::bounded(1);
         let old = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -681,13 +697,47 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn a_free_pipe_cannot_admit_a_launch_while_the_store_is_locked() {
+        let launches = Launches::new("writer-exit");
+        let writer = std::fs::File::create_new(launches.dir.path().join(".store-lock")).unwrap();
+        writer.try_lock().unwrap();
+        let (send, requests) = async_channel::bounded(2);
+        let address = "https://waiting.invalid/";
+        let inputs = [address.to_owned()];
+        let start = listen(
+            launches.id.clone(),
+            launches.dir.path(),
+            "test",
+            send,
+            true,
+            Some(&inputs),
+        );
+        tokio::pin!(start);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut start)
+            .await
+            .is_err());
+        assert!(requests.is_empty());
+        assert!(launches.files.discovery().is_err());
+        drop(writer);
+        let owner = start.await.unwrap().unwrap();
+        let Request::Show(items) = requests.try_recv().unwrap() else {
+            panic!("missing pending address");
+        };
+        assert_eq!(items, [target(address).unwrap()]);
+        assert!(requests.is_empty());
+        owner.abort();
+        let _ = owner.await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn an_empty_relaunch_waits_and_opens_its_own_window() {
         let launches = Launches::new("empty-reopen");
         let old = launches.closing().await;
         let (send, requests) = async_channel::bounded(1);
         let start = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -832,22 +882,33 @@ mod tests {
     #[tokio::test]
     async fn second_instance_forwards_to_verified_peer() {
         let tmp = tempfile::tempdir().unwrap();
-        let files = || ControlFiles::open(tmp.path().join("launch"), true).unwrap();
         let id = Identity::parse(&format!("app.zephium.test-{}", std::process::id())).unwrap();
         let (send, rx) = async_channel::bounded(2);
-        let task = listen(id.clone(), files(), "test", send.clone(), false, Some(&[]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            listen(id.clone(), files(), "test", send.clone(), false, Some(&[]))
-                .await
-                .unwrap()
-                .is_none()
-        );
+        let task = listen(
+            id.clone(),
+            tmp.path(),
+            "test",
+            send.clone(),
+            false,
+            Some(&[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(listen(
+            id.clone(),
+            tmp.path(),
+            "test",
+            send.clone(),
+            false,
+            Some(&[])
+        )
+        .await
+        .unwrap()
+        .is_none());
         assert!(matches!(rx.recv().await, Ok(Request::NewWindow)));
         let urls = vec!["https://example.org/".into(), "data:,hi".into()];
-        assert!(listen(id, files(), "test", send, false, Some(&urls))
+        assert!(listen(id, tmp.path(), "test", send, false, Some(&urls))
             .await
             .unwrap()
             .is_none());

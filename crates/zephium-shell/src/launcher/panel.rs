@@ -225,6 +225,10 @@ impl Panel {
     }
 
     fn open(&self, to: To, cx: &mut App) {
+        #[cfg(windows)]
+        if zephium_host::cards::ViewConstruction::current().stopping() {
+            return;
+        }
         self.private_clipboard(true, cx);
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
@@ -322,6 +326,13 @@ impl Panel {
                     }
                     return None;
                 };
+                #[cfg(windows)]
+                if zephium_host::cards::ViewConstruction::current().stopping() {
+                    drop(shown);
+                    let _ = this.dismiss(cx);
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    return None;
+                }
                 let wanted = shown.as_mut().map(|s| s.window = Some(window.into()));
                 drop(shown);
                 let laid = window.update(cx, |_, window, _| match wanted {
