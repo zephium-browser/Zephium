@@ -629,10 +629,11 @@ impl Shell {
             return;
         };
         if !std::mem::replace(busy, true) {
-            cx.dispatch_action(&CloseProfile {
+            let close = CloseProfile {
                 profile: *id,
                 asks: window.window_handle().window_id().as_u64(),
-            });
+            };
+            window.dispatch_action(Box::new(close), cx);
         }
         cx.notify();
     }
