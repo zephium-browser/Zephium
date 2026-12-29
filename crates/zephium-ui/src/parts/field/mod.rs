@@ -270,6 +270,7 @@ pub struct Field {
     end: Option<AnyElement>,
     parts: Vec<AnyElement>,
     open: Option<Handler>,
+    closing: bool,
 }
 
 impl Field {
@@ -283,6 +284,7 @@ impl Field {
             end: None,
             parts: Vec::new(),
             open: None,
+            closing: false,
         }
     }
     /// The mark before the words while they are written, in place of the one
@@ -312,6 +314,12 @@ impl Field {
     }
     pub fn on_open(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.open = Some(Rc::new(open));
+        self
+    }
+
+    /// Only the resting line takes presses while the editor folds away.
+    pub fn closing(mut self, closing: bool) -> Self {
+        self.closing = closing;
         self
     }
 }
@@ -484,9 +492,9 @@ impl RenderOnce for Field {
         // Open, the line belongs to the words in it.
         // Waiting for the first letter it is still the closed line.
         let line = if !writes || (open == 0. && !typed) {
-            bar.wire(line, self.open).into_any_element()
+            bar.wire(line, self.open.clone())
         } else {
-            line.into_any_element()
+            line
         };
         div()
             .absolute()
@@ -496,19 +504,29 @@ impl RenderOnce for Field {
             .h(bounds.size.height)
             .overflow_hidden()
             .key_context("Field")
-            .occlude()
-            .child(line)
+            .when(!self.closing, |el| el.occlude())
+            .child(movement::pointer_when(!self.closing, line))
+            .when(self.closing, |el| {
+                let rest = div()
+                    .id("field-rest")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(size::field_bar())
+                    .occlude();
+                el.child(bar.wire(rest, self.open))
+            })
             .when(open > 0., |el| {
-                el.child(
-                    div()
-                        .relative()
-                        .top(-rise)
-                        .opacity(shown)
-                        .flex()
-                        .flex_col()
-                        .px(pad())
-                        .children(self.parts),
-                )
+                let rows = div()
+                    .relative()
+                    .top(-rise)
+                    .opacity(shown)
+                    .flex()
+                    .flex_col()
+                    .px(pad())
+                    .children(self.parts);
+                el.child(movement::pointer_when(!self.closing, rows))
             })
     }
 }

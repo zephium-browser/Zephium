@@ -6,6 +6,7 @@ use gpui::{
     div, point, px, AnyElement, Bounds, Context, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window,
 };
+use zephium_ui::movement::pointer_when;
 use zephium_ui::parts::Button;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
@@ -192,7 +193,7 @@ impl Shell {
                 .child(content)
                 .children(passes(&self.tools.aside).then(untouched)),
         );
-        Some(el.into_any_element())
+        Some(pointer_when(self.aside_out(), el))
     }
 
     /// What stands in the card. Its first line leaves the face's place free.

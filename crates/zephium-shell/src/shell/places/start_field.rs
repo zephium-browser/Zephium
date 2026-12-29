@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::search::SearchEngine;
 use zephium_ui::material::{Lit as _, Reach, Relief};
-use zephium_ui::movement::Opening;
+use zephium_ui::movement::{pointer_when, Opening};
 use zephium_ui::parts::field::{body, tall, Field, Found, Hang, Rest, Under, Writing};
 use zephium_ui::parts::{KeyHint, Lead, ListRow, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
@@ -288,7 +288,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .child(body(hang, Under::Own))
-                .child(field)
+                .child(pointer_when(self.at_the_field(), field))
                 .into_any_element(),
         )
     }
