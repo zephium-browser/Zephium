@@ -975,7 +975,7 @@ impl Known {
     pub fn page(&self) -> Option<Citation> {
         match self.basis() {
             Basis::Page(n) | Basis::Here(n) => Some(n),
-            Basis::Asked | Basis::Worked => None,
+            Basis::Asked | Basis::Before | Basis::Worked => None,
         }
     }
 }

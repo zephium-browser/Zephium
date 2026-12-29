@@ -118,6 +118,12 @@ fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
 
                 d.bring(None, cx);
                 assert!(d.is_empty());
+                // Its run is known before anything of it was drawn.
+                d.stands(Some(5.into()), None, None, cx);
+                let mut five = four(Some(2));
+                five.push(one(5, None));
+                d.list(five);
+                assert_eq!(runs(d), ids(&[5]));
             })
         })
     })
@@ -148,6 +154,76 @@ fn what_was_said_is_there_once() -> anyhow::Result<()> {
                 d.unsay(run, "Under €300");
                 assert_eq!(d.said(run), ["The quiet one"]);
             })
+        })
+    })
+}
+
+/// Two questions a restart left behind: the later one was asked beside a
+/// page, and has nothing on the canvas.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restart_brings_the_last_answer_of_the_canvas_back() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use zephium_core::product as p;
+    use zephium_host::cards::runs::Error;
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (mut earlier, mut later) = (made(b)?.0.run, made(b)?.0.run);
+        if later < earlier {
+            std::mem::swap(&mut earlier, &mut later);
+        }
+        let known = move |s: &Shell| {
+            let runs = &s.store.state.runs.entries;
+            runs.contains_key(&earlier) && runs.contains_key(&later)
+        };
+        b.settle(|_| true, known)?;
+        b.update(|s, _, _| {
+            let page = p::CardId::generate();
+            let state = Arc::make_mut(&mut s.store.state);
+            let canvas = Arc::make_mut(&mut state.canvas);
+            Arc::make_mut(&mut canvas.bindings).pages.insert(page);
+            for (run, changed, beside) in [(earlier, 1, false), (later, 2, true)] {
+                let card = p::Card {
+                    id: p::CardId::generate(),
+                    kind: p::CardKind::AgentSession(run),
+                    title: "Which one?".into(),
+                    origin: p::Origin::Card(page),
+                    group: p::GroupId::generate(),
+                    bounds: p::Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 400,
+                        height: 300,
+                    },
+                    placed_by: p::PlacedBy::System,
+                    open: false,
+                    changed,
+                };
+                Arc::make_mut(&mut canvas.run_cards).insert(card.id, card);
+                let runs = Arc::make_mut(&mut state.runs);
+                let row = runs.entries.get_mut(&run).map(Arc::make_mut);
+                let row = row.unwrap_or_else(|| panic!("no run"));
+                (row.live, row.beside) = (false, beside);
+                row.state = p::TaskState::Waiting;
+            }
+            assert_eq!(s.last_on_canvas(), Some(earlier));
+
+            // What stopped goes on, what broke is tried again.
+            let row = &s.store.state.runs.entries[&earlier];
+            let mut row = (**row).clone();
+            assert_eq!(super::told::goes_on(&row).as_deref(), Some("Continue"));
+            row.error = Some(Error::Unavailable);
+            assert_eq!(super::told::goes_on(&row).as_deref(), Some("Try again"));
+            row.error = Some(Error::Unknown);
+            assert!(
+                super::told::goes_on(&row).is_none(),
+                "it may have been done"
+            );
+            (row.error, row.state) = (None, p::TaskState::Done);
+            assert!(super::told::goes_on(&row).is_none());
         })
     })
 }

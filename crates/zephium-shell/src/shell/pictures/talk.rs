@@ -109,6 +109,7 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
                      folds, and it costs €60 less than the Bose this week.",
                 ),
                 lies: Some(Lies {
+                    seen: true,
                     name: "Three headphones for long flights".into(),
                     line: "From 6 pages".into(),
                 }),
@@ -126,6 +127,10 @@ fn talks(s: &mut Shell, live: Option<&str>, page: Option<CardId>, cx: &mut Conte
                     "Then the Bose. Its cushions are softer at the temples, and two people who \
                      tested both with glasses kept it on for the whole flight.",
                 ),
+                lies: Some(Lies {
+                    name: "The Bose, if you wear glasses".into(),
+                    ..Lies::default()
+                }),
                 ..Came::default()
             },
         ),

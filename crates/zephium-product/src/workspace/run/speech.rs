@@ -102,8 +102,51 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let words = written::whole(&self.state.chat.page, 32 * 1024);
         let pages = self.paper().settled();
         let mut parts = written::read(words, &pages);
+        // They asked for the table of what they know already. What stands in
+        // it without a page holds no figure.
+        if self.goes_on() && has_table(self.parts()) && !has_table(parts.iter()) {
+            parts = written::read(words, &self.paper());
+        }
         turned::settle(&mut parts, self.state.chat.took.as_deref());
         self.put(parts).await
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &Part> {
+        self.answer().blocks().iter().map(|b| &b.part)
+    }
+
+    /// Whether it says anew what an earlier answer said, and had no reason to
+    /// look for more.
+    fn goes_on(&self) -> bool {
+        let looks = |a: &Activity| {
+            matches!(
+                a,
+                Activity::Search(_) | Activity::Opened(_) | Activity::Visited(_)
+            )
+        };
+        !self.state.earlier.cards.is_empty() && !self.state.record.iter().any(looks)
+    }
+
+    /// It wrote, and nothing of that could be shown, or not the table it is
+    /// about. Says so.
+    pub(super) fn came_to_nothing(&self, text: &str) -> Option<String> {
+        let table = text.lines().any(|line| line.starts_with('|'));
+        let lost = table && self.empty == 0 && !has_table(self.parts());
+        if self.has_answer() && !lost {
+            return None;
+        }
+        if !table {
+            return Some(
+                "You wrote nothing they can see. Write the answer now, from what you have.".into(),
+            );
+        }
+        let pages = self.paper();
+        written::read(text, &pages);
+        let missing = pages.left().missing;
+        let missing = missing[..missing.len().min(MOST_GAPS)].join("\n- ");
+        Some(format!(
+            "They cannot see your table, as nothing you read says its values:\n- {missing}\nWrite the whole answer again now, without looking anything up: each value just as it is said there, with its page behind it, and in words where no figure is said. What is said nowhere leaves the table, and a sentence under it says so. They see only what you write then, so not a word about this."
+        ))
     }
 
     async fn put(&mut self, parts: Vec<Part>) -> Result<()> {
@@ -269,6 +312,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             places.map(|(label, _)| format!("{}: {label}", thing.name))
         });
         let empty: Vec<String> = empty.take(MOST_GAPS).collect();
+        if self.goes_on() {
+            return None;
+        }
         if each.is_some() {
             return (!empty.is_empty()).then(|| {
                 format!(
@@ -372,6 +418,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.log(Activity::Checked(count as u8));
         Ok(())
     }
+}
+
+fn has_table<'a>(mut parts: impl Iterator<Item = &'a Part>) -> bool {
+    parts.any(|part| match part {
+        Part::Written { section } => matches!(section, Section::Grid { .. }),
+        Part::Table { .. } => true,
+        _ => false,
+    })
 }
 
 /// How much is written before it shows, while it may still turn out to need

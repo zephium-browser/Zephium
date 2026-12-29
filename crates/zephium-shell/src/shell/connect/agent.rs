@@ -68,6 +68,8 @@ pub(in crate::shell) struct Agent {
     /// outside lay then: they are followed where it puts them.
     shown: Option<(CardId, Option<Rect>)>,
     requested: std::collections::HashSet<p::ResourceId>,
+    /// Those read only to know where they were asked, and whether they were.
+    looks: std::collections::HashMap<p::ResourceId, bool>,
     pub(in crate::shell) page: Option<CardId>,
     pub(in crate::shell) words: String,
     serial: u64,
@@ -84,6 +86,9 @@ pub(in crate::shell) struct Agent {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
+
+/// So many questions are read in search of the last one on the canvas.
+const LOOKS: usize = 12;
 
 /// What is about to be paid for, where, and how much it is.
 fn asks_to_pay(what: &str, site: &str, cost: Option<&str>) -> String {
@@ -190,6 +195,12 @@ impl Shell {
             agent.answer = None;
             agent.document = None;
         }
+        // The canvas knows then what it follows, also where that has no answer.
+        let after = self.dialogue.read(cx).follows();
+        let after = after.and_then(|run| {
+            let asked = |c: &&p::Card| c.kind == p::CardKind::AgentSession(run);
+            Some(self.run_cards().values().find(asked)?.id)
+        });
         let pages = &self.store.state.canvas.bindings.pages;
         let of_pages = selected.iter().map(|s| s.card);
         let of_pages = of_pages.filter(|id| page.is_none() && pages.contains(id));
@@ -202,6 +213,7 @@ impl Shell {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            after,
         };
         let ask = resume.map_or(RunAsk::Start(request), RunAsk::Continue);
         #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -216,6 +228,7 @@ impl Shell {
                     workspace: false,
                     workflows: vec![],
                     before: vec![],
+                    after: None,
                 },
             };
             RunAsk::Script(script, request, resume)
@@ -718,6 +731,59 @@ impl Shell {
         }
     }
 
+    /// The last question asked on the canvas, whose answer stands there. The
+    /// canvas does not say of one with pages whether it was asked beside the
+    /// first of them, so that is read.
+    pub(in crate::shell) fn last_on_canvas(&mut self) -> Option<p::ResourceId> {
+        let state = self.store.state.clone();
+        let pages = &state.canvas.bindings.pages;
+        let of_page = |c: &p::Card| matches!(c.origin, p::Origin::Card(id) if pages.contains(&id));
+        let mut asked: Vec<_> = (state.canvas.run_cards.values())
+            .filter_map(|c| match c.kind {
+                p::CardKind::AgentSession(id) if !self.works_outside(id) => {
+                    Some((c.changed, id, of_page(c)))
+                }
+                _ => None,
+            })
+            .collect();
+        asked.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, run, of_page) in asked {
+            if !of_page {
+                return Some(run);
+            }
+            match state.runs.entries.get(&run) {
+                Some(row) if !row.beside => return Some(run),
+                Some(_) => {}
+                None => match self.connected.agent.looks.get(&run) {
+                    // It could not be read.
+                    Some(true) => {}
+                    Some(false) => return None,
+                    None if self.connected.agent.looks.len() < LOOKS => {
+                        let key = self.run_key(run)?;
+                        self.connected.agent.looks.insert(run, false);
+                        self.then(m::Ask::Run(RunAsk::Inspect(key)), move |s, _, w, cx| {
+                            if let Some(over) = s.connected.agent.looks.get_mut(&run) {
+                                *over = true;
+                                s.restore_agent(w, cx);
+                                s.find_sight(cx);
+                            }
+                        });
+                        return None;
+                    }
+                    None => return None,
+                },
+            }
+        }
+        None
+    }
+
+    /// Whether what stands on the canvas for a question is not known yet.
+    pub(in crate::shell) fn looks_for_answer(&self) -> bool {
+        let agent = &self.connected.agent;
+        let reads = agent.key.is_some() && agent.projected.is_none();
+        agent.load.is_some() && reads || agent.looks.values().any(|over| !over)
+    }
+
     pub(in crate::shell) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.keep_needed(cx);
         if self.connected.agent.start.is_some() {
@@ -726,25 +792,15 @@ impl Shell {
         let state = self.store.state.clone();
         let cards = &state.canvas.run_cards;
         let Some(key) = self.connected.agent.key else {
-            if self.running.is_none() && !self.connected.workflow.busy()
+            if self.running.is_none()
+                && !self.connected.workflow.busy()
                 && let Some(id) = state
                     .runs
                     .entries
                     .values()
                     .find(|r| r.live && r.key.scope() == state.canvas.scope)
                     .map(|r| r.key.run)
-                    .or_else(|| {
-                        cards
-                            .values()
-                            .filter_map(|c| match c.kind {
-                                p::CardKind::AgentSession(id)
-                                    if !self.works_outside(id) && !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
-                                        Some((c.changed, id)),
-                                _ => None,
-                            })
-                            .max()
-                            .map(|v| v.1)
-                    })
+                    .or_else(|| self.last_on_canvas())
             {
                 self.select_agent(id, w, cx)
             }
@@ -1267,18 +1323,9 @@ impl Shell {
             // What it only began may be taken back, and the question with its
             // view returns. So the view waits for what it comes to.
             let begun = self.connected.agent.live && !self.answer_layer.read(cx).says();
-            let agent = &mut self.connected.agent;
-            if !begun
-                && (std::mem::take(&mut agent.faces) || agent.live && grew)
-                && !self.canvas.read(cx).touched()
-                && self.place == Place::Canvas
-            {
-                self.face_answer(cx);
-                if self.connected.place.review == Some(key.run) && self.connected.agent.done {
-                    self.connected.place.review = None;
-                    self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
-                    ended = false;
-                }
+            self.connected.agent.faces |= !begun && self.connected.agent.live && grew;
+            if !begun && self.face_waiting(cx) {
+                ended = false;
             }
             // One line they saw come leaves nothing to come back to, and no row
             // that says so.
@@ -1296,6 +1343,25 @@ impl Shell {
                 .collect();
             self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));
         }
+    }
+    /// Goes to an answer that came, and says whether it is seen with that. One
+    /// that came while a page was open waits for the canvas.
+    pub(in crate::shell) fn face_waiting(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.place != Place::Canvas
+            || !std::mem::take(&mut self.connected.agent.faces)
+            || self.canvas.read(cx).touched()
+        {
+            return false;
+        }
+        self.face_answer(cx);
+        let run = self.connected.agent.key.map(|key| key.run);
+        let reviewed = run
+            .filter(|run| self.connected.agent.done && self.connected.place.review == Some(*run));
+        if let Some(run) = reviewed {
+            self.connected.place.review = None;
+            self.enqueue(m::Ask::Edit(p::Intent::Reviewed(run)));
+        }
+        reviewed.is_some()
     }
     /// Asks once per site for the icons results and sources are drawn with.
     fn ask_icons(&mut self, urls: Vec<String>) {
@@ -1818,6 +1884,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
     if let Some(site) = site.filter(|_| reads) {
         return format!("Reading {site} as you").into();
     }
+    let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
+    let looked = row.activity.iter().any(looks);
     match row.activity.last() {
         None | Some(Activity::Started(_) | Activity::Corrected) => "Thinking it through".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),
@@ -1830,13 +1898,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         Some(Activity::Visited(_)) => "Reading as you".into(),
         Some(Activity::Checking) => "Checking it against the pages".into(),
         Some(Activity::Model(_)) if written => "Writing the answer".into(),
-        Some(Activity::Model(_)) if row.pages.is_empty() => {
-            let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
-            match row.activity.iter().any(looks) {
-                true => "Looking for pages".into(),
-                false => "Thinking it through".into(),
-            }
-        }
+        Some(Activity::Model(_)) if !looked => "Thinking it through".into(),
+        Some(Activity::Model(_)) if row.pages.is_empty() => "Looking for pages".into(),
         Some(Activity::Model(_)) => "Comparing what the pages say".into(),
         _ if row.status.is_empty() => "Working on it".into(),
         _ => row.status.clone().into(),

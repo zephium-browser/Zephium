@@ -146,6 +146,10 @@ pub struct Request {
     /// by whoever did them, so it is read as data and never asks for anything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before: Vec<String>,
+    /// The question this one follows in its conversation. It only says that
+    /// they belong together, and lets nothing of it be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<CardId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,6 +613,7 @@ impl LeadModel {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            after: None,
         };
         request.validate()?;
         let offered = model::Offered {

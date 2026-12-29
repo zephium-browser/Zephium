@@ -69,6 +69,7 @@ async fn streaming_across_workspaces_and_recovery() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                after: None,
             },
         )
         .await

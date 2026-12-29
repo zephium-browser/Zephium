@@ -47,6 +47,8 @@ pub enum TalkIntent {
     Change(ResourceId),
     /// What helps where one did not come to its end.
     Help(RunIntent),
+    /// Takes up one that stopped, and is not the one at hand.
+    GoOn(ResourceId),
 }
 
 /// What stands where an answer would, and what helps.
@@ -67,6 +69,8 @@ pub(in crate::shell) struct Did {
 /// What lies on the canvas for it.
 #[derive(Clone, Default)]
 pub(in crate::shell) struct Lies {
+    /// There is more in it than words, so a picture of it says something.
+    pub seen: bool,
     pub name: SharedString,
     pub line: SharedString,
 }
@@ -96,6 +100,8 @@ pub(in crate::shell) struct Came {
     pub asks: Option<Section>,
     /// How it ended, where it did not come to its end.
     pub ended: Option<SharedString>,
+    /// It can be taken up again where it stopped.
+    pub goes_on: Option<SharedString>,
     pub kept: Option<CardId>,
 }
 
@@ -181,8 +187,6 @@ pub struct Dialogue {
     _drawn: Subscription,
     turns: IndexMap<ResourceId, Turn>,
     front: Front,
-    /// The first question of what is shown, as it was laid out last.
-    shown: Option<ResourceId>,
     /// The last one in front.
     last: Option<ResourceId>,
     /// What is said now goes on from this one.
@@ -309,7 +313,6 @@ impl Dialogue {
             small,
             turns: IndexMap::new(),
             front: Front::default(),
-            shown: None,
             last: None,
             from: None,
             joined: HashMap::new(),
@@ -355,11 +358,12 @@ impl Dialogue {
     pub fn list(&mut self, mut all: Vec<Listed>) {
         // The canvas has them in the order in which they lie there.
         all.sort_by_key(|one| one.run);
+        let reads = self.in_front();
         let mut before = std::mem::take(&mut self.turns);
         let newest = all.last().map(|l| l.run);
         if let Some(run) = newest.filter(|run| !before.contains_key(run)) {
             let mine = self.sending.is_some() || self.from.is_some() || self.current == Some(run);
-            match (mine, self.shown) {
+            match (mine, reads) {
                 // What comes from elsewhere takes nobody out of what they are
                 // reading.
                 (false, Some(first)) => self.front = Front::Of(first),
@@ -424,6 +428,11 @@ impl Dialogue {
         let last = self.runs().next();
         self.from = last;
         self.rows.follow();
+    }
+
+    /// The one that what is said now goes on from.
+    pub fn follows(&self) -> Option<ResourceId> {
+        self.from
     }
 
     /// Whether this is what is known of it already.
@@ -599,7 +608,6 @@ impl Dialogue {
         let mut rows = vec![];
         let last = self.runs().next();
         self.last = last;
-        self.shown = first;
         for (&run, turn) in self.turns.iter().filter(|(_, t)| Some(t.first) == first) {
             rows.push(Row::Asked(run));
             let came = &turn.came;
@@ -908,6 +916,24 @@ impl Dialogue {
             Row::Lies(_) => {
                 let lies = came.lies.clone()?;
                 let view = came.view.clone()?;
+                if !lies.seen {
+                    // It has been said. This is the way there.
+                    let go = self.does(TalkIntent::Show(run), cx);
+                    let line = Step {
+                        sign: Sign::Canvas,
+                        words: lies.name,
+                        end: SharedString::default(),
+                        now: None,
+                        failed: false,
+                        press: Some(Rc::new(go)),
+                    };
+                    let line = Steps {
+                        id: format!("talk-lies-{n}").into(),
+                        steps: vec![line],
+                        scale: Scale(1.),
+                    };
+                    return Some(line.into_any_element());
+                }
                 // As wide as the plate leaves it.
                 let wide = wide - f32::from(space::s12()) * 2.;
                 let looks = self.answers.read(cx).reads_with();
@@ -917,6 +943,13 @@ impl Dialogue {
                 let piece = Piece::new(("talk-lies", n), picture, lies.name, lies.line)
                     .on_press(self.does(TalkIntent::Show(run), cx));
                 piece.into_any_element()
+            }
+            // The last one can be taken up again, also after a restart.
+            Row::Ended(_)
+                if came.goes_on.is_some() && self.last == Some(run) && self.sending.is_none() =>
+            {
+                let again = vec![(came.goes_on.clone()?, TalkIntent::GoOn(run))];
+                self.stopped(came.ended.clone()?, again, cx)
             }
             Row::Ended(_) => look::words(
                 came.ended.clone()?,
@@ -942,29 +975,38 @@ impl Dialogue {
     /// Why there is no answer, where it would have been, and what helps.
     fn fault(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let fault = self.fault.as_ref()?;
+        let helps = fault.helps.iter();
+        let helps = helps.map(|(name, intent)| (name.clone(), TalkIntent::Help(intent.clone())));
+        Some(self.stopped(fault.what.clone(), helps.collect(), cx))
+    }
+
+    fn stopped(
+        &self,
+        what: SharedString,
+        helps: Vec<(SharedString, TalkIntent)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let ink = cx.look().ink.secondary;
-        let helps = fault.helps.iter().enumerate();
+        let helps = helps.into_iter().enumerate();
         let helps = helps.map(|(n, (name, intent))| {
-            Button::new(("talk-help", n), name.clone())
+            Button::new(("talk-help", n), name)
                 .kind(ButtonKind::Usual)
                 .size(ButtonSize::Small)
-                .on_press(self.does(TalkIntent::Help(intent.clone()), cx))
+                .on_press(self.does(intent, cx))
         });
         let helps: Vec<_> = helps.collect();
-        let what = look::words(fault.what.clone(), text::reading(), 4, ink, Scale(1.));
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::s12())
-                .child(what)
-                .when(!helps.is_empty(), |el| {
-                    // Room for what a button casts, which the list would cut.
-                    let row = div().flex().flex_wrap().gap(space::s8());
-                    el.child(row.pl(space::s2()).pb(space::s8()).children(helps))
-                })
-                .into_any_element(),
-        )
+        let what = look::words(what, text::reading(), 4, ink, Scale(1.));
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::s12())
+            .child(what)
+            .when(!helps.is_empty(), |el| {
+                // Room for what a button casts, which the list would cut.
+                let row = div().flex().flex_wrap().gap(space::s8());
+                el.child(row.pl(space::s2()).pb(space::s8()).children(helps))
+            })
+            .into_any_element()
     }
 
     /// What it is at, or what it did: one line that opens.

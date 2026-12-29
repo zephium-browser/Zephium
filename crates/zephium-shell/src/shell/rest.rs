@@ -67,7 +67,7 @@ impl Stand {
 }
 
 /// Whether both show the same.
-fn same(a: Camera, b: Camera) -> bool {
+pub(super) fn same(a: Camera, b: Camera) -> bool {
     let off = (a.center - b.center).scaled(a.zoom());
     off.x.abs() < 0.5 && off.y.abs() < 0.5 && (a.zoom() - b.zoom()).abs() < 0.001
 }
@@ -127,7 +127,7 @@ impl Shell {
     }
 
     /// Whether the view is where it came to rest, and nobody has moved it.
-    fn is_at_rest(&self, cx: &gpui::App) -> bool {
+    pub(super) fn is_at_rest(&self, cx: &gpui::App) -> bool {
         let canvas = self.canvas.read(cx);
         self.rests.is_some_and(|rests| {
             rests.touched == canvas.touched() && same(rests.to, canvas.heading())

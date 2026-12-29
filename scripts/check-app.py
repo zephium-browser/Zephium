@@ -740,7 +740,8 @@ def main():
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
-        stages = {"canvas": ("canvas", "look"), "made": ("made", "back")}
+        stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
+                  **{one: (one,) for one in ("on", "table", "chosen", "short")}}
         return walked(binary, out, stages.get(os.environ["ZEPHIUM_CHECK_TALKS"], ("first", "again")), "ZEPHIUM_CHECK_TALKS")
     if only == "everyday":
         failed = 0

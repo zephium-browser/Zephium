@@ -317,6 +317,7 @@ impl Shell {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            after: None,
         };
         let asked = self.store.link.ask(Ask::Run(RunAsk::Start(request)));
         cx.background_spawn(async move {

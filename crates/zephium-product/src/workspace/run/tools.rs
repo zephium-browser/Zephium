@@ -787,7 +787,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if !super::query::public_query_allowed(&query, &self.state.words(), self.private())
                 {
                     return Err(why(
-                        "A search leaves the browser. After reading something of the person's own it may hold only words from their question.".into(),
+                        "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
                     ));
                 }
                 self.queries.push(query.trim().to_owned());

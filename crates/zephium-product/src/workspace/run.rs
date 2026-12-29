@@ -97,6 +97,8 @@ const RESEARCH_COST: u32 = 200_000;
 /// A run with more steps than this has no room for another round.
 const ROUND: usize = 140;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
+/// Stands before each question of an earlier talk.
+const ASKED: &str = "Asked: ";
 /// How much a person may ask at once, a long letter they paste included.
 pub const MOST_WORDS: usize = 32 * 1024;
 /// What one page the person attached may keep. They chose it, so it gets
@@ -127,7 +129,7 @@ impl State {
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
-        self.lines(format!("Asked: {}\n", truncate(&self.request.words, 600).0))
+        self.lines(format!("{ASKED}{}\n", truncate(&self.request.words, 600).0))
     }
     /// The answer as plain lines after these.
     fn lines(&self, mut out: String) -> Result<String> {
@@ -152,7 +154,9 @@ impl State {
         {
             let room = MAX_EARLIER_WORDS.saturating_sub(out.len());
             if room > 0 {
-                out.insert_str(0, &truncate(&prior.text, room).0);
+                let mut prior = truncate(&prior.text, room - 1).0.trim_end().to_owned();
+                prior.push('\n');
+                out.insert_str(0, &prior);
             }
         }
         Ok(out)
@@ -524,6 +528,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             }
         }
         earlier.sources = sources.len();
+        // One that is gone by now leaves this one to begin anew.
+        let after = request.after.filter(|id| {
+            let asked = |c: &&Card| matches!(c.kind, CardKind::AgentSession(_));
+            let there = canvas.cards.iter().filter(asked).any(|c| c.id == *id);
+            there && !cards.contains(id) && cards.len() < MAX_SELECTION
+        });
+        cards.extend(after);
         let title = truncate(&request.words, 256).0;
         let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
         let op = self
@@ -612,6 +623,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             actions: vec![],
             pending: None,
             broken: 0,
+            empty: 0,
             events: vec![],
             failed: false,
             dropped: None,
@@ -809,15 +821,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 && task.context.workspace == scope.workspace,
         )?;
         let state = self.load(key).await?;
-        require(
-            task.context.cards
-                == state
-                    .request
-                    .selected
-                    .iter()
-                    .map(|s| s.card)
-                    .collect::<Vec<_>>(),
-        )?;
+        // The question it follows may stand behind what it was asked of.
+        let asked = state.request.selected.iter().map(|s| s.card);
+        let asked = asked.collect::<Vec<_>>();
+        let behind = task.context.cards.strip_prefix(&asked[..]);
+        require(behind.is_some_and(|rest| match rest {
+            [] => true,
+            [one] => Some(*one) == state.request.after,
+            _ => false,
+        }))?;
         require(
             card(&self.product, scope, state.agent).await?.kind == CardKind::AgentSession(key.run),
         )?;
@@ -995,6 +1007,8 @@ pub struct Run<H> {
     failed: bool,
     /// How often the line to the model broke while it wrote.
     broken: u8,
+    /// How often nothing was left of what it wrote.
+    empty: u8,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
     /// What the lead would call this work, should it become any.
