@@ -175,7 +175,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let chat = &self.state.chat;
         let first = !chat.thin && !chat.filling;
         let read = || self.too_little(draft).filter(|_| first).map(Back::Read);
-        let gaps = || self.gaps(draft).filter(|_| !chat.filling).map(Back::Fill);
+        let gaps = || self.gaps(draft).or_else(|| self.guesses(draft));
+        let gaps = || gaps().filter(|_| !chat.filling).map(Back::Fill);
         read()
             .or_else(gaps)
             .or_else(|| self.came_to_nothing(draft, words))
@@ -267,6 +268,32 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         (!empty.is_empty()).then(|| {
             let empty = empty[..empty.len().min(MOST_GAPS)].join("\n- ");
             format!("Nothing you read says these:\n- {empty}\nIf one of them decides, look all of those up now, at once, where whoever makes it states it. Then write the whole answer again. What stands on a page is copied as it is there, with that page behind it. A question your table asks and most of them have no answer for leaves it. {UNSEEN}")
+        })
+    }
+
+    /// Its sum is mostly what it thought of, and what it read has some.
+    fn guesses(&self, draft: &Draft) -> Option<String> {
+        let sums = draft.answer.blocks().iter().filter_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Costs { costs },
+            } => Some(costs),
+            _ => None,
+        });
+        let guessed = |c: &answer::Costs| {
+            let own = c.items.iter().filter(|i| i.page == 0).count();
+            own > 2 && c.items.len() - own < 2 || own == c.items.len()
+        };
+        if self.goes_on() || !sums.into_iter().any(guessed) {
+            return None;
+        }
+        let priced =
+            |s: &Source| s.page.is_some() && s.text.lines().any(crate::workspace::evidence::priced);
+        let sources = self.state.sources.iter().enumerate();
+        let pages = sources.filter(|(_, s)| priced(s));
+        let pages: Vec<_> = pages.map(|(i, _)| format!("[{}]", i + 1)).take(8).collect();
+        (!pages.is_empty()).then(|| {
+            let pages = pages.join(", ");
+            format!("Most amounts in your sum are ones you thought of, and nobody can go by that. {pages} name prices. Take for each part the figure nearest to their days from the page that has it, with that page behind it and in its name what it is for. Look up once more, all at once, only what none of them has. Then write the whole answer again. {UNSEEN}")
         })
     }
 

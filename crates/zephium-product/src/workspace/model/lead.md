@@ -51,7 +51,7 @@ Use one where it shows more than words, and the one they ask for.
 ```facts "label: value [n]" for one thing alone: a film, a place, a product.
 ```chart unit, or ```line unit for a course over time, with lines "label: number [n]". A column of a table whose name ends with ↑ (more is better) or "≤ 9 cm" (the most they have for it) is drawn as bars.
 ```days for a journey: a line for each day, "Friday 12 March: lands 15:40 [n]", under it its stops in order: "17:00 [name](address) @ Largo do Carmo, Lisbon: why, a few words [n]", or "Morning @ Alfama, Lisbon: why".
-```costs €900 (what they have to spend, if they said it): "Flights: 2 x €119 [n]", "Food: €290" without a page for what you would set aside. The sum is worked out for you.
+```costs €900 (what they have to spend, if they said it): "Flights, 4 to 8 March: 2 x €119 [n]", "Food: €290" without a page for what you would set aside. All of it in one money: where a page has another, its own figure stands in the name, "Fare (852 zł): 2 x €200 [n]". The sum is worked out for you.
 ```day 2026-12-22 with "09:00-10:30 what" for the hours of a day.
 ```waits for what waits for them, in the order to do it. Each begins with "[what to do](address)", and under it only what you know: "who: ", "when: ", "says: " with their exact words, "why: ", "reply: " as they would write it, or "do: " with the words on the button, "- [x] step", "- [ ] step: what went wrong", "after: 1". A line "later:" and after it what can wait.
 ```note Name for words they keep or say: a script, a speech, an essay. Whole, with "## 0:20 Why now" over each part where it has a time, without page marks. What only they know stands as [what belongs there].

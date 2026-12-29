@@ -1978,7 +1978,9 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
             within = kind.split_whitespace().next().unwrap_or_default();
         }
         // What is set aside is a plan and no page has to know of it.
-        let aside = within == "costs" && !l.contains('[');
+        // What was worked out from another money has that beside it.
+        let own = |l: &str| !l.contains('[') || days::other_money(l, "").is_some();
+        let aside = within == "costs" && own(l);
         let code = l.trim_start().starts_with("code:");
         fence.is_none() && within != "next" && !aside && !code
     });
