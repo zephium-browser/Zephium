@@ -12,6 +12,8 @@ pub(super) struct Active {
     line: Entity<Spoken>,
     turn: Option<Turn>,
     muted: bool,
+    /// Connected, so there is something to mute.
+    open: bool,
     history: String,
     incomplete: bool,
     draft: Option<SharedString>,
@@ -24,6 +26,8 @@ pub(super) struct Active {
     replied: bool,
     limits: Option<(u32, u64, bool)>,
     pub(super) answer: Option<u64>,
+    /// When somebody last spoke, or something of theirs was at work.
+    heard: Instant,
 }
 
 enum Asks {
@@ -117,6 +121,8 @@ impl Turn {
 }
 
 const REFUSED: &str = "Couldn’t do that here.";
+/// A microphone nobody speaks into is a forgotten one.
+const QUIET: Duration = Duration::from_secs(120);
 const CUT: &str = "Stopped. Listening";
 
 /// It stays on the canvas and can be taken back.
@@ -158,10 +164,11 @@ fn issue(f: Failure) -> &'static str {
         Failure::Daily => "Today’s voice allowance is used up.",
         Failure::Network => "Can’t reach live voice. Check your connection.",
         Failure::Account => "Live voice needs a connected account.",
-        Failure::Limit => "Voice ended at its limit. You can start it again.",
+        Failure::Limit => "This talk reached its limit.",
         Failure::Protocol => "Live voice couldn’t continue.",
         Failure::Device(Fault::Unsupported) => "Choose a microphone with echo cancellation.",
         Failure::Device(f) => island::voice::help(f).0,
+        Failure::Quiet => "It was quiet, so I stopped listening.",
         Failure::Stopped => "Voice stopped.",
     }
 }
@@ -249,6 +256,7 @@ impl Shell {
             line: line.clone(),
             turn: None,
             muted: false,
+            open: false,
             history: String::new(),
             incomplete: false,
             draft: None,
@@ -258,12 +266,16 @@ impl Shell {
             limits: None,
             proposal: None,
             answer: None,
+            heard: Instant::now(),
         });
         self.show_voice(Some(Voice::Live(line, false)), cx);
         self.listen_keys(cx);
     }
     pub(in crate::shell) fn live_limits(&self) -> Option<(u32, u64, bool)> {
         self.voice.live.as_ref()?.limits
+    }
+    pub(in crate::shell) fn live_open(&self) -> bool {
+        self.voice.live.as_ref().is_some_and(|a| a.open)
     }
     pub(in crate::shell) fn mute_live(&self, muted: bool) {
         if let Some(active) = &self.voice.live {
@@ -275,6 +287,21 @@ impl Shell {
         let Some(active) = self.voice.live.as_mut() else {
             return;
         };
+        if matches!(
+            event,
+            Event::Hearing
+                | Event::Thinking
+                | Event::Speaking
+                | Event::Sounding(_)
+                | Event::Call(_)
+        ) {
+            active.heard = Instant::now();
+        }
+        let open = !matches!(event, Event::Asking | Event::Connecting(_));
+        if active.open != open {
+            active.open = open;
+            cx.notify();
+        }
         let line = active.line.clone();
         let was_muted = active.muted;
         let mut levels = [0.; 5];
@@ -289,6 +316,7 @@ impl Shell {
                 | Event::Interrupted
                 | Event::Hearing
                 | Event::Listening(_)
+                | Event::Sounding(_)
         ) {
             active.cut = false;
         }
@@ -303,6 +331,12 @@ impl Shell {
                 low,
             } => {
                 active.limits = Some((seconds, micros, low));
+                // This comes every few seconds, also while muted.
+                if self.store.state.runs.at_work() {
+                    active.heard = Instant::now();
+                } else if active.heard.elapsed() >= QUIET {
+                    return self.live_event(Event::Ended(Failure::Quiet), w, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -401,6 +435,13 @@ impl Shell {
                 }
                 "Listening"
             }
+            Event::Sounding(value) => {
+                line.update(cx, |l, cx| {
+                    l.loud = value;
+                    cx.notify()
+                });
+                return;
+            }
             Event::Muted => {
                 muted = true;
                 "Microphone off"
@@ -454,7 +495,11 @@ impl Shell {
                         Failure::Device(f @ Fault::MicrophoneDenied) => island::voice::help(f).1,
                         _ => "",
                     };
-                    self.show_voice(Some(Voice::Disconnected(issue(reason), setting)), cx);
+                    let again = match reason {
+                        Failure::Quiet | Failure::Limit => "Go on",
+                        _ => "Try again",
+                    };
+                    self.show_voice(Some(Voice::Disconnected(issue(reason), setting, again)), cx);
                 }
                 return;
             }

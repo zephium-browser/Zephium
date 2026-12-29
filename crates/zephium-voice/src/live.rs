@@ -32,6 +32,8 @@ pub enum Failure {
     Device(Fault),
     Protocol,
     Stopped,
+    /// Nobody said a word for a while, and nothing was at work.
+    Quiet,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub enum Event {
     Connecting(bool),
     Hearing,
     Listening([f32; 5]),
+    /// How loud Zephium's own voice is.
+    Sounding([f32; 5]),
     Thinking,
     Speaking,
     Muted,
@@ -508,6 +512,8 @@ impl Driver {
         let mut ready = false;
         let mut muted = false;
         let mut levels = [0.; 5];
+        // An action nothing was said about yet, and whether it worked.
+        let mut acted = None;
         let mut listening = false;
         let mut speaking = false;
         let mut seen = std::collections::HashSet::new();
@@ -590,6 +596,7 @@ impl Driver {
                     }
                 }
                 Next::Result(id, status) => {
+                    acted = Some(!matches!(status, Status::Unavailable));
                     send(ws, wire(json!({"type":"result", "id":id, "status":status}))).await?;
                 }
                 Next::Frame(frame) => {
@@ -597,7 +604,7 @@ impl Driver {
                     if *self.mute.borrow() || self.control.stopped() {
                         continue;
                     }
-                    let over = gate.over(speaking && !device.empty());
+                    let over = gate.over(!device.empty());
                     let level = device.level();
                     let edge = speech.observe(samples.peak, over.then_some(level));
                     gate.learn(samples.peak, speech.room(), level, edge);
@@ -615,6 +622,7 @@ impl Driver {
                         }
                         Some(false) => {
                             listening = false;
+                            levels = [0.; 5];
                             self.emit(Event::Thinking)?;
                         }
                         // A pause within an utterance must not retarget a question.
@@ -639,10 +647,18 @@ impl Driver {
                             self.call(action, text, id, &reply)?;
                         }
                     }
-                    if device.meter_due() && listening && !speaking {
+                    if device.meter_due() && (listening || speaking) {
                         levels.rotate_left(1);
-                        levels[4] = samples.peak;
-                        let _ = self.events.try_send(Event::Listening(levels));
+                        levels[4] = if speaking {
+                            device.said()
+                        } else {
+                            samples.peak
+                        };
+                        let _ = self.events.try_send(if speaking {
+                            Event::Sounding(levels)
+                        } else {
+                            Event::Listening(levels)
+                        });
                     }
                     // The service takes a tenth of a second at a time.
                     let heard = gate.pass(samples.bytes, over, speech.talking());
@@ -662,6 +678,7 @@ impl Driver {
                         })
                     }
                     Message::Binary(bytes) if ready => {
+                        acted = None;
                         if !muted && local.is_some() {
                             held.sound.extend_from_slice(&bytes);
                             if held.sound.len() > audio::LONGEST * 2 {
@@ -724,6 +741,7 @@ impl Driver {
                             Incoming::Renewed => renewed = Instant::now(),
                             Incoming::Interrupt => {
                                 remote = true;
+                                acted = None;
                                 held = Held::default();
                                 let ms = if let Some((ms, _)) = local.take() {
                                     ms
@@ -744,6 +762,7 @@ impl Driver {
                             Incoming::Thinking => {
                                 remote = false;
                                 listening = false;
+                                levels = [0.; 5];
                                 if !muted {
                                     self.emit(Event::Thinking)?
                                 }
@@ -751,7 +770,7 @@ impl Driver {
                             Incoming::Call { id, name, text } => {
                                 if id.is_empty()
                                     || id.len() > 128
-                                    || seen.len() >= 64
+                                    || seen.len() >= 512
                                     || !seen.insert(id.clone())
                                     || text.len() > 1024
                                 {
@@ -771,6 +790,10 @@ impl Driver {
                                     continue;
                                 }
                                 listening = true;
+                                // Its answer is over, so no voice can follow.
+                                if let Some(well) = acted.take().filter(|_| !muted) {
+                                    device.enqueue(&audio::sign(well))?;
+                                }
                                 if !muted && !speaking {
                                     self.emit(Event::Waiting)?;
                                     self.emit(Event::Listening(levels))?
@@ -839,6 +862,48 @@ mod tests {
                 }
             }
             panic!("missing end of session")
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_action_is_heard_once_by_its_words_or_by_a_sound() {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (routes, mut opened) = mpsc::channel(2);
+            let owner = Arc::new(Control::default());
+            let (_session, mut events) = Session::with_audio(
+                listener.local_addr().unwrap().port(),
+                "test".into(),
+                owner,
+                Arc::new(Route(routes)),
+            );
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket.send(wire(json!({"type":"ready"}))).await.unwrap();
+            let port = opened.recv().await.unwrap();
+            let said = audio::sign(true).len() / 2;
+            for (id, words, expected) in [("a", 0, said), ("b", 960, 960), ("c", 0, said)] {
+                let call = json!({"type":"call", "id":id, "name":"note", "text":"x"});
+                socket.send(wire(call)).await.unwrap();
+                loop {
+                    if let Event::Call(call) = events.recv().await.unwrap() {
+                        call.finish(Status::Submitted);
+                        break;
+                    }
+                }
+                while !matches!(socket.next().await.unwrap().unwrap(), Message::Text(t) if t.contains("result")) {}
+                if words > 0 {
+                    socket.send(Message::binary(vec![1; words * 2])).await.unwrap();
+                }
+                socket.send(wire(json!({"type":"done"}))).await.unwrap();
+                socket.send(wire(json!({"type":"usage", "micros":1}))).await.unwrap();
+                while !matches!(events.recv().await.unwrap(), Event::Usage(_)) {}
+                let mut out = [0.; 24000];
+                assert_eq!(port.render(&mut out), expected);
+            }
         })
         .await
         .unwrap()
