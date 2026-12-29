@@ -31,6 +31,7 @@ const IMPLEMENTED: &[(&CStr, &[&CStr])] = &[
     (c"WKPreferences", &[c"_setEnabled:forFeature:"]),
     (c"_WKFeature", &[c"key"]),
     (c"WKBackForwardList", &[c"_clear"]),
+    (c"WKWebsiteDataStore", &[c"set_delegate:"]),
     (c"WKWebExtensionContext", &[c"_backgroundWebView"]),
     (
         c"WKUserContentController",
