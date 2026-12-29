@@ -1,4 +1,4 @@
-//! The twelve everyday questions, asked of the live model and the search of a
+//! Everyday questions, asked of the live model and the search of a
 //! local service, with pages of the open web. What is said, how long it takes and how often
 //! something changes that stood there already is written down for each.
 //!
@@ -17,7 +17,7 @@ use zephium_agentic::lead::{
 use zephium_core::work::model::*;
 
 /// The question, and what they say where it asks one back.
-const ASKED: [(&str, &str); 12] = [
+const ASKED: [(&str, &str); 14] = [
     (
         "GPUi vs tauri + swiftui",
         "a desktop app for macOS and Windows, I know Rust",
@@ -48,6 +48,9 @@ const ASKED: [(&str, &str); 12] = [
         "we were 5 people and the bill was 312 zł, add 10% tip, how much each",
         "",
     ),
+    // Pages do not agree about these two.
+    ("how long is the Nile, look it up", ""),
+    ("how many people speak Polish in the world, look it up", ""),
 ];
 
 const SERVICE: &str = "http://127.0.0.1:8787";
