@@ -28,9 +28,9 @@
   }
 </script>
 
-{#snippet unavailable(label: string, busy: boolean, dismiss: () => void)}
+{#snippet unavailable(label: string, busy: boolean, dismiss: () => void, failure: string | null)}
   <PromptSheet labelledby={id} describedby={id + "-actions"}>
-    <PromptFailure {id} {label} {busy} {dismiss} retry={() => attempt++} />
+    <PromptFailure {id} {label} {busy} {failure} {dismiss} retry={() => attempt++} />
   </PromptSheet>
 {/snippet}
 
@@ -40,8 +40,11 @@
     {#await loadReview() then { default: Review }}
       <Review {review} />
     {:catch}
-      {@render unavailable(m.webext_review_cancel(), webext.isConfirming(), () =>
-        webext.cancel(reviewId),
+      {@render unavailable(
+        m.webext_review_cancel(),
+        webext.isConfirming(),
+        () => webext.cancel(reviewId),
+        null,
       )}
     {/await}
   {/key}
@@ -51,8 +54,11 @@
     {#await loadAccess() then { default: Access }}
       <Access request={access} />
     {:catch}
-      {@render unavailable(m.webext_access_prompt_deny(), webext.isAnswering(), () =>
-        deny(request),
+      {@render unavailable(
+        m.webext_access_prompt_deny(),
+        webext.isAnswering(),
+        () => deny(request),
+        webext.accessError(),
       )}
     {/await}
   {/key}

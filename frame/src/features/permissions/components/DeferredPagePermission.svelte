@@ -31,6 +31,7 @@
           {id}
           inline={prompt.in_sidebar}
           busy={permissions.busy()}
+          failure={permissions.failure()}
           dismiss={() => permissions.respond(prompt, "dismiss")}
           retry={() => attempt++}
         />

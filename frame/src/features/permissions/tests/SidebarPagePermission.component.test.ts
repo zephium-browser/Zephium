@@ -12,6 +12,7 @@ vi.mock("../components/prompt", { spy: true });
 const native = vi.hoisted(() => ({
   prompt: null as PagePermissionPromptEntryView | null,
   respond: vi.fn(),
+  failure: null as string | null,
   release: vi.fn(),
   host: vi.fn(),
 }));
@@ -19,7 +20,7 @@ vi.mock("$domain/permissions", () => ({
   pagePermissions: {
     prompt: () => native.prompt,
     busy: () => false,
-    failure: () => null,
+    failure: () => native.failure,
     respond: native.respond,
     hostInSidebar: () => {
       native.host();
@@ -30,6 +31,7 @@ vi.mock("$domain/permissions", () => ({
 afterEach(() => {
   vi.clearAllMocks();
   native.prompt = null;
+  native.failure = null;
 });
 
 const prompt = (in_sidebar: boolean): PagePermissionPromptEntryView => ({
@@ -83,4 +85,14 @@ test("a failed sheet can be retried without deciding the request", async () => {
   await screen.getByRole("button", { name: "Try again" }).click();
   await expect.element(screen.getByText("meet.example wants to use your camera")).toBeVisible();
   expect(native.respond).not.toHaveBeenCalled();
+});
+
+test("a failed dismissal leaves its message and Cancel in the fallback", async () => {
+  vi.mocked(loadPrompt).mockRejectedValueOnce(new Error("load failed"));
+  native.failure = "Could not dismiss this request";
+  const request = prompt(false);
+  const screen = await render(DeferredPagePermission, { prompt: request });
+  await expect.element(screen.getByRole("alert")).toHaveTextContent(native.failure);
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  expect(native.respond.mock.calls).toEqual([[request, "dismiss"]]);
 });

@@ -187,6 +187,16 @@ test("a failed access prompt can only deny the displayed request", async () => {
   expect(actions.answerAccess.mock.calls).toEqual([[false]]);
 });
 
+test("a failed denial leaves its message and Deny in the fallback", async () => {
+  vi.mocked(loadAccess).mockRejectedValueOnce(new Error("load failed"));
+  actions.accessRequest.mockReturnValue(access);
+  actions.accessError.mockReturnValue("Could not deny this request");
+  await render(ExtensionPrompt, { review: null, access });
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not deny this request");
+  await page.getByRole("button", { name: "Deny" }).click();
+  expect(actions.answerAccess.mock.calls).toEqual([[false]]);
+});
+
 test("a late review failure leaves the next access prompt alone", async () => {
   let fail!: (error: Error) => void;
   vi.mocked(loadReview).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
