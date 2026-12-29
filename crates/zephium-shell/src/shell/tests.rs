@@ -1,4 +1,6 @@
 use super::bench::{run, Bench};
+use super::conversation::ask::PassageNotice;
+use super::conversation::dialogue::{Came, TalkIntent};
 use super::*;
 use std::sync::Arc;
 
@@ -2003,33 +2005,321 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
     })
 }
 
-#[test]
-fn a_saved_citation_cannot_visit_a_different_document_on_the_old_card() -> anyhow::Result<()> {
-    use super::conversation::dialogue::{Came, TalkIntent};
+const TIMETABLE: &str = "https://a.example/timetable";
+const QUOTE: &str = "The last train leaves at nine.";
 
+fn citation(
+    s: &Shell,
+    source: CardId,
+    url: Option<&str>,
+    entered: bool,
+    cx: &mut Context<Shell>,
+) -> TalkIntent {
+    use zephium_host::cards::runs::{Section, Span};
+    let run = m::ResourceId::from(1_u128);
+    let mut view = an_answer(1);
+    view.blocks[0].part = answer::Part::Written(Section::Text {
+        words: vec![Span::Says {
+            page: 1,
+            words: QUOTE.into(),
+        }],
+    });
+    view.sources.push(answer::Source {
+        card: Some(source),
+        site: "a.example".into(),
+        icon: None,
+        title: "Timetable".into(),
+        url: url.map(|u| u.to_owned().into()),
+        live: false,
+        entered,
+        picture: None,
+    });
+    let came = Came {
+        view: Some(view.into()),
+        ..Came::default()
+    };
+    s.dialogue.update(cx, |d, _| {
+        d.pretend(run, "Which train?".into(), (Some(source), None), came)
+    });
+    TalkIntent::Cite(run, 1, true)
+}
+
+fn cited_page(s: &mut Shell, id: CardId) -> &mut zephium_host::contract::PageState {
+    let pages = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).pages);
+    Arc::make_mut(pages.cards.entry(id).or_default())
+}
+
+fn open_it(s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>) {
+    assert_eq!(
+        &s.notices.message.as_ref().unwrap().0[..],
+        "This passage was on another page"
+    );
+    let Some(PassageNotice::Open(passage)) = &s.notices.passage else {
+        panic!("no action for the cited page")
+    };
+    let passage = passage.clone();
+    s.open_passage(&passage, w, cx);
+    assert!(s.notices.message.is_none());
+}
+
+fn kept_window() -> bench::Stage {
+    bench::Stage {
+        kept: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_citation_opens_a_child_and_waits_for_its_loaded_document() -> anyhow::Result<()> {
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(kept_window(), chrome, false, |b| {
+            let (source, _) = pages(b)?;
+            let original = b.update(|s, w, cx| {
+                s.show_page(source, w, cx);
+                let original = s.page_address(source).unwrap();
+                let page = cited_page(s, source);
+                page.url = original.clone();
+                page.back = true;
+                let click = citation(s, source, Some(TIMETABLE), false, cx);
+                s.talk_intent(&TalkIntent::Cite(1_u128.into(), 1, false), w, cx);
+                assert!(s.notices.message.is_none());
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+                s.talk_intent(&click, w, cx);
+                assert!(s.front.beside.is_none());
+                assert_eq!(s.open_page_id(), Some(source));
+                open_it(s, w, cx);
+                // A second click before the first save returns shares its card.
+                s.talk_intent(&click, w, cx);
+                open_it(s, w, cx);
+                original
+            })?;
+            b.settle(
+                |s| {
+                    s.page_address(source).as_ref() == Some(&original)
+                        && s.pages.borrow().navigated.borrow().is_empty()
+                },
+                |s| s.waiting_edits.borrow().is_empty() && s.front.beside.is_some(),
+            )?;
+            let (id, feed) = b.update(|s, _, cx| {
+                assert_eq!(s.place, Place::Open(source));
+                let id = s.open_page_id().unwrap();
+                assert_ne!(id, source);
+                assert_eq!(s.card(id).unwrap().origin, Origin::Card(source));
+                assert_eq!(s.store.address(id), Some(TIMETABLE));
+                assert_eq!(s.cards().len(), 3);
+                let page = cited_page(s, id);
+                page.url = TIMETABLE.into();
+                page.loading = true;
+                let mut tools = page::Tools::default();
+                tools.epoch = 23;
+                tools.presented = true;
+                let (feed, rx) = tokio::sync::watch::channel(Arc::new(tools));
+                s.pages.borrow_mut().page_feed = Some((id, rx));
+                s.follow_page(cx);
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+                cited_page(s, id).loading = false;
+                s.follow_page(cx);
+                s.follow_page(cx);
+                assert_eq!(
+                    &*s.pages.borrow().passages.borrow(),
+                    &[(id, QUOTE.to_owned(), true, 23)]
+                );
+                (id, feed)
+            })?;
+            let missing = "These words can’t be found on the page as it is now.";
+            feed.send_modify(|tools| {
+                let tools = Arc::make_mut(tools);
+                tools.passage = Some(zephium_host::page_tools::PassageResult::Missing);
+                tools.error = Some(missing);
+            });
+            b.cx.run_until_parked();
+            b.read(|s| {
+                assert_eq!(&s.notices.message.as_ref().unwrap().0[..], missing);
+                assert_eq!(s.open_page_id(), Some(id));
+                assert_eq!(s.pages.borrow().passages.borrow().len(), 1);
+                assert!(s.pages.borrow().navigated.borrow().is_empty());
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_citation_reuses_the_other_side_and_waits_for_presentation() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (source, other) = pages(b)?;
+        b.update(|s, w, cx| s.show_page(source, w, cx))?;
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        let feed = b.update(|s, w, cx| {
+            s.put_beside(other, w, cx);
+            s.enter_side(source, w, cx);
+            cited_page(s, other).url = format!("{TIMETABLE}#evening");
+            let (feed, rx) = tokio::sync::watch::channel(Arc::new(page::Tools::default()));
+            s.pages.borrow_mut().page_feed = Some((other, rx));
+            let before = s.waiting_edits.borrow().len();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            open_it(s, w, cx);
+            assert_eq!(s.waiting_edits.borrow().len(), before);
+            assert_eq!(s.open_page_id(), Some(other));
+            assert!(s.pages.borrow().passages.borrow().is_empty());
+            feed
+        })?;
+        feed.send_modify(|tools| {
+            let tools = Arc::make_mut(tools);
+            tools.presented = true;
+            tools.epoch = 17;
+        });
+        b.cx.run_until_parked();
+        b.read(|s| {
+            assert_eq!(
+                &*s.pages.borrow().passages.borrow(),
+                &[(other, QUOTE.to_owned(), true, 17)]
+            );
+            assert_eq!(s.cards().len(), 2);
+            assert!(s.pages.borrow().navigated.borrow().is_empty());
+        });
+        Ok(())
+    })
+}
+
+#[test]
+fn a_redirect_cancels_the_wait_for_a_cited_passage() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (other, source) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(other, w, cx);
+            s.put_beside(source, w, cx);
+            cited_page(s, other).url = TIMETABLE.into();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            open_it(s, w, cx);
+            assert_eq!(s.open_page_id(), Some(other));
+            assert_eq!(s.beside_cards(), vec![source]);
+            cited_page(s, other).url = format!("{TIMETABLE}?day=tomorrow");
+            let tools = Arc::make_mut(&mut s.front.tools);
+            tools.presented = true;
+            tools.epoch = 18;
+            s.find_passage(cx);
+            cited_page(s, other).url = TIMETABLE.into();
+            s.find_passage(cx);
+            assert!(s.pages.borrow().passages.borrow().is_empty());
+        })
+    })
+}
+
+#[test]
+fn the_same_page_still_previews_and_scrolls_in_place() -> anyhow::Result<()> {
     run(|b| {
+        let (source, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(source, w, cx);
+            s.follow_page(cx);
+            Arc::make_mut(&mut s.front.tools).epoch = 9;
+            cited_page(s, source).url = format!("{TIMETABLE}?day=today#late");
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&TalkIntent::Cite(1_u128.into(), 1, false), w, cx);
+            s.talk_intent(&click, w, cx);
+            assert_eq!(
+                &*s.pages.borrow().passages.borrow(),
+                &[
+                    (source, QUOTE.to_owned(), false, 9),
+                    (source, QUOTE.to_owned(), true, 9)
+                ]
+            );
+            assert!(s.notices.message.is_none() && s.front.beside.is_none());
+        })
+    })
+}
+
+#[test]
+fn session_and_unopenable_citations_only_say_where_the_words_were() -> anyhow::Result<()> {
+    for (stage, private) in [
+        (bench::Stage::default(), false),
+        (kept_window(), true),
+        (kept_window(), false),
+    ] {
+        bench::run_window(stage, Chrome::Windows, private, |b| {
+            let (source, _) = pages(b)?;
+            b.update(|s, w, cx| {
+                s.show_page(source, w, cx);
+                let before = s.waiting_edits.borrow().len();
+                let mut cases = vec![
+                    (Some(TIMETABLE), true),
+                    (None, false),
+                    (Some("about:blank"), false),
+                    (Some("file:///notes.pdf"), false),
+                    (Some("https://user:pass@a.example/"), false),
+                    (Some("http://localhost/"), false),
+                    (Some("invalid"), false),
+                ];
+                if private || !stage.kept {
+                    cases.push((Some(TIMETABLE), false));
+                }
+                for (url, entered) in cases {
+                    let click = citation(s, source, url, entered, cx);
+                    s.talk_intent(&click, w, cx);
+                    assert_eq!(
+                        &s.notices.message.as_ref().unwrap().0[..],
+                        "This passage was on another page"
+                    );
+                    assert!(matches!(
+                        s.notices.passage,
+                        Some(PassageNotice::Unavailable)
+                    ));
+                }
+                assert_eq!(s.waiting_edits.borrow().len(), before);
+                assert!(s.pages.borrow().navigated.borrow().is_empty());
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+            })
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaced_notice_cannot_open_a_page_and_a_local_document_has_no_action() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
         let (source, front) = pages(b)?;
         b.update(|s, w, cx| {
             s.show_page(front, w, cx);
-            let run = m::ResourceId::from(1_u128);
-            let mut view = an_answer(1);
-            view.sources.push(answer::Source {
-                card: Some(source),
-                site: "a.example".into(),
-                icon: None,
-                title: "Timetable".into(),
-                url: Some("https://a.example/timetable".into()),
-                live: false,
-                entered: false,
-                picture: None,
-            });
-            let came = Came {
-                view: Some(view.into()),
-                ..Came::default()
+            let before = s.waiting_edits.borrow().len();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            let Some(PassageNotice::Open(offer)) = &s.notices.passage else {
+                panic!("missing action for the other card")
             };
-            s.dialogue.update(cx, |d, _| {
-                d.pretend(run, "Which train?".into(), (Some(source), None), came)
-            });
+            let offer = offer.clone();
+            s.confirmed("Link copied", cx);
+            s.open_passage(&offer, w, cx);
+            assert_eq!(&s.notices.message.as_ref().unwrap().0[..], "Link copied");
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            Arc::make_mut(&mut canvas.documents).insert(
+                source,
+                Arc::new(zephium_core::product::LocalPdf {
+                    path: "timetable.pdf".into(),
+                    bookmark: None,
+                }),
+            );
+            s.talk_intent(&click, w, cx);
+            assert!(matches!(
+                s.notices.passage,
+                Some(PassageNotice::Unavailable)
+            ));
+            assert_eq!(s.waiting_edits.borrow().len(), before);
+            assert_eq!(s.open_page_id(), Some(front));
+        })
+    })
+}
+
+#[test]
+fn a_saved_citation_cannot_visit_a_different_document_on_the_old_card() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (source, front) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(front, w, cx);
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
             let state = Arc::make_mut(&mut s.store.state);
             let canvas = Arc::make_mut(&mut state.canvas);
             Arc::make_mut(&mut canvas.bindings).anonymous.insert(source);
@@ -2038,14 +2328,17 @@ fn a_saved_citation_cannot_visit_a_different_document_on_the_old_card() -> anyho
             old.url = "https://a.example/later".into();
             old.gone = true;
             old.failed = true;
-            s.talk_intent(&TalkIntent::Cite(run, 1, true), w, cx);
+            s.talk_intent(&click, w, cx);
             assert_eq!(s.open_page_id(), Some(front));
             assert!(s
                 .waiting_edits
                 .borrow()
                 .iter()
                 .all(|edit| edit.asked.visiting() != Some(source)));
-            assert!(s.notices.message.is_some());
+            assert!(matches!(
+                s.notices.passage,
+                Some(PassageNotice::Unavailable)
+            ));
         })
     })
 }
