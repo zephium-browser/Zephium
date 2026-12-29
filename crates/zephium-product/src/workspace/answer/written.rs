@@ -378,7 +378,8 @@ impl<'a> Pages<'a> {
     }
 
     /// The page that carries a sentence cited to `n`, or none. An amount of
-    /// money that page does not state is looked for on the others.
+    /// money that page does not state is looked for on others about the same
+    /// thing: what stands on one about something else is another price.
     fn carries(&self, n: Citation, sentence: &str) -> Option<Citation> {
         let holds = |s: &Source| unsourced_amount(sentence, [s], &self.request).is_none();
         if self.get(n).is_some_and(holds) {
@@ -387,10 +388,16 @@ impl<'a> Pages<'a> {
         if self.is_answer(n) {
             return self.stated_on(sentence);
         }
+        let named = |s: &Source| s.page.as_ref().map(|(_, title)| folded(title));
+        let of = named(self.get(n)?)?;
+        let same = |s: &Source| {
+            let title = named(s).unwrap_or_default();
+            let mut words = of.split(' ').filter(|w| w.len() > 3);
+            words.any(|word| title.contains(&format!(" {word} ")))
+        };
         (1..=self.sources.len())
             .filter_map(|i| Citation::try_from(i).ok())
-            .find(|i| self.get(*i).is_some_and(|s| s.page.is_some() && holds(s)))
-            .filter(|_| self.get(n).is_some())
+            .find(|i| self.get(*i).is_some_and(|s| same(s) && holds(s)))
     }
 }
 
@@ -1978,7 +1985,9 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
             within = kind.split_whitespace().next().unwrap_or_default();
         }
         // What is set aside is a plan and no page has to know of it.
-        let aside = within == "costs" && !l.contains('[');
+        // What was worked out from another money has that beside it.
+        let own = |l: &str| !l.contains('[') || days::other_money(l, "").is_some();
+        let aside = within == "costs" && own(l);
         let code = l.trim_start().starts_with("code:");
         fence.is_none() && within != "next" && !aside && !code
     });
@@ -2077,6 +2086,37 @@ pub(super) mod tests {
         assert!(matches!(&got[3], Section::Pictures { items } if items.len() == 2));
         assert!(matches!(&got[4], Section::Facts { items } if items[0].label == "Weight"));
         assert!(matches!(&got[5], Section::Next { items } if items.len() == 1));
+    }
+
+    /// A shop writes its price in more than one way, and the lowest price of
+    /// something else is no source for it.
+    #[test]
+    fn a_price_keeps_the_page_it_was_read_on() {
+        let titled = |title: &str, text: &str| {
+            let mut page = page("https://shop.example/", text, false);
+            page.page.as_mut().expect("a page").1 = title.into();
+            page
+        };
+        let price = "{\"box\":[{\"displayPrice\":\"1\u{a0}299,00 zł\",\"priceAmount\":1299.00}]}";
+        let sources = [
+            titled(
+                "Sony WH-1000XM6",
+                "Cena: 1 247,00 zł. Lowest: 1 299,00 zł, 999 zł.",
+            ),
+            titled("Bose QuietComfort Ultra", price),
+            titled(
+                "Bose QuietComfort Ultra, offers",
+                "Best offers\n1 699,00zł\nBlack",
+            ),
+        ];
+        let page = |words: &str| match &pieces(words, &sources)[0] {
+            Section::Text { words } => words.iter().find_map(Span::page),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(page("Bose is 1 299,00 zł [2]."), Some(2));
+        assert_eq!(page("Bose is 1 699 zł [3]."), Some(3));
+        assert_eq!(page("Bose is 1 699 zł [2]."), Some(3), "of the same thing");
+        assert_eq!(page("Bose is 999 zł [2]."), None);
     }
 
     #[test]

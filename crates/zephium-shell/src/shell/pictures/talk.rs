@@ -337,3 +337,60 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     tell(shots, |s, _, _| s.chrome = Chrome::Windows)?;
     shots.take("09-windows")
 }
+
+/// Three at once: one on the canvas, two in the chat, then with the chat
+/// closed, and what the bar opens into.
+#[cfg(debug_assertions)]
+pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
+    fill(shots)?;
+    let asked = [
+        ("Plan a weekend in Kraków in January", false),
+        ("Which train from Warsaw is direct?", true),
+        ("How long is the Nile?", true),
+    ];
+    let mut runs = vec![];
+    for (words, aside) in asked {
+        let made = shots.bench.read(|s| s.store.link.made_up_run());
+        let (key, _) = made.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        runs.push((key, words, aside));
+    }
+    let known = runs.clone();
+    shots.bench.settle(
+        |_| true,
+        move |s| {
+            let entries = &s.store.state.runs.entries;
+            known.iter().all(|(key, ..)| entries.contains_key(&key.run))
+        },
+    )?;
+    let trip = runs[0].0;
+    tell(shots, move |s, w, cx| {
+        let state = Arc::make_mut(&mut s.store.state);
+        let rows = &mut Arc::make_mut(&mut state.runs).entries;
+        for (key, words, aside) in &runs {
+            if let Some(row) = rows.get_mut(&key.run).map(Arc::make_mut) {
+                (row.words, row.aside) = ((*words).to_owned(), *aside);
+            }
+        }
+        s.connected.agent.key = Some(trip);
+        s.connected.agent.live = true;
+        s.toggle_talk(w, cx);
+        s.dialogue.update(cx, |d, cx| {
+            for (key, words, _) in runs.iter().filter(|run| run.2) {
+                let came = Came {
+                    aside: true,
+                    live: true,
+                    now: "Reading 3 pages".into(),
+                    did: read(&["Direct trains, by day"]),
+                    ..Came::default()
+                };
+                d.pretend(key.run, (*words).into(), (None, None), came);
+            }
+            cx.notify();
+        });
+    })?;
+    shots.take("01-chat")?;
+    tell(shots, |s, w, cx| s.toggle_talk(w, cx))?;
+    shots.take("02-bar")?;
+    tell(shots, |s, _, cx| s.open_run(true, cx))?;
+    shots.take("03-bar-open")
+}

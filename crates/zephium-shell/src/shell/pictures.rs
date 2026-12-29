@@ -72,6 +72,8 @@ const SCENES: &[(&str, Play)] = &[
     ("source-added", field::added),
     ("asking-film", field::film),
     ("talk", talk::scenes),
+    #[cfg(debug_assertions)]
+    ("beside", talk::beside),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
     ("time", tools::time),

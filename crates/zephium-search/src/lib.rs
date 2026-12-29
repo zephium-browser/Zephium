@@ -32,7 +32,7 @@ pub use zephium_map::Wall;
 pub use added::{Extra, Offers};
 pub use contract::*;
 pub use field::*;
-pub use person::Person;
+pub use person::{Home, Person};
 pub use pictures::*;
 pub use price::price;
 pub use sheet::*;

@@ -410,7 +410,10 @@ fn coding(headers: &HeaderMap) -> Result<Coding, ReadRefusal> {
     }
 }
 
-fn challenged(headers: &HeaderMap) -> bool {
+/// Whether a check stands in place of the page. Some of its keepers name
+/// themselves on every page they let through, so for them it also has to be
+/// refused.
+fn challenged(status: u16, headers: &HeaderMap) -> bool {
     let marked = |name: &str, values: &[&[u8]]| {
         headers.get(name).is_some_and(|value| {
             values
@@ -420,6 +423,10 @@ fn challenged(headers: &HeaderMap) -> bool {
     };
     marked("cf-mitigated", &[b"challenge"])
         || marked("x-amzn-waf-action", &[b"challenge", b"captcha"])
+        || matches!(status, 403 | 405 | 429)
+            && ["x-datadome", "x-dd-b"]
+                .iter()
+                .any(|name| headers.contains_key(*name))
 }
 
 fn back_off_response(pacing: &Pacing, url: &url::Url, status: u16, headers: &HeaderMap) {
@@ -805,7 +812,7 @@ impl ReadSession {
             }
             back_off_response(&inner.pacing, &current, response.status().as_u16(), headers);
             self.charge(size as u64)?;
-            if challenged(headers) {
+            if challenged(response.status().as_u16(), headers) {
                 return Err(ReadRefusal::Status(StatusRefusal::Challenge));
             }
             match response.status().as_u16() {

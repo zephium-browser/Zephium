@@ -665,6 +665,10 @@ impl Search {
             routes,
         }
     }
+    /// Whose session its pages are read in.
+    pub(super) fn partition(&self) -> Partition {
+        self.partition
+    }
     pub(super) fn anonymous(mut self, partition: Partition) -> Self {
         self.partition = partition;
         self

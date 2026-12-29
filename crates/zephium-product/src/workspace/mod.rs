@@ -278,6 +278,14 @@ pub trait Host: Send + Sync {
         async { Vec::new() }
     }
     fn responding(&self) {}
+    /// What else goes on in this workspace for the person, as they asked it.
+    fn at_work(&self, _key: Key) -> Vec<(ResourceId, String)> {
+        vec![]
+    }
+    /// Gives their own words to another one that is still at work here.
+    fn tell(&self, _key: Key, _run: ResourceId, _words: String) -> Result<()> {
+        Err(Error::Missing)
+    }
     fn uses_memory(&self) -> bool {
         true
     }
@@ -325,6 +333,16 @@ pub trait Host: Send + Sync {
         _search: Option<CardId>,
         _url: String,
     ) -> impl Future<Output = Result<Found>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Whether a page that could not be read just now shows itself to a
+    /// browser, and may be opened for that.
+    fn opens(&self, _url: &str) -> bool {
+        false
+    }
+    /// Read such a page as what it is: opened whole, signed out, where nobody
+    /// looks, and left again.
+    fn open_result(&self, _key: Key, _url: String) -> impl Future<Output = Result<Found>> + Send {
         async { Err(Error::Unavailable) }
     }
     /// A page the run opened for the person to see: bring it into view,
@@ -568,6 +586,8 @@ impl Activity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fetch {
     Reading,
+    /// It shows itself only to a browser, and is opened in one.
+    Opening,
     Read(Citation),
     Failed,
 }
@@ -653,6 +673,7 @@ impl LeadModel {
             results: false,
             unnamed: false,
             memories: false,
+            others: false,
             acts: false,
             last: true,
             stronger: false,

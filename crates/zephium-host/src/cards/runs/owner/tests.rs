@@ -35,6 +35,46 @@ async fn edit(link: &mut Window, ask: Ask) {
 }
 
 #[tokio::test]
+async fn what_belongs_to_other_work_reaches_only_that() {
+    let key = |workspace: u128| Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: workspace.into(),
+        run: ResourceId::generate(),
+    };
+    let (trip, bikes, talk, elsewhere) = (key(3), key(3), key(3), key(4));
+    let works = AtWork::default();
+    let ear = |at: Key, asked: &str| {
+        let (control, heard) = w::Control::channel();
+        works.begins(at, asked, control.clone());
+        (control, heard)
+    };
+    let (_one, mut trip_hears) = ear(trip, "a trip in May");
+    let (two, _bikes_hear) = ear(bikes, "a folding bike");
+    let (_three, _talk_hears) = ear(talk, "rather in June");
+    let (_four, _other_hears) = ear(elsewhere, "private");
+    let asked = |all: Vec<(ResourceId, String)>| all.into_iter().map(|(_, a)| a);
+    let beside: Vec<_> = asked(works.beside(talk)).collect();
+    assert_eq!(beside, ["a trip in May", "a folding bike"]);
+
+    works.tell(talk, trip.run, "rather in June".into()).unwrap();
+    assert!(matches!(
+        trip_hears.recv().await,
+        Some(w::Command::Correct(words)) if words == "rather in June"
+    ));
+    let to = |run| works.tell(talk, run, "x".into());
+    assert_eq!(to(elsewhere.run), Err(Error::Stale));
+    assert_eq!(to(talk.run), Err(Error::Stale));
+
+    // One of them stops, and only that one.
+    two.stop().unwrap();
+    assert_eq!(works.beside(talk).len(), 1);
+    works.ended(trip);
+    assert_eq!(to(trip.run), Err(Error::Stale));
+    assert!(works.beside(talk).is_empty());
+}
+
+#[tokio::test]
 async fn streaming_across_workspaces_and_recovery() {
     let (dir, temp) = ProfileDirectory::throwaway().unwrap();
     let profile = Profile::prepare(dir).await.unwrap();

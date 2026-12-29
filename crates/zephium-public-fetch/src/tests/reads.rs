@@ -353,6 +353,8 @@ async fn each_status_class_is_refused_by_class() {
             "/cf" => reply("403 Forbidden", &[("cf-mitigated", "challenge")]),
             "/cf-ok" => reply("200 OK", &[("CF-Mitigated", "Challenge")]),
             "/waf" => reply("202 Accepted", &[("x-amzn-waf-action", "captcha")]),
+            "/kept" => reply("403 Forbidden", &[("X-DataDome", "protected")]),
+            "/kept-404" => reply("404 Not Found", &[("X-DataDome", "protected")]),
             _ => reply("200 OK", &[]),
         }
     });
@@ -370,6 +372,8 @@ async fn each_status_class_is_refused_by_class() {
         ("/cf", StatusRefusal::Challenge),
         ("/cf-ok", StatusRefusal::Challenge),
         ("/waf", StatusRefusal::Challenge),
+        ("/kept", StatusRefusal::Challenge),
+        ("/kept-404", StatusRefusal::Missing),
     ] {
         let (reader, _) = self::reader();
         assert_eq!(
@@ -378,6 +382,36 @@ async fn each_status_class_is_refused_by_class() {
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_page_that_only_leads_on_is_followed_once_and_within_the_rules() {
+    let server = Server::start(|seen| {
+        let to = |path: &str| format!("<meta http-equiv=refresh content='0; url={path}'>");
+        let page = match seen.path() {
+            "/robots.txt" => return ok("text/plain", b"User-agent: *\nDisallow: /closed"),
+            "/latest" => to("/today"),
+            "/today" => "<h1>Today</h1><p>This is what is new today.</p>".into(),
+            "/twice" => to("/latest"),
+            "/into" => to("/closed"),
+            _ => String::new(),
+        };
+        ok("text/html", page.as_bytes())
+    });
+    let (reader, _) = reader();
+    let read = async |path: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let page = crate::read_page(&reader, server.url(path), until, &|_| true).await;
+        page.map(|(at, page)| (at.path().to_owned(), page.title))
+    };
+    let there = Ok(("/today".to_owned(), "Today".to_owned()));
+    assert_eq!(read("/latest").await, there);
+    assert_eq!(read("/twice").await, Err(crate::PageRefusal::Empty));
+    assert_eq!(read("/into").await, Err(crate::PageRefusal::Empty));
+    assert_eq!(read("/closed").await, Err(crate::PageRefusal::Robots));
+    let asked = server.seen();
+    let of = |path| asked.iter().filter(|seen| seen.path() == path).count();
+    assert_eq!((of("/today"), of("/closed")), (1, 0));
 }
 
 #[tokio::test]

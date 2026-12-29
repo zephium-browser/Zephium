@@ -91,6 +91,8 @@ pub(super) struct Earlier {
 const MAX_EARLIER: usize = 40 * 1024;
 const MAX_EARLIER_WORDS: usize = 8 * 1024;
 
+/// So often a run begins anew where another changed the same meanwhile.
+const MOST_ANEW: usize = 3;
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
 /// How long a question is worth looking into, and what that may cost, in
@@ -510,6 +512,18 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         request: Request,
         issued: Revision,
     ) -> Result<Run<H>> {
+        // Others work in the same place. Where one of them was quicker, this
+        // begins from what stands there now.
+        for _ in 0..MOST_ANEW {
+            match self.begin(scope, request.clone(), issued).await {
+                Err(Error::Stale) => {}
+                begun => return begun,
+            }
+        }
+        self.begin(scope, request, issued).await
+    }
+
+    async fn begin(&self, scope: Scope, request: Request, issued: Revision) -> Result<Run<H>> {
         let workspace = scope.workspace.ok_or(Error::Invalid)?;
         request.validate()?;
         let snapshot = self.product.snapshot(scope).await?;
@@ -658,6 +672,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             work: flow::Work::default(),
             queries: vec![],
             familiar: None,
+            opened: 0,
             began: std::time::Instant::now(),
             waited: Duration::ZERO,
         }
@@ -959,7 +974,7 @@ impl Commands {
     fn try_recv(&mut self) -> Option<Command> {
         self.interruption().or_else(|| self.input.try_recv().ok())
     }
-    pub(crate) async fn recv(&mut self) -> Option<Command> {
+    pub async fn recv(&mut self) -> Option<Command> {
         tokio::select! {
             biased;
             halt = self.halt.wait_for(Option::is_some) => halt.ok()?.map(Halt::command),
@@ -1078,6 +1093,8 @@ pub struct Run<H> {
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
     familiar: Option<Vec<String>>,
+    /// Results that were opened in a browser so far.
+    opened: u8,
     began: std::time::Instant,
     waited: Duration,
 }
@@ -1150,10 +1167,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
     async fn submit(&mut self, intent: Intent) -> Result<Operation> {
-        let op = self
-            .product
-            .submit(self.key().scope(), self.state.revision, intent)
-            .await?;
+        let scope = self.key().scope();
+        // What only comes beside a card takes nothing from whoever changed
+        // that card meanwhile.
+        let adds = matches!(intent, Intent::Open { .. } | Intent::Connect { .. });
+        let mut base = self.state.revision;
+        let mut left = if adds { MOST_ANEW } else { 0 };
+        let op = loop {
+            match self.product.submit(scope, base, intent.clone()).await {
+                Err(zephium_core::product::Error::Conflict) if left > 0 => left -= 1,
+                done => break done?,
+            }
+            base = self.product.snapshot(scope).await?.revision;
+        };
         self.state.revision = op.revision;
         Ok(op)
     }

@@ -1629,7 +1629,8 @@ fn purchase_price(before: &str, after: &str) -> bool {
 fn amounts(text: &str) -> Vec<(String, i128)> {
     let text = formula::joined(text);
     let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';'))
+        .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';' | '"'))
+        .filter(|word| !word.is_empty())
         .collect();
     let mut out = Vec::new();
     for (i, word) in words.iter().enumerate() {
@@ -1640,7 +1641,13 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
             let word = at.and_then(|at| words.get(at));
             word.is_some_and(|w| !w.contains(|c: char| c.is_ascii_digit()) && money::currency(w))
         };
-        if money::currency(word) || beside(i.checked_sub(1)) || beside(i.checked_add(1)) {
+        // "1699,00zł" has it right behind the figure.
+        let own = word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        if money::currency(word)
+            || money::currency(own)
+            || beside(i.checked_sub(1))
+            || beside(i.checked_add(1))
+        {
             for part in word.split(['-', '/']) {
                 if let Some(n) = formula::amount(part) {
                     out.push((word.trim_matches(['.', ',', ':']).to_owned(), n));
@@ -1838,21 +1845,23 @@ fn name_apart(rows: &mut [Vec<Cell>]) {
     }
 }
 
+/// Cuts words that are too long after a whole one.
+fn short(words: &mut String, most: usize) {
+    if words.len() > most {
+        let mut cut = truncate(words, most - 3).0;
+        if let Some(space) = cut.rfind(' ').filter(|n| *n > most / 2) {
+            cut.truncate(space);
+        }
+        *words = cut
+            .trim_end_matches([' ', ',', ';', ':', '-', '('])
+            .to_owned()
+            + "…";
+    }
+}
+
 /// Shortens what is only a little too long and squares a table's rows, so
 /// that its shape is never why a supported part is missing.
 pub(super) fn fit(part: &mut Part) {
-    let short = |words: &mut String, most: usize| {
-        if words.len() > most {
-            let mut cut = truncate(words, most - 3).0;
-            if let Some(space) = cut.rfind(' ').filter(|n| *n > most / 2) {
-                cut.truncate(space);
-            }
-            *words = cut
-                .trim_end_matches([' ', ',', ';', ':', '-', '('])
-                .to_owned()
-                + "…";
-        }
-    };
     match part {
         Part::Text { title, values, .. } => {
             short(title, 160);

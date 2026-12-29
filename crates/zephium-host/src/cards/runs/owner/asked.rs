@@ -1,4 +1,4 @@
-//! The twelve everyday questions, asked of the live model and the search of a
+//! Everyday questions, asked of the live model and the search of a
 //! local service, with pages of the open web. What is said, how long it takes and how often
 //! something changes that stood there already is written down for each.
 //!
@@ -17,7 +17,7 @@ use zephium_agentic::lead::{
 use zephium_core::work::model::*;
 
 /// The question, and what they say where it asks one back.
-const ASKED: [(&str, &str); 12] = [
+const ASKED: [(&str, &str); 14] = [
     (
         "GPUi vs tauri + swiftui",
         "a desktop app for macOS and Windows, I know Rust",
@@ -48,6 +48,9 @@ const ASKED: [(&str, &str); 12] = [
         "we were 5 people and the bill was 312 zł, add 10% tip, how much each",
         "",
     ),
+    // Pages do not agree about these two.
+    ("how long is the Nile, look it up", ""),
+    ("how many people speak Polish in the world, look it up", ""),
 ];
 
 const SERVICE: &str = "http://127.0.0.1:8787";
@@ -55,19 +58,96 @@ const SERVICE: &str = "http://127.0.0.1:8787";
 const SEARCH: usize = 5_000;
 static SPENT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "macos")]
+mod browser;
+
 /// What was read once is read again from here, after as long as it took.
 struct Web {
     reader: zephium_public_fetch::PublicReader,
     routes: zephium_public_fetch::RouteSource,
     plain: reqwest::Client,
     kept: PathBuf,
+    #[cfg(target_os = "macos")]
+    pages: Arc<browser::Pages>,
+    sites: real::Sites,
+}
+fn told(found: Found) -> Value {
+    let passages = found.passages.iter().map(|p| json!([p.heading, p.text]));
+    json!({"title": found.title, "dated": found.dated, "picture": found.picture,
+        "passages": passages.collect::<Vec<_>>()})
+}
+fn found(page: &Value) -> Result<Found> {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let passages = page["passages"].as_array().ok_or(Error::Unavailable)?;
+    Ok(Found {
+        title: text(&page["title"]).unwrap_or_default(),
+        dated: text(&page["dated"]),
+        picture: text(&page["picture"]),
+        passages: (passages.iter())
+            .map(|p| Passage {
+                heading: p[0].as_bool().unwrap_or_default(),
+                text: text(&p[1]).unwrap_or_default(),
+            })
+            .collect(),
+    })
 }
 impl Web {
-    async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
+    fn new(kept: PathBuf, #[cfg(target_os = "macos")] pages: Arc<browser::Pages>) -> Self {
+        let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+        routes.set_app_proxy(None);
+        Self {
+            reader: zephium_public_fetch::PublicReader::new(Default::default(), routes.clone()),
+            routes,
+            plain: reqwest::Client::new(),
+            kept,
+            #[cfg(target_os = "macos")]
+            pages,
+            sites: Default::default(),
+        }
+    }
+    /// Whether an earlier look at it said that a browser may open it.
+    fn opens(&self, url: &str) -> bool {
+        let kept = std::fs::read(self.file("page", url)).ok();
+        let kept = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok());
+        kept.is_some_and(|kept| kept["is"]["opens"] == true)
+    }
+    #[cfg(target_os = "macos")]
+    async fn open(&self, key: Key, url: &str) -> Value {
+        self.kept("real", url, async {
+            let real = real::Real {
+                engine: &self.pages.engine,
+                partition: self.pages.partition,
+                native: &self.pages.native,
+                reader: &self.reader,
+                sites: &self.sites,
+                refuses_cookies: true,
+            };
+            let admits = |to: &str| {
+                url::Url::parse(to).is_ok_and(|to| super::super::pages::public_page(&to))
+            };
+            let address = url::Url::parse(url).unwrap();
+            match real.read(key, &address, &admits).await {
+                Ok(found) => told(found),
+                Err(why) => {
+                    println!("{url}: opened, {why:?}");
+                    Value::Null
+                }
+            }
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    async fn open(&self, _: Key, _: &str) -> Value {
+        Value::Null
+    }
+    fn file(&self, kind: &str, of: &str) -> PathBuf {
         use sha2::Digest;
         let name = sha2::Sha256::digest(of.as_bytes());
         let name: String = name.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        let file = self.kept.join(format!("{kind}-{name}.json"));
+        self.kept.join(format!("{kind}-{name}.json"))
+    }
+    async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
+        let file = self.file(kind, of);
         if let Ok(bytes) = std::fs::read(&file) {
             let kept: Value = serde_json::from_slice(&bytes).unwrap();
             let took = Duration::from_millis(kept["ms"].as_u64().unwrap());
@@ -82,7 +162,8 @@ impl Web {
     }
     async fn search(&self, query: &str) -> Value {
         self.kept("search", query, async {
-            let ask = json!({"query": query, "mode": "everything", "parts": ["web"]});
+            let ask = json!({"query": query, "mode": "everything", "parts": ["web"],
+                "country": "PL", "language": "en"});
             let mut found = vec![];
             // It takes only so many at once.
             for _ in 0..12 {
@@ -115,18 +196,16 @@ impl Web {
                 Ok(read) => read,
                 Err(why) => {
                     println!("{url}: {why:?}");
-                    return Value::Null;
+                    return json!({"opens": real::may_open(&why)});
                 }
             };
             if zephium_agentic::wall_address_reason(&at).is_some() {
                 return Value::Null;
             }
             let found = super::super::pages::found(page);
-            let passages: Vec<_> = (found.passages.iter())
-                .map(|p| json!([p.heading, p.text]))
-                .collect();
-            json!({"title": found.title, "dated": found.dated, "picture": found.picture,
-                "passages": passages})
+            let mut page = told(found);
+            page["opens"] = true.into();
+            page
         })
         .await
     }
@@ -156,7 +235,7 @@ fn results(said: &str) -> Vec<String> {
         .collect()
 }
 
-struct Asked(Product, Arc<Web>);
+struct Asked(Product, Arc<Web>, Arc<AtWork>);
 impl Checkpoints for Asked {
     async fn load(&self, k: Key) -> Result<Vec<u8>> {
         self.0.load(k).await
@@ -185,7 +264,10 @@ impl w::Host for Asked {
                 let View::Page { url, .. } = get(Query::Page(id)).await? else {
                     return Err(Error::Missing);
                 };
-                let found = self.read_result(key, None, url).await?;
+                let found = match self.opens(&url) {
+                    true => self.open_result(key, url).await?,
+                    false => self.read_result(key, None, url).await?,
+                };
                 let words = found.passages.into_iter().map(|p| p.text);
                 words.collect::<Vec<_>>().join("\n")
             }
@@ -204,20 +286,19 @@ impl w::Host for Asked {
         true
     }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
-        let page = self.1.page(&url).await;
-        let text = |v: &Value| v.as_str().map(str::to_owned);
-        let passages = page["passages"].as_array().ok_or(Error::Unavailable)?;
-        Ok(Found {
-            title: text(&page["title"]).unwrap_or_default(),
-            dated: text(&page["dated"]),
-            picture: text(&page["picture"]),
-            passages: (passages.iter())
-                .map(|p| Passage {
-                    heading: p[0].as_bool().unwrap_or_default(),
-                    text: text(&p[1]).unwrap_or_default(),
-                })
-                .collect(),
-        })
+        found(&self.1.page(&url).await)
+    }
+    fn opens(&self, url: &str) -> bool {
+        self.1.opens(url)
+    }
+    async fn open_result(&self, key: Key, url: String) -> Result<Found> {
+        found(&self.1.open(key, &url).await)
+    }
+    fn at_work(&self, key: Key) -> Vec<(ResourceId, String)> {
+        self.2.beside(key)
+    }
+    fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        self.2.tell(key, run, words)
     }
 }
 
@@ -510,146 +591,271 @@ fn keep(out: &std::path::Path, words: &str, says: &str, asks: Option<&w::Asks>, 
     write("pages.json", serde_json::to_string(&doc.sources).unwrap());
 }
 
-async fn once(lead: &LeadModel, web: Arc<Web>, index: usize, out: &std::path::Path) -> Value {
-    let (words, says) = ASKED[index];
-    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
-    let profile = Profile::prepare(dir).await.unwrap();
-    let (mut link, _writer) = Window::connect(&profile).await.unwrap();
-    let scope = link.advance().canvas.scope;
-    let began = Instant::now();
-    let meter = Arc::new(Meter {
-        lead: lead.clone(),
-        began,
-        calls: Mutex::default(),
-        cost: AtomicUsize::default(),
-    });
-    let through = |m: &LeadModel| LeadModel {
-        entry: m.entry.clone(),
-        client: meter.clone(),
-        page: None,
-    };
-    let lead = LeadModel {
-        page: lead.page.as_deref().map(|p| Arc::new(through(p))),
-        ..through(lead)
-    };
-    let host = Arc::new(Asked(profile.product(), web));
-    let service = profile.product().runs(host);
-    let request = Request {
-        words: words.into(),
-        typed: false,
-        selected: vec![],
-        beside: false,
-        workspace: false,
-        workflows: vec![],
-        before: vec![],
-        aside: words == "hello",
-        after: None,
-    };
-    let mut run = service.start(scope, request).await.unwrap();
-    let mut row = RunView::new(run.key(), words.into());
-    row.live = true;
-    let mut before = BTreeMap::<String, String>::new();
-    let mut story = vec![];
-    let (mut changes, mut changed, mut first) = (0, 0, None);
-    let mut asked = None;
-    let mut look =
-        |row: &RunView, story: &mut Vec<String>, before: &mut BTreeMap<String, String>| {
-            let now = stands(row);
-            let ms = began.elapsed().as_millis() as u64;
-            let mut here = 0;
-            for (at, was) in &*before {
-                match now.get(at) {
-                    Some(is) if is.starts_with(was.as_str()) => {}
-                    Some(is) => {
-                        here += 1;
-                        story.push(format!("{ms} CHANGED {at}: {was} => {is}"));
-                    }
-                    None => {
-                        here += 1;
-                        story.push(format!("{ms} GONE {at}: {was}"));
-                    }
-                }
-            }
-            for (at, is) in &now {
-                if before.contains_key(at) {
-                    continue;
-                }
-                // What comes above something else pushes it down.
-                let above = before.keys().any(|b| b > at && now.contains_key(b));
-                here += usize::from(above);
-                let how = if above { "ABOVE " } else { "" };
-                story.push(format!("{ms} {how}{at}: {is}"));
-            }
-            changes += usize::from(here > 0);
-            changed += here;
-            if !now.is_empty() {
-                first.get_or_insert(ms);
-            }
-            *before = now;
-        };
-    let ended = loop {
-        let state = run.status_now();
-        if run.waits() && asked.is_none() {
-            asked = Some(began.elapsed().as_millis() as u64);
-            story.push(format!("{} THEY SAY: {says}", asked.unwrap()));
-            let key = run.key();
-            drop(run);
-            run = service.reply(key, says.into()).await.unwrap();
-            before.remove("9 asks");
-            continue;
+/// Somebody at their canvas, and what they ask there.
+struct Person {
+    profile: Profile,
+    scope: Scope,
+    lead: LeadModel,
+    host: Arc<Asked>,
+    _link: Window,
+    _held: Box<dyn std::any::Any + Send + Sync>,
+}
+/// One thing they ask: the words, what they say where it asks back, whether
+/// they say it in the chat, and what they change once it is answered, by a
+/// word of what it went by.
+#[derive(Clone, Copy, Default)]
+struct Ask {
+    words: &'static str,
+    says: &'static str,
+    aside: bool,
+    then: Option<(&'static str, &'static str)>,
+}
+
+impl Person {
+    async fn new(lead: &LeadModel, web: Arc<Web>) -> Self {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        Self {
+            scope: link.advance().canvas.scope,
+            host: Arc::new(Asked(profile.product(), web, Arc::default())),
+            lead: lead.clone(),
+            profile,
+            _link: link,
+            _held: Box::new((temp, writer)),
         }
-        if state.closed() || matches!(state, TaskState::Waiting | TaskState::NeedsYou) {
-            break Ok(state);
-        }
-        let events = tokio::time::timeout(Duration::from_secs(240), run.advance(&lead)).await;
-        let events = match events {
-            Ok(Ok(events)) => events,
-            Ok(Err(e)) => break Err(format!("{e:?}")),
-            Err(_) => break Err("Too slow".into()),
-        };
-        for event in events {
-            if let Event::Step(step) = &event {
-                let ms = began.elapsed().as_millis();
-                if !matches!(step, Activity::Model(_)) {
-                    story.push(format!("{ms} ({})", step.words()));
-                }
-            }
-            let part = matches!(event, Event::Part(..));
-            row.fold(Update::Agent(event));
-            if let Some(id) = row.answer.filter(|_| part) {
-                let doc = service.document(scope, id).await.unwrap();
-                row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
-            }
-            look(&row, &mut story, &mut before);
-        }
-    };
-    let done = began.elapsed().as_millis() as u64;
-    row.fold(Update::End(ended.clone().map_err(|_| Error::Unavailable)));
-    if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
-        let doc = service.document(scope, id).await.unwrap();
-        let at = out.join(format!("{:02}", index + 1));
-        keep(&at, words, says, row.asks.as_ref(), &doc);
-        row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
     }
-    look(&row, &mut story, &mut before);
-    let searches = |a: &&Activity| matches!(a, Activity::Search(_));
-    let calls = meter.calls.lock().unwrap().clone();
-    let told = json!({
-        "asked": words, "ended": format!("{ended:?}"),
-        "first": first, "waited_at": asked, "done": done,
-        "changes": changes, "pieces_changed": changed,
-        "searches": row.activity.iter().filter(searches).count(),
-        "pages": row.pages, "cost": meter.cost.load(Ordering::Relaxed),
-        "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>(),
-        "story": story, "calls": calls,
-    });
-    profile.product().close().await.unwrap();
-    told
+
+    async fn asks(&self, ask: Ask, out: PathBuf) {
+        let Ask { words, says, .. } = ask;
+        let scope = self.scope;
+        let began = Instant::now();
+        let meter = Arc::new(Meter {
+            lead: self.lead.clone(),
+            began,
+            calls: Mutex::default(),
+            cost: AtomicUsize::default(),
+        });
+        let through = |m: &LeadModel| LeadModel {
+            entry: m.entry.clone(),
+            client: meter.clone(),
+            page: None,
+        };
+        let lead = LeadModel {
+            page: self.lead.page.as_deref().map(|p| Arc::new(through(p))),
+            ..through(&self.lead)
+        };
+        let service = self.profile.product().runs(self.host.clone());
+        let request = Request {
+            words: words.into(),
+            typed: false,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+            aside: ask.aside,
+            after: None,
+        };
+        let mut run = service.start(scope, request).await.unwrap();
+        let key = run.key();
+        self.host.2.begins(key, words, run.control());
+        let mut row = RunView::new(key, words.into());
+        row.live = true;
+        let mut before = BTreeMap::<String, String>::new();
+        let mut story = vec![];
+        let (mut changes, mut changed, mut first) = (0, 0, None);
+        let mut asked = None;
+        let mut then = ask.then;
+        let mut answered = None;
+        let mut look =
+            |row: &RunView, story: &mut Vec<String>, before: &mut BTreeMap<String, String>| {
+                let now = stands(row);
+                let ms = began.elapsed().as_millis() as u64;
+                let mut here = 0;
+                for (at, was) in &*before {
+                    match now.get(at) {
+                        Some(is) if is.starts_with(was.as_str()) => {}
+                        Some(is) => {
+                            here += 1;
+                            story.push(format!("{ms} CHANGED {at}: {was} => {is}"));
+                        }
+                        None => {
+                            here += 1;
+                            story.push(format!("{ms} GONE {at}: {was}"));
+                        }
+                    }
+                }
+                for (at, is) in &now {
+                    if before.contains_key(at) {
+                        continue;
+                    }
+                    // What comes above something else pushes it down.
+                    let above = before.keys().any(|b| b > at && now.contains_key(b));
+                    here += usize::from(above);
+                    let how = if above { "ABOVE " } else { "" };
+                    story.push(format!("{ms} {how}{at}: {is}"));
+                }
+                changes += usize::from(here > 0);
+                changed += here;
+                if !now.is_empty() {
+                    first.get_or_insert(ms);
+                }
+                *before = now;
+                changes
+            };
+        let ended = loop {
+            let state = run.status_now();
+            let ms = began.elapsed().as_millis() as u64;
+            if run.waits() && asked.is_none() {
+                asked = Some(ms);
+                story.push(format!("{ms} THEY SAY: {says}"));
+                drop(run);
+                run = service.reply(key, says.into()).await.unwrap();
+                self.host.2.begins(key, words, run.control());
+                before.remove("9 asks");
+                continue;
+            }
+            if state.closed() || matches!(state, TaskState::Waiting | TaskState::NeedsYou) {
+                let layout = row.document.as_ref().map(|doc| doc.layout());
+                let by = layout.map(|layout| layout.by).unwrap_or_default();
+                let change = then.take().and_then(|(word, is)| {
+                    let was = by.iter().find(|by| by.contains(word))?;
+                    Some(format!("Not “{was}”, but “{is}”."))
+                });
+                let Some(change) = change else {
+                    break Ok(state);
+                };
+                let moved = look(&row, &mut story, &mut before);
+                answered = Some(json!({"done": ms, "changes": moved,
+                    "cost": meter.cost.load(Ordering::Relaxed),
+                    "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>()}));
+                story.push(format!("{ms} THEY CHANGE: {change}"));
+                drop(run);
+                run = service.reply(key, change).await.unwrap();
+                self.host.2.begins(key, words, run.control());
+                continue;
+            }
+            let events = tokio::time::timeout(Duration::from_secs(240), run.advance(&lead)).await;
+            let events = match events {
+                Ok(Ok(events)) => events,
+                Ok(Err(e)) => break Err(format!("{e:?}")),
+                Err(_) => break Err("Too slow".into()),
+            };
+            for event in events {
+                if let Event::Step(step) = &event {
+                    let ms = began.elapsed().as_millis();
+                    if !matches!(step, Activity::Model(_)) {
+                        story.push(format!("{ms} ({})", step.words()));
+                    }
+                }
+                let part = matches!(event, Event::Part(..));
+                row.fold(Update::Agent(event));
+                if let Some(id) = row.answer.filter(|_| part) {
+                    let doc = service.document(scope, id).await.unwrap();
+                    row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+                }
+                look(&row, &mut story, &mut before);
+            }
+            if run.status_now().closed() {
+                self.host.2.ended(key);
+            }
+        };
+        self.host.2.ended(key);
+        let done = began.elapsed().as_millis() as u64;
+        row.fold(Update::End(ended.clone().map_err(|_| Error::Unavailable)));
+        if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
+            let doc = service.document(scope, id).await.unwrap();
+            keep(&out, words, says, row.asks.as_ref(), &doc);
+            row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+        }
+        look(&row, &mut story, &mut before);
+        let searches = |a: &&Activity| matches!(a, Activity::Search(_));
+        let calls = meter.calls.lock().unwrap().clone();
+        let told = json!({
+            "asked": words, "ended": format!("{ended:?}"),
+            "first": first, "waited_at": asked, "done": done, "before_the_change": answered,
+            "changes": changes, "pieces_changed": changed,
+            "searches": row.activity.iter().filter(searches).count(),
+            "pages": row.pages, "cost": meter.cost.load(Ordering::Relaxed),
+            "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>(),
+            "story": story, "calls": calls,
+        });
+        let file = out.with_extension("json");
+        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+    }
+
+    async fn leaves(self) {
+        self.profile.product().close().await.unwrap();
+    }
 }
 
 #[test]
 #[ignore = "asks the live model of a local service, and the open web"]
 fn twelve_everyday_questions() {
+    #[cfg(target_os = "macos")]
+    browser::alone("questions");
+    #[cfg(not(target_os = "macos"))]
+    questions();
+}
+
+/// A trip is drawn on the canvas. Meanwhile they ask something else in the
+/// chat, and say there what belongs to the trip. Then they change what the
+/// trip went by.
+#[test]
+#[ignore = "asks the live model of a local service, and the open web"]
+fn three_side_by_side() {
+    #[cfg(target_os = "macos")]
+    browser::alone("beside");
+    #[cfg(not(target_os = "macos"))]
+    beside();
+}
+
+fn beside() {
+    with(|web, out, _| async move {
+        let person = Person::new(&live().await, web).await;
+        let trip = Ask {
+            words: "plan a weekend in Kraków in January for me and my wife, from Warsaw by train, up to 1500 zł",
+            says: "decide yourself",
+            then: Some(("night", "two nights, Friday to Sunday")),
+            ..Ask::default()
+        };
+        let talk = |words| Ask {
+            words,
+            says: "decide yourself",
+            aside: true,
+            ..Ask::default()
+        };
+        let later = |after, ask, name: &str| {
+            let (person, out) = (&person, out.join(name));
+            async move {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                person.asks(ask, out).await;
+            }
+        };
+        tokio::join!(
+            later(0, trip, "trip"),
+            later(1_000, talk("how long is the Nile, look it up"), "river"),
+            later(
+                2_500,
+                talk("we don't eat meat, and only direct trains please"),
+                "told"
+            ),
+        );
+        person.leaves().await;
+    });
+}
+
+fn questions() {
+    with(|web, out, cases| ask(cases, out, web));
+}
+
+/// Runs it at home, with the pages that were kept.
+fn with<F>(it: impl FnOnce(Arc<Web>, PathBuf, Vec<usize>) -> F + Send + 'static)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    at_home();
     let folder = |name: &str| {
         let folder = PathBuf::from(std::env::var(name).unwrap());
         std::fs::create_dir_all(&folder).unwrap();
@@ -662,32 +868,93 @@ fn twelve_everyday_questions() {
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(async {
-        let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
-        routes.set_app_proxy(None);
-        let web = Arc::new(Web {
-            reader: zephium_public_fetch::PublicReader::new(Default::default(), routes.clone()),
-            routes,
-            plain: reqwest::Client::new(),
-            kept,
-        });
-        let lead = live().await;
-        let next = AtomicUsize::new(0);
-        let worker = || async {
-            loop {
-                let index = next.fetch_add(1, Ordering::SeqCst);
-                if index >= ASKED.len() {
-                    break;
-                }
-                if !cases.is_empty() && !cases.contains(&(index + 1)) {
-                    continue;
-                }
-                let told = once(&lead, web.clone(), index, &out).await;
-                let file = out.join(format!("{:02}.json", index + 1));
-                std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
-            }
-        };
-        tokio::join!(worker(), worker(), worker());
+    #[cfg(target_os = "macos")]
+    browser::with(&runtime, |pages| async move {
+        it(Arc::new(Web::new(kept, pages)), out, cases).await
     });
+    #[cfg(not(target_os = "macos"))]
+    runtime.block_on(async { it(Arc::new(Web::new(kept)), out, cases).await });
     eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
+}
+
+/// Somebody in Poland whose computer speaks English.
+fn at_home() {
+    zephium_search::Home {
+        country: "PL".into(),
+        currency: "PLN".into(),
+        name: "Poland".into(),
+        there: vec!["Polska".into()],
+        signs: vec!["zł".into()],
+    }
+    .set();
+}
+
+async fn ask(cases: Vec<usize>, out: PathBuf, web: Arc<Web>) {
+    let lead = live().await;
+    let next = AtomicUsize::new(0);
+    let worker = || async {
+        loop {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            if index >= ASKED.len() {
+                break;
+            }
+            if !cases.is_empty() && !cases.contains(&(index + 1)) {
+                continue;
+            }
+            let (words, says) = ASKED[index];
+            let ask = Ask {
+                words,
+                says,
+                aside: words == "hello",
+                then: None,
+            };
+            let person = Person::new(&lead, web.clone()).await;
+            person
+                .asks(ask, out.join(format!("{:02}", index + 1)))
+                .await;
+            person.leaves().await;
+        }
+    };
+    tokio::join!(worker(), worker(), worker());
+}
+
+/// Reads the addresses in the file `ASKED_PAGES` as a run would, first with
+/// the reader and then, where that is turned away, in a browser.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens pages of the open web"]
+fn pages_that_want_a_browser() {
+    browser::alone("pages");
+}
+
+#[cfg(target_os = "macos")]
+fn pages() {
+    let list = std::fs::read_to_string(std::env::var("ASKED_PAGES").unwrap()).unwrap();
+    let kept = PathBuf::from(std::env::var("ASKED_WEB").unwrap());
+    std::fs::create_dir_all(&kept).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    browser::with(&runtime, |pages| async move {
+        let web = Arc::new(Web::new(kept, pages));
+        let key = Key {
+            profile: zephium_core::ids::ProfileId::generate(),
+            space: p::SpaceId::generate(),
+            workspace: p::WorkspaceId::generate(),
+            run: ResourceId::generate(),
+        };
+        let mut reads = tokio::task::JoinSet::new();
+        for url in list.lines().map(str::to_owned) {
+            let web = web.clone();
+            reads.spawn(async move {
+                let began = Instant::now();
+                let (mut page, mut how) = (web.page(&url).await, "read");
+                if web.opens(&url) {
+                    (page, how) = (web.open(key, &url).await, "opened");
+                }
+                let words =
+                    found(&page).map_or(0, |f| f.passages.iter().map(|p| p.text.len()).sum());
+                println!("{how} {words} bytes in {:?}: {url}", began.elapsed());
+            });
+        }
+        while reads.join_next().await.is_some() {}
+    });
 }

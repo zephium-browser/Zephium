@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::answer::written;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
 use futures_util::future::BoxFuture;
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 use tokio::task::JoinSet;
 use zephium_core::work::model::{
     WorkModelError, WorkModelMessage, WorkModelPart, WorkModelReasoning, WorkModelRequest,
@@ -21,6 +21,8 @@ const BRIEF: usize = 48 * 1024;
 const EARLY: Duration = Duration::from_secs(6);
 /// What is read of a search that asks for no number.
 const READS: usize = 3;
+/// Pages one run opens in a browser because they show themselves to no reader.
+const MAX_OPENED: u8 = 8;
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -31,6 +33,8 @@ pub(super) enum Landed {
     /// A page the run opened, read for its words.
     Page(Selection, Box<Card>, String, Found, Shown),
     Result(CardId, String, Result<Found>),
+    /// A result that kept the reader out, read in a browser.
+    Opened(CardId, String, Result<Found>),
     /// The answer read a second time against its pages.
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
 }
@@ -46,6 +50,10 @@ pub(super) struct Work {
     cards: std::collections::HashSet<CardId>,
     urls: std::collections::HashSet<String>,
     since: Option<Instant>,
+    /// Results open in a browser now, with what the reader got of them, and
+    /// since when the first of them is.
+    opening: HashMap<String, Option<Found>>,
+    opened: Option<Instant>,
     /// Pages that were read and are still looked at. Nobody waits for them.
     looks: JoinSet<(CardId, Citation, Shown)>,
     /// Pages just read, whose best line is still to be found. Nobody waits
@@ -358,10 +366,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .fetches
                 .iter()
                 .any(|(search, _)| !served(*search));
-        Some(
-            (since + patience(self.pages(), searching))
-                .min(self.began + self.waited + RESEARCH_TIME),
-        )
+        let mut late = since + patience(self.pages(), searching);
+        // A page that has to load whole takes longer. Where a price is wanted
+        // it is mostly the one that has it.
+        if let Some(opened) = self.work.opened
+            && !self.work.opening.is_empty()
+        {
+            let matters = self.pages() < READS || self.wants_prices();
+            late = late.max(opened + Duration::from_secs(if matters { 15 } else { 6 }));
+        }
+        Some(late.min(self.began + self.waited + RESEARCH_TIME))
+    }
+
+    /// Whether what they ask hangs on what something costs today.
+    fn wants_prices(&self) -> bool {
+        let mut guides = self.state.guides.iter();
+        guides.any(|g| matches!(&**g, "Shop" | "Trip"))
+            || evidence::priced(&self.state.words())
+            || self.queries.iter().any(|q| evidence::asks_price(q))
     }
 
     pub(super) async fn give_up_waiting(&mut self) -> Result<()> {
@@ -525,7 +547,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     if found.blocked() {
                         return Err(Error::Invalid);
                     }
-                    if found.passages.iter().map(|p| p.text.len()).sum::<usize>() < PAGE_LEAST {
+                    if found.length() < PAGE_LEAST || found.hides_prices(&url) {
                         return Err(Error::Unavailable);
                     }
                     Ok(found)
@@ -663,9 +685,40 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Err(e) => Err(e),
                 }
             }
-            Landed::Result(search, url, found) => {
+            // It shows itself only to a browser, so it is opened in one, and
+            // the next result is read meanwhile.
+            Landed::Result(search, url, found)
+                if (found.as_ref()).map_or_else(
+                    |why| matches!(why, Error::Invalid | Error::Unavailable),
+                    |page| {
+                        !page.blocked() && (page.length() < PAGE_LEAST || page.hides_prices(&url))
+                    },
+                ) && self.opened < MAX_OPENED
+                    && self.host.opens(&url) =>
+            {
+                self.trace(|| "result opened".into());
+                self.opened += 1;
+                self.work.opening.insert(url.clone(), found.ok());
+                self.work.opened.get_or_insert_with(Instant::now);
+                (self.events).push(Event::Result(search, url.clone(), Fetch::Opening));
+                let (host, key) = (self.host.clone(), self.key());
+                self.work.jobs.spawn(async move {
+                    let read = host.open_result(key, url.clone());
+                    let found = tokio::time::timeout(Duration::from_secs(40), read).await;
+                    Landed::Opened(search, url, found.unwrap_or(Err(Error::Unavailable)))
+                });
+                self.choose(search, 1).await
+            }
+            Landed::Result(search, url, found) | Landed::Opened(search, url, found) => {
                 self.state.fetches.retain(|(_, u)| *u != url);
                 self.work.urls.remove(&url);
+                let before = self.work.opening.remove(&url);
+                let opened = before.is_some();
+                // What the reader got of it is better than nothing.
+                let found = found.or_else(|why| before.flatten().ok_or(why));
+                if self.work.opening.is_empty() {
+                    self.work.opened = None;
+                }
                 let Ok(item) = card(&self.product, self.key().scope(), search).await else {
                     return Ok(());
                 };
@@ -675,7 +728,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 };
                 self.trace(|| {
                     format!(
-                        "result {}",
+                        "{} {}",
+                        if opened { "opened result" } else { "result" },
                         if kept.is_ok() { "read" } else { "not readable" }
                     )
                 });
@@ -694,7 +748,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ) => {
                         self.events.push(Event::Result(search, url, Fetch::Failed));
                         // Another result of the same search takes its place.
-                        self.choose(search, 1).await?;
+                        if !opened {
+                            self.choose(search, 1).await?;
+                        }
                     }
                     Err(e) => return Err(e),
                 }
@@ -906,6 +962,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 results: self.host.reads_results(),
                 unnamed: self.state.chat.unnamed,
                 memories: !self.state.chat.memories.is_empty(),
+                others: !self.state.chat.others.is_empty(),
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
@@ -1065,7 +1122,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // What was written so far was a word on the way to it.
         let named = matches!(
             call.name.as_str(),
-            "name_workspace" | "ask_person" | "put_on_canvas"
+            "name_workspace" | "ask_person" | "put_on_canvas" | "tell_work"
         );
         turn.gathers |= !(shows || named || self.stands);
         let complete = shows
@@ -1148,6 +1205,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::PutOnCanvas {} => {
                 r.body = json!("Your answer stands on their canvas, and the chat points to it.");
+            }
+            Tool::TellWork { .. } => {
+                r.body = json!("It has heard them and takes it in. Say so in one short sentence, in their language, and end.");
             }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {
