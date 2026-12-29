@@ -23,6 +23,7 @@ mod evening;
 mod extensions;
 mod field;
 mod first;
+pub(super) mod form;
 mod library;
 pub(super) mod search;
 mod sessions;
@@ -100,6 +101,7 @@ const SCENES: &[(&str, Play)] = &[
     ("several", search::several),
     ("guided", search::guided),
     ("first", first::scenes),
+    ("form", form::scenes),
     ("upgrade", first::upgrade),
     ("exported", first::exported),
     ("faces", settings::faces),
