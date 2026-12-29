@@ -31,9 +31,9 @@ use wry::{DownloadPolicy, WebViewBuilder};
 use crate::navigation_epoch::{NavigationEpochTracker, NavigationTransition};
 use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use zephium_core::ports::engine::NavigationFailureReason;
-use zephium_core::ports::engine::{EngineEvent, Partition, RunAt, UserScript, World};
+use zephium_core::ports::engine::{
+    EngineEvent, NavigationFailureReason, Partition, RunAt, UserScript, World,
+};
 
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
@@ -2421,15 +2421,15 @@ impl EngineHost {
         // event; chrome uses it to explain a failed address the person asked
         // for, in place of WebKit's blank or WebView2's own error page.
         // WebView2 can put its error document in place of the shown page;
-        // the failure handler names that navigation for its Failed event.
-        let replaced_navigation = Rc::new(Cell::new(None::<wry::NavigationId>));
+        // keep the reason and replacement tied to the same native event.
+        let reported_failure = Rc::new(Cell::new(None));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let failure_permit = load_permit.clone();
             let failure_sink = on_load.clone();
             let failure_id = load_id.clone();
             let failure_certificates = Rc::downgrade(&certificates);
-            let failure_replaced = replaced_navigation.clone();
+            let reported = reported_failure.clone();
             let failure_navigation = navigation.clone();
             builder =
                 builder.with_navigation_failure_handler(move |navigation, reason, document| {
@@ -2468,8 +2468,8 @@ impl EngineHost {
                         wry::FailedDocument::Replaced { url } => Some(url),
                         wry::FailedDocument::Kept | wry::FailedDocument::Refused { .. } => None,
                     };
-                    failure_replaced.set(replaced.is_some().then_some(navigation));
                     let replaced_page = replaced.is_some();
+                    reported.set(Some((navigation, replaced_page, reason)));
                     let url = matches!(reason, NavigationFailureReason::Certificate(_))
                         .then(|| failure_certificates.upgrade()?.refused_url())
                         .flatten()
@@ -2610,7 +2610,10 @@ impl EngineHost {
                     if let Some(request) = request {
                         load_permit.emit(&on_load, EngineEvent::NavigationFailed { id, request });
                     }
-                    let replaced = replaced_navigation.take() == Some(event.id);
+                    let (_, replaced, reason) = reported_failure
+                        .take()
+                        .filter(|(id, _, _)| *id == event.id)
+                        .unwrap_or((event.id, false, NavigationFailureReason::Other));
                     // WebKit stops a load whose sign-in was turned down
                     // without saying why; the page says it, as on Windows.
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2630,10 +2633,8 @@ impl EngineHost {
                     let ending = if event.phase == wry::NavigationEventPhase::Cancelled && !declined
                     {
                         super::navigation::FailedNavigationEnd::Cancelled
-                    } else if replaced {
-                        super::navigation::FailedNavigationEnd::PageReplaced
                     } else {
-                        super::navigation::FailedNavigationEnd::Failed
+                        super::navigation::FailedNavigationEnd::Failed { replaced, reason }
                     };
                     queue_navigation_failure(
                         id,
@@ -3590,12 +3591,20 @@ impl EngineHost {
                     );
                 }
             };
-            if crate::platform::imp::document::install(&view, event_permit.clone(), link).is_err() {
+            if let Err(error) =
+                crate::platform::imp::document::open(&view, url, event_permit.clone(), link)
+            {
+                navigation.fail_synchronous(epoch);
+                eprintln!(
+                    "view-create: document setup failed hr={:#x}",
+                    error.code().0
+                );
                 event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
                 return None;
             }
         }
-        if let Err(error) = if native_popup {
+        // The Windows viewer already issued its marked request above.
+        if let Err(error) = if native_popup || (cfg!(windows) && local_pdf) {
             Ok(())
         } else {
             match restored {
