@@ -16,6 +16,7 @@ mod capture;
 mod cards;
 mod companion;
 mod connect;
+mod conversation;
 pub mod creature;
 mod day;
 pub mod downloads;

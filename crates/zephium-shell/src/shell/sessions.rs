@@ -2,6 +2,8 @@
 //! what it changed and what it serves.
 
 mod asks;
+#[cfg(test)]
+mod cost;
 pub(super) mod diff;
 mod field;
 mod files;
@@ -14,7 +16,6 @@ mod programs;
 mod start;
 mod turns;
 mod whole;
-mod words;
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub(super) use asks::Pick;
@@ -37,6 +38,7 @@ use zephium_canvas::Canvas;
 use zephium_host::cards::outside::protocol;
 use zephium_ui::tokens::ActiveLook as _;
 
+use super::conversation::{pace, page, rows};
 use super::{Place, Shell};
 use crate::model::{CanvasBounds as _, CardId};
 
