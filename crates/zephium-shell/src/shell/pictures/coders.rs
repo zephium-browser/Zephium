@@ -253,6 +253,21 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         picture(shots, made, looks)?;
         tell(shots, sink(card, at), Some(made), camera, name)?;
     }
+    // It asks before the next change, in the column beside its page.
+    let mut asks = sink(card, 100);
+    asks.asks("“Sun”: Let it sink slower.", &[])
+        .says("I’ll let the sun take longer, and keep the title after it.");
+    let change = agent::RequestKind::Edit {
+        files: vec!["/Users/ada/low-tide/index.html".into()],
+        diff: Some(format!("{FIX}\n{PAGE}")),
+        reason: None,
+    };
+    let answers = [
+        ("Allow once", agent::OptionKind::AllowOnce),
+        ("Decline", agent::OptionKind::Deny),
+    ];
+    asks.wants(change, &answers);
+    tell(shots, asks, Some(made), camera, "asks")?;
     Ok(())
 }
 

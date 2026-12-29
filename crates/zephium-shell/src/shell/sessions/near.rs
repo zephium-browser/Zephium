@@ -666,10 +666,13 @@ impl SessionLayer {
             .asked(work, false, s, cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.trouble(work, s, cx));
+        // In a column, what it asks takes the place of what it did so far.
+        let asks = work.beside && below.is_some();
         let words = div()
             .flex_none()
             .w(s.at(SAID))
             .map(|el| match work.beside {
+                true if asks => el,
                 true => el.max_h(s.at(room - 120.)),
                 false => el.h(s.at(room)),
             })
@@ -681,6 +684,7 @@ impl SessionLayer {
                     .relative()
                     .flex_initial()
                     .min_h_0()
+                    .when(asks, |el| el.max_h(s.at(88.)))
                     .overflow_hidden()
                     .child(
                         div()
@@ -748,7 +752,7 @@ impl SessionLayer {
                         false => el.items_start().gap(s.at(GAP)),
                     })
                     .child(words)
-                    .child(did),
+                    .when(!asks, |el| el.child(did)),
             );
         self.opens(work.card, "work", body, cx)
     }
