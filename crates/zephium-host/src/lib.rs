@@ -44,6 +44,7 @@ pub use zephium_import::launcher as exported;
 pub mod clipboard;
 pub mod credentials;
 pub mod downloads;
+pub mod folders;
 pub mod history;
 pub mod owner;
 pub mod page_tools;

@@ -23,6 +23,20 @@ struct Keys {
 }
 
 pub(super) fn install(core: &CardHost, launch: Rc<Launch>, panel: Panel, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        let kept = core.profile().folders();
+        // For a Mac every build that no team signed is another app, and it
+        // would ask for that one while somebody types: what was answered to it
+        // counts until it quits.
+        let lasts = zephium_system::signed();
+        let answers = if lasts {
+            kept.read()
+        } else {
+            Default::default()
+        };
+        let keep = move |all: &_| !lasts || kept.write(all);
+        zephium_shell::launcher::remember(cx, std::env::home_dir(), answers, keep);
+    }
     let kept = core.profile().own_keys();
     let keymap = core.profile().settings.latest().value.keymap.clone();
     let table = kept.read(&keymap);

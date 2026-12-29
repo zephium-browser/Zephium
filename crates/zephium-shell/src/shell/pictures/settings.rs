@@ -56,6 +56,37 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The switch for pictures of documents, for every answer to the system.
+pub(super) fn allowed(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::launcher::remember;
+    use zephium_host::folders::{Answers, Folder};
+    let answers = |yes: &[Folder], no: &[Folder]| Answers {
+        yes: yes.to_vec(),
+        no: no.to_vec(),
+    };
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::General, cx);
+    })?;
+    shots.rest()?;
+    for (name, answers) in [
+        ("off", Answers::default()),
+        ("on", answers(&Folder::ALL, &[])),
+        ("some", answers(&Folder::ALL[1..], &Folder::ALL[..1])),
+        ("refused", answers(&[], &Folder::ALL)),
+    ] {
+        shots.bench.update(|s, w, cx| {
+            remember(cx, Some("/Users/maya".into()), answers, |_| true);
+            let words = "launcher show pictures of documents preview thumbnail files pdf desktop downloads folders";
+            s.land_setting(Group::General, words, w, cx);
+        })?;
+        shots.rest()?;
+        shots.bench.cx.advance_clock(Duration::from_secs(3));
+        shots.take(name)?;
+    }
+    Ok(())
+}
+
 /// The keys over every app as they can stand, and what is said about the
 /// clipboard. No key is taken, and the clipboard is one of its own.
 pub(super) fn everywhere(shots: &mut Shots) -> anyhow::Result<()> {

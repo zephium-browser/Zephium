@@ -36,6 +36,7 @@ mod destinations;
 mod everywhere;
 mod general;
 mod languages;
+mod launcher;
 mod making;
 mod permissions;
 mod shortcuts;

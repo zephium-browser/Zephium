@@ -869,6 +869,9 @@ impl Profile {
     pub fn own_keys(&self) -> crate::own_keys::OwnKeys {
         crate::own_keys::OwnKeys::new(&self.store)
     }
+    pub fn folders(&self) -> crate::folders::Folders {
+        crate::folders::Folders::new(&self.store)
+    }
     pub fn take_windows(&mut self) -> Vec<SavedWindow> {
         std::mem::take(&mut self.saved)
     }

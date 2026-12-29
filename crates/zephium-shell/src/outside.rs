@@ -3,7 +3,8 @@
 
 #[cfg(not(test))]
 pub use zephium_system::{
-    display_off, hide, lock, open_allows, open_app, open_file, open_pane, quit, reveal, sleep,
+    display_off, hide, lock, may_look_into, open_allows, open_app, open_file, open_pane, quit,
+    reveal, sleep,
 };
 
 /// Brings back what somebody was in.
@@ -60,6 +61,15 @@ mod noted {
 
     pub fn open_allows(_: Allows) {
         note("pane", "allows");
+    }
+
+    /// Only in a folder of the test itself: in one of a person their system
+    /// would ask them.
+    pub fn may_look_into(folder: &std::path::Path) -> Option<bool> {
+        assert!(folder.starts_with(std::env::temp_dir()), "{folder:?}");
+        let name = folder.file_name().unwrap_or_default();
+        note("look into", &name.to_string_lossy());
+        zephium_system::may_look_into(folder)
     }
 
     pub fn go_back(to: &Before) -> bool {
