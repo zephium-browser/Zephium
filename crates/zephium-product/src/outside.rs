@@ -93,6 +93,9 @@ pub struct Conversation {
     /// Stable across continuing the native conversation on a new card.
     #[serde(default)]
     copy_id: Option<ResourceId>,
+    /// The task that was finished when this was brought in.
+    #[serde(default)]
+    finished: Option<ResourceId>,
     #[serde(default)]
     pub waiting: Option<Waiting>,
     pub title: String,

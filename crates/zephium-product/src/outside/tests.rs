@@ -173,6 +173,85 @@ async fn one_goes_on_where_its_copy_was_put_away() {
 }
 
 #[tokio::test]
+async fn what_is_brought_in_finishes_its_task_unless_more_belongs_to_it() {
+    use zephium_core::tasks::TaskStep;
+    let (_dir, p, s) = setup().await;
+    let project = tempfile::tempdir().unwrap();
+    let folder = project.path().canonicalize().unwrap();
+    std::fs::write(folder.join("notes"), "before").unwrap();
+    let mut driver = Sessions::new(p.clone(), agent::HostConfig::Fake);
+    let edit = async |e| {
+        let at = p.snapshot(s).await.unwrap().revision;
+        p.edit(s, at, CanvasEdit::Planner(e)).await
+    };
+    let state = async |id| {
+        let WorkView::Plan(page, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+            panic!()
+        };
+        page.rows.into_iter().find(|r| r.task == id).unwrap().state
+    };
+    let doer = coding(&agent::Provider::Codex, folder.clone()).unwrap();
+    let one = crate::work::tests::step(doer, vec![]);
+    edit(PlannerEdit::Accept(vec![one])).await.unwrap();
+    let job = p.work_queue().await.unwrap().next.unwrap();
+    let id = job.item.task;
+    let words = Message {
+        words: "Sort them".into(),
+        ..Default::default()
+    };
+    let key = driver.assigned(job, words).await.unwrap();
+    drain_turns(&mut driver, 1).await;
+    assert_eq!(state(id).await, WorkState::Review);
+    let rows = p.conversations(s).await.unwrap();
+    let row = rows.into_iter().find(|r| r.0 == key).unwrap().2;
+    std::fs::write(row.copy.unwrap().folder.join("notes"), "after").unwrap();
+
+    let bring = async || {
+        let seen = driver.preview_joining(key).await.unwrap().seen;
+        driver.join(key, seen).await.unwrap();
+        assert_eq!(std::fs::read(folder.join("notes")).unwrap(), b"after");
+    };
+    bring().await;
+    assert_eq!(state(id).await, WorkState::Done);
+    driver.take_back_join(key).await.unwrap();
+    assert_eq!(state(id).await, WorkState::Review);
+    assert_eq!(std::fs::read(folder.join("notes")).unwrap(), b"before");
+
+    // One the person finished by hand meanwhile is theirs to open again.
+    edit(PlannerEdit::Change(vec![id], TaskChange::Complete))
+        .await
+        .unwrap();
+    bring().await;
+    driver.take_back_join(key).await.unwrap();
+    assert_eq!(state(id).await, WorkState::Done);
+    edit(PlannerEdit::Change(vec![id], TaskChange::Reopen))
+        .await
+        .unwrap();
+    assert_eq!(state(id).await, WorkState::Review);
+
+    // Something else is still to be done for it.
+    let step = TaskStep {
+        id: ResourceId::generate().to_string(),
+        title: "Tell the others".into(),
+        completed: false,
+    };
+    p.on_worker(move |w| {
+        let View::Task(mut task) = w.read(s, Query::Task(id))? else {
+            return Err(Error::Missing);
+        };
+        task.plan.steps.push(step);
+        let base = w.store.current_revision()?;
+        w.edit(s, base, CanvasEdit::Planner(PlannerEdit::Update(task)))
+    })
+    .await
+    .unwrap();
+    bring().await;
+    assert_eq!(state(id).await, WorkState::Review);
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn one_begins_freely_only_where_nothing_of_theirs_lies() {
     use agent::{HostConfig, Launch, Provider};
     let (_dir, p, s) = setup().await;

@@ -329,6 +329,21 @@ impl Walk<'_> {
                     anyhow::Ok(())
                 })??;
             }
+            // As chosen in the field: how much it may do.
+            "mode" => {
+                use zephium_host::cards::outside::protocol;
+                let mode = protocol::ModeId(rest.into());
+                self.at(here).update(|s, _, cx| {
+                    if let Some(new) = &mut s.working.new {
+                        new.mode = Some(mode);
+                        return cx.notify();
+                    }
+                    if let Some(card) = s.working.chosen {
+                        let mode = protocol::ConfigChange::Mode(mode);
+                        s.configure_session(card, mode, cx);
+                    }
+                })?;
+            }
             "offer" => {
                 let (who, rest) = rest.split_once(' ').context("to whom")?;
                 let (folder, title) = rest.split_once(' ').context("which task")?;
@@ -587,6 +602,10 @@ impl Walk<'_> {
                     s.pick_spot(page, w, cx);
                 }
                 "bring" => s.session_intent(&I::Join(card), w, cx),
+                "part" => s.session_intent(&I::Part(card), w, cx),
+                "look" => s.session_intent(&I::Look(card), w, cx),
+                "open" => s.session_intent(&I::Open(card), w, cx),
+                "file" => s.session_intent(&I::File(card, 0), w, cx),
                 "read" => {
                     let work = s.session_layer.read(cx).work(card);
                     let page = work.and_then(|w| w.unread.first()).map(|one| one.page);
