@@ -40,6 +40,8 @@ use opened::Editor;
 pub(super) struct TodayBadge {
     key: Option<(p::Scope, p::Revision, Date)>,
     label: Option<gpui::SharedString>,
+    /// The order the person gave them.
+    order: HashMap<ResourceId, usize>,
     read: Option<gpui::Task<()>>,
 }
 
@@ -51,6 +53,12 @@ impl TodayBadge {
         let count = page.rows.iter().filter(due).count();
         let more = page.more && count == page.rows.len();
         self.label = (count > 0).then(|| format!("{count}{}", if more { "+" } else { "" }).into());
+        self.order = page
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id, i))
+            .collect();
         self.read = None;
     }
 }
@@ -62,6 +70,12 @@ impl Shell {
             .key
             .filter(|(scope, _, date)| *scope == self.store.scope().0 && *date == self.today())?;
         badge.label.clone()
+    }
+
+    /// Where a task stands among those of today.
+    pub(super) fn place_today(&self, id: ResourceId) -> usize {
+        let order = &self.places.today_badge.order;
+        order.get(&id).copied().unwrap_or(usize::MAX)
     }
 
     pub(in crate::shell) fn refresh_today_badge(&mut self, cx: &mut Context<Self>) {
@@ -77,6 +91,7 @@ impl Shell {
         }
         if badge.key.is_some_and(|(old, ..)| old != scope) {
             badge.label = None;
+            badge.order.clear();
         }
         badge.key = Some(key);
         badge.read = Some(cx.spawn(async move |weak, cx| {
@@ -334,7 +349,8 @@ impl Planner {
     fn before_any(&self, id: ResourceId, before: Option<ResourceId>) -> Change {
         let someday = |id: ResourceId| self.rows().iter().any(|t| t.id == id && t.someday);
         let ids = self.ids(id);
-        let there = before.map_or(self.rows().iter().any(|t| t.someday), someday);
+        // Before nothing it goes to the end of those it is among.
+        let there = before.map_or(ids.first().is_some_and(|id| someday(*id)), someday);
         if ids.iter().all(|id| someday(*id) == there) {
             let list = if there { List::Someday } else { List::Anytime };
             Change::Before(list, before)
@@ -343,6 +359,17 @@ impl Planner {
         } else {
             Change::Schedule(None, None)
         }
+    }
+    /// The rows that stand together with this one, and the line they begin at.
+    fn group_around(&self, at: usize) -> Option<(usize, Vec<usize>)> {
+        let line = self.lines.iter().position(|l| *l == Line::Task(at))?;
+        let row = |l: &Line| match l {
+            Line::Task(at) => Some(*at),
+            _ => None,
+        };
+        let above = self.lines[..line].iter().rev().map_while(row).count();
+        let from = line - above;
+        Some((from, self.lines[from..].iter().map_while(row).collect()))
     }
     fn ids(&self, id: ResourceId) -> Vec<ResourceId> {
         if self.selected.contains(&id) {

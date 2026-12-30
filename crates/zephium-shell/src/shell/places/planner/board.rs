@@ -27,8 +27,11 @@ pub(super) struct Carried {
     pub id: Option<ResourceId>,
     /// How high it is, which is the room the others make.
     pub high: Pixels,
-    /// The column, and the one it comes before. A list is one column.
+    /// The column, and the one it comes before. In a list each group is one,
+    /// known by the line it begins at.
     pub over: Option<(usize, Option<ResourceId>)>,
+    /// The row of the list under it. Past the last it is none.
+    pub under: Option<Option<usize>>,
     pub day: Option<i32>,
     /// It was let go, and keeps its place until the list says so too.
     pub lands: bool,
@@ -365,11 +368,99 @@ impl Shell {
         if moves {
             self.drop_task(id, Change::MoveTo(lines::STATES[column].0), cx);
         }
-        // Nothing changes: it goes back to where it was.
+        self.put_back();
+        cx.notify();
+    }
+
+    /// What is still in the hand goes back to where it was.
+    pub(super) fn put_back(&mut self) {
         if self.places.planner.carried.held.is_some() {
             self.set_down();
-            self.places.planner.carried = Default::default();
+        } else if self.places.planner.carried.lands {
+            return;
         }
+        self.places.planner.carried = Default::default();
+    }
+
+    /// Over the upper half of a row it comes before that, over the lower half
+    /// before the next of its group, or to the end of it.
+    pub(super) fn carry_over_row(
+        &mut self,
+        row: Option<usize>,
+        e: &DragMoveEvent<Carry>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Carry::Task(task)) = e.dragged_item().downcast_ref::<Carry>() else {
+            return;
+        };
+        let y = e.event.position.y;
+        let inside = e.bounds.contains(&e.event.position);
+        let plan = &mut self.places.planner;
+        plan.carried.at = e.event.position;
+        let was = (plan.carried.over, plan.carried.under);
+        if inside {
+            let moving = plan.ids((*task).into());
+            let last = plan.rows().len().checked_sub(1);
+            let group = row.or(last).and_then(|at| plan.group_around(at));
+            let over = group.map(|(group, rows)| {
+                let seats = plan.seats.borrow();
+                let ids = rows.iter().map(|at| plan.rows()[*at].id);
+                let before = ids
+                    .filter(|id| !moving.contains(id))
+                    .find(|id| seats.get(id).is_some_and(|b| y < b.center().y));
+                (group, before.filter(|_| row.is_some()))
+            });
+            // Its own place needs no room.
+            let own = row.is_some_and(|at| moving.contains(&plan.rows()[at].id));
+            plan.carried.over = over.filter(|_| !own);
+            plan.carried.under = Some(row);
+        } else if plan.carried.under == Some(row) {
+            (plan.carried.over, plan.carried.under) = (None, None);
+        }
+        if was != (plan.carried.over, plan.carried.under) {
+            cx.notify();
+        }
+    }
+
+    /// It is let go in the list: it takes its place there, and becomes what
+    /// the group says.
+    pub(super) fn land_in_list(&mut self, id: ResourceId, cx: &mut Context<Self>) {
+        let today = self.today();
+        let plan = &self.places.planner;
+        let list = plan.list;
+        let last = plan.rows().len().checked_sub(1);
+        let there = plan.carried.under.and_then(|row| row.or(last));
+        let group = |t: &p::TaskSummary| Group::of(t, list, today);
+        let to = there.and_then(|at| plan.rows().get(at)).map(group);
+        let at = plan.rows().iter().position(|t| t.id == id);
+        let from = at.map(|at| group(&plan.rows()[at]));
+        let moving = plan.ids(id);
+        let next = at.and_then(|at| {
+            let (_, rows) = plan.group_around(at)?;
+            let below = rows.into_iter().filter(|row| *row > at);
+            let id = |row: usize| plan.rows()[row].id;
+            below.map(id).find(|id| !moving.contains(id))
+        });
+        if let (Some((_, before)), Some(to), Some(from)) = (plan.carried.over, to, from) {
+            let becomes = match &to {
+                _ if to == from => None,
+                Some(group) => group.takes(list, today),
+                None => Some(Change::Schedule(None, None)),
+            };
+            // Nothing can be made overdue.
+            let may = to == from || becomes.is_some();
+            // Among what has no day, someday has an order of its own.
+            let ordered = !matches!(list, List::All | List::Done | List::Trash)
+                && !(list == List::Anytime && becomes.is_some());
+            let stays = to == from && before == next && moving.len() == 1;
+            if may && ordered && !stays {
+                self.drop_task(id, Change::Before(list, before), cx);
+            }
+            if let Some(change) = becomes {
+                self.drop_task(id, change, cx);
+            }
+        }
+        self.put_back();
         cx.notify();
     }
 
@@ -728,6 +819,113 @@ mod tests {
             assert_eq!(
                 b.read(|s| s.places.planner.columns.each_ref().map(Vec::len)),
                 [2, 1, 0, 0]
+            );
+            Ok(())
+        })
+    }
+
+    /// Carried down by one, a task comes to stand after the other, also as
+    /// the last, and let go beside everything it goes back.
+    #[test]
+    fn a_row_let_go_on_the_lower_half_of_another_comes_after_it() -> anyhow::Result<()> {
+        use crate::shell::bench::{run, Bench};
+        run(|b| {
+            let draw = |b: &mut Bench| {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
+            };
+            let order = |b: &mut Bench| {
+                b.read(|s| {
+                    s.places
+                        .planner
+                        .rows()
+                        .iter()
+                        .map(|t| t.id)
+                        .collect::<Vec<_>>()
+                })
+            };
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+            for name in ["One", "Two"] {
+                b.update(|s, w, cx| {
+                    s.focus_line(At::Tasks, w, cx);
+                    s.write_in_place(name, w, cx);
+                    s.submit_plan(w, cx);
+                })?;
+                b.settle(|_| true, |s| s.settled_tasks())?;
+            }
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 2)?;
+            // What was just written comes in first.
+            b.update(|s, _, _| s.places.planner.fresh.clear())?;
+            draw(b)?;
+            let ids = order(b);
+            let seat = |b: &mut Bench, id| b.read(|s| s.places.planner.seats.borrow()[&id]);
+            let mouse = |b: &mut Bench, event: gpui::PlatformInput| {
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_event(event, cx);
+                    w.draw(cx).clear(cx);
+                })
+            };
+            let carry = |b: &mut Bench, to: Point<Pixels>| -> anyhow::Result<()> {
+                let from = seat(b, ids[0]).center();
+                let left = MouseButton::Left;
+                let down = gpui::MouseDownEvent {
+                    button: left,
+                    position: from,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                mouse(b, gpui::PlatformInput::MouseDown(down))?;
+                for position in [from + point(space::s8(), space::s8()), to, to] {
+                    let moved = gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: Some(left),
+                        ..Default::default()
+                    };
+                    mouse(b, gpui::PlatformInput::MouseMove(moved))?;
+                }
+                Ok(())
+            };
+            let release = |b: &mut Bench, position| {
+                let up = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                mouse(b, gpui::PlatformInput::MouseUp(up))
+            };
+            // Beside everything it goes back, and is seen on its way.
+            let nowhere = Point::default();
+            carry(b, nowhere)?;
+            b.read(|s| assert!(s.places.planner.carried.id == Some(ids[0])));
+            release(b, nowhere)?;
+            b.read(|s| {
+                let plan = &s.places.planner;
+                assert!(plan.carried.id.is_none());
+                assert!(s.reduce() || plan.landing.is_some());
+            });
+            assert_eq!(order(b), ids);
+
+            let second = seat(b, ids[1]);
+            let lower = point(second.center().x, second.bottom() - space::s2());
+            carry(b, lower)?;
+            b.read(|s| assert!(matches!(s.places.planner.carried.over, Some((_, None)))));
+            release(b, lower)?;
+            b.settle(|_| true, |s| s.places.planner.carried.id.is_none())?;
+            let turned = [ids[1], ids[0]];
+            assert_eq!(order(b), turned);
+            b.update(|s, _, cx| {
+                s.places.planner.key = None;
+                s.places.planner.page = None;
+                cx.notify();
+            })?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 2)?;
+            assert_eq!(order(b), turned);
+            // The day tells them in the same order.
+            b.settle(|_| true, |s| s.due_today().len() == 2)?;
+            assert_eq!(
+                b.read(|s| s.due_today().iter().map(|t| t.id).collect::<Vec<_>>()),
+                turned
             );
             Ok(())
         })
