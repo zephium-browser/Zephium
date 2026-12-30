@@ -8,6 +8,7 @@ use gpui::{
     Anchor, AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
     IntoElement, KeyDownEvent, SharedString, Subscription, Window,
 };
+use zephium_host::cards::runs::own;
 use zephium_host::cards::runs::{self as runs, RunAsk, Selection};
 use zephium_host::page_tools::{self, PageAsk, PageKind};
 use zephium_ui::movement::Opening;
@@ -454,6 +455,45 @@ impl Shell {
                     self.view_agent(*run, w, cx);
                 }
                 self.start_agent(words, Some(key), w, cx);
+            }
+            T::Own(is) => {
+                let thing = own::Thing {
+                    is: Some(is.clone()),
+                    title: String::new(),
+                    facts: String::new(),
+                    url: None,
+                    text: String::new(),
+                };
+                match is {
+                    own::Is::Page(url) | own::Is::Bookmark(_, url) => {
+                        self.open_page(url.clone(), m::Origin::Field)
+                    }
+                    _ => drop(self.brings_up(thing, w, cx)),
+                }
+            }
+            T::TakeBack(run) => {
+                if let Some(key) = self.run_key(*run) {
+                    let back = m::Ask::Run(RunAsk::TakeBack(key));
+                    let asked = self.over_kept(back, cx);
+                    cx.spawn(async move |this, cx| {
+                        if !asked.await {
+                            let _ = this.update(cx, |s, cx| {
+                                s.notice("Not all of it could be taken back", cx)
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            }
+            T::Decide(run, yes) => {
+                let row = self.store.state.runs.entries.get(run);
+                if let Some((key, id)) = row.and_then(|r| Some((r.key, r.permission.as_ref()?.id)))
+                {
+                    self.enqueue(m::Ask::Run(match yes {
+                        true => RunAsk::Allow(key, id),
+                        false => RunAsk::Refuse(key, id),
+                    }));
+                }
             }
             T::Stop(run) => {
                 if let Some(key) = self.run_key(*run) {

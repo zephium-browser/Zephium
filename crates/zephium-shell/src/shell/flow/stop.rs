@@ -39,6 +39,10 @@ impl Shell {
     pub(in crate::shell) fn stop_sheet(&self, cx: &mut Context<Self>) -> Option<Ask> {
         let serial = self.flow.serial;
         let s = self.flow.stop.clone()?;
+        // It is asked in the conversation, where they talk about it.
+        if s.kind == super::Consequence::Here && self.connected.agent.aside && self.aside_out() {
+            return None;
+        }
         let manual = self.connected.workflow.manual;
         let waits = self.connected.workflow.waiting;
         let shell = cx.entity().downgrade();

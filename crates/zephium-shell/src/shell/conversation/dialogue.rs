@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use gpui::{Context, Entity, EventEmitter, IntoElement, Pixels, Render, SharedString, Window};
 use indexmap::IndexMap;
+use zephium_host::cards::runs::own::Is;
 use zephium_host::cards::runs::{Asks, RunView, Section};
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::Marks;
@@ -56,6 +57,12 @@ pub enum TalkIntent {
     Help(RunIntent),
     /// Takes up one that stopped, and is not the one at hand.
     GoOn(ResourceId),
+    /// Something of theirs it did something with.
+    Own(Is),
+    /// Takes back what it did here.
+    TakeBack(ResourceId),
+    /// Their yes or no to what it asks before it does it.
+    Decide(ResourceId, bool),
 }
 
 /// What stands where an answer would, and what helps.
@@ -82,16 +89,23 @@ pub(in crate::shell) struct Read {
     pub words: SharedString,
 }
 
-/// Something it made or changed for them: a task, a note, a workspace.
+/// Something it did for them with what is theirs, as the app says it was done.
 #[derive(Clone, PartialEq)]
 pub(in crate::shell) struct Made {
     pub sign: Sign,
+    /// The sites it was done with, for their marks.
+    pub sites: Vec<String>,
     pub name: SharedString,
     pub line: Option<SharedString>,
     pub end: SharedString,
+    /// Where a press on it leads.
+    pub to: Option<Is>,
+    /// A card of this workspace, to be pointed at.
     pub card: Option<CardId>,
     /// It is a task, and may be done by now.
     pub done: Option<bool>,
+    /// It is not there any more, or it was not done.
+    pub gone: bool,
 }
 
 /// What came of one question, as far as it has come.
@@ -110,6 +124,12 @@ pub(in crate::shell) struct Came {
     /// The pages it is at, the one it reads now first.
     pub reads: Vec<Read>,
     pub made: Vec<Made>,
+    /// What it did here can be taken back.
+    pub back: bool,
+    /// It waits for their yes before it does what it says there.
+    pub decide: bool,
+    /// What it did says all there is.
+    pub quiet: bool,
     pub view: Option<Rc<AnswerView>>,
     /// All of it, where that is a sentence or two.
     pub short: Option<Section>,
@@ -166,6 +186,8 @@ pub(super) struct Turn {
     pub enters: Opening,
     /// The page it reads is seen.
     pub reading: Opening,
+    /// It did something here.
+    pub did: Opening,
     pub reads: Vec<Read>,
     /// Since when the page in front is the one it is.
     pub taken: Instant,
@@ -198,7 +220,7 @@ pub(super) enum Row {
     /// The answer as one thing, or what of it follows on what is told.
     Whole(ResourceId, bool),
     Short(ResourceId),
-    Made(ResourceId, u16),
+    Made(ResourceId),
     Lies(ResourceId),
     Asks(ResourceId),
     Ended(ResourceId),
@@ -225,7 +247,7 @@ impl Row {
             | Row::Part(run, ..)
             | Row::Whole(run, _)
             | Row::Short(run)
-            | Row::Made(run, _)
+            | Row::Made(run)
             | Row::Lies(run)
             | Row::Asks(run)
             | Row::Ended(run)
@@ -312,6 +334,7 @@ impl Turn {
             tells: Opening::fold(),
             enters: Opening::fold().opened(),
             reading: Opening::fold(),
+            did: Opening::fold(),
             reads: vec![],
             taken: Instant::now(),
         }
@@ -342,6 +365,9 @@ impl Turn {
         let view = self.came.view.as_ref().filter(|_| self.came.aside);
         self.things = view.and_then(|view| gist::things(view));
         self.marks = view.map(|view| gist::marks(view)).unwrap_or_default();
+        if self.marks.is_empty() {
+            self.marks = gist::read(view.map(|view| &**view), &self.came.did);
+        }
         if self.came.reads.first() != self.reads.first() && !self.came.reads.is_empty() {
             self.taken = Instant::now();
         }
@@ -367,10 +393,11 @@ impl Turn {
             None => Begins::Unknown,
         };
         // The one of them it takes now.
-        if let (Some(things), Begins::Leads(many)) = (&self.carried, self.begins)
+        if let Some(things) = &self.carried
+            && self.begins.leads()
             && let Some((section, _)) = self.first()
         {
-            let pick = gist::named(&things.all, &gist::lead(&section, many));
+            let pick = gist::named(&things.all, &gist::lead(&section, self.begins));
             if let Some(things) = self.carried.as_mut().filter(|_| pick.is_some()) {
                 things.pick = pick;
             }
@@ -437,6 +464,7 @@ impl Turn {
         let mut moves = self.leads.step(now);
         moves |= self.tells.step(now);
         moves |= self.enters.step(now);
+        moves |= self.did.step(now);
         self.reading.step(now) || moves
     }
 }
@@ -863,6 +891,7 @@ impl Dialogue {
             }
             let reads = turn.came.live && !turn.speaks() && !turn.came.reads.is_empty();
             set(&mut turn.reading, reads && leads);
+            set(&mut turn.did, !turn.came.made.is_empty());
         }
     }
 
@@ -898,7 +927,7 @@ impl Dialogue {
             let asks = came.asks.as_ref().is_some_and(Asks::waits) && turn.more.is_empty();
             if asks {
                 rows.push(Row::Asks(run));
-            } else if came.lies.is_none() && turn.begins != Begins::Even {
+            } else if came.lies.is_none() && !came.quiet && turn.begins != Begins::Even {
                 rows.push(Row::Head(run));
             }
             if turn.leads.part() < 1. {
@@ -920,7 +949,9 @@ impl Dialogue {
                 rows.push(Row::Reads(run));
             }
             Self::lay_words(run, turn, &mut rows);
-            rows.extend((0..came.made.len() as u16).map(|n| Row::Made(run, n)));
+            if !came.made.is_empty() {
+                rows.push(Row::Made(run));
+            }
             if came.lies.is_some() {
                 rows.push(Row::Lies(run));
             }
@@ -944,7 +975,7 @@ impl Dialogue {
         if turn.begins == Begins::Unknown {
             return;
         }
-        let leads = matches!(turn.begins, Begins::Leads(_));
+        let leads = turn.begins.leads();
         let (whole, _) = turn.flow.at();
         if !turn.writes() {
             let long = turn.telling.long() as u16;

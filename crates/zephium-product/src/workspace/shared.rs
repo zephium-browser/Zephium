@@ -34,6 +34,14 @@ const SAME: &[(&str, Name)] = &[
 ];
 const ONLY_OURS: &[(&str, &str)] = &[
     (
+        "look_here",
+        "their history, notes and tasks go to no other program at once",
+    ),
+    (
+        "do_here",
+        "only what the person says in the app itself moves and deletes what is theirs",
+    ),
+    (
         "ask_person",
         "another program asks where the person talks to it",
     ),
@@ -105,6 +113,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         },
     };
     let everything = model::Offered {
+        hands: true,
         pages: 1,
         results: true,
         unnamed: true,

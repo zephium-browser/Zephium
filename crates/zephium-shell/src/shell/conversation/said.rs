@@ -19,8 +19,8 @@ use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Handler, Stand, StandMar
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _, Step};
 
-use super::dialogue::{fresh, Dialogue, Made, Row, TalkIntent, Turn};
-use super::gist::{self, Begins, Mark, Thing, Things};
+use super::dialogue::{fresh, Came, Dialogue, Made, Row, TalkIntent, Turn};
+use super::gist::{self, Mark, Thing, Things};
 use super::moves::{folded, key, Goes};
 use super::pace;
 use super::page::Page;
@@ -108,7 +108,7 @@ impl Turn {
         };
         if let Some((first, _)) = self.first() {
             let words = match self.begins {
-                Begins::Leads(many) => gist::lead(&first, many),
+                begins if begins.leads() => gist::lead(&first, begins),
                 _ => pace::plain(&first),
             };
             if !words.trim().is_empty() {
@@ -133,10 +133,11 @@ impl Turn {
     /// Its words as they are kept once another one is at hand.
     fn kept(&self) -> SharedString {
         let Some((first, _)) = self.first() else {
-            return SharedString::default();
+            let made = self.came.made.iter().map(|made| made.name.as_ref());
+            return made.collect::<Vec<_>>().join(", ").into();
         };
         let after = match self.begins {
-            Begins::Leads(many) => gist::rest(&first, many),
+            begins if begins.leads() => gist::rest(&first, begins),
             _ => Some(first),
         };
         let next = || {
@@ -272,6 +273,7 @@ impl Dialogue {
             Row::Brief(_) => enters * tells * (1. - leads),
             Row::Things(_) if carried => leads,
             Row::Reads(_) => enters * leads * turn.reading.part(),
+            Row::Made(_) => enters * leads * turn.did.part(),
             _ => enters * leads,
         };
         let gap = match (before, row) {
@@ -287,7 +289,6 @@ impl Dialogue {
             (_, Row::Brief(_)) => space::s4(),
             (Some(Row::Part(..)), Row::Part(..)) => px(0.),
             (Some(Row::Words(..)), Row::Words(..)) => px(0.),
-            (Some(Row::Made(..)), Row::Made(..)) => space::s8(),
             (_, Row::Things(_)) => space::s12(),
             (Some(Row::Things(_)), _) => space::s16(),
             (_, Row::Marks(_)) => space::s6(),
@@ -384,9 +385,9 @@ impl Dialogue {
                 let page = self.page(run, n, cx);
                 let seen = turn.telling.seen();
                 match (at, turn.begins) {
-                    (0, Begins::Leads(many)) => {
+                    (0, begins) if begins.leads() => {
                         let first = seen.whole.first().map(|p| (**p).clone()).or(seen.last)?;
-                        page.said(&unmarked(&gist::rest(&first, many)?))?
+                        page.said(&unmarked(&gist::rest(&first, begins)?))?
                     }
                     _ => page.part(0, usize::from(at), &seen, unmarked)?,
                 }
@@ -401,14 +402,14 @@ impl Dialogue {
                 };
                 let said = cut.as_ref().unwrap_or(said);
                 let said = match turn.begins {
-                    Begins::Leads(many) => gist::rest(said, many)?,
+                    begins if begins.leads() => gist::rest(said, begins)?,
                     _ => said.clone(),
                 };
                 page.said(&unmarked(&said))?
             }
             Row::Asks(_) => {
                 let asks = came.asks.as_ref()?;
-                self.asks(run, asks, n, cx)
+                self.asks(run, (asks, came.decide), n, cx)
             }
             Row::Part(_, part, before) => {
                 let view = came.view.clone()?;
@@ -433,10 +434,8 @@ impl Dialogue {
                 if part.0 == whole && last.is_none() && turn.comes {
                     return Some(div().into_any_element());
                 }
-                if let Begins::Leads(many) = turn.begins
-                    && part.0 == 0
-                {
-                    last = Some(gist::rest(last.as_ref().or(written)?, many)?);
+                if turn.begins.leads() && part.0 == 0 {
+                    last = Some(gist::rest(last.as_ref().or(written)?, turn.begins)?);
                 }
                 // The pages of the first words are named right under them.
                 let paragraph = |b: &Block| matches!(b.part, Part::Written(Section::Text { .. }));
@@ -462,10 +461,7 @@ impl Dialogue {
                     .children(parts)
                     .into_any_element()
             }
-            Row::Made(_, at) => {
-                let made = came.made.get(usize::from(at))?;
-                self.made((run, at), made, cx)
-            }
+            Row::Made(_) => self.made(run, came, cx),
             Row::Lies(_) => self.lies(run, turn, cx)?,
             // The last one can be taken up again, also after a restart.
             Row::Ended(_) if came.goes_on.is_some() && self.last == Some(run) => {
@@ -554,11 +550,12 @@ impl Dialogue {
     fn head(&self, run: ResourceId, turn: &Turn, cx: &Context<Self>) -> Option<AnyElement> {
         let look = cx.look();
         if turn.speaks() {
-            let Begins::Leads(many) = turn.begins else {
+            let begins = turn.begins;
+            if !begins.leads() {
                 return None;
-            };
+            }
             let (first, _) = turn.first()?;
-            let whole = gist::lead(&first, many);
+            let whole = gist::lead(&first, begins);
             let shown = match turn.writes() {
                 true if turn.comes && turn.flow.at().0 == 0 => {
                     let into = turn.flow.at().1;
@@ -570,7 +567,7 @@ impl Dialogue {
                     seen.whole.first().map(|p| (**p).clone()).or(seen.last)
                 }
             };
-            let words = shown.map(|s| gist::lead(&s, many)).unwrap_or_default();
+            let words = shown.map(|s| gist::lead(&s, begins)).unwrap_or_default();
             let large = match gist::is_figure(&whole) {
                 true => text::display(),
                 false => HEAD(),
@@ -827,13 +824,22 @@ impl Dialogue {
 
     /// What it has to know from them, with the likely answers. Their own words
     /// go into the field above.
-    fn asks(&self, run: ResourceId, asks: &Asks, n: usize, cx: &Context<Self>) -> AnyElement {
+    fn asks(
+        &self,
+        run: ResourceId,
+        (asks, decide): (&Asks, bool),
+        n: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let look = cx.look();
         let trace = self.trace(run, n, cx);
         let says = SharedString::from(asks.question.clone());
         let says = trace.words(says, HEAD(), 6, look.ink.primary, Scale(1.));
         let answers = asks.answers.iter().enumerate().map(|(i, answer)| {
-            let reply = TalkIntent::Reply(run, answer.clone());
+            let reply = match decide {
+                true => TalkIntent::Decide(run, i == 0),
+                false => TalkIntent::Reply(run, answer.clone()),
+            };
             Button::new(("talk-reply", i), answer.clone())
                 .kind(ButtonKind::Usual)
                 .on_press(self.does(reply, cx))
@@ -850,40 +856,61 @@ impl Dialogue {
             .into_any_element()
     }
 
-    /// Something it made: the thing itself, not a word about it.
-    fn made(&self, (run, n): (ResourceId, u16), made: &Made, cx: &Context<Self>) -> AnyElement {
+    /// What it did: the things themselves, not words about them, and the one
+    /// way back.
+    fn made(&self, run: ResourceId, came: &Came, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
-        let lead = match made.done {
-            Some(done) => StandMark::new(if done { Stand::Done } else { Stand::Todo })
-                .size(size::icon_m())
-                .into_any_element(),
-            None => Glyph::new(made.sign)
-                .size(size::icon_m())
-                .color(look.ink.secondary)
-                .into_any_element(),
+        let id = |n: usize| -> gpui::ElementId {
+            let id = zephium_ui::element_id(b"made", u128::from_be_bytes(run.bytes()));
+            (id, SharedString::from(n.to_string())).into()
         };
-        let thing = Thing {
-            name: made.name.clone(),
-            url: None,
-            own: false,
-            card: made.card,
-            site: SharedString::default(),
-            picture: None,
-            figures: SharedString::default(),
+        let one = |(n, made): (usize, &Made)| {
+            let icons = made.sites.iter().filter_map(|url| self.icon(url)).take(3);
+            let icons: Vec<_> = icons.collect();
+            let lead = match made.done {
+                Some(done) => StandMark::new(if done { Stand::Done } else { Stand::Todo })
+                    .size(size::icon_m())
+                    .into_any_element(),
+                None if icons.len() == 1 => companion::Marks(icons.clone()).into_any_element(),
+                None => Glyph::new(made.sign)
+                    .size(size::icon_m())
+                    .color(look.ink.secondary)
+                    .into_any_element(),
+            };
+            let thing = made.card.map(|card| Thing {
+                name: made.name.clone(),
+                url: None,
+                own: false,
+                card: Some(card),
+                site: SharedString::default(),
+                picture: None,
+                figures: SharedString::default(),
+            });
+            let to = made.to.clone().filter(|_| !made.gone);
+            companion::Made {
+                id: id(n),
+                lead,
+                name: made.name.clone(),
+                line: made.line.clone(),
+                end: made.end.clone(),
+                marks: match icons.len() {
+                    0 | 1 => vec![],
+                    _ => icons,
+                },
+                gone: made.gone,
+                lit: thing.as_ref().is_some_and(|thing| self.is_pointed(thing)),
+                over: thing.map(|thing| self.points(&thing, cx).0),
+                press: to.map(|to| Rc::new(self.does(TalkIntent::Own(to), cx)) as Handler),
+            }
         };
-        let (over, press) = self.points(&thing, cx);
-        let id = zephium_ui::element_id(b"made", u128::from_be_bytes(run.bytes()));
-        companion::Made {
-            id: (id, SharedString::from(n.to_string())).into(),
-            lead,
-            name: made.name.clone(),
-            line: made.line.clone(),
-            end: made.end.clone(),
-            lit: self.is_pointed(&thing),
-            over: made.card.is_some().then_some(over),
-            press: made.card.is_some().then_some(press),
-        }
-        .into_any_element()
+        let rows: Vec<_> = came.made.iter().enumerate().map(one).collect();
+        let undo = came.back.then(|| {
+            Button::new(id(usize::MAX), "Undo")
+                .kind(ButtonKind::Bare)
+                .size(ButtonSize::Small)
+                .on_press(self.does(TalkIntent::TakeBack(run), cx))
+        });
+        companion::Deeds { rows, undo }.into_any_element()
     }
 
     /// It stands on the canvas, and this leads there.
@@ -908,6 +935,8 @@ impl Dialogue {
                 name,
                 line,
                 end: came.now.clone(),
+                marks: vec![],
+                gone: false,
                 lit: false,
                 over: None,
                 press: Some(Rc::new(self.does(TalkIntent::Show(run), cx))),
@@ -949,14 +978,20 @@ impl Dialogue {
         let id = zephium_ui::element_id(b"mark", u128::from_be_bytes(run.bytes()));
         let trace = self.trace(run, 0, cx);
         let (over, open, at) = (trace.over, trace.open, mark.n);
+        let link = mark.url.clone().filter(|_| at == 0);
+        let press: Rc<dyn Fn(&mut _, &mut _)> = match link {
+            // It was read, and no word of the answer says where.
+            Some(url) => Rc::new(self.does(TalkIntent::Link(run, url.to_string()), cx)),
+            None => Rc::new(move |window, cx| open(at, window, cx)),
+        };
         let source = Source {
             id: (id, SharedString::from(n.to_string())).into(),
             icon: mark.url.as_deref().and_then(|url| self.icon(url)),
             name: mark.name.clone(),
             over: Some(Rc::new(move |inside, window, cx| {
-                over(inside.then_some(at), window, cx)
+                over(inside.then_some(at).filter(|at| *at > 0), window, cx)
             })),
-            press: Some(Rc::new(move |window, cx| open(at, window, cx))),
+            press: Some(press),
         };
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if n == 0 && self.answered() == Some(run) {

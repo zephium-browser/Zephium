@@ -465,3 +465,96 @@ fn three_go_on_side_by_side() -> anyhow::Result<()> {
         })
     })
 }
+
+/// What the agent does here is seen where it belongs, and a setting says what
+/// it was.
+#[test]
+fn what_the_agent_does_is_done_in_this_window() -> anyhow::Result<()> {
+    use super::super::places::Panel;
+    use zephium_host::cards::runs::own::{Is, Shelf, Thing};
+    run(|b| {
+        let thing = |is| Thing {
+            is: Some(is),
+            title: String::new(),
+            facts: String::new(),
+            url: None,
+            text: String::new(),
+        };
+        b.update(|s, w, cx| {
+            for (shelf, panel) in [
+                (Shelf::Tasks, Panel::Tasks),
+                (Shelf::Notes, Panel::Notes),
+                (Shelf::History, Panel::History),
+            ] {
+                assert!(s.brings_up(thing(Is::Place(shelf)), w, cx).is_ok());
+                assert!(s.in_sight(panel));
+            }
+            assert!(s
+                .brings_up(thing(Is::Page("https://a.de".into())), w, cx)
+                .is_err());
+        })?;
+        let set = |b: &mut Bench, value: &'static str| {
+            let was = b.update(|s, _, cx| s.sets("look.dark", value, cx).map(|(_, was)| was))?;
+            b.settle(|_| true, |_| true)?;
+            anyhow::Ok(was)
+        };
+        set(b, "dark")?.unwrap();
+        assert_eq!(set(b, "light")?, Ok(Some("dark".into())));
+        b.read(|s| {
+            let all = s.settings_for_agents();
+            let on = |id: &str| {
+                let is = |t: &&Thing| t.is == Some(Is::Setting(id.into()));
+                all.iter()
+                    .find(is)
+                    .is_some_and(|t| t.facts.starts_with("on"))
+            };
+            assert!(on("look.light") && !on("look.dark"));
+        });
+        let none = b.update(|s, _, cx| s.sets("no.such", "on", cx).is_err())?;
+        assert!(none);
+        Ok(())
+    })
+}
+
+/// What is said in the chat takes nothing from the middle.
+#[test]
+fn the_day_stays_while_one_talks() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use zephium_core::product as p;
+    run(|b| {
+        let run = b.read(|s| s.store.link.made_up_run());
+        let (run, _tell) = run.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        b.settle(
+            |_| true,
+            |s| s.store.state.runs.entries.contains_key(&run.run),
+        )?;
+        b.update(|s, _, cx| {
+            assert!(s.shows_day() && s.only_day(cx), "it is no empty day");
+            let state = Arc::make_mut(&mut s.store.state);
+            let runs = Arc::make_mut(&mut state.runs);
+            let row = runs.entries.get_mut(&run.run).map(Arc::make_mut);
+            row.unwrap_or_else(|| panic!("no run")).aside = true;
+            let id = crate::model::CardId::generate();
+            let canvas = Arc::make_mut(&mut state.canvas);
+            let card = p::Card {
+                id,
+                kind: p::CardKind::AgentSession(run.run),
+                title: "How long is the Nile?".into(),
+                origin: p::Origin::Field,
+                group: p::GroupId::generate(),
+                bounds: p::Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 360,
+                    height: 200,
+                },
+                placed_by: p::PlacedBy::System,
+                open: false,
+                changed: 1,
+            };
+            Arc::make_mut(&mut canvas.run_cards).insert(id, card.clone());
+            canvas.cards = vec![Arc::new(card)].into();
+            assert!(s.shows_day() && s.only_day(cx), "the talk took it");
+        })
+    })
+}

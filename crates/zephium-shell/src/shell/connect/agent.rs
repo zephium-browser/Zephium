@@ -883,6 +883,7 @@ impl Shell {
             E::Irreversible => C::Irreversible,
             E::Enter => C::Enter,
             E::Local => C::Irreversible,
+            E::Here => C::Here,
         };
         let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
         if kind == C::Enter
@@ -925,7 +926,10 @@ impl Shell {
         };
         flow::StopView {
             command: "".into(),
-            site: site.into(),
+            site: match kind {
+                C::Here => "".into(),
+                _ => site.into(),
+            },
             target: None,
             cost: (kind == C::Pay && q.cost.is_none())
                 .then(|| "The page names no single total. Look there before you answer.".into()),
@@ -1924,6 +1928,7 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
         E::Pay => format!("Needs your OK to pay{on}").into(),
         E::Publish => format!("Needs your OK to publish{on}").into(),
         E::Delete => format!("Needs your OK to delete{on}").into(),
+        E::Here => "Needs your OK".into(),
         E::Enter => match site {
             Some(site) => format!("Needs your OK to open {site} as you").into(),
             None => "Needs your OK to open a page as you".into(),
