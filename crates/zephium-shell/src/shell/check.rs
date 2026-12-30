@@ -875,9 +875,17 @@ impl<H: Capture> Check<'_, H> {
             self.picture("site-name", None).await?;
             let home = self.update(|s, _, _| {
                 matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
-                    Some(field::Pick::Go(url)) if url == "https://www.youtube.com/")
+                    Some(field::Pick::Go(url) | field::Pick::Site(url)) if url == "https://www.youtube.com/")
             })?;
             ensure!(record("site home selected", home));
+            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            let name = self.update(|s, _, _| {
+                matches!(
+                    s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Search { .. })
+                )
+            })?;
+            record("name searched", name);
             self.update(|s, w, cx| s.type_in_field("coastal walk !videos", w, cx))?;
             self.picture("video-shortcut", None).await?;
             let shortcut = self.update(|s, _, _| {
