@@ -801,16 +801,16 @@ mod tests {
         assert_eq!(unsafe { exact_cache_identifier(long.as_ptr()) }, None);
     }
 
+    fn production_source() -> &'static str {
+        include_str!("content_filter.rs")
+            .split_once("\nmod tests {")
+            .expect("content-filter test boundary disappeared")
+            .0
+    }
+
     #[test]
     fn cache_maintenance_owns_gio_callbacks_cancellation_and_strv() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/platform/linux/content_filter.rs"
-        ));
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("content-filter test boundary disappeared")
-            .0;
+        let production = production_source();
         let context = production
             .find("struct CacheMaintenanceContext")
             .expect("cache maintenance context disappeared");
@@ -867,59 +867,54 @@ mod tests {
 
     #[test]
     fn persistent_lookup_precedes_save_and_both_results_are_validated() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/platform/linux/content_filter.rs"
-        ));
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("content-filter test boundary disappeared")
-            .0;
+        let production = production_source();
         let compiler = production
             .find("struct CompileContext")
             .map(|start| &production[start..])
             .expect("content-filter compiler ownership boundary disappeared");
-        let load = compiler
-            .find("webkit_user_content_filter_store_load(")
-            .expect("persistent content-filter lookup disappeared");
-        let save = compiler
-            .find("webkit_user_content_filter_store_save(")
-            .expect("content-filter save disappeared");
-        assert!(load < save, "persistent lookup must precede save");
-        assert!(compiler.contains("let cancellation = webkit2gtk::gio::Cancellable::new();"));
-        assert!(compiler.contains("_cancellable: cancellation,"));
-        assert_eq!(
-            compiler
-                .matches("let cancellable = context._cancellable.to_glib_none().0;")
-                .count(),
-            2,
-            "load and save must derive their native handle from the retained cancellable"
-        );
-        for (operation, offset) in [("load", load), ("save", save)] {
-            let call = &compiler[offset..];
-            let call = &call[..call
-                .find("\n        );")
-                .expect("content-filter FFI call boundary disappeared")];
+        let (lookup, persist) = compiler
+            .split_once("fn save_after_cache_miss<")
+            .expect("cache-miss save boundary disappeared");
+        assert!(lookup.contains("let cancellation = webkit2gtk::gio::Cancellable::new();"));
+        assert!(lookup.contains("_cancellable: cancellation,"));
+        for (operation, path) in [("load", lookup), ("save", persist)] {
+            let call = format!("webkit_user_content_filter_store_{operation}(");
+            let (prepare, rest) = path
+                .split_once(&call)
+                .expect("native filter call disappeared");
+            // Save prepares all its pointers together. Load binds the
+            // cancellable directly before passing it to WebKit.
             assert!(
-                call.contains("\n            cancellable,"),
+                prepare.contains("context._cancellable.to_glib_none().0"),
+                "{operation} must derive its handle from the retained cancellable"
+            );
+            let (arguments, callback) = rest
+                .split_once("\n        );")
+                .expect("content-filter FFI call boundary disappeared");
+            assert!(
+                arguments.contains("\n            cancellable,"),
                 "{operation} must receive the retained non-null GIO cancellable"
             );
+            let callback: String = callback.split_whitespace().collect();
+            assert!(
+                callback.contains(
+                    "validated_policy(filter,&context.identifier,context.artifact_digest"
+                ),
+                "{operation} must validate native identity and the artifact digest"
+            );
         }
-        assert_eq!(
-            compiler
-                .matches("validated_policy(filter, &context.identifier")
-                .count(),
-            2,
-            "cache hits and saved filters must both validate native identity"
-        );
-        let miss = compiler
+        let lookup = lookup.split_whitespace().collect::<Vec<_>>().join(" ");
+        let miss = lookup
             .find("let cache_miss = is_cache_miss(error);")
             .expect("exact cache-miss classification disappeared");
-        let save_after_miss = compiler
-            .find("save_after_cache_miss(context);")
+        let select = lookup
+            .find("if cache_miss { LoadedAction::Save } else {")
+            .expect("only a missing filter should select the save action");
+        let save = lookup
+            .find("LoadedAction::Save => save_after_cache_miss(context)")
             .expect("cache-miss save transition disappeared");
         assert!(
-            miss < save_after_miss,
+            miss < select && select < save,
             "save must require an exact cache miss"
         );
         assert!(compiler.contains("webkit_user_content_filter_get_identifier"));
