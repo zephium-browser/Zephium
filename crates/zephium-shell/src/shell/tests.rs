@@ -4377,3 +4377,23 @@ fn who_talks_keeps_the_keyboard() -> anyhow::Result<()> {
         b.update(|s, w, cx| assert!(!s.speaks_here(w, cx)))
     })
 }
+
+/// A private window has no history, and that is not a fault.
+#[test]
+fn history_in_a_private_window_is_calm() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.store.link.private = true;
+            s.show_tool(tools::Tool::History, w, cx);
+        })?;
+        b.settle(|_| true, |_| true)?;
+        b.update(|s, _, _| {
+            assert!(s.notices.message.is_none());
+            assert!(s
+                .everyday
+                .view
+                .as_ref()
+                .is_none_or(|v| !v.history.value.loaded));
+        })
+    })
+}

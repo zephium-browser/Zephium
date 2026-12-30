@@ -42,6 +42,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.store.link.private {
+            return self.no_history_here(width, side, cx);
+        }
         let words = self.words_of(Of::History, cx);
         let looked = self.looked_for(Of::History, &words);
         let find = Find {
@@ -144,6 +147,26 @@ impl Shell {
             .child(list)
             .children(sure)
             .into_any_element()
+    }
+
+    /// A private window remembers no page, which is as it should be.
+    fn no_history_here(&mut self, width: Pixels, side: bool, cx: &mut Context<Self>) -> AnyElement {
+        let above = vec![self
+            .list_top(Of::History, side, None, cx)
+            .into_any_element()];
+        let none = Some(Empty::new(
+            "No history here",
+            "Private pages don’t keep history.",
+        ));
+        let drawn = Drawn {
+            of: Of::History,
+            side,
+            width,
+            broad: false,
+            above,
+            none,
+        };
+        self.draw_list(drawn, |_, _, _, _| div().into_any_element(), cx)
     }
 
     fn history_menu(
