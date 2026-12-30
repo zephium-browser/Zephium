@@ -221,6 +221,15 @@ impl Walk<'_> {
         self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
         ensure!(
             self.at(0)
+                .wait("extensions beside", |s| s.tools.tool
+                    == crate::shell::tools::Tool::Extensions)
+                .await?
+        );
+        // They open in the side. What Windows can't do is said in the middle.
+        self.at(0)
+            .update(|s, _, cx| s.split_panel(places::Panel::Extensions, cx))?;
+        ensure!(
+            self.at(0)
                 .wait("extensions open", |s| s.places.open
                     == Some(places::Panel::Extensions))
                 .await?
