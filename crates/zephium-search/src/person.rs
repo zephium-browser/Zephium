@@ -22,8 +22,6 @@ pub struct Person {
     pub country: Option<[u8; 2]>,
 }
 
-static HERE: RwLock<Option<Person>> = RwLock::new(None);
-
 /// Where they live and what they pay with, as this computer has it. An agent
 /// goes by it. It never stands in what is asked of a site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,7 +38,37 @@ pub struct Home {
     pub signs: Vec<String>,
 }
 
-static HOME: RwLock<Option<Home>> = RwLock::new(None);
+struct Region {
+    person: Option<Person>,
+    home: Option<Home>,
+}
+
+static REGION: RwLock<Region> = RwLock::new(Region {
+    person: None,
+    home: None,
+});
+
+impl Region {
+    fn replace(&mut self, person: Person, home: Option<Home>) {
+        self.person = Some(person);
+        self.home = home.filter(Home::valid);
+    }
+}
+
+#[test]
+fn a_failed_read_clears_the_previous_currency() {
+    let mut region = Region {
+        person: Some(Person::of("en-GB")),
+        home: Some(Home {
+            country: "GB".into(),
+            currency: "GBP".into(),
+            ..Home::default()
+        }),
+    };
+    region.replace(Person::of("pl-PL"), None);
+    assert_eq!(region.person.unwrap().country, Some(*b"PL"));
+    assert!(region.home.is_none());
+}
 
 /// Whether a word is the name, in whichever case it stands: "Polsce" and
 /// "polskie" are of "Polska".
@@ -58,18 +86,21 @@ fn names(word: &str, name: &str, inflected: bool) -> bool {
 }
 
 impl Home {
-    pub fn set(self) {
+    fn valid(&self) -> bool {
         let letters = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_uppercase());
-        if letters(&self.country, 2)
-            && letters(&self.currency, 3)
-            && let Ok(mut home) = HOME.write()
+        letters(&self.country, 2) && letters(&self.currency, 3)
+    }
+
+    pub fn set(self) {
+        if self.valid()
+            && let Ok(mut region) = REGION.write()
         {
-            *home = Some(self);
+            region.home = Some(self);
         }
     }
 
     pub fn get() -> Option<Self> {
-        HOME.read().ok().and_then(|home| home.clone())
+        REGION.read().ok().and_then(|region| region.home.clone())
     }
 
     /// The query without the country and its money. What they said themselves
@@ -127,20 +158,31 @@ impl Person {
 
     /// Whom everything is told to from now on.
     pub fn set(self) {
-        if let Ok(mut here) = HERE.write() {
-            *here = Some(self);
+        if let Ok(mut region) = REGION.write() {
+            region.person = Some(self);
+        }
+    }
+
+    /// Replace both together, even when the new currency is unknown.
+    pub fn set_region(self, home: Option<Home>) {
+        if let Ok(mut region) = REGION.write() {
+            region.replace(self, home);
         }
     }
 
     /// Until it is known who asks, a page is told as it is.
     pub(crate) fn here() -> Option<Self> {
-        HERE.read().ok().and_then(|here| *here)
+        REGION.read().ok().and_then(|region| region.person)
     }
 
     /// The country set on this computer, which its language does not tell:
     /// many who live in Poland have it speak English.
     pub(crate) fn lives_in() -> Option<String> {
-        let country = Self::here()?.country?;
+        Self::here()?.country_code()
+    }
+
+    pub(crate) fn country_code(self) -> Option<String> {
+        let country = self.country?;
         let is_one = country.iter().all(u8::is_ascii_alphabetic);
         is_one.then(|| {
             country

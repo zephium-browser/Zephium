@@ -9,6 +9,8 @@ mod links;
 #[cfg(windows)]
 mod ready;
 #[cfg(windows)]
+mod region;
+#[cfg(windows)]
 mod tray;
 pub(super) use clipboard::Kept;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
@@ -90,6 +92,8 @@ struct Session {
     private_stop: Arc<PrivateStop>,
     #[cfg(windows)]
     ready: Option<ready::Ready>,
+    #[cfg(windows)]
+    _region: Task<()>,
     rescues: Rescues,
     stopping: std::sync::Arc<AtomicBool>,
     profiles: Vec<OpenProfile>,
@@ -308,6 +312,8 @@ impl Desktop {
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
         let keys = keys || (profile.temporary() && ready::checking().is_some());
         let (dispatcher, dispatch) = Dispatcher::new(cx);
+        #[cfg(windows)]
+        let region = region::watch(cx);
         let (save, requested) = async_channel::bounded(1);
         let stopping = Arc::new(AtomicBool::new(false));
         let private_stop = Arc::new(PrivateStop {
@@ -340,6 +346,8 @@ impl Desktop {
                 private_stop,
                 #[cfg(windows)]
                 ready: None,
+                #[cfg(windows)]
+                _region: region,
                 rescues: Default::default(),
                 stopping,
                 profiles: vec![OpenProfile {
@@ -575,6 +583,8 @@ impl Desktop {
         if let Some(ready) = &mut s.ready {
             ready.hide();
             ready.retained.remove(&profile);
+        } else if let Ok(hwnd) = host::platform::hwnd(window) {
+            region::listen(hwnd);
         }
         s.windows.push(Link {
             #[cfg(windows)]

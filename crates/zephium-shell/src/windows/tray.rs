@@ -254,6 +254,9 @@ unsafe extern "system" fn callback(
         Rc::from_raw(ptr)
     };
     let generation = events.generation.get();
+    if msg == WM_SETTINGCHANGE {
+        super::region::changed(l);
+    }
     match msg {
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(callback), 1);

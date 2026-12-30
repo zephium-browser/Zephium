@@ -323,8 +323,11 @@ fn main() -> Result<()> {
         let appearance = appearance(cx.window_appearance());
         zephium_ui::theme::install(appearance, cx);
         zephium_shell::system::watch(cx);
-        let (decimal, group) = zephium_system::figures();
-        zephium_search::write_figures_as(decimal, group);
+        #[cfg(not(windows))]
+        {
+            let (decimal, group) = zephium_system::figures();
+            zephium_search::write_figures_as(decimal, group);
+        }
         zephium_shell::bind_keys(cx);
         #[cfg(target_os = "macos")]
         zephium_shell::install_menus(cx);

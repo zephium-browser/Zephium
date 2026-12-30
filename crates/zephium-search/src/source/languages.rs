@@ -15,14 +15,22 @@ fn region(s: &str) -> Option<&str> {
 impl Request {
     /// Set once for the search, so later engine tabs use the same region.
     pub fn system_languages(&mut self) {
-        if let Some(locale) = sys_locale::get_locale() {
-            if self.language.is_empty() {
-                self.language = primary(&locale).to_ascii_lowercase()
-            }
-            if self.country.is_empty() {
-                let region = || region(&locale).unwrap_or_default().to_ascii_uppercase();
-                self.country = crate::Person::lives_in().unwrap_or_else(region)
-            }
+        let locale = sys_locale::get_locale();
+        #[cfg(not(windows))]
+        if locale.is_none() {
+            return;
+        }
+        self.languages(locale.as_deref().unwrap_or_default(), crate::Person::here());
+    }
+
+    fn languages(&mut self, locale: &str, person: Option<crate::Person>) {
+        if self.language.is_empty() {
+            self.language = primary(locale).to_ascii_lowercase();
+        }
+        if self.country.is_empty() {
+            self.country = person
+                .and_then(crate::Person::country_code)
+                .unwrap_or_else(|| region(locale).unwrap_or_default().to_ascii_uppercase());
         }
     }
 
@@ -70,6 +78,19 @@ impl Request {
             _ => {}
         }
     }
+}
+
+#[test]
+fn region_changes_apply_to_the_next_request() {
+    let mut first = Request::default();
+    first.languages("en-GB", Some(crate::Person::of("en-US")));
+    let mut next = Request::default();
+    let person = crate::Person::of("pl-PL");
+    next.languages("en-GB", Some(person));
+    first.languages("en-GB", Some(person));
+    assert_eq!(first.country, "US");
+    assert_eq!(next.country, "PL");
+    assert_eq!(next.language, "en");
 }
 
 fn language(tag: &str) -> Option<&str> {

@@ -11,6 +11,8 @@ pub mod motion;
 pub mod outside;
 pub mod pages;
 mod person;
+#[cfg(windows)]
+pub use person::read as read_region;
 mod shell;
 pub mod system;
 #[cfg(all(debug_assertions, feature = "check-app"))]

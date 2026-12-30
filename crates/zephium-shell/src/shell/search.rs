@@ -398,6 +398,7 @@ impl SearchLayer {
             self.first_results = None;
             self.finished_map = None;
         }
+        #[cfg(not(windows))]
         crate::person::read();
         let before = self.here();
         self.fold_now(cx);
