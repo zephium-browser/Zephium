@@ -19,6 +19,20 @@ pub(super) fn bar() -> Pixels {
     size::field_bar() + space::s4()
 }
 
+/// Whole buttons between each end of the line and the field's shoulder.
+fn tool_slots(
+    well: Bounds<Pixels>,
+    field: Bounds<Pixels>,
+    left: Pixels,
+    right: Pixels,
+) -> (usize, usize) {
+    let slots = |room: Pixels| ((room - space::s8() * 2.) / size::control_m()) as usize;
+    (
+        slots(field.left() - well.left() - left),
+        slots(well.right() - right - field.right()),
+    )
+}
+
 impl Shell {
     /// How much of the card at the left is away.
     fn away(&self) -> f32 {
@@ -27,7 +41,7 @@ impl Shell {
 
     /// The room the window's own buttons and the agent's face take from the
     /// line, on the left and on the right.
-    fn window_buttons(&self) -> (Pixels, Pixels) {
+    pub(super) fn window_buttons(&self) -> (Pixels, Pixels) {
         let (well, width) = (self.well(), px(self.size.0));
         let right = well.right() - self.captions_at(width);
         (
@@ -78,6 +92,7 @@ impl Shell {
     pub(super) fn render_head(
         &mut self,
         well: Bounds<Pixels>,
+        field: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let away = self.away();
@@ -199,19 +214,34 @@ impl Shell {
         };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
-        // One the field comes over is gone before it is cut.
+        // Count from the outside so the tools that stay never move.
+        let windows = self.chrome == Chrome::Windows;
+        let (before, after) = if windows {
+            tool_slots(well, field, left + private, right + width)
+        } else {
+            (usize::MAX, usize::MAX)
+        };
         let from = well.left() + space::s8() + left + private;
-        let field = match self.field_bounds {
+        let previous = match self.field_bounds {
             field if field.is_empty() => well.right(),
             field => field.left(),
         };
-        let clear = move |n: f32, el: Button| {
-            let ends = from + size::control_m() * n;
-            let seen = ((field - ends) / space::s8()).clamp(0., 1.);
-            div()
-                .flex_none()
-                .size(size::control_m())
-                .when(seen > 0., |place| place.opacity(seen).child(el))
+        let clear = move |n: usize, el: Button| {
+            if n > before {
+                return None;
+            }
+            let seen = if windows {
+                1.
+            } else {
+                let ends = from + size::control_m() * n as f32;
+                ((previous - ends) / space::s8()).clamp(0., 1.)
+            };
+            Some(
+                div()
+                    .flex_none()
+                    .size(size::control_m())
+                    .when(seen > 0., |place| place.opacity(seen).child(el)),
+            )
         };
         let tools = div()
             .absolute()
@@ -221,8 +251,8 @@ impl Shell {
             .flex()
             .items_center()
             .opacity(shown)
-            .child(clear(
-                1.,
+            .children(clear(
+                1,
                 tool(
                     "to-canvas",
                     Sign::Canvas,
@@ -232,20 +262,20 @@ impl Shell {
                 .help_keys("Esc"),
             ))
             .when(page, |el| {
-                el.child(clear(
-                    2.,
+                el.children(clear(
+                    2,
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
                         .disabled(!self.can_travel(id, false, info.back)),
                 ))
-                .child(clear(
-                    3.,
+                .children(clear(
+                    3,
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!self.can_travel(id, true, info.forward)),
                 ))
-                .child(clear(
-                    4.,
+                .children(clear(
+                    4,
                     if info.loading {
                         tool(
                             "stop-loading",
@@ -261,7 +291,7 @@ impl Shell {
                 ))
             })
             .child(div().flex_1())
-            .when(page, |el| {
+            .when(page && after >= 2, |el| {
                 el.child(
                     tool(
                         "side-by-side",
@@ -273,7 +303,7 @@ impl Shell {
                     .help_keys(self.shortcut("split.choose")),
                 )
             })
-            .children(page.then(|| self.page_menu(cx)));
+            .children((page && after >= 1).then(|| self.page_menu(cx)));
         head.child(tools)
     }
 
@@ -301,5 +331,45 @@ pub(super) fn rim(chrome: Chrome) -> impl IntoElement {
     match chrome {
         Chrome::Windows => rim.window_control_area(WindowControlArea::Drag),
         Chrome::Mac => side::drag_area(rim, chrome),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    fn line(left: Pixels, right: Pixels) -> Bounds<Pixels> {
+        Bounds::from_corners(point(left, px(0.)), point(right, size::field_bar()))
+    }
+
+    #[test]
+    fn the_page_menu_gives_way_before_the_field_reaches_its_dots() {
+        let scale = 1.25;
+        let width = px(1602. / scale);
+        let well = line(size::tools(), width - size::rim());
+        let face = width - size::caption_button() * 3. - space::s8() - size::control_m();
+        let right = well.right() - face;
+        let end = px(1351. / scale);
+        let field = line(end - size::field_open(), end);
+        assert_eq!(tool_slots(well, field, px(0.), right).1, 0);
+    }
+
+    #[test]
+    fn each_end_loses_one_whole_tool_at_a_time() {
+        let well = line(px(120.), px(1100.));
+        let button = size::control_m();
+        let private = button * 2.5;
+        let media = button * 2.;
+        let left = well.left() + private + space::s16();
+        let right = well.right() - media - space::s16();
+        let slots = |a, b| tool_slots(well, line(a, b), private, media);
+        let start = left + button * 4.;
+        let end = right - button * 2.;
+        assert_eq!(slots(start, end), (4, 2));
+        assert_eq!(slots(start - px(0.25), end), (3, 2));
+        assert_eq!(slots(start, end + px(0.25)), (4, 1));
+        assert_eq!(slots(left + button, right - button), (1, 1));
+        assert_eq!(slots(left, right), (0, 0));
     }
 }

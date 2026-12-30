@@ -139,10 +139,17 @@ impl Shell {
         (right - self.face_at(width).left()).max(px(0.))
     }
 
-    /// The face stays on the bar even as the other tools give way.
+    /// Keep the face and the media controls clear of the field.
     pub(super) fn field_control(&self) -> Option<Pixels> {
-        (self.chrome == Chrome::Windows && !self.store.link.private)
-            .then(|| self.face_at(px(self.size.0)).left())
+        if self.chrome != Chrome::Windows {
+            return None;
+        }
+        let media = self.media_count();
+        if media > 0 {
+            let end = self.well().right() - self.window_buttons().1;
+            return Some(end - space::s8() - size::control_m() * media as f32);
+        }
+        (!self.store.link.private).then(|| self.face_at(px(self.size.0)).left())
     }
 
     pub(super) fn render_face(&self, width: Pixels, cx: &Context<Self>) -> Option<AnyElement> {

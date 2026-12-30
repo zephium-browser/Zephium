@@ -250,12 +250,19 @@ impl Recipe {
     }
 
     pub(crate) fn apply(self, look: &mut Look, high: bool) {
+        self.apply_on(look, high, false);
+    }
+
+    pub(crate) fn apply_on(self, look: &mut Look, high: bool, acrylic: bool) {
         let dark = look.is_dark();
         let high = high || self.contrast == Contrast::High;
         let soft = self.contrast == Contrast::Soft && !high;
+        let acrylic = acrylic && !high && self.material == Material::Blurred;
         if high || self.material == Material::Solid {
             look.sidebar_cover = 1.;
             look.launcher_cover = 1.;
+        } else if acrylic {
+            look.sidebar_cover = look.acrylic_cover;
         }
         let tone = |c: &mut Hsla| {
             let [h, s] = self.ground();
@@ -309,8 +316,17 @@ impl Recipe {
         ] {
             tone(c);
         }
-        let mut ground = t.well;
+        let mut ground = if acrylic {
+            // On black, light starts at 144 and dark reaches 67. With the
+            // same desktop share, white adds at most 255 - 144 to either.
+            let grey = if dark { 67. + (255. - 144.) } else { 144. };
+            let base = gpui::hsla(0., 0., grey / 255., 1.);
+            base.blend(t.material.opacity(look.sidebar_cover))
+        } else {
+            t.well
+        };
         for bg in [
+            t.well,
             t.material,
             t.raised,
             t.overlay,
@@ -329,6 +345,9 @@ impl Recipe {
         look.ink.secondary = readable(look.ink.secondary, dark, ground, min + 1.);
         look.ink.name = check(look.ink.name);
         look.ink.tertiary = check(look.ink.tertiary);
+        if acrylic {
+            look.ink.hint = check(look.ink.hint);
+        }
         if high {
             look.focus = look.ink.primary;
             look.edge.level.base = 0.6;
@@ -574,6 +593,59 @@ mod tests {
                         assert!(ratio(bg, ink) >= 4.5);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn text_reads_through_one_windows_wash() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let mut plain = Look::new(mode);
+            ORIGINAL.apply(&mut plain, false);
+            let mut look = Look::new(mode);
+            ORIGINAL.apply_on(&mut look, false, true);
+            let wash = crate::material::Frame::of(&look).cover;
+            assert!(wash.a > 0. && wash.a < 1.);
+            assert_eq!(look.launcher_cover, plain.launcher_cover);
+            // The wash alone must carry the usual text.
+            let ink = plain.ink;
+            let start = if look.is_dark() { 67. } else { 144. };
+            for desktop in 0..=255 {
+                let grey = start + 111. * desktop as f32 / 255.;
+                let bg = gpui::hsla(0., 0., grey / 255., 1.).blend(wash);
+                for text in [
+                    ink.primary,
+                    ink.name,
+                    ink.secondary,
+                    ink.tertiary,
+                    ink.hint,
+                    look.accent.text,
+                    look.status.good.text,
+                    look.status.wait.text,
+                    look.status.bad.text,
+                ] {
+                    assert!(ratio(bg, text) >= 4.5, "{mode:?} {desktop} {text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn acrylic_leaves_solid_and_high_contrast_looks_alone() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let solid = Recipe {
+                material: Material::Solid,
+                ..ORIGINAL
+            };
+            let high = Recipe {
+                contrast: Contrast::High,
+                ..ORIGINAL
+            };
+            for (recipe, system) in [(solid, false), (high, false), (ORIGINAL, true)] {
+                let mut look = Look::new(mode);
+                recipe.apply_on(&mut look, system, true);
+                assert_eq!(look.sidebar_cover, 1.);
+                assert_eq!(look.launcher_cover, 1.);
             }
         }
     }

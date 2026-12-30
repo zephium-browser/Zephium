@@ -276,6 +276,7 @@ pub struct Look {
     pub status: Status,
     pub raised: Raised,
     pub shadow: Casts,
+    pub acrylic_cover: f32,
     pub sidebar_cover: f32,
     pub launcher_cover: f32,
     pub buttons: Buttons,

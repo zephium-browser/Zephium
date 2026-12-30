@@ -830,8 +830,7 @@ impl CanvasCut {
 /// How the window's frame shows where the canvas would lie.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
-    /// What covers the system's material, where the look or the system asks
-    /// for a solid ground.
+    /// An opening erases the window's ground. Lay it back once.
     pub cover: Hsla,
 }
 

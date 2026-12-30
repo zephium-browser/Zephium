@@ -35,10 +35,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     look.material = material;
     let recipe = settings.recipe.unwrap_or(crate::recipe::ORIGINAL);
     tokens::set_recipe(recipe);
-    let mut paint = tokens::Look::new(appearance.into());
-    recipe.apply(&mut paint, settings.platform.high_contrast);
-    look.palette = crate::Palette::of(&paint);
-    cx.set_global(look);
+    let look = wear(look, cx);
     cx.set_reduce_motion(look.reduce_motion);
     if !settings.typeface {
         match typeface::load(cx) {
@@ -47,13 +44,16 @@ pub fn install(appearance: Appearance, cx: &mut App) {
             Err(error) => eprintln!("The typeface could not be loaded: {error}"),
         }
     }
-    wear(look, cx);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
     let caret = Theme::global(cx).cursor_blink;
     Theme::change(mode, None, cx);
+    dress(look, caret, cx);
+}
+
+fn dress(look: Look, caret: gpui_base::input::CursorBlink, cx: &mut App) {
     let p = look.palette;
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::new_static(text::family());
@@ -65,7 +65,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         let c = &mut theme.colors;
         // Over the system material the window surface stays clear; every
         // region paints its own ground.
-        c.background = if material {
+        c.background = if look.material {
             gpui::transparent_black()
         } else {
             p.surface.canvas
@@ -123,24 +123,29 @@ pub fn install(appearance: Appearance, cx: &mut App) {
 
 /// The new look in the same appearance. Where the system shows no blurred
 /// desktop, or the person wants none, the window's material is whole.
-fn wear(look: Look, cx: &mut App) {
+fn wear(mut look: Look, cx: &mut App) -> Look {
+    let material = look.material && !look.reduce_transparency;
     let mut new = tokens::Look {
         reduce_motion: look.reduce_motion,
         ..tokens::Look::new(look.appearance.into())
     };
-    tokens::recipe().apply(
+    tokens::recipe().apply_on(
         &mut new,
         cx.default_global::<Settings>().platform.high_contrast,
+        cfg!(windows) && material,
     );
+    look.palette = crate::Palette::of(&new);
+    cx.set_global(look);
     // The launcher has its own backdrop even on the first Windows 11 release.
-    if cfg!(windows) && !look.material && !look.reduce_transparency {
+    cx.set_global(if material {
+        new
+    } else if cfg!(windows) && !look.reduce_transparency {
         new.sidebar_cover = 1.;
-        cx.set_global(new);
-    } else if look.material && !look.reduce_transparency {
-        cx.set_global(new);
+        new
     } else {
-        cx.set_global(new.solid());
-    }
+        new.solid()
+    });
+    look
 }
 
 pub fn use_recipe(recipe: crate::recipe::Recipe, previous: gpui::Hsla, cx: &mut App) -> bool {
@@ -238,7 +243,6 @@ pub fn set_reduce_motion(reduce: bool, cx: &mut App) {
         .unwrap_or_else(|| Look::new(Appearance::Light));
     let platform = cx.default_global::<Settings>().platform;
     look.reduce_motion = reduce || platform.reduce_motion;
-    cx.set_global(look);
     wear(look, cx);
     cx.set_reduce_motion(look.reduce_motion);
 }
@@ -255,8 +259,11 @@ pub fn set_material(material: bool, cx: &mut App) {
         .copied()
         .unwrap_or_else(|| Look::new(Appearance::Light));
     look.material = material;
-    cx.set_global(look);
-    wear(look, cx);
+    let previous = look.palette;
+    let look = wear(look, cx);
+    if look.palette != previous {
+        return dress(look, Theme::global(cx).cursor_blink, cx);
+    }
     let ground = look.palette.surface.canvas;
     Theme::update(cx, |theme| {
         theme.colors.background = if material {
