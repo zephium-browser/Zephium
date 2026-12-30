@@ -485,10 +485,14 @@ face = 64
 field_open = 640
 field_bar = 40
 field_narrow = 440
+# Closed, it is only shorter than this where nothing else can give way to it.
+field_least = 240
 field_piece = [560, 42]
 field_alone = 200
 # The menu of what can be added to a search.
 field_sources = 372
+# The least a place among those under the field is wide.
+glance_least = 88
 # How high the picture of a place is among those under the field.
 glance = 82
 # The launcher over other apps: how wide both its pieces are, the line one

@@ -16,7 +16,7 @@ use super::Hang;
 use crate::material::{edge_layer, focus_ring, Reach, Relief};
 use crate::parts::card::pane_edge;
 use crate::parts::slip::Ground;
-use crate::parts::{covers, Changed, Handler, Held, Place, Slip, Touch, Typed};
+use crate::parts::{covers, Changed, Handler, Held, Name, Place, Slip, Touch, Typed};
 use crate::tokens::{motion, radius, size, space, text, ActiveLook, Depth};
 
 /// Between the sheet's edge and what is in it.
@@ -35,7 +35,12 @@ pub fn place(settled: &Hang, high: Pixels) -> Bounds<Pixels> {
     let (line, from) = (settled.bounds(), settled.piece());
     // One thing alone on the piece makes it too narrow to line up with.
     let wide = size::field_piece().0.min(line.size.width);
-    let middle = line.center().x;
+    // Under a short line it takes the room at both sides of it.
+    let most = settled.well.size.width - space::s12() * 2.;
+    let wide = wide.max((size::field_least() * 1.2).min(most).max(Pixels::ZERO));
+    let half = wide / 2. + space::s12();
+    let (first, last) = (settled.well.left() + half, settled.well.right() - half);
+    let middle = line.center().x.min(last).max(first);
     let top = from.map_or(line.bottom(), |piece| piece.bottom()) + space::s8();
     Bounds::new(point((middle - wide / 2.).round(), top), area(wide, high))
 }
@@ -156,7 +161,7 @@ impl RenderOnce for Hit {
         } else {
             0
         };
-        let name = StyledText::new(self.name.clone()).with_highlights(
+        let styled = StyledText::new(self.name.clone()).with_highlights(
             [
                 (
                     0..own,
@@ -171,6 +176,10 @@ impl RenderOnce for Hit {
             .into_iter()
             .filter(|(range, _)| !range.is_empty()),
         );
+        let name = match own {
+            0 => Name::new(self.name.clone()).into_any_element(),
+            _ => styled.into_any_element(),
+        };
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -348,6 +357,8 @@ pub struct Glances {
     id: ElementId,
     title: SharedString,
     places: Vec<Glance>,
+    /// How many have room beside each other.
+    room: usize,
     /// The one the keys or the pointer are on.
     chosen: Option<usize>,
     over: Option<Changed<Option<usize>>>,
@@ -367,10 +378,15 @@ impl Glances {
             id: id.into(),
             title: title.into(),
             places,
+            room: Self::MANY,
             chosen: None,
             over: None,
             press: None,
         }
+    }
+    pub fn room(mut self, many: usize) -> Self {
+        self.room = many.min(Self::MANY);
+        self
     }
     pub fn chosen(mut self, chosen: Option<usize>) -> Self {
         self.chosen = chosen;
@@ -473,7 +489,7 @@ impl RenderOnce for Glances {
                                     } else {
                                         look.ink.secondary
                                     })
-                                    .child(place.name),
+                                    .child(Name::new(place.name)),
                             ),
                     );
                 div()
@@ -486,7 +502,7 @@ impl RenderOnce for Glances {
                     .child(touch.wire(el, press))
             })
             .collect();
-        let empty = Self::MANY.saturating_sub(places.len());
+        let empty = self.room.saturating_sub(places.len());
         div()
             .id(self.id)
             .role(Role::List)
