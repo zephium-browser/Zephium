@@ -98,8 +98,8 @@ pub fn result_destination(raw: &str) -> Option<Url> {
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
 pub const MAP_READ_BUDGET: Duration = Duration::from_millis(3650);
-/// Windows may need nearly four seconds for a grid before it can paint.
-pub const TAB_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 8 } else { 3 });
+/// A grid can need nearly four seconds before it can paint.
+pub const TAB_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl Request {
     pub fn engine_page(&self, engine: SearchEngine) -> Option<Url> {
@@ -162,6 +162,7 @@ pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize 
 
 struct Loaded {
     layer: FirstLayer,
+    pieces: Vec<crate::Piece>,
     shown: Vec<Shown>,
     tiles: Vec<PageTile>,
     answers: Vec<answers::Answer>,
@@ -207,6 +208,7 @@ impl HiddenPage<'_> {
                 let rows = extract(page, engine, query).map(|(layer, _)| layer);
                 let loaded = Loaded {
                     layer: rows.unwrap_or_default(),
+                    pieces: Vec::new(),
                     shown: Vec::new(),
                     tiles,
                     answers,
@@ -214,6 +216,10 @@ impl HiddenPage<'_> {
                 return Ok((Ok(loaded), None));
             }
             let mut broken = None;
+            let pieces = match media {
+                Some(Kind::Image) => crate::spread::pieces(&page.html),
+                _ => Vec::new(),
+            };
             let read = extract(page, engine, query).and_then(|(layer, shown)| {
                 broken = super::health::judge(&layer).filter(|_| whole);
                 match broken {
@@ -223,7 +229,7 @@ impl HiddenPage<'_> {
             });
             let found = match read {
                 Err(Error::Wall(Wall::Unreadable))
-                    if answers.iter().any(answers::Answer::stands_alone) =>
+                    if !pieces.is_empty() || answers.iter().any(answers::Answer::stands_alone) =>
                 {
                     Ok(Default::default())
                 }
@@ -233,6 +239,7 @@ impl HiddenPage<'_> {
                 super::languages::prefer(&mut layer, &language);
                 Loaded {
                     layer,
+                    pieces,
                     shown,
                     tiles,
                     answers,
@@ -251,6 +258,43 @@ impl HiddenPage<'_> {
         self.read_tab(original, kind).await?.extend(original)
     }
 
+    /// All pictures or videos of what `original` was about.
+    pub async fn spread(&self, original: &Subject, kind: Kind) -> Result<(crate::Spread, Subject)> {
+        let mut original = original.clone();
+        let asked = original.request.clone();
+        if kind == Kind::Image {
+            let sort =
+                crate::form::Form::of(&crate::Sheet::new(&original), crate::form::Computer::here())
+                    .sort;
+            original.request.query = crate::spread::pictures_of(&asked, sort);
+        }
+        let tab = self.read_tab(&original, kind).await?;
+        let mut pieces = tab.pieces.clone();
+        // What was only read of the rows.
+        let mut found = tab.extend(&original)?;
+        found.request = asked;
+        if pieces.is_empty() {
+            let sheet = crate::Sheet::new(&found);
+            pieces = match kind {
+                Kind::Image => sheet
+                    .shots
+                    .iter()
+                    .filter_map(crate::Piece::of_shot)
+                    .collect(),
+                _ => sheet.clips.iter().map(crate::Piece::of_clip).collect(),
+            };
+        }
+        if pieces.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let all = crate::Spread {
+            kind,
+            pieces,
+            subject: std::sync::Arc::new(found.clone()),
+        };
+        Ok((all, found))
+    }
+
     pub async fn read_tab(&self, original: &Subject, kind: Kind) -> Result<MediaTab> {
         if original.engine() != Some(self.engine)
             || !matches!(self.engine, SearchEngine::DuckDuckGo | SearchEngine::Google)
@@ -264,8 +308,14 @@ impl HiddenPage<'_> {
         }
         let mut tab = original.request.clone();
         tab.parts = vec![kind];
-        let Loaded { layer, tiles, .. } = self.load(&tab, true).await?;
+        let Loaded {
+            layer,
+            tiles,
+            pieces,
+            ..
+        } = self.load(&tab, true).await?;
         Ok(MediaTab {
+            pieces,
             request: original.request.clone(),
             engine: self.engine,
             kind,
@@ -282,6 +332,7 @@ pub struct MediaTab {
     kind: Kind,
     layer: FirstLayer,
     tiles: Vec<PageTile>,
+    pieces: Vec<crate::Piece>,
 }
 impl MediaTab {
     pub fn extend(self, original: &Subject) -> Result<Subject> {
@@ -727,6 +778,7 @@ impl Source for HiddenPage<'_> {
             shown,
             tiles,
             answers,
+            ..
         } = match loaded {
             // The news are there, and nothing else has to be.
             Err(_) if !stories.is_empty() => {
