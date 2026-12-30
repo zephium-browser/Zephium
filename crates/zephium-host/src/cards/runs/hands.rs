@@ -392,7 +392,7 @@ impl Hands {
                 At::Held => "waits for a yes, it can harm the computer",
                 At::Failed | At::Interrupted => "did not arrive",
                 At::Cancelled | At::Cancelling => "was stopped",
-                At::Paused => "is held",
+                At::Paused | At::PausedRestart => "is held",
                 At::Pending | At::Receiving | At::Finalizing => "is coming",
             };
             let day = row.created_at.parse().ok().and_then(day_of);
