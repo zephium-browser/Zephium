@@ -42,8 +42,8 @@ pub(super) fn validate(db: &Connection, space: SpaceId, t: &Task) -> Result<()> 
 }
 
 pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProject>> {
-    db.prepare_cached("SELECT id,title,goal,headings FROM projects WHERE deleted=0 AND area=?1 ORDER BY sort_key,title,id LIMIT 512")?
-    .query_map([space.to_string()],|r|Ok(TaskProject{id:parse(r.get(0)?)?,title:r.get(1)?,notes:r.get(2)?,headings:decode(r.get_ref(3)?.as_str()?)?}))?.collect()
+    db.prepare_cached("SELECT id,title,goal,headings,ink FROM projects WHERE deleted=0 AND area=?1 ORDER BY sort_key,title,id LIMIT 512")?
+    .query_map([space.to_string()],|r|Ok(TaskProject{id:parse(r.get(0)?)?,title:r.get(1)?,notes:r.get(2)?,headings:decode(r.get_ref(3)?.as_str()?)?,ink:r.get(4)?}))?.collect()
 }
 
 const GONE: &str = "kind='task' AND trashed=1 AND task_unreadable=0";
@@ -51,6 +51,9 @@ const GONE: &str = "kind='task' AND trashed=1 AND task_unreadable=0";
 const GIVEN: &str = "SELECT a.task FROM assignments a WHERE a.state NOT IN ('done','cancelled')
  AND (a.spec->>'$.doer'!='Person' OR a.deps!='[]' AND NOT EXISTS (SELECT 1 FROM json_each(a.deps) d
  LEFT JOIN user_resources p ON p.id=d.value WHERE p.status IS NOT 'done' OR p.trashed=1))";
+/// A plan that is offered and not yet taken is in no list.
+const SAID: &str = "NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
+ AND ordinal=0 AND json_type(body,'$.plan')='object')";
 /// How far past today the first list looks.
 const AHEAD: &str = "'+7 days'";
 
@@ -63,6 +66,12 @@ fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
             "completed=0 AND day_due IS NOT NULL AND day_due<=?2",
             "today_order",
             "day_due",
+        ),
+        // It has no order apart from that of all that has no day.
+        TaskList::Inbox => (
+            "completed=0 AND day_due IS NULL AND someday=0 AND task_project IS NULL",
+            "anytime_order",
+            "sort_key",
         ),
         TaskList::Upcoming => (
             "completed=0 AND day_due IS NOT NULL AND day_due>?2",
@@ -135,8 +144,7 @@ pub(super) fn list(
     (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project,
     task_context->>'$.cards[0]',someday
     FROM user_resources WHERE {live} AND {AREA} AND {membership}
-    AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
-                    AND ordinal=0 AND json_type(body,'$.plan')='object')
+    AND {SAID}
     AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
     ORDER BY {order},id LIMIT ?4 OFFSET ?5"))?;
     let mut rows = query
@@ -183,6 +191,41 @@ pub(super) fn list(
         more,
         revision: revision(db, scope.profile)?,
     })
+}
+
+/// How many weeks of the days ahead are counted one by one.
+const DAYS: usize = 6 * 7;
+
+pub(super) fn counts(db: &Connection, space: SpaceId, today: Date) -> Result<TaskCounts> {
+    let open = format!("FROM user_resources WHERE {LIVE} AND {AREA} AND {SAID} AND completed=0");
+    let (space, today) = (space.to_string(), today.to_string());
+    let mut counts = db
+        .prepare_cached(&format!(
+            "SELECT coalesce(sum(day_due IS NULL AND someday=0 AND task_project IS NULL),0),
+            coalesce(sum(day_due<=?2),0),coalesce(sum(day_due>?2),0),coalesce(sum(someday),0) {open}"
+        ))?
+        .query_row(params![space, today], |r| {
+            Ok(TaskCounts {
+                inbox: r.get(0)?,
+                today: r.get(1)?,
+                upcoming: r.get(2)?,
+                someday: r.get(3)?,
+                ..Default::default()
+            })
+        })?;
+    counts.projects = db
+        .prepare_cached(&format!(
+            "SELECT task_project,count(*) {open} AND task_project IS NOT NULL GROUP BY 1 LIMIT 512"
+        ))?
+        .query_map([&space], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    counts.days = db
+        .prepare_cached(&format!(
+            "SELECT day_due,count(*) {open} AND day_due>=?2 GROUP BY 1 ORDER BY 1 LIMIT {DAYS}"
+        ))?
+        .query_map([&space, &today], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    Ok(counts)
 }
 
 pub(super) fn pin(db: &Connection, space: SpaceId, id: ResourceId) -> Result<Option<TaskPin>> {
@@ -324,7 +367,7 @@ impl Edit<'_> {
                 let id = p.id.to_string();
                 let headings = json(&p.headings)?;
                 require(!db.prepare_cached("SELECT 1 FROM user_resources WHERE task_project=?1 AND heading IS NOT NULL AND heading NOT IN (SELECT value FROM json_each(?2))")?.exists(params![id,headings])?)?;
-                let updated=db.execute("UPDATE projects SET title=?3,goal=?4,headings=?5,updated_ms=?6,revision=revision+1 WHERE id=?1 AND area=?2 AND deleted=0",params![id,area,p.title,p.notes,headings,self.now])?;
+                let updated=db.execute("UPDATE projects SET title=?3,goal=?4,headings=?5,updated_ms=?6,ink=?7,revision=revision+1 WHERE id=?1 AND area=?2 AND deleted=0",params![id,area,p.title,p.notes,headings,self.now,p.ink])?;
                 if updated == 0 {
                     limit(
                         db.query_row("SELECT count(*) FROM projects WHERE deleted=0", [], |r| {
@@ -338,7 +381,7 @@ impl Edit<'_> {
                             |r| r.get::<_, usize>(0),
                         )? < zephium_core::projects::MAX_AREA_PROJECTS,
                     )?;
-                    db.execute("INSERT INTO projects(id,area,title,goal,headings,created_ms,updated_ms,revision,deleted) VALUES(?1,?2,?3,?4,?5,?6,?6,1,0)",params![id,area,p.title,p.notes,headings,self.now])?;
+                    db.execute("INSERT INTO projects(id,area,title,goal,headings,created_ms,updated_ms,ink,revision,deleted) VALUES(?1,?2,?3,?4,?5,?6,?6,?7,1,0)",params![id,area,p.title,p.notes,headings,self.now,p.ink])?;
                 }
                 self.changes.push(Change::Task(p.id));
                 return Ok(());
@@ -560,6 +603,15 @@ impl Edit<'_> {
                             }
                             TaskChange::Deadline(date) => {
                                 next.deadline = *date;
+                            }
+                            TaskChange::Remind(before) => {
+                                use zephium_core::tasks::Reminder::BeforeDue;
+                                require(next.due_time.is_some() || before.is_none())?;
+                                next.plan
+                                    .reminders
+                                    .retain(|r| !matches!(r, BeforeDue { .. }));
+                                let minutes = before.map(|minutes| BeforeDue { minutes });
+                                next.plan.reminders.extend(minutes);
                             }
                             TaskChange::Someday => {
                                 next.plan.someday = true;

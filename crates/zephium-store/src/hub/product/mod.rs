@@ -324,6 +324,7 @@ fn read(
             Query::SuggestTask(minutes)=>planner::suggest(db,scope.space,today,minutes).map(View::SuggestedTask),
             Query::Calendar(day)=>planner::calendar(db,scope,day).map(View::Calendar),
             Query::TaskProjects=>planner::projects(db,scope.space).map(View::TaskProjects),
+            Query::TaskCounts=>planner::counts(db,scope.space,today).map(View::TaskCounts),
             Query::TaskDetail(id)=>planner::detail(db,scope.space,id).map(Box::new).map(View::Task),
             Query::WindowTasks => tasks::window(db,scope.space).map(View::WindowTasks),
             Query::Visits => tasks::visits(db).map(View::Visits),

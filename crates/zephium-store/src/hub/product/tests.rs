@@ -6,7 +6,13 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_lists(db: &Connection) {
+    db.execute_batch("ALTER TABLE projects DROP COLUMN ink; PRAGMA user_version=72;")
+        .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_time(db: &Connection) {
+    before_lists(db);
     db.execute_batch("ALTER TABLE pages DROP COLUMN local_pdf; PRAGMA user_version=71;")
         .unwrap();
     crate::migrations::verify_product(db).unwrap();
@@ -2206,6 +2212,7 @@ fn task_list_cost() {
         title: "Launch".into(),
         notes: String::new(),
         headings: vec![],
+        ink: 4,
     }))
     .unwrap();
     for i in 0..10000 {
@@ -2413,6 +2420,105 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
         list(&store, TaskList::Anytime),
         [&[free.id], &order[..]].concat()
     );
+}
+
+#[test]
+fn lists_get_a_colour_each_and_keep_what_is_in_them() {
+    let (dir, mut store, s) = setup();
+    let change = |store: &mut ProductStore, edit| {
+        let base = revision(&store.db, s.profile).unwrap();
+        store
+            .edit(s, base, day(), 201, CanvasEdit::Planner(edit))
+            .unwrap();
+    };
+    let lists = ["Flat", "Garden", "Print"].map(|title| TaskProject {
+        id: ResourceId::generate(),
+        title: title.into(),
+        notes: String::new(),
+        headings: vec!["First".into()],
+        ink: 7,
+    });
+    for list in &lists {
+        change(&mut store, PlannerEdit::Project(list.clone()));
+    }
+    let task = |project, days: Option<i32>, someday| {
+        let mut task = personal(ResourceId::generate());
+        (task.project, task.plan.someday) = (project, someday);
+        task.due = days.and_then(|n| day().add_days(n));
+        task
+    };
+    let garden = Some(lists[1].id);
+    let tasks = vec![
+        task(None, None, false),
+        task(garden, None, false),
+        task(garden, Some(-1), false),
+        task(None, Some(0), false),
+        task(None, Some(3), false),
+        task(None, None, true),
+    ];
+    let loose = tasks[0].id;
+    change(&mut store, PlannerEdit::Add(tasks, None));
+    before_lists(&store.db);
+    drop(store);
+
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let kept = planner::projects(&store.db, s.space).unwrap();
+    let told: Vec<_> = kept
+        .iter()
+        .map(|l| (l.title.as_str(), l.headings.len()))
+        .collect();
+    assert_eq!(told, [("Flat", 1), ("Garden", 1), ("Print", 1)]);
+    let inks: std::collections::HashSet<_> = kept.iter().map(|l| l.ink).collect();
+    assert_eq!(inks, [1, 2, 3].into());
+    let mut blue = kept[0].clone();
+    blue.ink = 9;
+    change(&mut store, PlannerEdit::Project(blue.clone()));
+    assert_eq!(planner::projects(&store.db, s.space).unwrap()[0], blue);
+
+    let counts = planner::counts(&store.db, s.space, day()).unwrap();
+    assert_eq!(
+        counts,
+        TaskCounts {
+            inbox: 1,
+            today: 2,
+            upcoming: 1,
+            someday: 1,
+            projects: vec![(lists[1].id, 2)],
+            days: vec![(day(), 1), (day().add_days(3).unwrap(), 1)],
+        }
+    );
+    let inbox = planner::list(&store.db, s, day(), TaskList::Inbox, 0, "").unwrap();
+    assert_eq!(inbox.rows.iter().map(|t| t.id).collect::<Vec<_>>(), [loose]);
+}
+
+#[test]
+fn a_reminder_before_its_time_takes_the_place_of_the_last_one() {
+    use zephium_core::tasks::Reminder::BeforeDue;
+    let (_dir, mut store, s) = setup();
+    let mut task = personal(ResourceId::generate());
+    (task.due, task.due_time) = (Some(day()), Some("09:00".into()));
+    let id = task.id;
+    let mut change = |edit| {
+        let base = revision(&store.db, s.profile).unwrap();
+        store
+            .edit(s, base, day(), 201, CanvasEdit::Planner(edit))
+            .ok()?;
+        let task = planner::detail(&store.db, s.space, id).unwrap();
+        Some(task.plan.reminders)
+    };
+    let remind = |before| PlannerEdit::Change(vec![id], TaskChange::Remind(before));
+    change(PlannerEdit::Add(vec![task], None)).unwrap();
+    change(remind(Some(10))).unwrap();
+    let kept = change(remind(Some(60))).unwrap();
+    assert_eq!(kept, [BeforeDue { minutes: 60 }]);
+    assert!(change(remind(None)).unwrap().is_empty());
+    change(remind(Some(5))).unwrap();
+    let free = change(PlannerEdit::Change(vec![id], TaskChange::Time(None))).unwrap();
+    assert!(
+        free.is_empty(),
+        "without an hour there is nothing to be before"
+    );
+    assert!(change(remind(Some(5))).is_none());
 }
 
 #[test]

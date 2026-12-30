@@ -935,6 +935,7 @@ impl Window {
                     | Query::TaskList(..)
                     | Query::Calendar(_)
                     | Query::TaskProjects
+                    | Query::TaskCounts
                     | Query::TaskDetail(_) => !self.private,
                     Query::Card(id) => c.bindings.cards.contains_key(&id),
                     Query::Page(id) => c.positions.values().any(|(page, _)| *page == id),

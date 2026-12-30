@@ -18,6 +18,8 @@ pub enum TaskList {
     /// what was finished today.
     #[default]
     Today,
+    /// Written down, and not yet given a day or a list.
+    Inbox,
     Upcoming,
     Anytime,
     Someday,
@@ -35,6 +37,21 @@ pub struct TaskProject {
     pub title: String,
     pub notes: String,
     pub headings: Vec<String>,
+    /// The colour it is told by.
+    pub ink: u8,
+}
+
+/// How many tasks are open in each list, and on each of the days ahead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub inbox: usize,
+    /// Due today or before.
+    pub today: usize,
+    pub upcoming: usize,
+    pub someday: usize,
+    pub projects: Vec<(ResourceId, usize)>,
+    /// From today on.
+    pub days: Vec<(Date, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +112,9 @@ pub enum TaskChange {
     /// A day, the time it starts and how many minutes, all at once.
     Span(Date, String, u32),
     Deadline(Option<Date>),
+    /// How many minutes before its time it is brought to mind. Without a
+    /// number it is said when it is time.
+    Remind(Option<u16>),
     Someday,
     Priority(TaskPriority),
     /// Puts a label on it, or takes it off.
