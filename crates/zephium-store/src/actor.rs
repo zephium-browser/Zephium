@@ -596,6 +596,8 @@ impl SqliteStore {
                         && !words.is_empty()
                         && words.len() <= zephium_core::words::MAX_PAGE_WORDS
                 }
+                #[cfg(debug_assertions)]
+                Seed(..) => true,
                 ForgetWords => true,
                 Title(id, text) => *id > 0 && text.len() <= 4096,
                 Remove(id) => *id > 0,

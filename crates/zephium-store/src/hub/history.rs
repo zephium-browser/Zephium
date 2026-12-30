@@ -1594,6 +1594,17 @@ impl Hub {
             }
             return Some(visit);
         }
+        #[cfg(debug_assertions)]
+        if let Seed(visit, words) = &edit {
+            self.import_history(profile, std::slice::from_ref(visit))?;
+            let conn = self.profiles.get(&profile)?;
+            let id = conn.last_insert_rowid();
+            if let Some(words) = words {
+                let add = "INSERT INTO visit_searches(visit, words) VALUES(?1, ?2)";
+                conn.execute(add, params![id, words]).ok()?;
+            }
+            return Some(id);
+        }
         if !matches!(edit, Title(..) | Words(..)) {
             self.discard_session_backup(profile).ok()?
         }

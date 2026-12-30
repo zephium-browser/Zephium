@@ -180,6 +180,55 @@ impl Window {
             .ok()?
     }
 
+    /// The pages of one collection and of those in it, in their order.
+    pub fn collection_pages(
+        &self,
+        id: i64,
+    ) -> impl Future<Output = Vec<(String, String)>> + Send + 'static + use<> {
+        let asked = self.kept(BookmarkRequest::Subtree { root: Some(id) });
+        async move {
+            match asked.await {
+                Some(BookmarkReply::Entries(all)) => all
+                    .into_iter()
+                    .filter_map(|e| Some((e.title, e.url?)))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    /// Kept pages nobody asked about since `before`, the longest ago first.
+    pub fn unchecked_pages(
+        &self,
+        before: i64,
+        limit: u32,
+    ) -> impl Future<Output = Vec<(i64, String)>> + Send + 'static + use<> {
+        let asked = self.kept(BookmarkRequest::Unchecked { before, limit });
+        async move {
+            match asked.await {
+                Some(BookmarkReply::Nodes(all)) => all
+                    .into_iter()
+                    .filter_map(|n| Some((n.id, n.url?)))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    fn kept(
+        &self,
+        asked: BookmarkRequest,
+    ) -> impl Future<Output = Option<BookmarkReply>> + Send + 'static + use<> {
+        let store = self.export_store.clone();
+        let store = self.library().then_some(store);
+        let profile = self.issued.canvas.scope.profile;
+        async move {
+            let store = store?;
+            let read = move || Some(store.upgrade()?.bookmarks(profile, asked));
+            tokio::task::spawn_blocking(read).await.ok()?
+        }
+    }
+
     /// The page's own picture where it is kept, else what was seen of it.
     pub fn page_picture(
         &self,
@@ -253,6 +302,30 @@ impl Window {
             match files.map(|files| files.face(download)) {
                 Some(face) => face.await,
                 None => Face::Unknown,
+            }
+        }
+    }
+
+    /// Puts visits of another time into the history, each with the words of its
+    /// search and of its page. Only for the gallery and the app check.
+    #[cfg(debug_assertions)]
+    pub fn seed_visits(
+        &self,
+        visits: Vec<(
+            zephium_core::ports::store::ImportedVisit,
+            Option<String>,
+            String,
+        )>,
+    ) {
+        let Some(store) = self.export_store.upgrade() else {
+            return;
+        };
+        let profile = self.issued.canvas.scope.profile;
+        for (visit, search, words) in visits {
+            let url = visit.url.clone();
+            store.edit_visit(profile, zephium_store::VisitEdit::Seed(visit, search));
+            if !words.is_empty() {
+                store.edit_visit(profile, zephium_store::VisitEdit::Words(url, words));
             }
         }
     }

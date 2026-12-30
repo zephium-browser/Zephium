@@ -38,6 +38,9 @@ pub use work_frames::{WorkFrameRecord, WorkFrameStore};
 pub enum VisitEdit {
     /// A page that was opened, and the words of the search it was found with.
     Record(String, Option<String>),
+    /// The same at another time, for the gallery and the app check.
+    #[cfg(debug_assertions)]
+    Seed(zephium_core::ports::store::ImportedVisit, Option<String>),
     /// What a visited or kept page says, to find it by later.
     Words(String, String),
     /// Every page's words.

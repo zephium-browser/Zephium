@@ -12,7 +12,7 @@ const PART: usize = 100;
 pub struct Visits(Vec<Arc<[HistoryVisit]>>);
 
 impl Visits {
-    pub(super) fn of(visits: Vec<HistoryVisit>) -> Self {
+    pub fn of(visits: Vec<HistoryVisit>) -> Self {
         let mut all = Self::default();
         all.append(visits);
         all
