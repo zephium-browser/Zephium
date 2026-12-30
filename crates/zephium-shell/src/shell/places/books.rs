@@ -1582,6 +1582,7 @@ mod tests {
                 created_at: "0".into(),
                 modified_at: "0".into(),
                 path: "Azul.md".into(),
+                glance: Default::default(),
             },
             markdown: markdown.clone(),
         });

@@ -528,6 +528,7 @@ impl Note {
                 created_at: String::new(),
                 modified_at: String::new(),
                 path: String::new(),
+                glance: Default::default(),
             },
             markdown: String::new(),
         }));

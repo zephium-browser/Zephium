@@ -286,6 +286,7 @@ impl State {
                             | NoteCall::Trash { .. }
                             | NoteCall::Restore { .. }
                             | NoteCall::Backlinks { .. }
+                            | NoteCall::OfTask { .. }
                             | NoteCall::Get { .. }
                             | NoteCall::Write { .. }
                     )
