@@ -509,7 +509,8 @@ impl Sort {
             Self::Money => &[News, Read, Watch, Asks],
             Self::Thing => &[Pictures, Watch, Read, Parts, News, Say],
             Self::Answer | Self::Word => &[Read, Watch, Asks],
-            Self::List | Self::Question => &[Watch, Read, Asks],
+            Self::List => &[Watch, Read, Asks],
+            Self::Question => &[Watch, Wares, Read, Asks],
         }
     }
 }
@@ -1021,6 +1022,7 @@ impl Form {
                 match self.sort {
                     Sort::Company | Sort::App => "Products",
                     Sort::Ware => "Similar",
+                    Sort::Question => "To buy",
                     _ => "Shops",
                 }
                 .clone_into(&mut name);

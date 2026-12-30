@@ -4,6 +4,7 @@ mod over;
 mod rates;
 mod steps;
 pub use steps::{Guide, Visit};
+mod drawn;
 mod tiles;
 use super::*;
 use std::collections::HashMap;
@@ -249,6 +250,14 @@ impl ResultsSource for Search {
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         self.shown(url, if continuation { For::More } else { For::Person })
     }
+
+    fn open(
+        &self,
+        url: url::Url,
+        continuation: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        self.open_page(url, if continuation { For::More } else { For::Person })
+    }
 }
 
 /// The same results pages, read for an agent.
@@ -279,6 +288,15 @@ impl Search {
         url: url::Url,
         of: For,
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
+        let read = self.open_page(url, of);
+        Box::pin(async move { read.await.map(|(page, _)| page) })
+    }
+
+    fn open_page(
+        &self,
+        url: url::Url,
+        of: For,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
         let this = self.clone();
         let continuation = of == For::More;
         Box::pin(async move {
@@ -296,7 +314,7 @@ impl Search {
             let given = given.and_then(|given| given.lock().ok()?.take());
             if let Some(page) = given.filter(|page| same_tab(&page.url, &url)) {
                 zephium_search::check_results_url(engine, &page.url, &query)?;
-                return Ok((page, vec![]));
+                return Ok(((page, vec![]), None));
             }
             // A search typed into the first frame can precede both native
             // policy settlements. Keep the read cancellable during startup.
@@ -330,6 +348,8 @@ impl Search {
             let (lease, send, recv) =
                 Read::begin(&this, fixture.as_deref().unwrap_or(url.as_str()), of, turn).await?;
             let id = lease.id;
+            let mut lease = Some(lease);
+            let mut stays = None;
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
@@ -403,6 +423,7 @@ impl Search {
                             if matches!(come, Come::Whole | Come::Unknown)
                                 || since.is_some_and(|since| since.elapsed() >= FILLING)
                             {
+                                stays = Some((doc.url, doc.navigation));
                                 return Ok((page, vec![]));
                             }
                             let words = query.clone();
@@ -429,7 +450,10 @@ impl Search {
                             // Give a committed but empty document a few frames to hydrate.
                             // Never reload it or keep polling a settled, unknown layout.
                             if !inspection.pending || !polling() || attempt >= 32 || partial {
-                                if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
+                                let is_tiled = wanted > 0 && !inspection.tiles.is_empty();
+                                if let Some(lease) =
+                                    lease.take_if(|_| fixture.is_none() && is_tiled)
+                                {
                                     let capture = tiles::capture(
                                         lease,
                                         doc.url,
@@ -472,11 +496,23 @@ impl Search {
                     }
                 }
             };
-            tokio::select! {
+            let page = tokio::select! {
                 biased;
                 _ = send.closed() => Err(PageFailure::Unavailable),
                 result = read => result,
-            }
+            }?;
+            let stays = stays.filter(|_| of == For::Person && !continuation);
+            let pictures = lease.zip(stays).map(|(read, at)| {
+                let page = drawn::Drawn {
+                    read,
+                    events: send,
+                    at,
+                    names: Arc::default(),
+                    side: 0,
+                };
+                page.pictures()
+            });
+            Ok((page, pictures))
         })
     }
 }

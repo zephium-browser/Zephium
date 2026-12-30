@@ -668,3 +668,74 @@ async fn a_page_with_two_rows_is_shown_as_it_is() {
     assert_eq!(found.unwrap().hits().len(), 2);
     assert!(noted.is_empty());
 }
+
+/// A page that can show the first of the pictures it is asked for.
+struct Shop;
+
+impl ResultsSource for Shop {
+    fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+        Page(concat!(
+            "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+            r#"<!--answers:[{"kind":"goods","all":["#,
+            r#"{"name":"Coast 2","price":"$199.00","picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:a"},"#,
+            r#"{"name":"Coast 3","price":"$299.00","picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:b"}]}]-->"#,
+        ))
+        .load(url)
+    }
+
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<std::result::Result<OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: PagePictures = Box::new(|asked| {
+                let tile = PageTile {
+                    url: asked[0].clone(),
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                };
+                Box::pin(async move { vec![tile] })
+            });
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_words_of_a_shop_wait_for_none_of_its_pictures() {
+    let page = HiddenPage {
+        engine: Google,
+        reader: &Shop,
+    };
+    let mut steps = Vec::new();
+    let request = Request::new("coast", Mode::Everything);
+    let mut found = page
+        .search(request, Access::Private, |s| {
+            steps.push((s.hits().len(), s.awaits().len()));
+        })
+        .await
+        .unwrap();
+    assert_eq!(steps.last(), Some(&(1, 2)));
+    assert!(found.awaits().is_empty());
+    let wares = Sheet::new(&found).wares;
+    let came = found.take_tiles();
+    let picture = |i: usize| wares[i].picture.as_ref().unwrap().url.clone();
+    assert_eq!((came.len(), &came[0].url), (1, &picture(0)));
+    // And nobody else is asked for the other one.
+    assert!(only_page_shows(&picture(1)));
+    // Where the page is not there to show them, none is promised.
+    let bare = HiddenPage {
+        engine: Google,
+        reader: &Page(concat!(
+            "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+            r#"<!--answers:[{"kind":"goods","all":[{"name":"Coast 2","price":"$199.00","#,
+            r#""picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:a"}]}]-->"#,
+        )),
+    };
+    let request = Request::new("coast", Mode::Everything);
+    let bare = bare.search(request, Access::Private, |_| {}).await.unwrap();
+    assert!(Sheet::new(&bare).wares[0].picture.is_none());
+}

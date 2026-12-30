@@ -1214,9 +1214,9 @@ impl SearchLayer {
                 let row = seen.zip(cells(across, high)).filter_map(place).collect();
                 out.rows.push(Block::row(high, row));
             }
-            Kind::Where | Kind::Wares => {
-                let across = match branch.kind {
-                    Kind::Where if right > 520. => 3,
+            Kind::Where => {
+                let across = match right {
+                    _ if right > 520. => 3,
                     _ if right > 340. => 2,
                     _ => 1,
                 };
@@ -1251,7 +1251,8 @@ impl SearchLayer {
                 }
                 out.gap = 8.;
             }
-            Kind::Say | Kind::Read | Kind::News | Kind::Near | Kind::Asks => {
+            // Without their pictures things are told in rows, like all else.
+            Kind::Say | Kind::Read | Kind::News | Kind::Near | Kind::Asks | Kind::Wares => {
                 let quote = branch.quote.as_ref();
                 if let Some((at, words)) = quote
                     && let Some(own) = spot(at)
@@ -1319,10 +1320,15 @@ impl SearchLayer {
         let rest: Vec<Spot> = form
             .branches
             .iter()
-            .filter(|branch| branch.kind != Kind::Watch)
+            .filter(|branch| !matches!(branch.kind, Kind::Watch | Kind::Wares))
             .flat_map(|branch| branch.items.iter())
             .filter_map(|at| self.spot_of(*at))
             .collect();
+        // What is sold is shown as it looks, or not at all.
+        let sold = form.branches.iter().enumerate();
+        let sold = sold.filter(|(_, branch)| branch.kind == Kind::Wares);
+        let sold = sold.map(|(i, branch)| (i, self.seen_wares(branch, sheet)));
+        let sold = sold.filter(|(_, seen)| seen.len() >= 2).next_back();
         let aside = !frame.one && (!clips.is_empty() || !rest.is_empty());
         let column = ((frame.wide - frame.gap * 2.) / 3.).floor();
         let across = match form.reads.len() {
@@ -1366,6 +1372,10 @@ impl SearchLayer {
             rows: rows.iter().map(|(_, high)| *high).collect(),
             pages: sets.iter().map(|(_, high)| *high).collect(),
             least: 240.,
+            goods: sold.as_ref().map(|(_, seen)| model::Goods {
+                count: seen.len(),
+                shape: Goods::shape(),
+            }),
         };
         let place = model::shelf(&plan);
         let mut out = Formed {
@@ -1400,6 +1410,12 @@ impl SearchLayer {
         }
         for ((i, _), r) in sets.iter().zip(&place.pages) {
             out.spots.push((Spot::Page(*i), *r, View::Set));
+        }
+        if let Some(((i, seen), (name, row))) = sold.zip(place.goods) {
+            out.told.push((Told::Limb(i), name));
+            let row = seen.iter().zip(row);
+            let row = row.filter_map(|(at, r)| Some((self.spot_of(*at)?, r, View::Goods)));
+            out.spots.extend(row);
         }
         out
     }
@@ -1644,6 +1660,15 @@ impl SearchLayer {
                     let all = [page.open.clone(), rated, page.by.clone()];
                     line.by = all.into_iter().flatten().map(Into::into).collect();
                     line.sign = Some(Sign::Pin);
+                    return Some(line);
+                }
+                Beside::Wares => {
+                    let page = sheet.wares.get(i)?;
+                    line.title = page.title.clone().into();
+                    let rated = page.rated().map(|rated| regional(&rated));
+                    line.by = rated.into_iter().map(Into::into).collect();
+                    line.sign = Some(Sign::Shopping);
+                    line.end = regional(page.price.as_deref().unwrap_or_default()).into();
                     return Some(line);
                 }
                 kind => kind.pages(sheet)?.get(i)?,

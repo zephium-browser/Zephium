@@ -33,6 +33,40 @@ impl ResultsSource for Saved {
             })
         })
     }
+
+    /// What the page showed itself lies beside it.
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|asked| {
+                let list = listed();
+                let tile = move |url: url::Url| {
+                    let file = std::fs::read(list.get(url.as_str())?).ok()?;
+                    let image = image::load_from_memory(&file).ok()?.to_rgba8();
+                    Some(zephium_search::PageTile {
+                        url,
+                        width: image.width(),
+                        height: image.height(),
+                        rgba: image.into_raw(),
+                    })
+                };
+                Box::pin(async move { asked.into_iter().filter_map(tile).collect() })
+            });
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+/// The addresses of pictures and the files they lie in.
+fn listed() -> HashMap<String, PathBuf> {
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let lines = list.lines().filter_map(|line| line.split_once('\t'));
+    let file = |(url, file): (&str, &str)| (url.to_owned(), file.into());
+    lines.map(file).collect()
 }
 
 fn captures() -> PathBuf {
@@ -142,6 +176,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .chain(icons)
         .chain(sheet.badges())
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
+        .filter(|url| !zephium_search::only_page_shows(url))
         .cloned()
         .collect();
     pictures_at(name, urls, 640)
@@ -150,8 +185,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
 /// Pictures from their files, and those without one as the product reads them.
 /// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
 fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
-    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
-    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
+    let files = listed();
     let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
     let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);
     let kept = kept.filter(|folder| folder.is_dir());
@@ -162,7 +196,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
-        let file = files.get(url.as_str()).map(PathBuf::from);
+        let file = files.get(url.as_str()).cloned();
         let file = file.or_else(|| file_of(&url));
         match file.and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),

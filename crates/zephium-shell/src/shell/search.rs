@@ -635,6 +635,7 @@ impl SearchLayer {
         }
         now.row.sheet = Arc::new(Sheet::new(&subject).answered(now.row.said.clone()));
         self.reads.only_captured(&subject);
+        self.reads.wait_for_page(subject.awaits());
         let whole = subject.engine().is_some() && now.found();
         now.row.subject = Some(subject);
         self.meet(whole, cx);
@@ -670,6 +671,7 @@ impl SearchLayer {
 
     pub fn finish(&mut self, problem: Option<Error>, cx: &mut Context<Self>) {
         self.slow = None;
+        self.reads.wait_for_page(&[]);
         let Some(now) = &mut self.now else { return };
         now.state = problem.map_or(State::Done, State::Failed);
         self.meet(true, cx);

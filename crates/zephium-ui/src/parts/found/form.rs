@@ -556,8 +556,18 @@ impl Goods {
     const IN: f32 = 12.;
     const UNDER: f32 = 9.;
 
+    const SHAPE: f32 = 0.74;
+
     fn seen(wide: f32) -> f32 {
-        ((wide - 2. * Self::EDGE) * 0.74).round()
+        ((wide - 2. * Self::EDGE) * Self::SHAPE).round()
+    }
+
+    /// How high one is over how wide, and what is added to that.
+    pub fn shape() -> (f32, f32) {
+        (
+            Self::SHAPE,
+            Self::height(2. * Self::EDGE) - 2. * Self::EDGE * Self::SHAPE,
+        )
     }
 
     pub fn height(wide: f32) -> f32 {

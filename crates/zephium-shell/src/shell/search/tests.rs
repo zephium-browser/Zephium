@@ -380,7 +380,6 @@ fn a_picture_that_comes_moves_nothing() -> anyhow::Result<()> {
     })
 }
 
-/// Where the films of the open search stand.
 /// Where the picture stands that its own page gives of itself.
 fn own_place(layer: &SearchLayer) -> Option<Rect> {
     let mut spots = layer.laid.spots.iter();
@@ -1010,6 +1009,72 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
         layer.look_alone(Some(1), cx);
         look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
         assert!(!layer.is_alone());
+        Ok(())
+    })
+}
+
+/// A shop's page: two things that are sold and a few results.
+struct Shop;
+
+impl zephium_search::ResultsSource for Shop {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let ware = |name: &str| {
+            format!(
+                r#"{{"name":"Kettle {name}","price":"$40","picture":"https://encrypted-tbn1.gstatic.com/shopping?q={name}"}}"#
+            )
+        };
+        let html = format!(
+            "<main><article><h2><a href='https://one.example/a'>The best kettles</a></h2></article></main><!--answers:[{{\"kind\":\"goods\",\"all\":[{},{}]}}]-->",
+            ware("one"),
+            ware("two")
+        );
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|_| Box::pin(async { vec![] }));
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+#[test]
+fn what_is_sold_is_told_in_rows_when_its_pictures_do_not_come() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let page = HiddenPage {
+            reader: &Shop,
+            engine: SearchEngine::Google,
+        };
+        let mut steps = Vec::new();
+        let request = Request::new("kettle", zephium_search::Mode::Everything);
+        let search = page.search(request, Access::Private, |s| steps.push(s.clone()));
+        let end = tokio::runtime::Handle::current().block_on(search)?;
+        let views = |layer: &SearchLayer| {
+            let spots = layer.laid.form.iter().flat_map(|form| &form.spots);
+            let wares = spots.filter(|(spot, ..)| {
+                matches!(spot, Spot::Side(g, _) if layer.laid.sides[*g].0 == place::Beside::Wares)
+            });
+            wares.map(|(_, _, view)| view.clone()).collect::<Vec<_>>()
+        };
+        begin(layer, "kettle", cx);
+        let first = steps.pop().unwrap();
+        assert_eq!(first.awaits().len(), 2);
+        layer.fill(Some(CardId::generate()), Arc::new(first), cx);
+        assert_eq!(views(layer), [form::View::Goods, form::View::Goods]);
+        layer.fill(None, Arc::new(end), cx);
+        assert_eq!(views(layer), [form::View::Line, form::View::Line]);
         Ok(())
     })
 }

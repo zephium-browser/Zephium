@@ -50,6 +50,8 @@ pub(super) struct Reads {
     previous: crate::media::Previous<Url, Ready>,
     failed: HashSet<Url>,
     captured: HashSet<Url>,
+    /// What the page of results is about to show, and nobody else may.
+    of_page: Vec<Url>,
     /// Drawn in this frame, so never let go for another.
     used: HashSet<Url>,
     /// Nothing comes in slowly.
@@ -119,10 +121,13 @@ impl Reads {
         prepared: Prepared,
         cx: &mut Context<SearchLayer>,
     ) -> Arc<Subject> {
-        for (url, ready) in prepared.tiles {
+        for (url, mut ready) in prepared.tiles {
             if self.captured.contains(&url) && self.ready.get(&url).is_some() {
                 continue;
             }
+            // Its place has been kept for it.
+            let is_awaited = self.coming.remove(&url).is_some();
+            ready.since = is_awaited.then(Instant::now);
             self.captured.insert(url.clone());
             self.keep(url, ready, cx);
         }
@@ -163,6 +168,20 @@ impl Reads {
             self.coming.insert(url.clone(), Task::ready(()));
         }
         !is_there
+    }
+
+    /// Waits for what the page of results still shows. What it showed no more
+    /// of is lost.
+    pub(super) fn wait_for_page(&mut self, awaits: &[Url]) {
+        let before = std::mem::replace(&mut self.of_page, awaits.to_vec());
+        for url in before.into_iter().filter(|url| !awaits.contains(url)) {
+            if self.coming.remove(&url).is_some() {
+                self.failed.insert(url);
+            }
+        }
+        for url in awaits {
+            self.expect(url);
+        }
     }
 
     /// It came, or the page has none. False when nobody waits for it.
@@ -250,6 +269,7 @@ impl Reads {
         self.coming.clear();
         self.failed.clear();
         self.captured.clear();
+        self.of_page.clear();
         self.used.clear();
     }
 
@@ -431,7 +451,10 @@ impl SearchLayer {
             self.load(&picture.url, 256, cx);
         }
         for ware in sheet.wares.iter().filter_map(|w| w.picture.as_ref()) {
-            self.load(&ware.url, 400, cx);
+            match zephium_search::only_page_shows(&ware.url) {
+                true => self.reads.give_up(std::iter::once(&ware.url)),
+                false => self.load(&ware.url, 400, cx),
+            }
         }
     }
 

@@ -22,6 +22,12 @@ pub struct PageTile {
 }
 pub type IllustratedPage = (ResultsPage, Vec<PageTile>);
 
+/// What a page that is still open can show of its own pictures. Those it
+/// cannot are left out, and it closes with the last one.
+pub type PagePictures = Box<dyn FnOnce(Vec<Url>) -> Reading<Vec<PageTile>> + Send>;
+/// A page of results and, while it stays open, its pictures.
+pub type OpenResults = (IllustratedPage, Option<PagePictures>);
+
 pub trait ResultsSource: Send + Sync {
     fn illustrated(
         &self,
@@ -30,6 +36,11 @@ pub trait ResultsSource: Send + Sync {
     ) -> Reading<Result<IllustratedPage, Failure>> {
         let page = self.load(url);
         Box::pin(async move { Ok((page.await?, vec![])) })
+    }
+    /// The same, and the page stays open for pictures that only it can show.
+    fn open(&self, url: Url, continuation: bool) -> Reading<Result<OpenResults, Failure>> {
+        let page = self.illustrated(url, continuation);
+        Box::pin(async move { Ok((page.await?, None)) })
     }
     fn load(&self, url: Url) -> Reading<Result<ResultsPage, Failure>>;
     /// A page that was there could not be read as it is. `what` is one of a

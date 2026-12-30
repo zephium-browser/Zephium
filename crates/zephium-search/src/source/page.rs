@@ -10,7 +10,9 @@ use zephium_map::{
     FirstLayer, ResultsRead, Wall,
 };
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
-pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
+pub use zephium_map_driver::{
+    IllustratedPage, OpenResults, PagePictures, PageTile, Reading, ResultsPage, ResultsSource,
+};
 
 pub use zephium_map_driver::ResultsInspection;
 
@@ -166,6 +168,7 @@ struct Loaded {
     shown: Vec<Shown>,
     tiles: Vec<PageTile>,
     answers: Vec<answers::Answer>,
+    pictures: Option<PagePictures>,
 }
 
 /// A continuation is only offered to the window displaying the original map.
@@ -175,7 +178,7 @@ impl HiddenPage<'_> {
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
         let media = media_tab(engine, &url);
-        let (page, tiles) = tokio::time::timeout(
+        let ((page, tiles), pictures) = tokio::time::timeout(
             if media.is_some() {
                 TAB_TIMEOUT
             } else if engine == SearchEngine::Google {
@@ -183,7 +186,7 @@ impl HiddenPage<'_> {
             } else {
                 Duration::from_secs(21)
             },
-            self.reader.illustrated(url, continuation),
+            self.reader.open(url, continuation),
         )
         .await
         .map_err(|_| Error::Unavailable)?
@@ -212,6 +215,7 @@ impl HiddenPage<'_> {
                     shown: Vec::new(),
                     tiles,
                     answers,
+                    pictures: None,
                 };
                 return Ok((Ok(loaded), None));
             }
@@ -243,6 +247,7 @@ impl HiddenPage<'_> {
                     shown,
                     tiles,
                     answers,
+                    pictures,
                 }
             });
             Ok((found, broken))
@@ -773,7 +778,8 @@ impl Source for HiddenPage<'_> {
             layer,
             shown,
             tiles,
-            answers,
+            mut answers,
+            pictures,
             ..
         } = match loaded {
             // The news are there, and nothing else has to be.
@@ -791,6 +797,10 @@ impl Source for HiddenPage<'_> {
             };
             subject.stills.extend(stills.into_iter().flatten().cloned());
         }
+        let pictures = pictures.and_then(|pictures| {
+            subject.awaits = answers::from_page(&mut answers);
+            (!subject.awaits.is_empty()).then_some(pictures)
+        });
         subject.answers = stories.into_iter().chain(answers).collect();
         subject.shown = shown.into();
         let tiles = tiles.into_iter().map(std::sync::Arc::new);
@@ -799,6 +809,13 @@ impl Source for HiddenPage<'_> {
         // All of it is there at once, and nobody is shown a part.
         let whole = collect(&mut subject, layer, None);
         publish(&subject);
-        whole.map(|()| subject)
+        whole?;
+        // Its words wait for nothing, and the page closes behind these.
+        if let Some(pictures) = pictures {
+            let asked = std::mem::take(&mut subject.awaits);
+            let came = pictures(asked).await.into_iter();
+            subject.tiles.extend(came.map(std::sync::Arc::new));
+        }
+        Ok(subject)
     }
 }
