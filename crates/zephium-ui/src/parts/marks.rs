@@ -439,7 +439,7 @@ impl Lead {
                 .size(size::icon_m())
                 .color(ink)
                 .into_any_element(),
-            Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
+            Self::Picture(picture) => slot.child(seen(picture, look)).into_any_element(),
             Self::Maker(maker) => slot
                 .child(
                     crate::maker::MakerMark::new(maker)
@@ -466,6 +466,38 @@ pub fn site(picture: Arc<RenderImage>) -> Img {
     img(picture)
         .size(size::favicon())
         .rounded(size::favicon() / 4.)
+}
+
+/// The same on a light ground where it would be lost: an icon drawn in black
+/// on nothing, in a dark window.
+fn seen(picture: Arc<RenderImage>, look: &Look) -> AnyElement {
+    if look.mode != crate::tokens::Mode::Dark || !black(&picture) {
+        return site(picture).into_any_element();
+    }
+    let side = size::favicon();
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(side)
+        .rounded(side / 4.)
+        .bg(look.ink.primary)
+        .child(img(picture).size(side * 0.75))
+        .into_any_element()
+}
+
+/// Whether a picture is dark on a clear ground, by some of its points.
+fn black(picture: &RenderImage) -> bool {
+    let points = picture.as_bytes(0).unwrap_or_default().as_chunks::<4>().0;
+    let corner = points.first().is_some_and(|p| p[3] < 100);
+    let (mut sum, mut all) = (0u32, 0u32);
+    for [b, g, r, seen] in points.iter().step_by((points.len() / 256).max(1) | 1) {
+        if *seen > 100 {
+            sum += u32::from(*b) + u32::from(*g) + u32::from(*r);
+            all += 3;
+        }
+    }
+    corner && all > 0 && sum / all < 70
 }
 
 /// The first letter of something that has no picture, on a quiet square.
