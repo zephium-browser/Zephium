@@ -405,6 +405,81 @@ pub(crate) struct Tools {
     seek: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
+    engine: Weak<WebviewEngine>,
+    /// Where the words of this page go, until they have.
+    remembers: Option<Remembers>,
+    reads: Option<tokio::task::JoinHandle<()>>,
+}
+type Remembers = (Weak<crate::history::History>, crate::history::Visit);
+/// A page looked at for less than this was only passed.
+const LOOKED_AT: std::time::Duration = std::time::Duration::from_millis(2500);
+/// A page with less on it may still be building itself.
+const LITTLE: usize = 200;
+
+/// What a page says to somebody who reads it: no buttons, nothing written in
+/// its fields, and no line that looks like a secret.
+fn said(passages: &[PagePassage]) -> String {
+    let mut words = String::new();
+    for passage in passages {
+        let read = matches!(
+            passage.role,
+            PageRole::Heading(_)
+                | PageRole::Text
+                | PageRole::ListItem
+                | PageRole::Cell
+                | PageRole::Link { .. }
+        );
+        let text = passage.text.trim();
+        if !read || text.is_empty() || zephium_agentic::contains_recognized_secret(text) {
+            continue;
+        }
+        if words.len() + text.len() + 1 > zephium_core::words::MAX_PAGE_WORDS {
+            break;
+        }
+        words.push_str(text);
+        words.push('\n');
+    }
+    words
+}
+
+/// Reads the page once, after the person has looked at it for a while.
+async fn remember(
+    engine: Weak<WebviewEngine>,
+    id: ItemId,
+    epoch: u64,
+    url: String,
+    (history, visit): Remembers,
+) {
+    for wait in [LOOKED_AT, LOOKED_AT * 2] {
+        tokio::time::sleep(wait).await;
+        if page_reader::committed_epoch(id) != Some(epoch) {
+            return;
+        }
+        if !page_reader::readable(id) {
+            continue;
+        }
+        let Some(engine) = engine.upgrade() else {
+            return;
+        };
+        let (send, read) = tokio::sync::oneshot::channel();
+        engine.page_read(id, epoch, move |page| {
+            let _ = send.send(page);
+        });
+        drop(engine);
+        let Ok(Ok(page)) = read.await else { continue };
+        if page.epoch != epoch {
+            return;
+        }
+        let words = said(&page.passages);
+        if !words.is_empty()
+            && let Some(history) = history.upgrade()
+        {
+            let _ = history.words(visit.clone(), url.clone(), words.clone());
+        }
+        if words.len() >= LITTLE {
+            return;
+        }
+    }
 }
 impl Drop for Tools {
     fn drop(&mut self) {
@@ -425,6 +500,9 @@ impl Tools {
             seek: None,
             follow: None,
             timeout: None,
+            engine: Weak::new(),
+            remembers: None,
+            reads: None,
         }
     }
     pub(crate) fn feed(&self) -> PageFeed {
@@ -472,6 +550,10 @@ impl Tools {
         if let Some(task) = self.timeout.take() {
             task.abort()
         }
+        if let Some(task) = self.reads.take() {
+            task.abort()
+        }
+        self.remembers = None;
         self.epoch = 0;
         update(&self.tx, |s| {
             *s = PageState {
@@ -493,6 +575,7 @@ impl Tools {
         if !presented {
             self.end_seek();
         }
+        self.read_when_looked_at(presented);
         update(&self.tx, |state| {
             state.presented = presented;
             state.about_id = None;
@@ -502,6 +585,35 @@ impl Tools {
                 state.about = None;
             }
         });
+    }
+
+    /// The words of this page are kept with this visit, and only while the
+    /// person wants pages found by them.
+    pub(crate) fn remembers(&mut self, to: Option<Remembers>) {
+        self.remembers = to;
+        let presented = self.tx.borrow().presented;
+        self.read_when_looked_at(presented);
+    }
+
+    fn read_when_looked_at(&mut self, looked_at: bool) {
+        if !looked_at {
+            if let Some(task) = self.reads.take().filter(|task| !task.is_finished()) {
+                task.abort();
+            }
+            return;
+        }
+        let wanted = self.settings.borrow().value.remembers_words();
+        if let Some(to) = self.remembers.clone().filter(|_| wanted && self.epoch != 0)
+            && self.reads.is_none()
+        {
+            self.reads = Some(tokio::spawn(remember(
+                self.engine.clone(),
+                self.item,
+                self.epoch,
+                self.url.clone(),
+                to,
+            )));
+        }
     }
 
     fn end_seek(&mut self) {
@@ -523,6 +635,7 @@ impl Tools {
         let site = self.site.clone();
         let item = self.item;
         let engine = Arc::downgrade(engine);
+        self.engine = engine.clone();
         let tx = self.tx.clone();
         self.follow = Some(tokio::spawn(async move {
             let mut last = None;

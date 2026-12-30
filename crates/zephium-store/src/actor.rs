@@ -583,7 +583,19 @@ impl SqliteStore {
         use crate::VisitEdit::*;
         if !self.admits_writes()
             || !match &edit {
-                Record(url) => history_url_allowed(url) && url != "about:blank",
+                Record(url, search) => {
+                    history_url_allowed(url)
+                        && url != "about:blank"
+                        && search
+                            .as_ref()
+                            .is_none_or(|s| s.len() <= MAX_HISTORY_QUERY_BYTES)
+                }
+                Words(url, words) => {
+                    history_url_allowed(url)
+                        && !words.is_empty()
+                        && words.len() <= zephium_core::words::MAX_PAGE_WORDS
+                }
+                ForgetWords => true,
                 Title(id, text) => *id > 0 && text.len() <= 4096,
                 Remove(id) => *id > 0,
                 Site(site) => zephium_core::browsing_data::is_site_name(site),

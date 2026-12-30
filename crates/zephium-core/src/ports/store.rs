@@ -43,12 +43,19 @@ pub enum HistoryPageError {
 
 /// One recorded visit. Unlike `HistoryHit` these are not deduplicated by
 /// address: a history list shows every time a page was opened.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryVisit {
     pub id: i64,
     pub url: String,
     pub title: String,
     pub visited_at: i64,
+    /// The words of the search it was found with.
+    pub search: Option<String>,
+    /// The name of the collection it is kept in, empty for none.
+    pub kept: Option<String>,
+    /// The words of the page that were looked for, where its name and address
+    /// don't have them.
+    pub found: Option<String>,
 }
 
 /// A stored assistant conversation without its body, for a history list.

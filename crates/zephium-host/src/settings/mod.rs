@@ -47,7 +47,7 @@ impl Settings {
                 }
                 SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
                 | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
-                | KeepPasswords => {
+                | KeepPasswords | PageWords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
@@ -149,6 +149,10 @@ impl Settings {
         if let PreferenceValue::Text(language) = self.value(Preference::PageLanguage) {
             engine.page_languages(profile, language, self.enabled(Preference::Spelling));
         }
+    }
+    /// Whether pages are found by what stands on them.
+    pub fn remembers_words(&self) -> bool {
+        self.enabled(Preference::PageWords)
     }
     pub fn zoom(&self) -> u16 {
         match self.value(Preference::Zoom) {

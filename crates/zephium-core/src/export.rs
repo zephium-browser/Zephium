@@ -162,6 +162,7 @@ mod tests {
             url: url.map(str::to_owned),
             title: title.into(),
             children: 0,
+            ..Default::default()
         }
     }
 
@@ -171,6 +172,7 @@ mod tests {
             url: url.into(),
             title: title.into(),
             visited_at,
+            ..Default::default()
         }
     }
 

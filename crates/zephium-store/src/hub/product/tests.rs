@@ -385,7 +385,7 @@ fn migration_preserves_session_and_desk_and_rolls_back_bad_profile() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        55
+        56
     );
     db.execute("UPDATE work_environments SET body=?1", [good])
         .unwrap();
