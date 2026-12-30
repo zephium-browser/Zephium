@@ -772,7 +772,7 @@ impl Canvas {
 
     /// Finish entry without painting the journey. An app has no scene rectangle.
     pub fn enter_now(&mut self, id: Id, cx: &mut Context<Self>) {
-        let home = self.home().unwrap_or(self.camera);
+        let home = self.heading();
         self.settle = None;
         self.stalled = None;
         self.travel = None;
@@ -789,7 +789,8 @@ impl Canvas {
     pub fn enter(&mut self, id: Id, cx: &mut Context<Self>) {
         if let Some(rect) = self.scene.cards.rect(id) {
             self.selection.select(id, false);
-            self.opened = Some((id, self.opened.map_or(self.camera, |o| o.1)));
+            // On a way somewhere, it comes back to the end of that.
+            self.opened = Some((id, self.heading()));
             self.animate(Camera::frame(rect, self.viewport, 0.), 1., cx);
         }
     }

@@ -1802,9 +1802,11 @@ impl Shell {
             let mut pages = self.pages.borrow_mut();
             pages.blur(beside.card, &self.focus, window, cx);
         }
+        let elsewhere = self.view_without(id, cx);
         if immediately || self.has_no_place(id) {
-            self.canvas
-                .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
+            self.canvas.update(cx, |c, cx| {
+                c.set_camera(elsewhere.or(c.home()).unwrap_or(c.camera()), cx)
+            });
             self.top.set(0., true);
             self.arrived(None, window, cx);
             return;
@@ -1817,13 +1819,10 @@ impl Shell {
             self.pages.borrow_mut().capture(id);
         }
         self.carry(id, cx);
-        // The canvas stands where it was left, unless the page would be lost
-        // from sight there, as one opened by its address can be.
-        if self.kept().any(|(_, card)| card == id) || self.in_sight_at_home(id, cx) {
-            self.canvas.update(cx, |c, cx| c.back(cx));
-        } else {
-            self.land(id, cx);
-        }
+        self.canvas.update(cx, |c, cx| match elsewhere {
+            Some(to) => c.back_to(to, cx),
+            None => c.back(cx),
+        });
         cx.notify();
     }
 
