@@ -332,6 +332,14 @@ mod tests {
             }
             assert_eq!(drain(), (false, false), "{delivery} while running");
             end(child);
+            // Waiting for cmd does not wait for its console host. Keep the
+            // drain nonblocking and wait for the fixture's child handles here.
+            assert!(process.has_exited());
+            let mut children = leftover_processes::ShutdownChildren::default();
+            if !children.drained(&process) {
+                assert!(children.wait(Instant::now() + Duration::from_secs(3)));
+                assert!(children.drained(&process));
+            }
             assert_eq!(drain(), (!invalid, false), "{delivery} after exit");
         }
     }
