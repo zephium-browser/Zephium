@@ -693,7 +693,13 @@ impl Known {
                 true => "nothing".into(),
                 false => serde_json::Value::Array(rows),
             };
-            out.insert(name, rows);
+            // Each thing that is read whole comes by itself.
+            match (out.get_mut(&name), rows) {
+                (Some(serde_json::Value::Array(all)), serde_json::Value::Array(more)) => {
+                    all.extend(more)
+                }
+                (_, rows) => _ = out.insert(name, rows),
+            }
         }
         out.into()
     }
@@ -845,6 +851,21 @@ pub(super) mod tests {
             url: None,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn everything_that_is_read_at_once_is_there() {
+        let one = |id: u128, says: &str| Shown {
+            others: true,
+            all: 1,
+            rows: vec![row(Is::Card(1_u128.into(), id.into()), "Hotel", says)],
+            ..Shown::default()
+        };
+        let told = Known::default().read(&[one(1, "12 to 15 March"), one(2, "€ 268")]);
+        let says: Vec<_> = (told["read"].as_array().unwrap().iter())
+            .map(|r| r["says"].as_str().unwrap())
+            .collect();
+        assert_eq!(says, ["12 to 15 March", "€ 268"]);
     }
 
     pub fn known() -> Known {
