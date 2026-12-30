@@ -63,12 +63,6 @@ fn line() -> Pixels {
 }
 
 impl Planner {
-    /// The colour the fewest lists have.
-    pub(super) fn next_ink(&self) -> u8 {
-        let used = |ink: &u8| self.projects.iter().filter(|p| p.ink == *ink).count();
-        (1..People::COUNT).min_by_key(used).unwrap_or(1)
-    }
-
     /// What is written, with what was pressed, and where it goes by itself.
     pub(super) fn meant(&self, w: Option<&Written>, today: Date) -> Written {
         let mut w = w.cloned().unwrap_or_default();
@@ -644,7 +638,6 @@ impl Shell {
         id: impl Into<gpui::ElementId>,
         lead: AnyElement,
         name: SharedString,
-        end: Option<&'static str>,
         on: bool,
         change: Change,
         cx: &Context<Self>,
@@ -683,12 +676,6 @@ impl Shell {
                         .color(look.ink.secondary),
                 )
             })
-            .children(end.filter(|_| !on).map(|end| {
-                div()
-                    .step(text::small())
-                    .text_color(look.ink.tertiary)
-                    .child(end)
-            }))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.choose_part(change.clone(), cx);
                 s.focus_line(At::Tasks, w, cx);
@@ -707,7 +694,6 @@ impl Shell {
             "add-to-inbox",
             glyph(Sign::Inbox),
             "Inbox".into(),
-            None,
             w.list.is_none(),
             Change::Project(None, None),
             cx,
@@ -717,7 +703,6 @@ impl Shell {
                 ("add-to", i),
                 dot(People::of(list.ink)).into_any_element(),
                 list.title.clone().into(),
-                None,
                 w.list == Some(list.id),
                 Change::Project(Some(list.id), None),
                 cx,
@@ -751,7 +736,6 @@ impl Shell {
                 ("add-level", usize::from(level)),
                 Weight::new(level).into_any_element(),
                 menus::say_priority(priority).into(),
-                None,
                 w.priority == priority,
                 Change::Priority(priority),
                 cx,

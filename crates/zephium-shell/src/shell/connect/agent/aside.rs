@@ -272,11 +272,7 @@ impl Shell {
     /// Opens the chat where this was said.
     pub(super) fn show_talk(&mut self, run: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         self.field.close(w, cx);
-        self.dialogue.update(cx, |d, cx| {
-            let first = d.first_of(run);
-            d.bring(first, cx);
-            d.come_in();
-        });
+        self.dialogue.update(cx, |d, cx| d.show(run, cx));
         self.show_aside(true, cx);
         self.keep_speaking(w, cx);
         self.speak_here(w, cx);

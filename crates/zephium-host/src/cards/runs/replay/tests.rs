@@ -226,15 +226,16 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         "What resolution does it have?",
         "And how much does it cost?",
     ] {
+        let beside = page.is_some();
         let request = Request {
             words: question.into(),
-            typed: false,
-            beside: page.is_some(),
+            typed: beside,
+            beside,
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
             workflows: vec![],
             before: vec![],
-            aside: false,
+            aside: beside,
             after: None,
         };
         let mut run = service.start(scope, request).await.unwrap();
@@ -250,8 +251,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         })
         .await
         .unwrap();
-        // Half a sentence may still be words on the way to a look.
-        assert!(!streamed);
+        // On the canvas half a sentence may still be words on the way to a
+        // look. Where one talks it is seen while it is said.
+        assert_eq!(streamed, beside);
         let answer = run.answer_card().unwrap().0;
         let doc = service.document(scope, answer).await.unwrap();
         let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
@@ -291,13 +293,13 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             scope,
             Request {
                 words: "What is included?".into(),
-                typed: false,
+                typed: true,
                 beside: true,
                 selected: page.into_iter().chain(previous).collect(),
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
-                aside: false,
+                aside: true,
                 after: None,
             },
         )
@@ -309,6 +311,8 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         while script.calls() < 5 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        // It has begun to write, and is stopped in the middle of that.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         control.pause().unwrap();
     };
     let writes = async {

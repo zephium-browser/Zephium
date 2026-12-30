@@ -468,15 +468,6 @@ impl Shell {
         }
     }
 
-    /// The question of a step the agent stopped before, for the place where
-    /// one speaks with it.
-    pub(in crate::shell) fn stop_row(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let mut need = self.stop_need()?;
-        // What it was asked stands right above.
-        need.about = "".into();
-        Some(self.told(need, true, cx))
-    }
-
     fn told(&self, need: Need, shown: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let key = need.key.clone();

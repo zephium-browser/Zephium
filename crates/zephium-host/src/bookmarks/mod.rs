@@ -425,11 +425,10 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
             }
             _ => return Err("Use a shorter name or search and a valid web address."),
         };
-        if let Some(edit) = edit {
-            match call(edit)? {
-                BookmarkReply::Added(id) => list.added = Some(id),
-                _ => {}
-            }
+        if let Some(edit) = edit
+            && let BookmarkReply::Added(id) = call(edit)?
+        {
+            list.added = Some(id);
         }
         if let Some((_, partial)) = &mut list.imported {
             *partial |= skipped;

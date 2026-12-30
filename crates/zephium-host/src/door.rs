@@ -138,11 +138,13 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 && c.run_cards
                     .values()
                     .any(|v| v.kind == CardKind::AgentSession(k.run))
-                && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
-                    t.run
-                        && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
-                        && t.context.workspace == c.scope.workspace
-                })
+                // What is said in the chat is no work and stands in no list of it.
+                && (c.talks.contains(&k.run)
+                    || frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
+                        t.run
+                            && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
+                            && t.context.workspace == c.scope.workspace
+                    }))
         }),
         Ask::Edit(Intent::Open {
             origin: Origin::Card(id),

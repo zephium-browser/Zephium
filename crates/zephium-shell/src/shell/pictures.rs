@@ -16,6 +16,7 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+mod chat;
 mod coders;
 mod devices;
 mod documents;
@@ -24,6 +25,7 @@ mod evening;
 mod extensions;
 mod field;
 mod first;
+pub(super) mod form;
 mod library;
 pub(super) mod search;
 mod sessions;
@@ -73,6 +75,9 @@ const SCENES: &[(&str, Play)] = &[
     ("source-added", field::added),
     ("asking-film", field::film),
     ("talk", talk::scenes),
+    ("chat", chat::scenes),
+    ("told", chat::told),
+    ("deeds", chat::deeds_alone),
     #[cfg(debug_assertions)]
     ("beside", talk::beside),
     ("drawn", drawn::scenes),
@@ -103,10 +108,12 @@ const SCENES: &[(&str, Play)] = &[
     ("weather", search::weather),
     ("handed", search::handed),
     ("arrival", search::arrival),
+    ("opened", search::opened),
     ("both", search::both),
     ("several", search::several),
     ("guided", search::guided),
     ("first", first::scenes),
+    ("form", form::scenes),
     ("upgrade", first::upgrade),
     ("exported", first::exported),
     ("faces", settings::faces),

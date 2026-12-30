@@ -743,9 +743,10 @@ impl Shell {
         let settled = self.settled_well().size.width;
         #[cfg(test)]
         let drawn = self.tools.drawn[1].map(|draw| draw(self, settled, window, cx));
-        #[cfg(not(test))]
-        let drawn = None;
+        #[cfg(test)]
         let body = drawn.unwrap_or_else(|| self.panel_body(panel, settled, false, window, cx));
+        #[cfg(not(test))]
+        let body = self.panel_body(panel, settled, false, window, cx);
         let body = div().h_full().w(settled).child(body).into_any_element();
         // The well stays opaque even on the first frame over a page.
         let body = if self.reduce() || (panel == Panel::Notes && self.places.books.from.is_some()) {

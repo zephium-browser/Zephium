@@ -2,6 +2,7 @@ mod calculation;
 mod conversion;
 mod definition;
 mod flight;
+mod market;
 mod meet;
 mod panel;
 mod pictures;
@@ -9,6 +10,7 @@ mod place;
 mod product;
 mod question;
 mod story;
+mod table;
 mod time;
 mod translation;
 mod video;
@@ -24,12 +26,14 @@ pub use calculation::Calculation;
 pub use conversion::{Conversion, ConversionKind};
 pub use definition::Definition;
 pub use flight::{leads_on, Flight, Flights};
+pub use market::Market;
 pub use meet::{Meet, Side};
 pub use panel::{Fact, Panel, PanelKind, Person, Spot, Watch};
 pub use pictures::Seen;
 pub use place::Place;
 pub use product::{Offer, Product};
 pub use story::TopStory;
+pub use table::{Table, TableRow};
 pub use time::LocalTime;
 pub use translation::Translation;
 pub use video::Video;
@@ -53,6 +57,8 @@ pub enum Answer {
     TopStory(TopStory),
     Pictures(Vec<Seen>),
     Meets(Vec<Meet>),
+    Market(Market),
+    Table(Table),
     RelatedQuestion(String),
     /// The words the engine searched for in place of those it was given.
     Instead(String),
@@ -74,6 +80,8 @@ impl Answer {
                 | Self::Flights(_)
                 | Self::Places(_)
                 | Self::Meets(_)
+                | Self::Market(_)
+                | Self::Table(_)
                 | Self::Panel(_)
         )
     }
@@ -169,6 +177,8 @@ fn read(row: &Value, query: &str) -> Option<Answer> {
         "video" => Answer::Video(video::read(row)?),
         "story" => Answer::TopStory(story::read(row)?),
         "matches" => Answer::Meets(meet::read(row)?),
+        "market" => Answer::Market(market::read(row)?),
+        "table" => Answer::Table(table::read(row, query)?),
         "pictures" => Answer::Pictures(pictures::read(row)?),
         "question" => Answer::RelatedQuestion(question::read(row)?),
         "instead" => Answer::Instead(text(row, "words", 512)?),

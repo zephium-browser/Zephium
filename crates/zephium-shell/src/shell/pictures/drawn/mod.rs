@@ -59,7 +59,7 @@ pub(super) fn shot(name: &str, wide: Pixels, high: Pixels) -> Option<Arc<RenderI
 /// Whether an icon would be lost on a dark ground.
 fn dark(icon: &RenderImage) -> bool {
     let (mut sum, mut all) = (0u32, 0u32);
-    for pixel in icon.as_bytes(0).unwrap_or_default().chunks_exact(4) {
+    for pixel in icon.as_bytes(0).unwrap_or_default().as_chunks::<4>().0 {
         if pixel[3] > 100 {
             sum += u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]);
             all += 3;

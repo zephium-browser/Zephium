@@ -66,6 +66,19 @@ fn admit_native_url_refusal(
     true
 }
 
+fn refuse_initial_navigation(permit: &EventPermit, sink: &super::Sink, id: ItemId) {
+    // The terminal event retires this generation. Give the page its load
+    // failure first, as for a refusal before the first navigation commits.
+    permit.emit(
+        sink,
+        EngineEvent::NativeNavigationRefused {
+            id,
+            embedded: false,
+        },
+    );
+    permit.emit(sink, EngineEvent::ViewCreationFailed { id });
+}
+
 pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
@@ -905,7 +918,7 @@ impl EngineHost {
             true
         };
         if !public_target(url) {
-            event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+            refuse_initial_navigation(&event_permit, &self.sink, id.get());
             return None;
         }
         #[cfg(target_os = "macos")]
@@ -2004,6 +2017,10 @@ impl EngineHost {
                 #[cfg(feature = "agentic-browser")]
                 super::page_reader::attempt(&attempt_reader, &target);
             });
+        }
+        if !workflow && !local_pdf {
+            builder =
+                builder.with_initialization_script_for_main_only(include_str!("scroll.js"), true);
         }
         if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
             builder = builder
@@ -3671,6 +3688,8 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            #[cfg(any(target_os = "macos", windows))]
+            position_read: Cell::new(false),
             restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),

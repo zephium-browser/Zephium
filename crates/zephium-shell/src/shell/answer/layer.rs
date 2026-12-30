@@ -197,6 +197,7 @@ impl Sight {
 
 impl AnswerLayer {
     /// The words of an answer that is only told, with the pages they rest on.
+    #[cfg(test)]
     pub(in crate::shell) fn margin_words(
         &self,
         doc: &AnswerView,

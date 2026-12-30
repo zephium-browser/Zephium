@@ -76,6 +76,10 @@ impl Facts {
                     continue;
                 }
                 let short = fit(&fact.value, text::label(), wide, self.lines, cx);
+                let short: SharedString = match short.contains('\n') {
+                    true => short.replace('\n', " ").into(),
+                    false => short,
+                };
                 fact.value = whole_names(&fact.value, &short).map_or(short, Into::into);
             }
         }
@@ -160,7 +164,7 @@ fn sourced(
         return value.into_any_element();
     };
     let step = f32::from(text::label().line);
-    let mark = site_mark(whose.icon, &whose.name, Facts::SIGN, look, s);
+    let mark = site_mark(whose.icon, Facts::SIGN, look, s);
     let mark = div()
         .flex_none()
         .mt(s.at((step - Facts::SIGN) / 2.))

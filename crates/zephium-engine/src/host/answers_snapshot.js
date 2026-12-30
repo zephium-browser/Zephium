@@ -206,6 +206,81 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
       to_unit: read(currency, ".MWvIVe[role],.DFlfde ~ .MWvIVe,.SwHCTb + span,[data-attrid=to_unit]", 96),
     });
   }
+  // A price with what it did today and a day's line. A share has it under its
+  // name, a coin in a box that also changes money, and a pair of moneys that
+  // was asked as a sum is answered as one already.
+  const stock = find("[data-attrid=Price]");
+  const quoted = stock || (!visible(currency) && find("[data-attrid=Converter]"));
+  if (visible(quoted)) {
+    const box = within(quoted, ".EyBRub,[id^=knowledge-finance],[id^=crypto-updatable]") || quoted;
+    // The change is drawn for the eye and said to a voice in other words.
+    const drawn = (selector) => {
+      const part = select(box, selector);
+      return (part && words(part, 32, null, unseen)) || undefined;
+    };
+    const price = read(quoted, "[jsname=L3mUVe],.pclqee", 32);
+    const percent = drawn("[jsname=rfaVEf]");
+    if (price && percent) {
+      const at = select(box, "[jsname=ihIZgd]");
+      // The first line is the day itself, and what traded after it is another.
+      const path = select(box, "svg.uch-psvg path.range-normal-line") ||
+        select(box, "svg.uch-psvg path[stroke]");
+      const shape = path && attribute(path, "d");
+      add({
+        kind: "market", price, percent, change: drawn("[jsname=SwWl3d],[jsname=qRSVye]"),
+        unit: read(quoted, "[jsname=T3Us2d],.pclqee + span", 12),
+        when: at ? field(apply(parent, at, []), 64) : read(box, ".ciceSb > span", 64),
+        facts: list(box, "tr", 12, (row) => ({
+          label: read(row, "td", 48), value: read(row, "td + td", 32),
+        })),
+        line: shape && shape.length <= 16384 ? shape : undefined,
+        frame: shape ? attribute(within(path, "svg"), "viewBox") : undefined,
+      });
+    }
+  }
+  // Standings: a head of short names, and a row for each that names itself.
+  const standings = apply(many, find("html"), ["table:has(th [aria-hidden]):has(tr[aria-label])"]);
+  for (let i = 0, kept = 0; kept < 2 && i < 8; i++) {
+    const table = apply(item, standings, [i]);
+    if (!table) break;
+    if (!visible(table)) continue;
+    // Each column is drawn short and told whole, so only what is drawn counts.
+    const heads = apply(many, table, ["th"]);
+    let at = -1;
+    const columns = noPrototype([], null);
+    const rows = list(table, "tr[aria-label]", 20, (row) => {
+      const name = prop(row, "aria-label", 96);
+      const cells = apply(many, row, ["td"]);
+      for (let j = 0; at < 0 && j < 4; j++)
+        if (field(apply(item, cells, [j]), 96) === name) at = j;
+      if (!name || at < 0 || field(apply(item, cells, [at]), 96) !== name) return;
+      const values = noPrototype([], null);
+      for (let j = at + 1; j < 24 && j < at + 17; j++) {
+        if (!apply(item, heads, [j])) break;
+        values[values.length] = field(apply(item, cells, [j]), 16) || "";
+      }
+      const img = select(row, "img");
+      const source = img ? attribute(img, "data-src") || attribute(img, "src") : "";
+      return {
+        name, values, place: field(apply(item, cells, [at - 1]), 4),
+        badge: apply(test, /^\/\/ssl\./, [source]) ? "https:" + source : photo(img),
+        own: apply(matches, row, [".imso-medium-font"]) || undefined,
+      };
+    });
+    if (at < 0 || rows.length < 2) continue;
+    for (let j = at + 1; j < 24 && j < at + 17; j++) {
+      const head = apply(item, heads, [j]);
+      if (!head) break;
+      const short = select(head, "[aria-hidden=true]");
+      columns[columns.length] = (short ? words(short, 16, null, unseen) : field(head, 16)) || "";
+    }
+    const widget = within(table, ".rG2Aze,[data-attrid=TLOsrpMatchStandings]");
+    add({
+      kind: "table", columns, rows,
+      name: read(widget, "[role=tab][aria-selected=true]", 96),
+    });
+    kept++;
+  }
   const quantity = find("#search .vk_c_dct");
   const unit = find("#NotFQb,#search [data-attrid=unit_converter]") || (quantity && within(quantity, ".vk_c"));
   if (visible(unit)) {

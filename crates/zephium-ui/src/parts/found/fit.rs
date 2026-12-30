@@ -82,6 +82,7 @@ fn fitted(
             out.into()
         }
     };
+    let out = broken(out, step, wide, most, cx);
     FITTED.with_borrow_mut(|all| {
         if all.len() >= KEPT {
             all.clear();
@@ -89,6 +90,29 @@ fn fitted(
         all.insert(key, out.clone());
     });
     out
+}
+
+/// Its lines end where they do at the natural size. However near or far it is
+/// seen from, and on the way there, no word changes its line.
+fn broken(words: SharedString, step: Step, wide: f32, most: usize, cx: &App) -> SharedString {
+    if most == 1 {
+        return words;
+    }
+    let begins = shaped(&words, step, wide, cx);
+    let mut out = String::with_capacity(words.len() + begins.len());
+    let mut from = 0;
+    for at in begins {
+        // A word longer than the line is broken inside.
+        let line = &words[from..at];
+        out.push_str(line.trim_end_matches([' ', '\n']));
+        out.push('\n');
+        from = at;
+    }
+    if from == 0 {
+        return words;
+    }
+    out.push_str(&words[from..]);
+    out.into()
 }
 
 const GOES_ON: char = '…';

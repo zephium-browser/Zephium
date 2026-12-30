@@ -107,6 +107,12 @@ pub struct Surfaces {
     /// The presses passed on to stand-ins.
     #[cfg(test)]
     pub(crate) tapped: Vec<(CardId, f32, f32)>,
+    #[cfg(test)]
+    pub(crate) passages: RefCell<Vec<(CardId, String, bool, u64)>>,
+    #[cfg(test)]
+    pub(crate) navigated: RefCell<Vec<CardId>>,
+    #[cfg(test)]
+    pub(crate) page_feed: Option<(CardId, zephium_host::page_tools::PageFeed)>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -351,6 +357,12 @@ impl Surfaces {
         }
     }
     pub fn tools(&self, id: CardId) -> Option<zephium_host::page_tools::PageFeed> {
+        #[cfg(test)]
+        if let Some((card, feed)) = &self.page_feed
+            && *card == id
+        {
+            return Some(feed.clone());
+        }
         self.main.as_ref()?.borrow().tools(id)
     }
     pub fn ask_page(
@@ -358,6 +370,17 @@ impl Surfaces {
         id: CardId,
         ask: zephium_host::page_tools::PageAsk,
     ) -> Result<(), &'static str> {
+        #[cfg(test)]
+        if let zephium_host::page_tools::PageAsk::Passage {
+            quote,
+            scroll,
+            epoch,
+        } = &ask
+        {
+            self.passages
+                .borrow_mut()
+                .push((id, quote.clone(), *scroll, *epoch));
+        }
         match &self.main {
             Some(m) => m.borrow_mut().ask_page(id, ask),
             None => Ok(()),
@@ -450,11 +473,15 @@ impl Surfaces {
             .is_some_and(|(_, s)| s.has_keyboard(window, cx))
     }
     pub fn back(&mut self, id: CardId) {
+        #[cfg(test)]
+        self.navigated.get_mut().push(id);
         if let Some(m) = &self.main {
             m.borrow_mut().back(id)
         }
     }
     pub fn forward(&mut self, id: CardId) {
+        #[cfg(test)]
+        self.navigated.get_mut().push(id);
         if let Some(m) = &self.main {
             m.borrow_mut().forward(id)
         }
@@ -476,6 +503,8 @@ impl Surfaces {
         }
     }
     pub fn navigate(&self, id: CardId, url: &str) -> bool {
+        #[cfg(test)]
+        self.navigated.borrow_mut().push(id);
         self.main
             .as_ref()
             .is_some_and(|m| m.borrow_mut().navigate(id, url))

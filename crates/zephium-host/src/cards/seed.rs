@@ -184,17 +184,20 @@ pub fn compile_blocker_catalog() -> Result<()> {
     let cache = zephium_blocker::CompiledArtifactCacheConfig::new(
         dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
     )?;
-    let rules = zephium_blocker::compile_into_cache(&input, cache).context("blocker compile")?;
+    let rules = zephium_blocker::compile_into_cache(&input, cache);
     drop(input);
+    // A browser that quits takes the pipe with it. A compile it cut short
+    // gives no rules, and that is no fault to report.
     if zephium_blocker::preparation_cancelled() {
         return Ok(());
     }
+    let rules = rules.context("blocker compile")?;
     ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
     #[cfg(target_os = "macos")]
-    ensure!(zephium_engine::prepare_rule_list(
-        &dir.path.join("web-content"),
-        &rules
-    ));
+    ensure!(
+        zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules)
+            || zephium_blocker::preparation_cancelled()
+    );
     Ok(())
 }
 

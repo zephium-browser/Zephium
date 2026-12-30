@@ -1,5 +1,7 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
-use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
+use gpui::{
+    div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+};
 pub use gpui_base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 pub use gpui_base::input::{Rope, RopeExt};
 pub use gpui_component::input::{
@@ -8,6 +10,7 @@ pub use gpui_component::input::{
     MoveUp, OutdentInline, Paste, Redo, SelectAll, SelectToEnd, SelectToStart, TextareaState, Undo,
 };
 use gpui_component::input::{Input, Textarea};
+use gpui_component::Sizable as _;
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,
@@ -133,15 +136,34 @@ pub fn paragraph(
     )
 }
 
+/// The words of a field that is one line until more is written.
+pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        // The field it lies in keeps the room around it.
+        .with_size(gpui_component::Size::XSmall)
+        .text_size(text::body().size)
+        .aria_label(name)
+}
+
 /// A single line until the text wraps. The state owns the row limits.
-pub fn composer(state: &Entity<TextareaState>, name: &'static str) -> impl IntoElement {
-    written(state, name, text::reading())
+pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        .text_size(text::reading().size)
+        .aria_label(name)
 }
 
 /// The same in another size.
 pub fn written(
     state: &Entity<TextareaState>,
-    name: &'static str,
+    name: impl Into<SharedString>,
     step: crate::tokens::Step,
 ) -> impl IntoElement {
     bare().child(

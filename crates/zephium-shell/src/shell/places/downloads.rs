@@ -43,7 +43,16 @@ pub(super) enum Line {
     Elsewhere,
 }
 
+/// Nothing of it comes any more, and it can go off the list.
 fn over(d: &Downloading) -> bool {
+    matches!(
+        d.got,
+        Got::Done | Got::Failed(_) | Got::Stopped | Got::PausedRestart | Got::NeedsLink
+    )
+}
+
+/// It is among what came, and no longer among what one waits for.
+fn ended(d: &Downloading) -> bool {
     matches!(d.got, Got::Done | Got::Failed(_) | Got::Stopped)
 }
 
@@ -107,12 +116,18 @@ impl Shell {
         (0..self.everyday.got.len()).filter(some).collect()
     }
 
+    /// Its link can't be used again: the list takes another one.
+    pub(in crate::shell) fn ask_new_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.bring(Panel::Downloads, cx);
+        self.prompt_address(Of::Downloads, w, cx);
+    }
+
     pub(super) fn open_download(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(d) = self.got_at(row) else { return };
         let intent = match d.got {
             Got::Done => DownloadIntent::Open(d.id.clone()),
             Got::Paused => DownloadIntent::Resume(d.id.clone()),
-            Got::Failed(_) => DownloadIntent::Restart(d.id.clone()),
+            Got::Failed(_) | Got::PausedRestart => DownloadIntent::Restart(d.id.clone()),
             _ => return,
         };
         self.download_intent(intent, cx);
@@ -125,7 +140,16 @@ impl Shell {
         }
     }
 
-    fn clear_downloads(&mut self, gone: Vec<Downloading>, cx: &mut Context<Self>) {
+    fn clear_downloads(&mut self, mut gone: Vec<Downloading>, cx: &mut Context<Self>) {
+        // A released pause may own a request address. Don't retain it for Undo.
+        gone.retain(|d| {
+            if d.got.paused() {
+                self.download_intent(DownloadIntent::Dismiss(d.id.clone()), cx);
+                false
+            } else {
+                true
+            }
+        });
         let words = match gone.as_slice() {
             [] => return,
             [one] => format!("“{}” is off the list. The file stays.", one.name),
@@ -234,10 +258,10 @@ impl Shell {
         let today = self.today();
         let mut lines = Vec::with_capacity(rows.len() + 8);
         let of = rows.iter().map(|&i| &self.downloads[i]);
-        let coming = of.clone().filter(|d| !over(d));
+        let coming = of.clone().filter(|d| !ended(d));
         lines.extend(coming.map(|d| Line::Coming(d.id.clone())));
         let mut day = None;
-        for d in of.filter(|d| over(d)) {
+        for d in of.filter(|d| ended(d)) {
             let date = Clock::local_at(d.at).map_or(today, |(date, _)| date);
             if day.replace(date) != Some(date) {
                 lines.push(Line::Day(date));
@@ -271,7 +295,10 @@ impl Shell {
             })
             .sign(Sign::Calendar);
         let menu = Menu::new("downloads-menu", size::menu_wide()).group(vec![day]);
-        let ended = rows.iter().map(|&i| &self.downloads[i]).filter(|d| over(d));
+        let ended = rows
+            .iter()
+            .map(|&i| &self.downloads[i])
+            .filter(|d| ended(d));
         let ended: Vec<_> = ended.map(|d| d.id.clone()).collect();
         if ended.is_empty() {
             return Some(menu);
@@ -477,12 +504,16 @@ impl Shell {
             Got::Failed(why) => Said::new(why.clone()).ink(bad).lines(2),
             _ => Said::new(self.download_said(d)),
         };
+        let asks = d.got == Got::NeedsLink;
         let mut row = Row::new(("got", of), d.name.clone())
             .face(face)
             .under(said)
             .cursor(here || about, here && window.last_input_was_keyboard())
-            .on_press(act(cx, move |this, _, cx| {
+            .on_press(act(cx, move |this, window, cx| {
                 this.listed_mut(Of::Downloads).at = Some(n);
+                if asks {
+                    return this.ask_new_link(window, cx);
+                }
                 this.open_download(n, cx);
                 cx.notify();
             }));
@@ -506,6 +537,20 @@ impl Shell {
                 "Resume",
                 DownloadIntent::Resume(id),
             )),
+            Got::PausedRestart => row.below(
+                div().flex().justify_end().child(
+                    Button::new(("got-restart", of), "Start again")
+                        .size(ButtonSize::Small)
+                        .on_press(press(DownloadIntent::Restart(id))),
+                ),
+            ),
+            Got::NeedsLink => row.below(
+                div().flex().justify_end().child(
+                    Button::new(("got-link", of), "New link")
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, |s, w, cx| s.ask_new_link(w, cx))),
+                ),
+            ),
             Got::Held => row.below(
                 div()
                     .flex()
@@ -543,7 +588,7 @@ impl Shell {
                 DownloadIntent::Restart(id),
             )),
         };
-        if !over(d) {
+        if !ended(d) {
             if let Some(part) = part(d) {
                 row = row.below(Progress::new(part));
             }
@@ -623,6 +668,18 @@ impl Shell {
                 Sign::Play,
                 DownloadIntent::Resume(at.clone()),
             )],
+            Got::PausedRestart => vec![ask(
+                "file-on",
+                "Start again",
+                Sign::Reload,
+                DownloadIntent::Restart(at.clone()),
+            )],
+            Got::NeedsLink => {
+                let link = self.item("file-link", "New link", cx, |s, w, cx| {
+                    s.ask_new_link(w, cx)
+                });
+                vec![link.sign(Sign::Link)]
+            }
             Got::Failed(_) | Got::Stopped => vec![ask(
                 "file-again",
                 "Download again",

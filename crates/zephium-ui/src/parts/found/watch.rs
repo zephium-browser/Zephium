@@ -24,6 +24,9 @@ const IN: f32 = 6.;
 /// The mark of the site, where there is no still.
 const MARK: f32 = 32.;
 const PLAY: f32 = 44.;
+/// Where it is shown stands before who made it.
+const SIGN: f32 = 14.;
+const NEAR: f32 = 7.;
 
 /// A still with its length, its title, and who made it since when.
 #[derive(Clone, IntoElement)]
@@ -64,35 +67,47 @@ impl ClipCard {
         let words = high(text::label(), title) + BETWEEN + high(text::small(), 1);
         2. * ROOM + Self::still_high(wide) + UNDER + words
     }
+}
 
-    fn still(&mut self, look: &Look) -> Div {
+/// The still of something to watch, in a film's own shape.
+pub(super) struct Film {
+    pub picture: Still,
+    pub length: SharedString,
+    pub icon: Option<Arc<RenderImage>>,
+    pub wide: f32,
+    /// It is what would play now.
+    pub near: bool,
+    pub scale: Scale,
+}
+
+impl Film {
+    pub fn draw(self, look: &Look) -> Div {
         let s = self.scale;
         let corner = s.of(radius::card());
-        let picture = std::mem::take(&mut self.picture);
         div()
             .relative()
             .flex_none()
             .w(s.at(self.wide))
-            .h(s.at(Self::still_high(self.wide)))
+            .h(s.at(ClipCard::still_high(self.wide)))
             .rounded(corner)
             .overflow_hidden()
             .map(|el| {
-                if picture.is_none() {
-                    let mark = site_mark(self.icon.take(), &self.site, MARK, look, s);
+                if self.picture.is_none() {
+                    let mark = site_mark(self.icon, MARK, look, s);
                     let middle = div().size_full().flex().items_center().justify_center();
                     el.bg(look.fill.quiet).child(middle.child(mark))
                 } else {
                     el.child(Pane {
-                        still: picture,
+                        still: self.picture,
                         corner: radius::card(),
                         scale: s,
                     })
                 }
             })
             .when(!self.length.is_empty(), |el| {
-                el.child(length(self.length.clone(), s))
+                el.child(length(self.length, s))
             })
-            .when(self.shelf.over || self.shelf.focused, |el| {
+            .when(self.near, |el| {
                 let middle = div().absolute().top_0().left_0().size_full();
                 el.child(
                     middle
@@ -138,13 +153,22 @@ pub(super) fn play_mark(look: &Look, s: Scale) -> impl IntoElement {
 }
 
 impl RenderOnce for ClipCard {
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
         let title = self.title(self.wide, cx);
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
-        let by = fit_line(&by, text::small(), self.wide, cx);
-        let still = self.still(&look);
+        let by = fit_line(&by, text::small(), self.wide - SIGN - NEAR, cx);
+        let sign = site_mark(self.icon.clone(), SIGN, &look, s);
+        let still = Film {
+            picture: self.picture,
+            length: self.length,
+            icon: self.icon,
+            wide: self.wide,
+            near: self.shelf.over || self.shelf.focused,
+            scale: s,
+        }
+        .draw(&look);
         ground(self.shelf, &look, s)
             .flex()
             .flex_col()
@@ -152,6 +176,14 @@ impl RenderOnce for ClipCard {
             .py(s.at(ROOM))
             .child(still)
             .child(say(title, text::label(), 2, look.ink.primary, s).mt(s.at(UNDER)))
-            .child(say(by, text::small(), 1, look.ink.tertiary, s).mt(s.at(BETWEEN)))
+            .child(
+                div()
+                    .mt(s.at(BETWEEN))
+                    .flex()
+                    .items_center()
+                    .gap(s.at(NEAR))
+                    .child(sign)
+                    .child(say(by, text::small(), 1, look.ink.tertiary, s)),
+            )
     }
 }

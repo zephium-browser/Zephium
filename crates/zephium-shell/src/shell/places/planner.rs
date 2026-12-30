@@ -968,7 +968,7 @@ impl Shell {
                     title: text.into(),
                     notes: String::new(),
                     headings: vec![],
-                    ink: plan.next_ink(),
+                    ink: p::TaskProject::next_ink(&plan.projects),
                 });
                 self.finish_command(cx);
                 let shown: After =

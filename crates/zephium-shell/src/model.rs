@@ -143,10 +143,19 @@ impl Product {
         self.state.canvas.addresses.get(&id).map(String::as_str)
     }
     pub fn unsaved(&self, c: &Card) -> bool {
+        self.pending_for(c, true)
+    }
+
+    /// Saving a reading position in the background doesn't change the card's label.
+    pub(crate) fn unsaved_edits(&self, c: &Card) -> bool {
+        self.pending_for(c, false)
+    }
+
+    fn pending_for(&self, c: &Card, include_position: bool) -> bool {
         self.state.pending.entries.iter().any(|e| match &e.target {
             Target::Cards(ids) => ids.contains(&c.id),
             Target::Note(id) => c.kind == CardKind::Note(*id),
-            Target::Page(id) => c.kind == CardKind::Page(*id),
+            Target::Page(id) => include_position && c.kind == CardKind::Page(*id),
             Target::Draft(place) => place.page == Some(c.id),
             _ => false,
         }) || self

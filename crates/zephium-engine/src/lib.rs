@@ -96,7 +96,7 @@ pub use platform::macos::still::Still;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
-    set_window_caption_offset, watch_middle_clicks, VoiceChord,
+    set_window_caption_offset, watch_middle_clicks, VoiceChord, WindowlessRelease,
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
@@ -1230,6 +1230,7 @@ impl RetirementGate {
             | event @ EngineEvent::NavigationFailed { id, .. }
             | event @ EngineEvent::NavigationFailureReported { id, .. }
             | event @ EngineEvent::NativeNavigationRefused { id, .. }
+            | event @ EngineEvent::PageScroll { id, .. }
             | event @ EngineEvent::ZoomSettled { id, .. }
             | event @ EngineEvent::ZoomGesture { id, .. }
             | event @ EngineEvent::NativeActionFailed { id, .. }
@@ -2152,6 +2153,25 @@ pub fn downloads_in_progress(done: impl FnOnce(bool) + 'static) -> bool {
 }
 
 impl WebviewEngine {
+    /// Main thread only. None means a native callback owns the snapshot.
+    #[cfg(windows)]
+    pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+        host::running_downloads()
+    }
+
+    /// The desktop owns this hidden parent for the entire engine lifetime.
+    #[cfg(windows)]
+    pub fn background_downloads(&self, parent: isize, changed: impl Fn() + Send + 'static) -> bool {
+        self.run(move || {
+            host::try_with(move |host| {
+                if let Some(downloads) = &host.downloads {
+                    downloads.download_parent.set(Some(parent));
+                    downloads.set_watch(Box::new(move |_| changed()));
+                }
+            });
+        })
+    }
+
     pub fn set_profile_focus(
         &self,
         id: zephium_core::ids::ProfileId,
@@ -2288,6 +2308,19 @@ impl WebviewEngine {
         let raw = handle.as_raw();
         host::try_with(move |host| host.set_parent(raw))
     }
+    #[cfg(windows)]
+    pub fn release_windowless_views(&self, current: std::sync::Arc<WindowlessRelease>) -> bool {
+        self.run(move || {
+            if !host::try_with(move |host| {
+                if current.take_pending() {
+                    host.release_windowless_views(current.wait.clone());
+                }
+            }) {
+                eprintln!("Couldn’t release idle browser views.");
+            }
+        })
+    }
+
     /// Installs the profile-scoped download service before raw views are made.
     pub fn initialize_downloads(
         &self,

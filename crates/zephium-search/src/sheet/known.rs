@@ -70,7 +70,10 @@ impl Sheet {
             });
         }
         self.home = self.home.take().or(known.home);
-        self.words = self.words.take().or(known.words);
+        // A sentence without its beginning belongs to something else.
+        let begins = |words: &String| !words.starts_with(char::is_lowercase);
+        let words = known.words.filter(begins);
+        self.words = self.words.take().or(words);
         for figure in known.figures {
             if !self.figures.iter().any(|f| f.note == figure.note) {
                 self.figures.push(figure);

@@ -1,6 +1,6 @@
 //! How cards look on the canvas, and which pages are live on it.
 
-mod face;
+pub(super) mod face;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

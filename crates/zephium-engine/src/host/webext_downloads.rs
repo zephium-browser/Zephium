@@ -14,7 +14,7 @@ use objc2::MainThreadMarker;
 use objc2_foundation::{NSString, NSURLRequest, NSURL};
 use objc2_web_kit::WKDownload;
 use zephium_core::downloads::{
-    DownloadCall, DownloadCompletion, DownloadError, DownloadResponse, DownloadView,
+    DownloadCall, DownloadCompletion, DownloadError, DownloadResponse, DownloadView, RetryAddress,
     MAX_DOWNLOAD_PAGE,
 };
 use zephium_core::ids::{DownloadId, ProfileId};
@@ -260,9 +260,10 @@ impl super::EngineHost {
         let navigation = observed.navigation.clone();
         let request = NSURLRequest::requestWithURL(&address);
         let weak = Rc::downgrade(&downloads);
-        let reply = RefCell::new(Some((done, numbers, filename, origin)));
+        let requested = RetryAddress::parse(&url);
+        let reply = RefCell::new(Some((done, numbers, filename, origin, requested)));
         let started = RcBlock::new(move |native: NonNull<WKDownload>| {
-            let Some((done, numbers, filename, origin)) = reply.take() else {
+            let Some((done, numbers, filename, origin, requested)) = reply.take() else {
                 return;
             };
             let native = unsafe { native.as_ref() };
@@ -278,7 +279,7 @@ impl super::EngineHost {
                 native,
             ) {
                 Some(id) => {
-                    downloads.extension_started(id, filename, origin);
+                    downloads.extension_started(id, filename, origin, requested);
                     done(Ok(DownloadAnswer::Started(numbers.borrow_mut().number(id))))
                 }
                 None => done(refused()),

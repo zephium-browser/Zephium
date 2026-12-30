@@ -56,7 +56,7 @@ impl Of {
         }
     }
 
-    pub(super) fn of(panel: Panel) -> Option<Self> {
+    pub(super) fn shown_in(panel: Panel) -> Option<Self> {
         Self::ALL.into_iter().find(|of| of.panel() == panel)
     }
 

@@ -143,7 +143,7 @@ impl StartingBrowser {
                 };
                 return wait_for_exact_exit_with_pump(
                     deadline,
-                    || match group.poll_group() {
+                    || match group.poll_group(None) {
                         Some(false) => Some(false),
                         Some(true) if process.has_exited() => Some(true),
                         _ => None,
@@ -286,12 +286,16 @@ mod tests {
                 BrowserProcessShutdownObligation::new(process, observer.proof()).unwrap();
             // The console host can outlive cmd. Only Before supplies group
             // proof before the first poll, so allow time for a recheck.
-            let result =
-                wait_for_browser_process_shutdown(vec![obligation], Duration::from_secs(3), || {
+            let result = wait_for_browser_process_shutdown(
+                vec![obligation],
+                Duration::from_secs(3),
+                true,
+                || {
                     if matches!(delivery, Delivery::During) {
                         event(&proof, false);
                     }
-                });
+                },
+            );
             assert_eq!(result, (true, true), "{delivery:?}");
             if matches!(delivery, Delivery::Missing | Delivery::After) {
                 assert!(observer.is_pending(), "{delivery:?}");
@@ -315,7 +319,7 @@ mod tests {
                 let obligation =
                     BrowserProcessShutdownObligation::new(process.clone(), observer.proof())
                         .unwrap();
-                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, || {})
+                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, true, || {})
             };
             assert_eq!(drain(), (false, false), "{delivery} before delivery");
             if invalid {
@@ -328,6 +332,14 @@ mod tests {
             }
             assert_eq!(drain(), (false, false), "{delivery} while running");
             end(child);
+            // Waiting for cmd does not wait for its console host. Keep the
+            // drain nonblocking and wait for the fixture's child handles here.
+            assert!(process.has_exited());
+            let mut children = leftover_processes::ShutdownChildren::default();
+            if !children.drained(&process) {
+                assert!(children.wait(Instant::now() + Duration::from_secs(3)));
+                assert!(children.drained(&process));
+            }
             assert_eq!(drain(), (!invalid, false), "{delivery} after exit");
         }
     }

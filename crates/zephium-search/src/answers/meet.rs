@@ -48,7 +48,7 @@ impl Meet {
 }
 
 /// The engine keeps the same badge in more than one size.
-fn badge(row: &Value) -> Option<Url> {
+pub(super) fn badge(row: &Value) -> Option<Url> {
     let raw = row.get("badge")?.as_str().filter(|raw| raw.len() <= 512)?;
     let url = Url::parse(&raw.replace("_48x48.", "_96x96.")).ok()?;
     let plain = url.port().is_none() && url.username().is_empty() && url.query().is_none();

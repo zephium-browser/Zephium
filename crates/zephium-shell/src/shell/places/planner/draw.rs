@@ -202,7 +202,7 @@ pub(in crate::shell) fn page_mark(
             .color(look.ink.tertiary)
             .into_any_element();
     }
-    site_mark(picture, site, f32::from(side), &look, Scale(1.)).into_any_element()
+    site_mark(picture, f32::from(side), &look, Scale(1.)).into_any_element()
 }
 
 impl Shell {

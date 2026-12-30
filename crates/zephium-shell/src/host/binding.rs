@@ -325,6 +325,7 @@ impl Shell {
                 }
             }
         }));
+        self.take_orders(window, cx);
         let startup = if self.store.launching && !self.store.link.private {
             self.store.state.settings.value.value(Preference::Startup)
         } else {
@@ -464,6 +465,7 @@ impl Shell {
         let waiting = self.finish_tasks(cx);
         let starting = self.starting_task();
         self.updates.take();
+        self.orders.take();
         self._subs.clear();
         self.details_at_rest.take();
         self.captures.clear();

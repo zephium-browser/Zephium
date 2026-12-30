@@ -152,7 +152,7 @@ impl Shelf {
                         .min_w_0()
                         .items_center()
                         .gap(s.of(space::s6()))
-                        .child(site_mark(thing.icon.clone(), &thing.site, 13., look, s))
+                        .child(site_mark(thing.icon.clone(), 13., look, s))
                         .child(words(thing.site.clone(), text::small(), 1, ink, s))
                 });
                 el.child(
@@ -175,7 +175,7 @@ impl Shelf {
                 .justify_center()
                 .rounded(s.of(radius::groove()))
                 .bg(look.fill.quiet)
-                .child(site_mark(thing.icon.clone(), &thing.site, 22., look, s));
+                .child(site_mark(thing.icon.clone(), 22., look, s));
         }
         place.child(Pane {
             still: thing.picture.clone(),

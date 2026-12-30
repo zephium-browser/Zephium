@@ -42,7 +42,7 @@ impl At {
             Panel::Notes => Self::Notes,
             Panel::Time => Self::Time,
             Panel::Extensions => Self::Extensions,
-            _ => Of::of(panel).map_or(Self::Middle, Self::List),
+            _ => Of::shown_in(panel).map_or(Self::Middle, Self::List),
         }
     }
 

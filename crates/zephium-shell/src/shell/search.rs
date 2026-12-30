@@ -9,6 +9,7 @@
 //! `zephium_ui::parts::found`.
 
 mod draw;
+mod form;
 mod hand;
 mod ink;
 mod keys;
@@ -19,6 +20,7 @@ pub(super) mod reads;
 mod rows;
 mod several;
 mod steps;
+mod told;
 mod weather;
 
 pub use ink::Picture;
@@ -284,6 +286,7 @@ pub struct SearchLayer {
     /// Retained across workspace changes, scoped to this window.
     presented: std::collections::VecDeque<CardId>,
     reads: reads::Reads,
+    leads: told::Leads,
     laid: place::Laid,
     /// The canvas it stands on, clear of everything over it.
     pub(super) room: Point,
@@ -296,6 +299,10 @@ pub struct SearchLayer {
     opened: HashMap<CardId, Vec<Opened>>,
     /// The one that was looked at last lies beside the list.
     front: Option<CardId>,
+    /// How it was seen last, for its way back.
+    pub(super) page_seen: Option<super::board::face::Seen>,
+    /// The same of one that has just come.
+    pub(super) page_comes: Option<super::board::face::Seen>,
     /// What else lies on the canvas, for the column to go around.
     taken: Vec<Rect>,
     /// Those that are held against each other, as they stand from the left.
@@ -338,6 +345,7 @@ impl SearchLayer {
             earlier: false,
             presented: Default::default(),
             reads: Default::default(),
+            leads: Default::default(),
             laid: Default::default(),
             room: Point::default(),
             breadth: Breadth::default(),
@@ -347,6 +355,8 @@ impl SearchLayer {
             icons: Default::default(),
             opened: HashMap::new(),
             front: None,
+            page_seen: None,
+            page_comes: None,
             taken: Vec::new(),
             pairs: Vec::new(),
             tied: Vec::new(),
@@ -442,6 +452,7 @@ impl SearchLayer {
         self.slow = None;
         let marks = self.marks_of_now();
         self.leave_other(cx);
+        self.leads.stop();
         self.reads.leave(self.card(), cx);
         self.reads.clear(&marks, cx);
         let Some(Now { mut row, run, .. }) = self.now.take() else {
@@ -579,6 +590,7 @@ impl SearchLayer {
     /// Whether pictures are still on their way.
     pub fn reading(&self) -> bool {
         self.reads.reading()
+            || self.leads.is_coming()
             || self.laid.moving()
             || self
                 .now

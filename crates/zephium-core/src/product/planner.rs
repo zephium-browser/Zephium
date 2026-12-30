@@ -41,6 +41,17 @@ pub struct TaskProject {
     pub ink: u8,
 }
 
+impl TaskProject {
+    /// The colours a list can have. The first is for one that chose none.
+    pub const INKS: u8 = 10;
+
+    /// The colour the fewest of these have, for the next one.
+    pub fn next_ink(all: &[Self]) -> u8 {
+        let used = |ink: &u8| all.iter().filter(|p| p.ink == *ink).count();
+        (1..Self::INKS).min_by_key(used).unwrap_or(1)
+    }
+}
+
 /// How many tasks are open in each list, and on each of the days ahead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskCounts {

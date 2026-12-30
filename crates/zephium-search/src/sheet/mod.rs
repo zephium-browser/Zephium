@@ -5,6 +5,7 @@
 mod alike;
 mod asked;
 mod brought;
+mod door;
 mod film;
 mod good;
 mod guide;
@@ -18,10 +19,13 @@ pub use alike::{alike, beyond, thing_name};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
 pub use brought::Brought;
+pub use door::Door;
 pub use film::{may_sharpen, still_of};
 pub use good::Good;
 pub use guide::guide;
 pub use known::{Figure, Known};
+pub(crate) use names::{is_book, is_posts};
+pub(crate) use pair::cost;
 pub use pair::{times, without_length, Held, Pair};
 
 /// Whether two names say the same.
@@ -168,6 +172,8 @@ pub struct Page {
     pub url: Url,
     /// Where it really is, as far as the engine tells: its links are coded.
     pub at: Option<Url>,
+    /// Where it can be read before it is opened.
+    pub door: Option<Door>,
     pub title: String,
     pub site: String,
     /// Who writes there, where many do.
@@ -256,6 +262,8 @@ pub struct Sheet {
     /// It is about one thing: a place of its own, or something with a face.
     /// The thing is what is looked at, and pages are ways to more of it.
     pub thing: bool,
+    /// What the engine takes it for.
+    pub panel: Option<PanelKind>,
     /// One line on what it is, such as "2010 film".
     pub about: Option<String>,
     /// A few lines more, in the words of its own page.
@@ -290,6 +298,8 @@ pub struct Sheet {
     pub asks: Vec<String>,
     /// Two sides that met or will, the one that matters now first.
     pub meets: Vec<crate::answers::Meet>,
+    pub market: Option<crate::answers::Market>,
+    pub tables: Vec<crate::answers::Table>,
     /// When it is open.
     pub hours: Option<crate::hours::Hours>,
     /// It is a word, and its words say what that means.
@@ -311,6 +321,8 @@ pub struct Sheet {
     pub list: Vec<Page>,
     /// When those flights are, there and back.
     pub days: Option<(jiff::civil::Date, Option<jiff::civil::Date>)>,
+    /// The shops of what was asked by its name that are near.
+    pub nearby: Vec<Page>,
     /// The one of its places that is near.
     pub near: Option<crate::answers::Place>,
 }
@@ -512,7 +524,7 @@ impl Sheet {
         let faced = sheet.official || sheet.about.is_some() || !sheet.shots.is_empty();
         sheet.know_near(query, asks);
         let is_told = is_chain
-            || !sheet.meets.is_empty()
+            || !sheet.meets.is_empty() && !sheet.is_known(query)
             || !sheet.about_it.is_empty()
             || !sheet.list.is_empty();
         sheet.thing = faced && !is_told && sheet.said.is_none() && !alike::costs(query);
@@ -535,6 +547,9 @@ impl Sheet {
         if let Some(spot) = spot.filter(|_| sheet.thing) {
             sheet.tell_way(spot, asks == Some(Asks::Hours), known);
         }
+        sheet.tell_map();
+        sheet.know_fronts();
+        sheet.name_parts();
         if let Some(person) = person {
             sheet.tell_to(person);
         }
@@ -549,6 +564,11 @@ impl Sheet {
         // Where people talk, more is said than where they show themselves.
         sheet.voices.sort_by_key(|p| names::is_posts(&p.site));
         sheet
+    }
+
+    /// The engine tells of one thing that is called just what was asked.
+    fn is_known(&self, query: &str) -> bool {
+        self.panel.is_some() && words::tokens(&self.name) == words::tokens(query)
     }
 
     fn tell_to(&mut self, person: crate::Person) {
@@ -687,6 +707,8 @@ impl Sheet {
             && self.shots.is_empty()
             && self.clips.is_empty()
             && self.meets.is_empty()
+            && self.market.is_none()
+            && self.tables.is_empty()
             && self.about.is_none()
     }
 
@@ -815,7 +837,18 @@ impl Sheet {
                     continue;
                 }
                 Answer::Wares(_) => continue,
+                Answer::Market(market) => {
+                    self.market.get_or_insert_with(|| market.clone());
+                    continue;
+                }
+                Answer::Table(table) => {
+                    if self.tables.len() < 2 {
+                        self.tables.push(table.clone());
+                    }
+                    continue;
+                }
                 Answer::Panel(p) => {
+                    self.panel = Some(p.kind);
                     self.name.clone_from(&p.name);
                     // Those who speak for themselves have a voice worth going
                     // to. A tower has none.
@@ -913,6 +946,7 @@ impl Sheet {
                 }
                 Answer::TopStory(s) => {
                     self.pages.push(Page {
+                        door: None,
                         id,
                         url: s.url.clone(),
                         at: Some(s.url.clone()).filter(|u| !crate::is_result_redirect(u)),
@@ -1080,6 +1114,7 @@ impl Sheet {
             false => text,
         };
         let page = Page {
+            door: Door::of(&item.url, &item.facts, &title),
             id: item.id.clone(),
             url: item.url.clone(),
             at: if crate::is_result_redirect(&item.url) {

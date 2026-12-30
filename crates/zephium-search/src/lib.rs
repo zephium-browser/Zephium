@@ -14,12 +14,16 @@ pub use instant::{
     Rates,
 };
 mod catalog;
+pub mod form;
+pub mod part;
 mod person;
 mod pictures;
 mod price;
 mod sites;
+mod told;
 pub use catalog::{sites_starting_with, SiteMatch};
 pub use sites::{known_site, matches_site};
+pub use told::{Passage, Told};
 mod sheet;
 mod source;
 mod subject;

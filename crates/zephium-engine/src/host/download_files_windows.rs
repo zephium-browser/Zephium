@@ -1019,6 +1019,7 @@ mod tests {
             staging_identity: Some(wrong),
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         };
@@ -1057,6 +1058,7 @@ mod tests {
             staging_identity: Some(identity),
             identity: None,
             writer: None,
+            restart: None,
             writer_released: true,
             insecure: false,
         }

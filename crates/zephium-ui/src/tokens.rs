@@ -88,11 +88,19 @@ colours! {
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
     }
+    /// Places where people write, in the colours of their own marks.
+    Posts { discord, facebook, instagram, linkedin, reddit, telegram, }
     /// The makers of models, in the colours of their own marks.
     Makers {
         anthropic, google_blue, google_green, google_red, google_yellow,
         mistral_gold, mistral_amber, mistral_orange, mistral_flame, mistral_red,
         deepseek, groq, cerebras,
+    }
+}
+
+impl Posts {
+    pub fn marks() -> &'static Self {
+        &now().posts
     }
 }
 
@@ -667,6 +675,8 @@ numbers! {
         about: Step,
         named: Step,
         figure: Step,
+        grand: Step,
+        tale: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -895,6 +905,7 @@ pub struct File {
     opacity: Opacities,
     people: People,
     makers: Makers,
+    posts: Posts,
 }
 
 const CLOSEST_DOTS: Pixels = px(4.);

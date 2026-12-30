@@ -1,6 +1,19 @@
 use super::*;
 
 impl Downloads {
+    /// A native stop still has to observe the usual writer and cleanup
+    /// fences. Only an explicit Stop should cancel a durable pause.
+    pub(super) fn release_transfer(&self, id: DownloadId, cause: Option<DownloadError>) {
+        if let Some(t) = self.active.borrow_mut().get_mut(&id)
+            && !t.cancelling
+            && !t.persisting_terminal
+            && durable_pause(t.partition, t.record.state, t.user_pausing)
+        {
+            t.deadline = DecisionDeadline::new(DecisionPhase::ReleasingPause, Instant::now());
+        }
+        self.cancel(id, cause);
+    }
+
     pub(in crate::host) fn is_retired(&self, profile: ProfileId) -> bool {
         self.drained_profiles.borrow().contains(&profile)
     }
@@ -16,6 +29,11 @@ impl Downloads {
             self.stopping.set(true);
         }
         self.waiters.borrow_mut().push((profile, done));
+        self.cancel_native_work(profile);
+        self.finish_retirement(profile);
+    }
+
+    fn cancel_native_work(&self, profile: Option<ProfileId>) {
         let ids: Vec<_> = self
             .active
             .borrow()
@@ -26,7 +44,14 @@ impl Downloads {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            self.cancel(id, None);
+            // Native cancellation may outlive a private window. Only the
+            // writer and its cleanup receipt are needed while it drains.
+            if let Some(transfer) = self.active.borrow_mut().get_mut(&id)
+                && volatile_history(transfer.partition)
+            {
+                transfer.retry = None;
+            }
+            self.release_transfer(id, None);
         }
         let tokens: Vec<_> = self
             .calls
@@ -46,6 +71,9 @@ impl Downloads {
         self.retries
             .borrow_mut()
             .retain(|(owner, ..)| profile.is_some_and(|id| id != owner.profile()));
+    }
+
+    fn finish_retirement(self: &Rc<Self>, profile: Option<ProfileId>) {
         self.recent
             .borrow_mut()
             .retain(|(owner, _)| profile.is_some_and(|profile| owner.profile() != profile));

@@ -364,6 +364,11 @@ impl Shell {
                 self.render_offers(well, strong, window, cx)
             }
         });
+        #[cfg(test)]
+        let drawn_form = super::pictures::form::layer(cx);
+        #[cfg(not(test))]
+        let drawn_form: Option<AnyElement> = None;
+        let offers = offers.filter(|_| drawn_form.is_none());
         let content = place()
             .id("content")
             .when(self.speaks_to_session(), |el| {
@@ -475,6 +480,9 @@ impl Shell {
                         if !self.session_layer.read(cx).is_empty() {
                             layers = layers.child(self.session_layer.clone().cached(fill()));
                         }
+                        if !self.around.read(cx).is_empty() {
+                            layers = layers.child(self.around.clone().cached(fill()));
+                        }
                         el.child(layers)
                     })
                     .on_mouse_down(
@@ -488,6 +496,7 @@ impl Shell {
             .children(offers)
             .children(panel)
             .children(stopped)
+            .children(drawn_form)
             .child(head);
         // The tools of the canvas come with its first card, where the papers
         // have made room.

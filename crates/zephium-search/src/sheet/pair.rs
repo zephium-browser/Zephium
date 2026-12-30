@@ -276,6 +276,15 @@ fn in_two_currencies(a: &str, b: &str) -> bool {
     matches!((money(a), money(b)), (Some((_, a)), Some((_, b))) if a != b)
 }
 
+/// The least of what it costs, in which money, and as it is written:
+/// "5,644 zł to 6,229 zł" begins at the first.
+pub(crate) fn cost(text: &str) -> Option<(f32, &'static str, String)> {
+    let least = text.split(" to ").next()?.trim();
+    let least = least.strip_prefix("from ").unwrap_or(least);
+    let (much, kind) = money(least)?;
+    Some((much, kind, least.to_owned()))
+}
+
 /// How much it is, and in which money.
 pub(super) fn money(text: &str) -> Option<(f32, &'static str)> {
     let text = text.strip_prefix("from ").unwrap_or(text);
@@ -429,6 +438,7 @@ mod tests {
 
     fn page(site: &str) -> Page {
         Page {
+            door: None,
             id: site.into(),
             url: Url::parse(&format!("https://{site}.example/")).expect("an address"),
             at: None,

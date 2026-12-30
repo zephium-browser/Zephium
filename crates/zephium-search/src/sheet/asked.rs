@@ -55,7 +55,7 @@ impl Sheet {
             if let Ok(url) = way {
                 let way = Jump {
                     id: "way".into(),
-                    name: "Way there".into(),
+                    name: "Directions".into(),
                     note: None,
                     url,
                     at: Url::parse("https://maps.google.com/").ok(),

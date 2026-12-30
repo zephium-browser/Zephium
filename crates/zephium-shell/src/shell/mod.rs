@@ -23,6 +23,7 @@ mod extension_bar;
 mod extension_pages;
 mod field;
 pub mod flow;
+mod hands;
 mod head;
 mod heard;
 mod hiding;
@@ -432,6 +433,8 @@ pub struct Shell {
     /// The workspace the person just came from.
     left: Option<WorkspaceId>,
     updates: Option<Task<()>>,
+    /// Takes what agents ask of this window.
+    orders: Option<Task<()>>,
     read_limit: std::sync::Arc<tokio::sync::Semaphore>,
     store: Product,
     hiding: Option<hiding::Picking>,
@@ -447,6 +450,7 @@ pub struct Shell {
     island: island::IslandState,
     companion: conversation::ask::Speech,
     dialogue: Entity<conversation::dialogue::Dialogue>,
+    around: Entity<conversation::point::Around>,
     /// What lies over the middle, the last to open at the end.
     layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
@@ -577,6 +581,8 @@ impl Shell {
             cx.new(|cx| Canvas::new(Scene::default(), painter, style, 96 << 20, window, cx));
         let mut subs = vec![cx.subscribe_in(&canvas, window, Self::canvas_intent)];
         subs.push(cx.subscribe_in(&canvas, window, Self::visible_cards));
+        subs.push(cx.observe(&canvas, |this: &mut Self, _, cx| this.hear_canvas(cx)));
+        let around = cx.new(|cx| conversation::point::Around::new(&canvas, cx));
         subs.push(
             cx.observe_window_visibility(window, |s: &mut Self, visibility, window, cx| {
                 s.set_window_visible(visibility.is_visible(), cx);
@@ -590,6 +596,9 @@ impl Shell {
                 let active = window.is_window_active();
                 this.account_time(window);
                 this.came_or_went(active);
+                if active {
+                    this.store.link.in_front();
+                }
                 zephium_ui::theme::set_caret_live(active, cx);
                 #[cfg(windows)]
                 if active {
@@ -779,7 +788,7 @@ impl Shell {
                 }
             },
         ));
-        let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone());
+        let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone(), board.clone());
         let dialogue = cx.new(|_| dialogue);
         subs.push(cx.subscribe_in(
             &dialogue,
@@ -862,6 +871,7 @@ impl Shell {
             fresh_note: None,
             left: None,
             updates: None,
+            orders: None,
             read_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             store,
             pages,
@@ -892,6 +902,7 @@ impl Shell {
             island: Default::default(),
             companion: Default::default(),
             dialogue,
+            around,
             layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),
@@ -1223,6 +1234,11 @@ impl Shell {
             .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
+        // Once a page is closed all of it is seen again, as before it came.
+        let is_back = self.search.update(cx, |l, _| l.take_back());
+        if is_back && self.place == Place::Canvas && self.is_at_rest(cx) {
+            self.come_to(Asked::Search, None, cx);
+        }
         if seats == self.store.seats {
             return;
         }
@@ -1230,6 +1246,15 @@ impl Shell {
         self.store.seats = seats;
         self.store.show_placing();
         self.sync(Some(&old), window, cx);
+        // A page grows out of what was pressed for it.
+        let grows = self.search.update(cx, |l, _| l.take_growing());
+        if let Some((card, from)) = grows {
+            let seen = board::face::Seen::of(card, &self.board.borrow());
+            self.search.update(cx, |l, _| l.page_comes = seen);
+            let id = canvas_id(card);
+            self.canvas
+                .update(cx, |canvas, cx| canvas.grow(id, from, cx));
+        }
     }
 
     /// Shows the search that is open, with the page beside it.
@@ -1552,15 +1577,31 @@ impl Shell {
         );
     }
 
+    /// Gives the note that waits for it the keyboard. A card out of sight is
+    /// not drawn and could not hold it, so on the way there it waits on.
+    pub(crate) fn take_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focus_note else {
+            return;
+        };
+        if self.canvas.read(cx).travelling() {
+            return;
+        }
+        if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
+            self.focus_note = None;
+            note.update(cx, |n, cx| n.focus(window, cx));
+        }
+    }
+
     /// Leaves a note nothing was ever written in, which then goes again.
     pub(super) fn drop_fresh_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.fresh_note else {
             return false;
         };
         let note = self.notes.get(&id).map(|n| n.0.read(cx));
+        let coming = self.focus_note == Some(id);
         let left = match note {
-            Some(note) => note.is_written(window, cx) && note.is_empty(cx),
-            None => self.focus_note == Some(id),
+            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(cx),
+            None => coming,
         };
         if !left || self.place != Place::Canvas {
             return false;
@@ -1679,10 +1720,10 @@ impl Shell {
             }
             CardKind::Note(_) => {
                 self.go_to(id, cx);
-                if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
-                    note.update(cx, |n, cx| n.focus(window, cx));
+                self.focus_note = Some(id);
+                if self.notes.contains_key(&id) {
+                    self.take_note(window, cx);
                 } else {
-                    self.focus_note = Some(id);
                     self.read_card(id, window, cx);
                 }
             }
@@ -2012,6 +2053,11 @@ impl Shell {
                 {
                     self.arrived(id, window, cx);
                 }
+                // Somebody who turned to something else on the way keeps that.
+                let waits = self.focus_note.map(canvas_id);
+                if waits.is_some_and(|id| self.canvas.read(cx).selection.ids.contains(&id)) {
+                    self.take_note(window, cx);
+                }
                 // Looked at once it has been drawn at the nearness it came to.
                 cx.on_next_frame(window, |this, _, cx| this.rest_arrived(cx));
             }
@@ -2211,6 +2257,7 @@ impl Shell {
                     if self.connected.agent.key.is_some() {
                         self.restore_agent(window, cx);
                     }
+                    self.dialogue.update(cx, |_, cx| cx.notify());
                 }
             }
         }

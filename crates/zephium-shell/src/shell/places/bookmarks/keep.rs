@@ -30,8 +30,10 @@ impl Shell {
         }
         let id = self.front_card()?;
         let url = self.page_url(id)?;
-        let web = url.starts_with("https://") || url.starts_with("http://");
-        Some((url, self.card(id)?.title.clone())).filter(|_| web)
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        Some((url, self.card(id)?.title.clone()))
     }
 
     /// Keeps the page in front, or says where it is kept already.
