@@ -404,6 +404,14 @@ impl Shell {
             self.enqueue(m::Ask::Compare(cards, on));
         }
     }
+    /// The cards kept from the current search, each with what it came from.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn kept(&self) -> impl Iterator<Item = (u64, CardId)> + '_ {
+        let current = self.connected.map.current;
+        current
+            .into_iter()
+            .flat_map(|id| self.store.state.canvas.kept(id))
+    }
     pub(super) fn open_run_map(&mut self, id: CardId, cx: &mut Context<Self>) {
         if self.current_search(id) {
             return self.show_search(cx);
