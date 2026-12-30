@@ -357,6 +357,23 @@ impl Hub {
         conn.query_row(all, [], |row| row.get(0)).ok()
     }
 
+    pub(crate) fn visits_between(
+        &mut self,
+        profile: ProfileId,
+        moments: &[i64],
+    ) -> Option<Vec<u32>> {
+        if !self.registry.contains(&profile) || self.recovery_required.is_some() {
+            return None;
+        }
+        let conn = self.profile_conn(profile).ok()?;
+        let count = "SELECT count(*) FROM history WHERE visited_at >= ?1 AND visited_at < ?2";
+        let mut count = conn.prepare_cached(count).ok()?;
+        moments
+            .windows(2)
+            .map(|span| count.query_row([span[0], span[1]], |row| row.get(0)).ok())
+            .collect()
+    }
+
     pub(crate) fn visits_by_time(
         &mut self,
         profile: ProfileId,

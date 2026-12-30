@@ -1215,6 +1215,9 @@ mod tests {
         assert_eq!(read[0].search.as_deref(), Some("tickets belém"));
         assert!(read[0].found.is_some());
         assert_eq!(visits(&mut hub, "tickets").len(), 1);
+        let day = read[0].visited_at;
+        let full = hub.visits_between(profile, &[day - 9, day, day + 1, day + 9]);
+        assert_eq!(full, Some(vec![0, 1, 0]));
 
         let BookmarkReply::Details(kept) =
             hub.bookmarks(profile, BookmarkRequest::Details { root: trip })

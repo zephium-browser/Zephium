@@ -37,10 +37,14 @@ pub struct HistoryPage {
     pub kept: u32,
     pub imported: Option<u32>,
     pub loaded: bool,
+    /// How many visits there were between each of these moments and the next.
+    pub days: (Vec<i64>, Vec<u32>),
 }
 #[derive(Clone)]
 pub enum HistoryAsk {
     Find(Find),
+    /// How full some days were, by where each begins and the last ends.
+    Days(Vec<i64>),
     /// The next visits after those read so far.
     More,
     /// Every visit of one page between two moments, Unix seconds, end
@@ -215,6 +219,7 @@ impl History {
             // How many to read again after a change; what is known of the
             // others still holds.
             let mut again = None;
+            let counts = matches!(work, Work::Ask(_) | Work::Record(..));
             // A page closed lately is in the history too.
             let forget = |which| {
                 tokio::runtime::Handle::current()
@@ -282,6 +287,7 @@ impl History {
                     page.loaded = true;
                     again = Some(PAGE);
                 }
+                Work::Ask(HistoryAsk::Days(moments)) => page.days = (moments, Vec::new()),
                 Work::Ask(HistoryAsk::More) => {
                     let (true, Some(last)) = (page.loaded && page.more, page.visits.oldest())
                     else {
@@ -399,6 +405,10 @@ impl History {
                 let (visits, more) = read_next(&read, &page.find, i64::MIN, None, count)?;
                 page.more = more;
                 page.visits = Visits::of(visits);
+            }
+            if counts && !page.days.0.is_empty() {
+                let days = store.visits_between(id, page.days.0.clone());
+                page.days.1 = days.unwrap_or_default();
             }
             Ok(page)
         }))

@@ -464,6 +464,7 @@ enum Cmd {
         Sender<Result<Vec<HistoryVisit>, HistoryPageError>>,
     ),
     Written(ProfileId, Sender<Option<i64>>),
+    VisitsBetween(ProfileId, Vec<i64>, Sender<Option<Vec<u32>>>),
     ClearHistory(ProfileId, Option<i64>, Sender<Option<u32>>),
     DiscardSessionBackup(ProfileId, Box<dyn FnOnce(bool) + Send>),
     SiteOrigins(ProfileId, String, Box<dyn FnOnce(Vec<String>, bool) + Send>),
@@ -614,6 +615,18 @@ impl SqliteStore {
     pub fn written(&self, profile: ProfileId) -> Option<i64> {
         let (tx, rx) = mpsc::channel();
         self.tx.try_send(Cmd::Written(profile, tx)).ok()?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT).ok()?
+    }
+
+    /// How many visits fall between each of these moments and the next.
+    pub fn visits_between(&self, profile: ProfileId, moments: Vec<i64>) -> Option<Vec<u32>> {
+        if moments.len() > 64 {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .try_send(Cmd::VisitsBetween(profile, moments, tx))
+            .ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok()?
     }
 
@@ -2527,6 +2540,9 @@ fn actor(
             }
             Some(Cmd::Written(profile, reply)) => {
                 let _ = reply.send(hub.written(profile));
+            }
+            Some(Cmd::VisitsBetween(profile, moments, reply)) => {
+                let _ = reply.send(hub.visits_between(profile, &moments));
             }
             Some(Cmd::HistoryPage {
                 profile,
