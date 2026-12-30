@@ -41,7 +41,7 @@ pub(in crate::shell::answer) fn still(picture: Arc<RenderImage>) -> Still {
 /// tones, and no few of them fill it. A title card, a logo or a screen of an
 /// app shows nothing of a thing beside its name. What it gives is the same for
 /// the same photograph, wherever that was found.
-pub(in crate::shell::answer) fn photograph(image: &RenderImage) -> Option<u64> {
+pub(in crate::shell) fn photograph(image: &RenderImage) -> Option<u64> {
     /// Bits of what a tone says, where the pixels are spread over tones.
     const TONES: f32 = 5.;
     const MOST: f32 = 0.3;
@@ -70,7 +70,7 @@ pub(in crate::shell::answer) fn photograph(image: &RenderImage) -> Option<u64> {
 
 /// The tone a thing was photographed on, also where the picture ends so close
 /// that the thing touches its rim.
-pub(in crate::shell::answer) fn ground(image: &RenderImage) -> Option<gpui::Hsla> {
+pub(in crate::shell) fn ground(image: &RenderImage) -> Option<gpui::Hsla> {
     crate::shell::search::reads::ground(image).or_else(|| {
         let size = image.size(0);
         let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);

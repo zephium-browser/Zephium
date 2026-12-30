@@ -447,6 +447,7 @@ pub struct Shell {
     island: island::IslandState,
     companion: conversation::ask::Speech,
     dialogue: Entity<conversation::dialogue::Dialogue>,
+    around: Entity<conversation::point::Around>,
     /// What lies over the middle, the last to open at the end.
     layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
@@ -577,6 +578,8 @@ impl Shell {
             cx.new(|cx| Canvas::new(Scene::default(), painter, style, 96 << 20, window, cx));
         let mut subs = vec![cx.subscribe_in(&canvas, window, Self::canvas_intent)];
         subs.push(cx.subscribe_in(&canvas, window, Self::visible_cards));
+        subs.push(cx.observe(&canvas, |this: &mut Self, _, cx| this.hear_canvas(cx)));
+        let around = cx.new(|cx| conversation::point::Around::new(&canvas, cx));
         subs.push(
             cx.observe_window_visibility(window, |s: &mut Self, visibility, window, cx| {
                 s.set_window_visible(visibility.is_visible(), cx);
@@ -779,7 +782,7 @@ impl Shell {
                 }
             },
         ));
-        let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone());
+        let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone(), board.clone());
         let dialogue = cx.new(|_| dialogue);
         subs.push(cx.subscribe_in(
             &dialogue,
@@ -891,6 +894,7 @@ impl Shell {
             island: Default::default(),
             companion: Default::default(),
             dialogue,
+            around,
             layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),
@@ -2231,6 +2235,7 @@ impl Shell {
                     if self.connected.agent.key.is_some() {
                         self.restore_agent(window, cx);
                     }
+                    self.dialogue.update(cx, |_, cx| cx.notify());
                 }
             }
         }

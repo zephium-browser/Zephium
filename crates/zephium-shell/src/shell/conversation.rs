@@ -4,9 +4,15 @@
 
 pub(super) mod ask;
 pub(super) mod dialogue;
+mod gist;
+mod looks;
+mod moves;
 pub(super) mod pace;
 pub(super) mod page;
+mod place;
+pub(super) mod point;
 pub(super) mod rows;
+mod said;
 mod soft;
 mod told;
 

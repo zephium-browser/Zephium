@@ -38,6 +38,7 @@ mod written;
 
 pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
+pub(in crate::shell) use parts::{ground, photograph};
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};

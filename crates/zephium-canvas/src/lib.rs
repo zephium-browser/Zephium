@@ -501,6 +501,10 @@ impl Canvas {
             cx.notify();
         }
     }
+    /// The card the pointer is on.
+    pub fn over(&self) -> Option<Id> {
+        self.over.map(|(id, _)| id)
+    }
     /// Where a card lies.
     pub fn lies(&self, id: Id) -> Option<Rect> {
         self.scene.cards.rect(id)

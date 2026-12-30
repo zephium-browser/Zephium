@@ -1,7 +1,6 @@
 use super::*;
 use crate::pages::runs::replay::Scripted;
 use zephium_host::page_tools::PassageResult;
-use zephium_ui::tokens::space;
 
 pub(super) const FIRST: &str = "What resolution does it have?";
 pub(super) const SECOND: &str = "And how much does it cost?";
@@ -45,6 +44,13 @@ fn observed(s: &Shell) -> String {
         a.start.is_some(),
         a.script.as_ref().map(Scripted::calls)
     )
+}
+
+/// What was asked last beside this page. Once it is answered the canvas has
+/// the agent again, so it is looked for where it is kept.
+pub(super) fn beside(s: &Shell, page: CardId) -> Option<&Arc<crate::pages::runs::RunView>> {
+    let run = s.turns(page).first()?.run;
+    s.store.state.runs.entries.get(&run)
 }
 
 impl<H: Capture> Check<'_, H> {
@@ -104,39 +110,20 @@ impl<H: Capture> Check<'_, H> {
         }
     }
 
-    /// Goes over the last answer with the pointer, from its buttons upwards,
-    /// until it is on the mark of the page. A mark stands within the words,
-    /// and those of earlier answers stand above.
+    /// Where the page the answer rests on is named, under its words.
     fn citation(&mut self) -> Result<gpui::Point<gpui::Pixels>> {
-        let keep = self
-            .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
-            .context("answer")?;
-        let right = self.cx.update(|w, _| w.viewport_size().width)?;
-        self.update(|s, _, cx| s.dialogue.update(cx, |d, _| d.cited.set(None)))?;
-        let top = size::field_bar() + space::s8();
-        let mut at = gpui::point(keep.x, keep.y);
-        while at.y > top {
-            self.cx.update(|w, cx| {
-                w.dispatch_event(
-                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                        position: at,
-                        pressed_button: None,
-                        modifiers: Default::default(),
-                    }),
-                    cx,
-                );
-            })?;
-            let on = self.update(|s, _, _| s.front.talk.as_ref()?.citation.get())?;
-            if let Some(at) = on {
-                return Ok(at);
-            }
-            // Closer steps than a mark is wide or high.
-            at.x += space::s6();
-            if at.x >= right {
-                at = gpui::point(keep.x, at.y - space::s6());
-            }
-        }
-        anyhow::bail!("no mark of the page in the answer")
+        let on = self.update(|s, _, _| s.front.talk.as_ref()?.citation.get())?;
+        on.context("no mark of the page in the answer")
+    }
+
+    fn move_to(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
+        let moved = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        });
+        self.cx.update(|w, cx| w.dispatch_event(moved, cx))?;
+        Ok(())
     }
 
     async fn passage(&mut self, id: CardId) -> Result<()> {
@@ -163,6 +150,7 @@ impl<H: Capture> Check<'_, H> {
         self.picture("talk-answered", Some(id)).await?;
         let at = self.citation()?;
         println!("SEEN the mark of the page at {at:?}");
+        self.move_to(at)?;
         self.talk_step("passage lit", "hover matched the passage", |s| {
             s.front.tools.passage == Some(PassageResult::Previewed)
         })
@@ -260,16 +248,16 @@ impl<H: Capture> Check<'_, H> {
         )
         .await?;
         self.talk_step("page answer", "completed 33 MP answer", |s| {
-            let a = &s.connected.agent;
-            a.done
-                && !a.live
-                && s.talking_here()
-                && s.place == Place::Open(id)
-                && a.document.as_ref().is_some_and(|d| {
-                    d.answer.blocks().len() == 1
-                        && d.sources
-                            .iter()
-                            .any(|source| source.card == id && source.text.contains("33 MP"))
+            s.place == Place::Open(id)
+                && beside(s, id).is_some_and(|run| {
+                    let doc = run.document.as_ref();
+                    !run.live
+                        && doc.is_some_and(|d| {
+                            d.answer.blocks().len() == 1
+                                && d.sources.iter().any(|source| {
+                                    source.card == id && source.text.contains("33 MP")
+                                })
+                        })
                 })
         })
         .await?;
@@ -301,15 +289,15 @@ impl<H: Capture> Check<'_, H> {
             "follow up",
             "price from the same page with previous answer in context",
             |s| {
-                let a = &s.connected.agent;
-                a.done
-                    && !a.live
-                    && script.calls() == before + 2
-                    && a.document.as_ref().is_some_and(|d| {
-                        d.request() == SECOND
-                            && d.sources
-                                .iter()
-                                .any(|p| p.card == id && p.text.contains("2199"))
+                script.calls() == before + 2
+                    && beside(s, id).is_some_and(|run| {
+                        let doc = run.document.as_ref();
+                        !run.live
+                            && doc.is_some_and(|d| {
+                                d.request() == SECOND
+                                    && (d.sources.iter())
+                                        .any(|p| p.card == id && p.text.contains("2199"))
+                            })
                     })
             },
         )
@@ -317,21 +305,14 @@ impl<H: Capture> Check<'_, H> {
         self.question("What is included?")?;
         self.talk_step("answer pending", "third question still running", |s| {
             script.calls() == before + 3
-                && s.connected
-                    .agent
-                    .projected
-                    .as_ref()
-                    .is_some_and(|r| r.live && !r.streaming.is_empty())
+                && beside(s, id).is_some_and(|r| r.live && !r.streaming.is_empty())
         })
         .await?;
         println!("SEEN requesting Stop on the live page run");
         self.run_button(answer::RunIntent::Stop)?;
         self.talk_step("answer stopped", "paused and no longer streaming", |s| {
-            !s.connected.agent.live
-                && matches!(
-                    s.running.as_ref().map(|r| &r.view.now),
-                    Some(answer::Now::Stopped(label)) if label == "Stopped"
-                )
+            beside(s, id)
+                .is_some_and(|run| !run.live && run.error.is_none() && run.answer.is_none())
         })
         .await?;
         let url = format!("{}a7-iii", self.url);
@@ -357,6 +338,14 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
         self.key(key!("alt-p"))?;
+        // The last one was stopped, so the one before it is only told of
+        // until one opens it.
+        self.update(|s, _, cx| {
+            let second = s.turns(id).get(1).map(|key| key.run);
+            if let Some(second) = second {
+                s.dialogue.update(cx, |d, cx| d.show(second, cx));
+            }
+        })?;
         self.talk_step(
             "page thread restored",
             "both camera answers and Keep button",
@@ -383,7 +372,13 @@ impl<H: Capture> Check<'_, H> {
         )
         .await?;
         let (answer, expected) = self.update(|s, _, cx| {
-            ensure!(s.answer_layer.read(cx).is_empty(), "page run on canvas");
+            // What they asked the canvas before stands there still.
+            let shown = s.answer_layer.read(cx).place().map(|(card, _)| card);
+            let mut runs = s.store.state.runs.entries.values();
+            ensure!(
+                !runs.any(|r| r.beside && r.answer.is_some() && r.answer == shown),
+                "page run on canvas"
+            );
             let row = s
                 .store
                 .state

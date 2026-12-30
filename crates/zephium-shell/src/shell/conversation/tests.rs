@@ -102,49 +102,44 @@ fn a_second_press_leaves_one_menu_and_the_field_closed() -> anyhow::Result<()> {
     })
 }
 
-/// Each conversation keeps its own turns, what comes from elsewhere takes
-/// nobody out of the one they read, and what is said in an earlier one goes
-/// on there, before the canvas says that it does.
+/// The newest stands first and large, the one before keeps its words, and an
+/// older one is a line that opens where it stands.
 #[test]
-fn a_conversation_is_what_was_asked_on_from() -> anyhow::Result<()> {
+fn what_was_said_gives_way_to_what_is_said() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| {
             s.dialogue.update(cx, |d, cx| {
-                let one = |run: u128, after: Option<u128>| Listed {
+                let one = |run: u128| Listed {
                     run: run.into(),
                     asked: format!("Question {run}").into(),
                     page: None,
-                    after: after.map(Into::into),
                 };
                 let runs = |d: &super::dialogue::Dialogue| d.runs().collect::<Vec<_>>();
                 let ids = |of: &[u128]| of.iter().map(|n| ResourceId::from(*n)).collect::<Vec<_>>();
                 // As they lie on the canvas, which is not when they were asked.
-                d.list(vec![one(3, None), one(1, None), one(2, Some(1))]);
-                d.stands(None, None, None, cx);
-                assert_eq!(runs(d), ids(&[3]), "the latest is there after a restart");
-                let firsts: Vec<_> = d.conversations().iter().map(|c| c.first).collect();
-                assert_eq!(firsts, ids(&[3, 1]));
+                d.list(vec![one(3), one(1), one(2)]);
+                assert_eq!(runs(d), ids(&[3, 2, 1]));
+                assert_eq!(d.stand(1.into()), Some((false, false)));
+                assert_eq!(d.stand(2.into()), Some((false, true)));
+                assert_eq!(d.stand(3.into()), Some((true, true)));
+                d.show(1.into(), cx);
+                assert_eq!(d.stand(1.into()), Some((true, true)));
 
-                d.bring(Some(1.into()), cx);
-                assert_eq!(runs(d), ids(&[2, 1]));
+                // It is there while it is on its way, and once it has a run.
                 d.go_on();
+                assert_eq!(d.follows(), Some(3.into()));
                 d.stands(None, Some("Question 4".into()), None, cx);
-                assert_eq!(runs(d), ids(&[2, 1]), "it is said here");
-                d.stands(Some(4.into()), None, None, cx);
-                let four = |after| vec![one(1, None), one(2, Some(1)), one(3, None), one(4, after)];
-                d.list(four(None));
-                assert_eq!(runs(d), ids(&[4, 2, 1]));
-                d.list(four(Some(2)));
-                assert_eq!(runs(d), ids(&[4, 2, 1]));
+                assert_eq!(runs(d), ids(&[3, 2, 1]));
+                d.list(vec![one(1), one(2), one(3), one(4)]);
+                assert_eq!(runs(d), ids(&[4, 3, 2, 1]));
+                assert_eq!(d.follows(), None);
+                assert_eq!(d.stand(4.into()), Some((true, true)));
 
-                d.bring(None, cx);
+                // Another workspace has its own.
+                d.list(vec![one(9)]);
+                assert_eq!(runs(d), ids(&[9]));
+                d.list(vec![]);
                 assert!(d.is_empty());
-                // Its run is known before anything of it was drawn.
-                d.stands(Some(5.into()), None, None, cx);
-                let mut five = four(Some(2));
-                five.push(one(5, None));
-                d.list(five);
-                assert_eq!(runs(d), ids(&[5]));
             })
         })
     })

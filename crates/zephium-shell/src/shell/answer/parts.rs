@@ -19,7 +19,8 @@ mod text;
 mod world;
 
 pub(super) use control::named;
-pub(super) use image::{ground, photograph, still};
+pub(super) use image::still;
+pub(in crate::shell) use image::{ground, photograph};
 pub(super) use table::empty;
 
 /// A part, ready to be placed.
