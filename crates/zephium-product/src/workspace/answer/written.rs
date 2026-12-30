@@ -1515,6 +1515,36 @@ pub(crate) fn arranged(words: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// What is being written, for whoever is told it in a talk: its words as they
+/// are, without the marks of pages. It ends where the first form begins.
+pub(crate) fn told(words: &str) -> String {
+    let form = |line: &str| line.starts_with(['|', '!', '`']) || by::is_sign(line);
+    let mut out = String::new();
+    for line in words.split_inclusive('\n') {
+        if form(line.trim_start()) {
+            break;
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find('[') {
+            let (before, mark) = rest.split_at(at);
+            let page = mark[1..].starts_with(|c: char| c.is_ascii_digit());
+            let Some(end) = mark.find(']') else {
+                // Whether it is a mark shows with what comes next.
+                out.push_str(before.trim_end());
+                return out;
+            };
+            match page {
+                true => out.push_str(before.trim_end_matches(' ')),
+                false => out.push_str(&rest[..at + end + 1]),
+            }
+            rest = &mark[end + 1..];
+        }
+        out.push_str(rest);
+    }
+    out.truncate(out.floor_char_boundary(8192));
+    out
+}
+
 /// The line being written, as far as it reads as words. A table, a block or
 /// a picture shows once it is whole.
 pub(crate) fn growing(words: &str, pages: &Pages) -> String {
@@ -2022,6 +2052,21 @@ pub(super) fn is_bold(name: &[Span]) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[test]
+    fn what_is_told_has_no_marks_and_stops_at_a_form() {
+        let told = super::told;
+        assert_eq!(told("The body has"), "The body has");
+        assert_eq!(told("It costs 5 USD [2"), "It costs 5 USD");
+        let marked = "# The Bose\nIt is softer [3 \"With glasses it seals.\"]. More";
+        assert_eq!(told(marked), "# The Bose\nIt is softer. More");
+        assert_eq!(
+            told("See [the maker](https://a.example)."),
+            "See [the maker](https://a.example)."
+        );
+        assert_eq!(told("Three:\n\n| A | B |\n"), "Three:\n\n");
+        assert_eq!(told("| A | B |\n|---|---|\n"), "");
+    }
+
     use super::*;
 
     pub(in crate::workspace::answer) fn page(url: &str, text: &str, picture: bool) -> Source {
