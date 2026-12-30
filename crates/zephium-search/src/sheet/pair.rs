@@ -461,6 +461,33 @@ mod tests {
         }
     }
 
+    /// The engine tells of the rock, and the place found is the program's.
+    #[test]
+    fn a_program_is_not_told_in_the_words_of_its_namesake() {
+        let rock = |home: Option<&str>| Sheet {
+            name: "Obsidian".into(),
+            panel: Some(crate::answers::PanelKind::Other),
+            about: Some("Volcanic glass".into()),
+            words: Some("It is an igneous rock.".into()),
+            facts: vec![("Lustre".into(), "Glassy".into())],
+            home: home.map(|at| Url::parse(at).unwrap()),
+            pages: vec![Page {
+                at: Url::parse("https://obsidian.md/").ok(),
+                text: Some("Notes that are yours.".into()),
+                ..page("Obsidian")
+            }],
+            ..Sheet::default()
+        };
+        let mut sheet = rock(None);
+        sheet.lead_with_official("obsidian", None, false);
+        assert!(sheet.official && sheet.words.is_none() && sheet.facts.is_empty());
+        assert_ne!(sheet.about.as_deref(), Some("Volcanic glass"));
+        // Where it is told with the place, it is the same thing.
+        let mut sheet = rock(Some("https://obsidian.md/"));
+        sheet.lead_with_official("obsidian", None, false);
+        assert!(sheet.words.is_some() && sheet.facts.len() == 1);
+    }
+
     #[test]
     fn a_thing_is_called_what_it_is_and_not_what_was_asked() {
         use super::super::thing_name;

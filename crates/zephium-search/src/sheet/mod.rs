@@ -1224,6 +1224,14 @@ impl Sheet {
             None => known.retain(|site| same(site.name, query)),
         }
         if let Some(site) = known.first() {
+            // The engine told of something else of this name, which has no
+            // place of its own: of the rock, and not of the program.
+            if self.home.is_none() && self.panel == Some(PanelKind::Other) {
+                (self.about, self.words) = (None, None);
+                self.facts.clear();
+                self.more_facts.clear();
+                self.figures.clear();
+            }
             site.name.clone_into(&mut self.name);
             self.know(Known {
                 home: site.url(),
