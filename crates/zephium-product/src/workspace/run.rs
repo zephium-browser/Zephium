@@ -808,7 +808,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let mut words = state.written()?;
         for did in state.did.iter().filter(|did| did.done) {
             let undone = if did.undone { ", taken back since" } else { "" };
-            let titles = did.things.iter().map(|t| t.title.as_str());
+            // By its id, which it still has where the thing itself is gone.
+            let named = |t: &hands::Thing| {
+                let id = t.is.as_ref().and_then(|is| state.chat.known.id(is));
+                match id {
+                    Some(id) => format!("{id} {}", t.title),
+                    None => t.title.clone(),
+                }
+            };
+            let titles = did.things.iter().map(named);
             let titles = titles.collect::<Vec<_>>().join(", ");
             let line = format!("(You did: {}: {titles}{undone})\n", did.says);
             if words.len() + line.len() < MAX_EARLIER_WORDS {

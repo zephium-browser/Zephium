@@ -182,11 +182,18 @@ impl Web {
         let kept = kept.filter(|f| f.file_name().to_string_lossy().starts_with("search-"));
         let kept = kept.filter_map(|f| {
             let kept: Value = serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()?;
+            // What was found counts too: one asks for it in many words.
             let of = words(kept["of"].as_str()?);
-            let (both, all) = (of.intersection(&asked).count(), of.union(&asked).count());
-            Some((both * 1000 / all.max(1), kept))
+            let is = words(&kept["is"].to_string());
+            let both = 2 * of.intersection(&asked).count() + is.intersection(&asked).count();
+            Some((both, kept))
         });
-        let (_, best) = kept.max_by_key(|(like, _)| *like)?;
+        // Of something else altogether nothing was found.
+        let best = kept.max_by_key(|(like, _)| *like);
+        let Some((3.., best)) = best else {
+            println!("{query}: nothing like it");
+            return Some((Duration::from_secs(1), json!([])));
+        };
         println!("{query}: as for {}", best["of"]);
         let took = Duration::from_millis(best["ms"].as_u64()?);
         Some((took, best["is"].clone()))

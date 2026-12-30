@@ -406,7 +406,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             )],
         };
         for receipt in did.into_iter().take(many) {
-            if receipt.done && receipt.does == Some(hands::Do::Undo) {
+            if receipt.done && receipt.does == Some(hands::Do::Undo) && receipt.things.is_empty() {
                 hands::undone(&mut self.state.did, usize::MAX);
             }
             if self.state.did.len() < 64 {
@@ -721,9 +721,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             && s.text.split_whitespace().any(|w| w == url)
                     })
                     .map(|s| s.card);
-                require(
-                    directed || found.is_some() || (!self.private() && parsed.query().is_none()),
-                )?;
+                if !directed && found.is_none() && (self.private() || parsed.query().is_some()) {
+                    return Err(why(
+                        "Only an address they gave or a search found. A page that is open in their browser is read with look_here, by its id."
+                            .into(),
+                    ));
+                }
                 // One card per address, and a few per site: the canvas shows
                 // what was read, not every attempt at it.
                 let site = host.trim_start_matches("www.").to_owned();
@@ -850,8 +853,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
                 if let Err(own) = known.may_search(&query, &words, public.as_deref()) {
+                    let left = known.fit_to_search(&query, &words, public.as_deref());
+                    let left = left.map(|query| format!(", such as “{query}”"));
+                    let left = left.unwrap_or_default();
                     return Err(why(format!(
-                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it."
+                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
                     )));
                 }
                 self.queries.push(query.trim().to_owned());
@@ -1120,10 +1126,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .all(|url| self.known_address(url))
                     };
                     if !steps.iter().all(|s| s.with.iter().all(own) && written(s)) {
-                        return Err(why(
-                            "Only addresses that stood on a page of this search or that they gave, or the front page of a site they named. Leave the others out."
-                                .into(),
-                        ));
+                        let not = steps.iter().flat_map(|s| &s.with).find_map(|is| match is {
+                            hands::Is::Page(url) if !own(is) => Some(format!("{url} did not. ")),
+                            _ => None,
+                        });
+                        return Err(why(format!(
+                            "Only addresses that stood on a page of this search or that they gave, or the front page of a site they named. {}Leave the others out.",
+                            not.unwrap_or_default()
+                        )));
                     }
                 } else if self.private() {
                     let words = self.state.words();
@@ -1157,7 +1167,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     target: String::new(),
                     preview: question,
                     cost: None,
-                    why: String::new(),
+                    why: hands::Known::reason(&steps).into(),
                 }));
                 self.pending = Some((id, Pending::Here(steps)));
                 self.log(Activity::Asked(card, Effect::Here));

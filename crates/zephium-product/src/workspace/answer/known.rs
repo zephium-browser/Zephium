@@ -607,11 +607,20 @@ impl Pages<'_> {
     }
 
     /// Every place of a table but the names. `heads` are the pages of the
-    /// things in its head, where they stand there.
-    pub(super) fn places(&self, rows: &[Row], heads: &[Citation]) -> Vec<Vec<Place>> {
+    /// things in its head, where they stand there. What a column is for so
+    /// many of, "for 3 nights", is worked out from what stands beside it.
+    pub(super) fn places(
+        &self,
+        columns: &[String],
+        rows: &[Row],
+        heads: &[Citation],
+    ) -> Vec<Vec<Place>> {
+        let many: Vec<Vec<i128>> = (columns.iter())
+            .map(|name| super::numbers(&name.replace(['-', '\u{a0}'], " ")).collect())
+            .collect();
         let asked: Vec<i128> = super::numbers(&self.request).take(6).collect();
-        let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
-        let mut above = vec![Vec::new(); columns];
+        let across = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+        let mut above = vec![Vec::new(); across];
         rows.iter()
             .map(|row| {
                 let mut beside = vec![];
@@ -620,7 +629,8 @@ impl Pages<'_> {
                     .map(|(i, cell)| {
                         let head = heads.get(i).copied().filter(|n| *n > 0);
                         let place = self.place_among(cell, head.unwrap_or(row.source), |v| {
-                            v.worked(&beside, &above[i], &asked)
+                            let many = many.get(i).map_or(&[][..], Vec::as_slice);
+                            v.worked(&beside, &above[i], &[&asked, many].concat())
                         });
                         if let Place::Known(known) = &place
                             && let Some(amount) = Amount::of(&spoken(&known.words))
@@ -720,7 +730,7 @@ mod tests {
                 [Part::Written {
                     section: Section::Grid { rows, .. },
                     ..
-                }] => pages.places(rows, &[])[0].first().cloned(),
+                }] => pages.places(&[], rows, &[])[0].first().cloned(),
                 // Without one value that holds, the whole form goes.
                 _ => None,
             }

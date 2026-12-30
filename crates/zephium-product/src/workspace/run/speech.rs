@@ -187,6 +187,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let first = !chat.thin && !chat.filling;
         let read = || self.too_little(draft).filter(|_| first).map(Back::Read);
         let gaps = || self.gaps(draft).or_else(|| self.guesses(draft));
+        let gaps = || gaps().or_else(|| self.unfounded(words));
         let gaps = || gaps().filter(|_| !chat.filling).map(Back::Fill);
         read()
             .or_else(gaps)
@@ -282,6 +283,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         })
     }
 
+    /// It read to help them choose, and says what it thought before.
+    fn unfounded(&self, words: &str) -> Option<String> {
+        let marks = words.split('[').skip(1);
+        let mut marks = marks.filter(|after| after.starts_with(|c: char| c.is_ascii_digit()));
+        let read = self.pages() > 0 && self.chooses();
+        let own = self.state.request.beside || self.state.acted() || self.goes_on();
+        (read && !own && marks.next().is_none()).then(|| UNFOUNDED.replace("{}", UNSEEN))
+    }
+
     /// Its sum is mostly what it thought of, and what it read has some.
     fn guesses(&self, draft: &Draft) -> Option<String> {
         let sums = draft.answer.blocks().iter().filter_map(|b| match &b.part {
@@ -336,7 +346,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let missing = &draft.left.missing;
         let missing = missing[..missing.len().min(MOST_GAPS)].join("\n- ");
-        Some(Back::Again(format!("Nothing you read says the values of your table:\n- {missing}\nWrite the whole answer again now, without looking anything up: with each value just as a page says it and that page behind it, or without the table, in a few sentences. {UNSEEN}")))
+        Some(Back::Again(format!("Nothing you read says the values of your table:\n- {missing}\nWrite the whole answer again now, without looking anything up: with each value just as a page says it and that page behind it, or without the table, in a few sentences. Keep what you found: a sum you worked out stands in your sentences, with the figures it comes from and their pages. {UNSEEN}")))
     }
 
     /// Figures in it that nobody gave, or what nobody sells today: worth a
@@ -398,4 +408,5 @@ const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
 const UNSEEN: &str = "Nobody has seen what you wrote, so not a word about this.";
 const THOUGHT: &str = "Your table holds what you think of them, and that belongs in your words. What tells them apart is what one can measure, count or look up: what it runs on, needs, holds or leaves out, and what it costs today if they would buy it. Look up now, at once, what of that you have not read, for each of them by its name. Then write the whole answer again, with that as its table, each value with its page. Nobody has seen what you wrote, so not a word about this.";
+const UNFOUNDED: &str = "Nothing in your answer comes from a page you read, so they could have had it from anyone. Take from those pages what decides it for them, each with its page: a bill in a case like theirs, what a test found, today's price, what changes next year. Where they were about something else, look once more now, at once, in other words. Then write the whole answer again. If nobody says it, that is half a sentence, and what you know of the things yourself still makes the choice: keep the one you would take. {}";
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";

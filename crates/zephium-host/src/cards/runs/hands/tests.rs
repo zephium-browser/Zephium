@@ -201,6 +201,19 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     assert_eq!(see(Shelf::Pages, "").await, ["Hotel Alfama"]);
     back().await;
 
+    // Of two that went only the one they meant comes back, and the other
+    // still can.
+    act(step(Do::Close, &[card(ferry), card(hotel)], "")).await;
+    let again = act(step(Do::Undo, &[card(hotel)], "")).await;
+    assert_eq!((again.says.as_str(), again.back), ("Back again", false));
+    assert_eq!(see(Shelf::Pages, "").await, ["Hotel Alfama"]);
+    let twice = hands
+        .clone()
+        .act(key, vec![step(Do::Undo, &[card(hotel)], "")]);
+    assert!(!twice.await.unwrap()[0].done);
+    back().await;
+    assert_eq!(see(Shelf::Pages, "").await.len(), 2);
+
     // A task, on another day, done, and gone.
     let mut plan = step(Do::Task, &[], "Call the ferry office");
     plan.day = Some("2031-05-06".into());

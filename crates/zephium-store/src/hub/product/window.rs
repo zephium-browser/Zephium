@@ -432,6 +432,34 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// Some of what went together, or of what is left of it.
+    fn bring_some_back(&mut self, w: WorkspaceId, ids: &[CardId]) -> Result<()> {
+        let steps: Vec<(Revision, String)> = self
+            .db
+            .prepare_cached(
+                "SELECT revision,step FROM canvas_undo
+                 WHERE workspace=?1 AND step ->> '$.Removed' IS NOT NULL ORDER BY revision DESC",
+            )?
+            .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let mut wanted = ids.to_vec();
+        for (revision, step) in steps {
+            let Step::Removed(mut left) = decode(&step)? else {
+                continue;
+            };
+            let back: Vec<_> = left.extract_if(.., |id| wanted.contains(id)).collect();
+            if back.is_empty() {
+                continue;
+            }
+            wanted.retain(|id| !back.contains(id));
+            for id in back {
+                self.apply(Intent::UndoRemove(id))?;
+            }
+            rewrite(self.db, w, revision, left)?;
+        }
+        Ok(())
+    }
+
     fn take_in(
         &mut self,
         w: WorkspaceId,
@@ -858,8 +886,13 @@ impl Edit<'_> {
             CanvasEdit::TakeIn(cards, name) => self.take_in(w, cards, name),
             CanvasEdit::Undo => self.undo(w, None),
             CanvasEdit::BringBack(ids) => {
-                let step = json(&Step::Removed(ids))?;
-                self.undo(w, Some(step))
+                let step = json(&Step::Removed(ids.clone()))?;
+                let whole = contains(db, "SELECT 1 FROM canvas_undo WHERE step=?1", &step)?;
+                if whole {
+                    return self.undo(w, Some(step));
+                }
+                limit(ids.len() <= MAX_SELECTION)?;
+                self.bring_some_back(w, &ids)
             }
             CanvasEdit::Leave => self.leave(w),
             CanvasEdit::Enter { sidebar, leaving } => {

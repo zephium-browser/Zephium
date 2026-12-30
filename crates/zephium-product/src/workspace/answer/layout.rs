@@ -840,7 +840,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
     else {
         return Default::default();
     };
-    let places = pages.places(rows, heads);
+    let places = pages.places(columns, rows, heads);
     let label = |i: usize| columns.get(i).cloned().unwrap_or_default();
     let page = |n: Citation| (n > 0).then_some(n);
     let across = pick.is_some() || !heads.is_empty();
@@ -1030,7 +1030,7 @@ mod tests {
         };
         let told: Vec<String> = rows.iter().map(|r| spoken(&r.cells[1])).collect();
         assert_eq!(told, ["110 €", "4 €", "114 €"]);
-        let basis = |i: usize| match &Pages::new(&sources, "").places(rows, &[])[i][0] {
+        let basis = |i: usize| match &Pages::new(&sources, "").places(&[], rows, &[])[i][0] {
             Place::Known(known) => Some(known.basis()),
             _ => None,
         };
@@ -1038,6 +1038,17 @@ mod tests {
             (basis(1), basis(2)),
             (Some(Basis::Page(1)), Some(Basis::Worked))
         );
+        // A column that says for how many it is, and one that does not.
+        let stay = |column: &str, sum: &str| {
+            let table = format!(
+                "| | A night | {column} |\n|---|---|---|\n| **Room** [1] | 110 € [1] | {sum} |"
+            );
+            let parts = read(&table, &Pages::new(&sources, "a room"));
+            serde_json::to_string(&parts).unwrap().contains(sum)
+        };
+        assert!(stay("3-night rate", "330 €"));
+        assert!(!stay("3-night rate", "310 €"));
+        assert!(!stay("The stay", "330 €"));
     }
 
     #[test]

@@ -26,6 +26,46 @@ pub(super) enum Back {
     Stop(Key),
 }
 
+impl Back {
+    /// What brings only this back, taken out of what brings back all of it.
+    fn part(&mut self, one: &Is) -> Option<Self> {
+        fn took<T: PartialEq + Copy>(all: &mut Vec<T>, one: &T) -> Option<Vec<T>> {
+            let at = all.iter().position(|is| is == one)?;
+            Some(vec![all.remove(at)])
+        }
+        match (self, one) {
+            (Self::Edit(there, CanvasEdit::BringBack(cards)), Is::Card(room, card))
+                if there.workspace == Some(*room) =>
+            {
+                let cards = took(cards, card)?;
+                Some(Self::Edit(*there, CanvasEdit::BringBack(cards)))
+            }
+            (Self::Tasks(there, PlannerEdit::Change(ids, TaskChange::Restore)), Is::Task(id)) => {
+                let change = PlannerEdit::Change(took(ids, id)?, TaskChange::Restore);
+                Some(Self::Tasks(*there, change))
+            }
+            (Self::Note(call), Is::Note(note)) => match call {
+                NoteCall::Restore { id } if *id == note.to_string() => {
+                    let id = std::mem::take(id);
+                    Some(Self::Note(NoteCall::Restore { id }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// All of it came back by itself.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Edit(_, CanvasEdit::BringBack(cards)) => cards.is_empty(),
+            Self::Tasks(_, PlannerEdit::Change(ids, _)) => ids.is_empty(),
+            Self::Note(NoteCall::Restore { id }) => id.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 /// Why it was not done, in words they may read.
 type Said<T> = std::result::Result<T, String>;
 
@@ -194,6 +234,22 @@ impl Hands {
         }
     }
 
+    /// One thing of many that went comes back. The others stay gone.
+    async fn back_again(&self, key: Key, is: &Is) -> Said<()> {
+        let took = {
+            let mut done = self.done.lock().map_err(|_| sorry(Error::Unavailable))?;
+            let here = done.iter_mut().rev();
+            let mut here = here.filter(|(of, ..)| of.scope() == key.scope());
+            here.find_map(|(of, backs, _)| {
+                let took = backs.iter_mut().rev().find_map(|back| back.part(is))?;
+                backs.retain(|back| !back.is_empty());
+                Some((*of, took))
+            })
+        };
+        let (of, back) = took.ok_or("Only what was closed or deleted comes back by itself")?;
+        self.undo(of, back).await
+    }
+
     async fn undo(&self, key: Key, back: Back) -> Said<()> {
         match back {
             Back::Edit(scope, edit) => drop(self.edit(scope, edit).await?),
@@ -349,6 +405,12 @@ impl Hands {
             }
             Do::Tell | Do::Stop => self.steer(key, &step).await,
             Do::ForgetHistory => self.forget(&step, back).await,
+            Do::Undo if !step.with.is_empty() => {
+                for is in &step.with {
+                    self.back_again(key, is).await?;
+                }
+                Ok(Receipt::done("Back again", things(&step)))
+            }
             Do::Undo => {
                 self.take_back(key, None).await?;
                 Ok(Receipt::done("Taken back", vec![]))
