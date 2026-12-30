@@ -293,7 +293,7 @@ impl Shell {
         };
         let under = |bounds: Bounds<Pixels>| self.pages.borrow().lies_under(bounds.dilate(near));
         let needed = under(hang.sheet()) || caption.is_some_and(under);
-        if !needed || cx.look().sidebar_cover != 0. {
+        if !needed || cx.look().sidebar_cover >= 1. {
             if let Some(frame) = &self.field.frame
                 && frame.hide().is_err()
             {

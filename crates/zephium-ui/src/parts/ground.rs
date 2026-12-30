@@ -6,7 +6,7 @@ use gpui::{
     PathBuilder, Pixels, Point, Size, Styled, Window,
 };
 
-use crate::material::Sheet;
+use crate::material::{Frame, Sheet};
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
 /// Where the parts of a window stand. What the window draws and what the
@@ -99,7 +99,7 @@ pub fn material(corner: Pixels, look: &Look) -> impl IntoElement {
         .inset_0()
         .size_full()
         .rounded(corner)
-        .bg(look.tone.material.opacity(look.sidebar_cover))
+        .bg(Frame::of(look).cover)
 }
 
 /// The colour the canvas had goes softly over into the one it has.
