@@ -396,6 +396,10 @@ impl D3D11Renderer {
 
     #[inline]
     pub(crate) fn present(&mut self) -> Result<()> {
+        self.present_frame(None)
+    }
+
+    fn present_frame(&mut self, scene: Option<&Scene>) -> Result<()> {
         let swap_chain = self
             .resources
             .as_ref()
@@ -403,7 +407,17 @@ impl D3D11Renderer {
             .swap_chain
             .as_ref()
             .context("offscreen renderers have no swap chain to present")?;
+        if let Some(scene) = scene {
+            scene.update_underlay(gpui::UnderlayPhase::Before);
+        }
         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+        if let Some(scene) = scene {
+            scene.update_underlay(if result.0 == 0 {
+                gpui::UnderlayPhase::Presented
+            } else {
+                gpui::UnderlayPhase::Failed
+            });
+        }
         #[allow(
             irrefutable_let_patterns,
             reason = "fast: one variant without headless-renderer"
@@ -501,7 +515,7 @@ impl D3D11Renderer {
         if !crate::fast::partial::draw(self, scene, background_appearance)? {
             self.render(scene, clear_color(background_appearance))?;
         }
-        self.present()
+        self.present_frame(Some(scene))
     }
 
     /// Clear the render target to `clear_color` and encode every

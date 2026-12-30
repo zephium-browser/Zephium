@@ -1,10 +1,11 @@
-//! The desktop under the two pieces. Commit their clips before painting the tint.
+//! The desktop under the two pieces. Trim before the swap and grow after it.
 
 mod notices;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{Context, Pixels, Task, Window};
+use gpui::{Context, Pixels, Task, UnderlayPhase, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::Interface as _;
 use windows::Win32::{
@@ -35,7 +36,7 @@ pub(super) struct Backdrop {
 
 struct Live {
     _changes: Task<()>,
-    tree: Option<Tree>,
+    tree: Option<Rc<Tree>>,
     notices: Notices,
     _queue: Rc<CompositionQueue>,
     build: u32,
@@ -90,19 +91,27 @@ impl Backdrop {
         self.last = Some(shapes);
         let covered = cover >= 1.;
         let refresh = live.dirty || live.covered != covered;
+        if live
+            .tree
+            .as_ref()
+            .is_some_and(|tree| tree.target.detached.get())
+        {
+            live.tree = None;
+            live.dirty = false;
+            return false;
+        }
         if refresh {
             live.dirty = false;
             live.covered = covered;
             if covered || !live.notices.allowed(live.build) {
                 live.tree = None;
             } else if live.tree.is_none() {
-                live.tree = Tree::new(&live.notices.window, shapes);
-                return live.tree.is_some();
+                live.tree = Tree::new(&live.notices.window).map(Rc::new);
             }
         }
         if (changed || refresh)
             && let Some(tree) = &live.tree
-            && tree.lay(shapes, refresh).is_err()
+            && tree.prepare(shapes, refresh, generation, window).is_err()
         {
             live.tree = None;
         }
@@ -157,6 +166,45 @@ struct Shape {
     width: f32,
     height: f32,
     radius: f32,
+}
+
+impl Shape {
+    // A resize can grow one edge and draw another in.
+    fn shared(self, next: Self) -> Self {
+        if self.height == 0. || self.width == 0. {
+            return self;
+        }
+        if next.height == 0. || next.width == 0. {
+            return next;
+        }
+        let x = self.x.max(next.x);
+        let y = self.y.max(next.y);
+        let width = (self.x + self.width).min(next.x + next.width) - x;
+        let height = (self.y + self.height).min(next.y + next.height) - y;
+        let round = self.radius.max(next.radius);
+        // Keep the arcs inside both corners, even on a very short piece.
+        let dx = (round - height / 2.).max(0.);
+        let dy = (round - width / 2.).max(0.);
+        if width <= 2. * dx || height <= 2. * dy {
+            return Self { height: 0., ..self };
+        }
+        Self {
+            x: x + dx,
+            y: y + dy,
+            width: width - 2. * dx,
+            height: height - 2. * dy,
+            radius: round - dx - dy,
+        }
+    }
+}
+
+fn clips(shown: Option<[Shape; 2]>, next: [Shape; 2], phase: UnderlayPhase) -> Option<[Shape; 2]> {
+    let shared = shown.map(|old| std::array::from_fn(|i| old[i].shared(next[i])));
+    match phase {
+        UnderlayPhase::Before => shared.filter(|_| shared != shown),
+        UnderlayPhase::Presented => (shared != Some(next)).then_some(next),
+        UnderlayPhase::Failed => shown.filter(|_| shared != shown),
+    }
 }
 
 fn shapes(high: Pixels, wide: Pixels, scale: f32) -> [Shape; 2] {
@@ -228,10 +276,13 @@ struct Controller(CompositorController);
 struct Target {
     desktop: DesktopWindowTarget,
     window: Rc<Popup>,
+    shown: Cell<Option<[Shape; 2]>>,
+    staged: Cell<Option<[Shape; 2]>>,
+    detached: Cell<bool>,
 }
 
 impl Tree {
-    fn new(window: &Rc<Popup>, shapes: [Shape; 2]) -> Option<Self> {
+    fn new(window: &Rc<Popup>) -> Option<Self> {
         let controller = Controller(CompositorController::new().ok()?);
         let compositor = controller.0.Compositor().ok()?;
         let interop: ICompositorDesktopInterop = compositor.cast().ok()?;
@@ -240,6 +291,9 @@ impl Tree {
         let target = Target {
             desktop,
             window: window.clone(),
+            shown: Cell::new(None),
+            staged: Cell::new(None),
+            detached: Cell::new(false),
         };
         if target.desktop.IsTopmost().ok()? {
             return None;
@@ -251,23 +305,59 @@ impl Tree {
             Piece::new(&compositor, &root).ok()?,
         ];
         target.desktop.SetRoot(&root).ok()?;
-        let tree = Self {
+        Some(Self {
             target,
             pieces,
             controller,
-        };
-        tree.lay(shapes, true).ok()?;
-        Some(tree)
+        })
     }
 
-    fn lay(&self, shapes: [Shape; 2], refresh: bool) -> windows::core::Result<()> {
+    fn prepare(
+        self: &Rc<Self>,
+        shapes: [Shape; 2],
+        refresh: bool,
+        generation: u64,
+        window: &mut Window,
+    ) -> windows::core::Result<()> {
         if refresh {
             self.target.desktop.Root()?;
+        }
+        let shown = self.target.shown.get();
+        // Set the properties now. Only the commit needs to touch the swap.
+        self.stage(clips(shown, shapes, UnderlayPhase::Before).unwrap_or(shapes))?;
+        let weak = Rc::downgrade(self);
+        window.on_underlay_present(generation, move |phase| {
+            let Some(tree) = weak.upgrade() else { return };
+            let target = &tree.target;
+            if !target.window.alive.get() || target.detached.get() {
+                return;
+            }
+            if let Some(size) = clips(shown, shapes, phase)
+                && tree.commit(size).is_err()
+            {
+                target.detach();
+                target.window.refresh();
+            }
+        });
+        Ok(())
+    }
+
+    fn stage(&self, shapes: [Shape; 2]) -> windows::core::Result<()> {
+        if self.target.staged.get() == Some(shapes) {
+            return Ok(());
         }
         for (piece, shape) in self.pieces.iter().zip(shapes) {
             piece.lay(shape)?;
         }
-        self.controller.0.Commit()
+        self.target.staged.set(Some(shapes));
+        Ok(())
+    }
+
+    fn commit(&self, shapes: [Shape; 2]) -> windows::core::Result<()> {
+        self.stage(shapes)?;
+        self.controller.0.Commit()?;
+        self.target.shown.set(Some(shapes));
+        Ok(())
     }
 }
 
@@ -284,15 +374,22 @@ impl Target {
             )
         }
     }
-}
 
-impl Drop for Target {
-    fn drop(&mut self) {
+    fn detach(&self) {
+        if self.detached.replace(true) {
+            return;
+        }
         let _ = self.desktop.SetRoot(None);
         let _ = self.desktop.Close();
         if self.window.alive.get() {
             let _ = self.enable(false);
         }
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        self.detach();
     }
 }
 
@@ -347,6 +444,41 @@ mod tests {
     use gpui::px;
 
     use super::*;
+
+    #[test]
+    fn the_ground_follows_the_frame_the_swap_chain_accepts() {
+        use UnderlayPhase::{Before, Failed, Presented};
+
+        let rows = shapes(px(112.), px(784.), 1.);
+        let pictures = shapes(px(157.), px(784.), 1.);
+        let closed = shapes(px(0.), px(784.), 1.);
+        for (old, next) in [(None, rows), (Some(rows), pictures)] {
+            assert_eq!(clips(old, next, Before), None);
+            assert_eq!(clips(old, next, Failed), None);
+            assert_eq!(clips(old, next, Presented), Some(next));
+        }
+        for next in [rows, closed] {
+            let old = Some(pictures);
+            assert_eq!(clips(old, next, Before), Some(next));
+            assert_eq!(clips(old, next, Failed), old);
+            assert_eq!(clips(old, next, Presented), None);
+        }
+        for phase in [Before, Presented, Failed] {
+            assert_eq!(clips(Some(rows), rows, phase), None);
+        }
+    }
+
+    #[test]
+    fn a_narrower_taller_frame_first_keeps_only_the_shared_ground() {
+        use UnderlayPhase::{Before, Failed, Presented};
+
+        let old = Some(shapes(px(112.), px(784.), 1.25));
+        let next = shapes(px(157.), px(680.), 1.25);
+        let shared = shapes(px(112.), px(680.), 1.25);
+        assert_eq!(clips(old, next, Before), Some(shared));
+        assert_eq!(clips(old, next, Presented), Some(next));
+        assert_eq!(clips(old, next, Failed), old);
+    }
 
     #[test]
     fn both_edges_snap_independently_on_the_way_up_and_down() {

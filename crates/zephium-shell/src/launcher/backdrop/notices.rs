@@ -142,6 +142,10 @@ fn local() -> Option<bool> {
 }
 
 impl Popup {
+    pub fn refresh(&self) {
+        let _ = self.wake.try_send(());
+    }
+
     fn detach(&self) {
         if !self.alive.replace(false) {
             return;
@@ -182,7 +186,7 @@ unsafe extern "system" fn message(
             | WM_DWMCOMPOSITIONCHANGED
             | WM_POWERBROADCAST
             | WM_DPICHANGED => {
-                let _ = window.wake.try_send(());
+                window.refresh();
             }
             _ => {}
         }
