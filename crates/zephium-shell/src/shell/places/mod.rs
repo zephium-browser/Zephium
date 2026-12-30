@@ -577,13 +577,17 @@ impl Shell {
             })
             .cloned()
             .collect();
-        due.sort_by(|a, b| {
-            (a.is_over(), a.due, a.time.is_none(), &a.time).cmp(&(
-                b.is_over(),
-                b.due,
-                b.time.is_none(),
-                &b.time,
-            ))
+        // What is late comes first, then the hours of today. The rest stands
+        // as the person ordered it in the list.
+        due.sort_by_cached_key(|t| {
+            let hour = t.time.clone().filter(|_| t.due == Some(today));
+            (
+                t.is_over(),
+                t.due >= Some(today),
+                hour.is_none(),
+                hour,
+                self.place_today(t.id),
+            )
         });
         due
     }

@@ -301,7 +301,8 @@ impl Shell {
         }
         self.load_list(cx);
         if !cx.has_active_drag() && !self.places.planner.carried.lands {
-            self.places.planner.carried = Default::default();
+            // Let go where nothing takes it.
+            self.put_back();
         }
         if side {
             self.places.planner.on_board = false;
@@ -748,10 +749,12 @@ impl Shell {
             Line::End => div()
                 .id("after-last-task")
                 .h(size::table_row())
-                .drag_over::<Carry>(move |el, _, _, _| el.border_t_2().border_color(look.focus))
-                .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
+                .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<Carry>, _, cx| {
+                    s.carry_over_row(None, e, cx)
+                }))
+                .on_drop(cx.listener(|s, d: &Carry, _, cx| {
                     if let Carry::Task(task) = *d {
-                        s.drop_task(task.into(), Change::Before(list, None), cx);
+                        s.land_in_list(task.into(), cx)
                     }
                 }))
                 .into_any_element(),
@@ -1016,26 +1019,19 @@ impl Shell {
         } else {
             row.into_any_element()
         };
+        // Where it stands matters only while one is carried.
+        let (group, last) = match plan.carried.id.and_then(|_| plan.group_around(i)) {
+            Some((group, rows)) => (group, rows.last() == Some(&i)),
+            None => (0, false),
+        };
         let (title, mark) = (SharedString::from(t.title.clone()), stand(state, false));
         let owner = cx.weak_entity();
         div()
             .id(key("drop"))
             .w_full()
             .on_drag_move(
-                cx.listener(move |s, event: &gpui::DragMoveEvent<Carry>, _, cx| {
-                    let Some(Carry::Task(task)) = event.dragged_item().downcast_ref::<Carry>()
-                    else {
-                        return;
-                    };
-                    let carried = &mut s.places.planner.carried;
-                    carried.at = event.event.position;
-                    let here = event.bounds.contains(&event.event.position)
-                        && ResourceId::from(*task) != id;
-                    let there = Some((0, Some(id)));
-                    if here != (carried.over == there) {
-                        carried.over = there.filter(|_| here);
-                        cx.notify();
-                    }
+                cx.listener(move |s, e: &gpui::DragMoveEvent<Carry>, _, cx| {
+                    s.carry_over_row(Some(i), e, cx)
                 }),
             )
             .on_drag(
@@ -1047,17 +1043,15 @@ impl Shell {
                 },
             )
             .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
-                if let Carry::Task(task) = *d
-                    && !s.places.planner.ids(task.into()).contains(&id)
-                {
-                    s.drop_task(task.into(), Change::Before(list, Some(id)), cx);
+                if let Carry::Task(task) = *d {
+                    s.land_in_list(task.into(), cx)
                 }
             }))
             .child(
                 self.makes_room(
                     id,
-                    0,
-                    false,
+                    group,
+                    last,
                     match () {
                         () if leaves && !self.reduce() => {
                             let high = plan.seats.borrow().get(&id).map(|b| b.size.height);
