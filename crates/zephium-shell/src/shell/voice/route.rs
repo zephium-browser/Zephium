@@ -27,6 +27,8 @@ pub(super) struct Destination {
     page: Option<CardId>,
     target: field::Target,
     talk: Option<gpui::EntityId>,
+    /// It is said in the chat. What was begun there goes on with it.
+    aside: bool,
     editor: Option<(Editor, FocusHandle)>,
     selected: Vec<Selection>,
     navigation: Option<zephium_core::ports::engine::NavigationPresentationId>,
@@ -40,6 +42,7 @@ impl Shell {
 
     fn other_input(&self, w: &Window, cx: &gpui::App) -> bool {
         w.context_stack().iter().any(|c| c.contains("Input"))
+            && !self.speaks_here(w, cx)
             && !self
                 .front
                 .talk
@@ -102,6 +105,7 @@ impl Shell {
             page,
             target: self.field.target,
             talk,
+            aside: self.aside_out(),
             navigation,
             quote,
             editor: match editor {
@@ -114,6 +118,11 @@ impl Shell {
 }
 
 impl Destination {
+    /// Whether it goes into something else than the talk.
+    pub(super) fn elsewhere(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(super) fn page_to_blur(&self) -> Option<CardId> {
         self.page
             .filter(|_| self.editor.is_none() && self.panel.is_none())
@@ -144,6 +153,9 @@ impl Destination {
         if s.other_input(w, cx) {
             return s.notice("The cursor moved. Please speak again.", cx);
         }
+        if self.aside && s.aside_out() && !s.typed_here(cx).is_empty() {
+            return s.write_on(&words, w, cx);
+        }
         match command(&words, &locale) {
             Command::Next => s.step_space(1, w, cx),
             Command::Task(title) => s.voice_task(title, cx),
@@ -167,7 +179,9 @@ impl Destination {
                 if s.store.link.private {
                     return s.notice("Ask the agent in a regular window.", cx);
                 }
+                let aside = self.aside && s.aside_out();
                 if self.page.is_some()
+                    && !aside
                     && self.panel.is_none()
                     && self.talk.is_none()
                     && self.selected.is_empty()
@@ -199,7 +213,9 @@ impl Destination {
                     }
                 }
                 let before = s.question_serial;
-                if self.talk.is_some() {
+                if aside {
+                    s.converse(Some(words), w, cx);
+                } else if self.talk.is_some() {
                     s.submit_talk(Some(words), w, cx);
                 } else if !s.replies(&words, w, cx) {
                     s.show_panel(None, cx);

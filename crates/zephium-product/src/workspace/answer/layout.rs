@@ -1049,6 +1049,8 @@ mod tests {
         assert!(stay("3-night rate", "330 €"));
         assert!(!stay("3-night rate", "310 €"));
         assert!(!stay("The stay", "330 €"));
+        assert!(stay("Three-night estimate", "330 € (110 € a night)"));
+        assert!(!stay("Three-night estimate", "350 € (110 € a night)"));
     }
 
     #[test]

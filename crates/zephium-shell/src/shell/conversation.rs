@@ -5,6 +5,7 @@
 pub(super) mod ask;
 pub(super) mod dialogue;
 mod gist;
+pub(super) mod heard;
 mod looks;
 mod moves;
 pub(super) mod pace;

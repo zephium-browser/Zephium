@@ -40,7 +40,8 @@ const TESTS: [(&str, &str); 2] = [
 /// The three with what is known of them, after the words.
 const TABLE: &str = " table";
 
-const FLIGHTS: &str = "# The Sony\n\nIt takes out the most engine noise, and costs €100 less than \
+pub(super) const FLIGHTS: &str =
+    "# The Sony\n\nIt takes out the most engine noise, and costs €100 less than \
 the Bose. The AirPods weigh half as much again. [4]";
 const GLASSES: &str = "Then the Bose. With glasses, the Sony’s soft pads lose their seal and the \
 engine comes in. The Bose keeps it, for €100 more. [4][5]";
@@ -181,7 +182,7 @@ fn view(words: &str) -> Rc<AnswerView> {
     })
 }
 
-fn said(words: &str) -> Came {
+pub(super) fn said(words: &str) -> Came {
     Came {
         aside: true,
         view: Some(view(words)),
@@ -216,13 +217,13 @@ fn read(n: usize, title: &str, words: &str) -> Read {
 }
 
 /// So many hours before now something was asked.
-fn ago(hours: u64, n: u64) -> crate::model::ResourceId {
+pub(super) fn ago(hours: u64, n: u64) -> crate::model::ResourceId {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let ms = now.map_or(0, |now| now.as_millis() as u64) - hours * 3_600_000;
     ((u128::from(ms) << 80) | u128::from(n)).into()
 }
 
-fn say(
+pub(super) fn say(
     s: &mut Shell,
     run: crate::model::ResourceId,
     asked: &str,
@@ -236,7 +237,7 @@ fn say(
     });
 }
 
-fn looks(s: &mut Shell, cx: &mut Context<Shell>) {
+pub(super) fn looks(s: &mut Shell, cx: &mut Context<Shell>) {
     let dir = dir("ZEPHIUM_THINGS");
     let image = |name: String, side| {
         let bytes = std::fs::read(dir.join(name)).ok()?;

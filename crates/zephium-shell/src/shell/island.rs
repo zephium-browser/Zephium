@@ -153,6 +153,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// Someone speaks, and it is not seen in the chat.
+    fn voice_apart(&self) -> Option<&Voice> {
+        self.island.voice.as_ref().filter(|_| !self.voice_here())
+    }
+
     /// Opens the island into the run it speaks of, or closes it.
     pub fn open_run(&mut self, open: bool, cx: &mut Context<Self>) {
         self.island.focus_open = false;
@@ -195,17 +200,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
-        if let Some(voice) = self.island.voice.clone() {
+        if let Some(voice) = self.voice_apart().cloned() {
             let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
-            // Nothing counts down before them. It is said once it matters.
-            let ends = self.live_limits().and_then(|(seconds, _, low)| {
-                if seconds <= 30 {
-                    Some("Voice ends in less than half a minute")
-                } else {
-                    low.then_some("Voice is close to its limit")
-                }
-            });
-            let limits = ends.map(|words| {
+            let limits = self.voice_ends().map(|words| {
                 div()
                     .px(space::s12())
                     .pt(space::s6())
@@ -318,19 +315,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.island.voice.is_none()
+        if self.voice_apart().is_none()
             && self.places.open.is_some()
             && self.focus_status().is_none()
         {
             return None;
         }
         // Full hands press what they do not mean to.
-        if self.island.voice.is_none() && self.steps_alone(cx) {
+        if self.voice_apart().is_none() && self.steps_alone(cx) {
             return None;
         }
         let beside = self.beside_card(cx);
         let whole = self.whole_talk(well.width, cx);
-        let has_tools = self.island.voice.is_none() && whole.is_none() && self.has_tools(cx);
+        let has_tools = self.voice_apart().is_none() && whole.is_none() && self.has_tools(cx);
         let room = whole.unwrap_or(well.width);
         let most = room - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);

@@ -6,7 +6,7 @@ use island::Voice;
 use std::{sync::Arc, time::Instant};
 use zephium_host::cards::runs as core;
 use zephium_host::voice::{Control, Conversation, Fault, Stop};
-use zephium_ui::parts::island::Spoken;
+use zephium_ui::parts::island::{self as spoken, Spoken};
 pub(super) mod live;
 mod route;
 #[cfg(windows)]
@@ -22,6 +22,10 @@ pub(super) struct VoiceState {
     live: Option<live::Active>,
     coding: Option<Task<()>>,
     reply: Option<(u64, Arc<dyn Conversation>)>,
+    /// How it sounds, for the field of the chat.
+    pub(super) wave: Option<Entity<conversation::heard::Wave>>,
+    /// It is said into something else than the chat, though that is open.
+    pub(super) away: bool,
     keys: Option<Subscription>,
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(super) script: Option<Arc<dyn Conversation>>,
@@ -168,6 +172,8 @@ impl Shell {
         self.voice.job = None;
         self.voice.keys = None;
         self.voice.reply = None;
+        self.voice.wave = None;
+        self.voice.away = false;
         if self.island.voice.is_some() {
             self.show_voice(None, cx)
         }
@@ -243,11 +249,9 @@ impl Shell {
                 .unwrap_or(&self.focus);
             self.pages.borrow_mut().blur(id, focus, w, cx);
         }
-        let line = cx.new(|_| Spoken {
-            loud: [0.; 5],
-            words: "Starting…".into(),
-            own: true,
-        });
+        let line = cx.new(|_| Spoken::new("Starting…"));
+        self.voice.away = destination.elsewhere();
+        self.voice.wave = Some(self.sounds_like(&line, cx));
         self.show_voice(Some(Voice::Listening(line.clone())), cx);
         self.listen_keys(cx);
         let control = Arc::new(Control::default());
@@ -297,11 +301,11 @@ impl Shell {
                     break;
                 }
                 line.update(cx, |l, cx| {
-                    l.loud = level;
+                    l.sounds(level);
                     if let Some(words) = words {
-                        l.words = words.into()
+                        l.says(words.into(), true)
                     } else if ready && l.words == "Starting…" {
-                        l.words = "Listening".into()
+                        l.words = spoken::LISTENS.into()
                     }
                     cx.notify();
                 });
@@ -315,6 +319,14 @@ impl Shell {
             control,
             _task: task,
         });
+    }
+
+    fn sounds_like(
+        &self,
+        line: &Entity<Spoken>,
+        cx: &mut Context<Self>,
+    ) -> Entity<conversation::heard::Wave> {
+        cx.new(|cx| conversation::heard::Wave::new(line.clone(), cx))
     }
 
     fn current_voice(&self, control: &Arc<Control>) -> bool {
@@ -532,15 +544,14 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn spoken_question_stays_beside_page_and_preserves_a_typed_draft() -> anyhow::Result<()> {
+    fn spoken_question_stays_beside_page() -> anyhow::Result<()> {
         let _device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         bench::run(|b| {
             b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
             b.settle(|_| true, |s| s.open_page_id().is_some())?;
             b.update(|s, w, cx| {
                 s.pretend_talk(Default::default(), None, w, cx);
-                let input = &s.front.talk.as_ref().unwrap().input;
-                input.update(cx, |i, cx| i.set_value("Unsent draft", w, cx));
+                s.write_here("", w, cx);
             })?;
             let page = b.read(Shell::open_page_id);
             let question = "Was bedeutet das?";
@@ -552,9 +563,37 @@ mod tests {
                 assert!(s.talking_here());
                 assert_eq!(s.connected.agent.page, page);
                 assert_eq!(s.connected.agent.words, question);
-                assert_eq!(input.read(cx).value(), "Unsent draft");
                 assert!(input.focus_handle(cx).is_focused(w));
             })
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn what_is_said_in_the_chat_stays_there_and_goes_on_with_a_draft() -> anyhow::Result<()> {
+        let _device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        bench::run(|b| {
+            b.update(|s, w, cx| s.toggle_talk(w, cx))?;
+            for draft in ["Is it", ""] {
+                b.update(|s, w, cx| {
+                    s.write_here(draft, w, cx);
+                })?;
+                hold(b, Script("lighter than that?", "en-US"))?;
+                assert!(b.read(|s| s.voice_here()));
+                release(b, true)?;
+                b.settle(|_| true, |s| s.island.voice.is_none())?;
+                b.update(|s, _, cx| {
+                    let asked = !s.connected.agent.words.is_empty();
+                    match draft {
+                        "" => assert_eq!(s.connected.agent.words, "lighter than that?"),
+                        _ => {
+                            assert_eq!(s.typed_here(cx), "Is it lighter than that?");
+                            assert!(!asked);
+                        }
+                    }
+                })?;
+            }
+            Ok(())
         })
     }
 

@@ -170,7 +170,7 @@ fn a_cut_off_answer_says_so_until_the_words_are_known() -> anyhow::Result<()> {
             ] {
                 s.live_event(event, w, cx);
             }
-            assert_eq!(line(s, cx), CUT);
+            assert_eq!(line(s, cx), spoken::CUT);
             s.live_event(Event::Thinking, w, cx);
             s.live_event(Event::Listening([0.5; 5]), w, cx);
             assert_eq!(line(s, cx), "Listening");

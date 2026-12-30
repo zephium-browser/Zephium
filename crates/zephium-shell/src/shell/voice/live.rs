@@ -123,7 +123,6 @@ impl Turn {
 const REFUSED: &str = "Couldn’t do that here.";
 /// A microphone nobody speaks into is a forgotten one.
 const QUIET: Duration = Duration::from_secs(120);
-const CUT: &str = "Stopped. Listening";
 
 /// It stays on the canvas and can be taken back.
 fn stays(action: Action) -> bool {
@@ -246,11 +245,8 @@ impl Shell {
     }
 
     fn attach_live(&mut self, session: Session, cx: &mut Context<Self>) {
-        let line = cx.new(|_| Spoken {
-            loud: [0.; 5],
-            words: "Connecting…".into(),
-            own: true,
-        });
+        let line = cx.new(|_| Spoken::new("Connecting…"));
+        self.voice.wave = Some(self.sounds_like(&line, cx));
         self.voice.live = Some(Active {
             session,
             line: line.clone(),
@@ -369,14 +365,17 @@ impl Shell {
                 // What was heard is written down slowly. It no longer takes the
                 // place of the answer.
                 if own && active.replied {
+                    line.update(cx, |l, cx| {
+                        l.hears(words.into());
+                        cx.notify()
+                    });
                     return;
                 }
                 active.replied |= !own;
                 let words: SharedString = words.into();
                 active.draft = Some(words.clone());
                 line.update(cx, |l, cx| {
-                    l.words = words;
-                    l.own = own;
+                    l.says(words, own);
                     cx.notify()
                 });
                 return;
@@ -384,12 +383,12 @@ impl Shell {
             Event::Waiting => {
                 active.turn = None;
                 active.draft = None;
-                "Listening"
+                spoken::LISTENS
             }
             Event::Interrupted => {
                 active.draft = None;
                 active.cut = true;
-                CUT
+                spoken::CUT
             }
             Event::Usage(_) => return,
             Event::Connecting(again) => {
@@ -416,9 +415,9 @@ impl Shell {
                     active.turn = Some(turn)
                 }
                 if self.voice.live.as_ref().is_some_and(|a| a.cut) {
-                    CUT
+                    spoken::CUT
                 } else {
-                    "Listening"
+                    spoken::LISTENS
                 }
             }
             Event::Listening(value) => {
@@ -427,17 +426,17 @@ impl Shell {
                 if !was_muted && (active.draft.is_some() || active.cut) {
                     if line.read(cx).loud != levels {
                         line.update(cx, |l, cx| {
-                            l.loud = levels;
+                            l.sounds(levels);
                             cx.notify()
                         })
                     }
                     return;
                 }
-                "Listening"
+                spoken::LISTENS
             }
             Event::Sounding(value) => {
                 line.update(cx, |l, cx| {
-                    l.loud = value;
+                    l.sounds(value);
                     cx.notify()
                 });
                 return;
@@ -452,7 +451,7 @@ impl Shell {
                 active.replied |= !own;
                 if active.draft.is_some() && line.read(cx).own == own {
                     line.update(cx, |l, cx| {
-                        l.loud = levels;
+                        l.quiet();
                         cx.notify()
                     });
                     return;
@@ -460,7 +459,7 @@ impl Shell {
                 if own {
                     "Thinking…"
                 } else {
-                    "Speaking"
+                    spoken::SPEAKS
                 }
             }
             Event::Call(call) => {
@@ -509,9 +508,16 @@ impl Shell {
             return;
         }
         line.update(cx, |l, cx| {
-            l.words = words.into();
-            l.loud = levels;
-            l.own = words != "Speaking";
+            let own = words != spoken::SPEAKS;
+            if own != l.own || matches!(words, "Thinking…" | "Microphone off") {
+                l.quiet();
+            }
+            (l.words, l.own, l.said) = (words.into(), own, false);
+            if words == spoken::LISTENS || words == spoken::CUT {
+                l.sounds(levels);
+            } else {
+                l.loud = levels;
+            }
             cx.notify()
         });
         if let Some(active) = &mut self.voice.live
@@ -749,7 +755,13 @@ impl Shell {
                     }
                 }
                 let serial = self.question_serial;
-                if !self.replies(text, w, cx) {
+                if self.aside_out() {
+                    // Who is named there gets it only after a look.
+                    if self.hands_on(text).is_some() {
+                        return Status::Unavailable;
+                    }
+                    self.converse(Some(text.to_owned()), w, cx);
+                } else if !self.replies(text, w, cx) {
                     let about = (turn.selected, false, self.aside_out());
                     self.begin_agent(text.to_owned(), None, about, w, cx);
                 }
@@ -757,7 +769,11 @@ impl Shell {
                     return Status::Unavailable;
                 }
                 if let Some(active) = &mut self.voice.live {
-                    active.answer = Some(self.question_serial)
+                    let line = active.line.clone();
+                    active.answer = Some(self.question_serial);
+                    if self.voice_here() {
+                        line.update(cx, |l, _| l.taken());
+                    }
                 }
             }
 

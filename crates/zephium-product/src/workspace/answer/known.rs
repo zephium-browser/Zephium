@@ -543,6 +543,33 @@ impl Pages<'_> {
             )
     }
 
+    /// "€246 (€82 a night)" for three nights: the page says one of the two,
+    /// and the other is that so many times.
+    fn reckoned(&self, words: &Words, owner: Citation, many: &[i128]) -> Place {
+        let named = cited(words).chain((owner > 0).then_some(owner));
+        let sought = sought(&spoken(words));
+        for n in named {
+            let (Some(told), Some(basis)) = (self.figures().page(n), self.basis(n)) else {
+                continue;
+            };
+            let (there, not): (Vec<_>, Vec<_>) = sought.iter().partition(|f| told.holds(f));
+            let ([rate], [sum]) = (&there[..], &not[..]) else {
+                continue;
+            };
+            let of = |f: &Figure| Amount::of(&f.text);
+            let (Some(rate), Some(sum)) = (of(rate), of(sum)) else {
+                continue;
+            };
+            if many.iter().any(|m| sum.near(rate.value * m / ONE)) {
+                return Place::Known(Known {
+                    words: only(words, Some(n)),
+                    basis,
+                });
+            }
+        }
+        Place::Empty
+    }
+
     pub(super) fn is_answer(&self, n: Citation) -> bool {
         let source = self.sources.get(usize::from(n).wrapping_sub(1));
         source.is_some_and(|s| s.page.is_none() && matches!(s.kind, CardKind::Answer(_)))
@@ -616,7 +643,11 @@ impl Pages<'_> {
         heads: &[Citation],
     ) -> Vec<Vec<Place>> {
         let many: Vec<Vec<i128>> = (columns.iter())
-            .map(|name| super::numbers(&name.replace(['-', '\u{a0}'], " ")).collect())
+            .map(|name| {
+                let words = name.split(|c: char| !c.is_alphanumeric());
+                let words = words.map(|word| counted(word).unwrap_or(word));
+                words.filter_map(formula::amount).collect()
+            })
             .collect();
         let asked: Vec<i128> = super::numbers(&self.request).take(6).collect();
         let across = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
@@ -628,10 +659,15 @@ impl Pages<'_> {
                 cells
                     .map(|(i, cell)| {
                         let head = heads.get(i).copied().filter(|n| *n > 0);
-                        let place = self.place_among(cell, head.unwrap_or(row.source), |v| {
-                            let many = many.get(i).map_or(&[][..], Vec::as_slice);
-                            v.worked(&beside, &above[i], &[&asked, many].concat())
-                        });
+                        let owner = head.unwrap_or(row.source);
+                        let many = many.get(i).map_or(&[][..], Vec::as_slice);
+                        let many = [&asked, many].concat();
+                        let place =
+                            self.place_among(cell, owner, |v| v.worked(&beside, &above[i], &many));
+                        let place = match place {
+                            Place::Empty => self.reckoned(cell, owner, &many),
+                            place => place,
+                        };
                         if let Place::Known(known) = &place
                             && let Some(amount) = Amount::of(&spoken(&known.words))
                         {
