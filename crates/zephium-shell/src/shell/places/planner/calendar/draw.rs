@@ -615,8 +615,8 @@ impl Shell {
                         .flex_col()
                         .min_h_0()
                         // The room its shadow needs.
-                        .m(-space::s24())
-                        .p(space::s24())
+                        .m(-space::s32())
+                        .p(space::s32())
                         .overflow_y_scroll()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(self.render_opened(e, true, window, cx)),

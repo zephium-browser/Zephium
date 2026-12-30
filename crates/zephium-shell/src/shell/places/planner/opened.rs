@@ -483,6 +483,13 @@ impl Shell {
                     .absolute()
                     .inset_0()
             });
+        // Beside the hours it lies on the same ground as they do.
+        let beside = self.places.planner.calendar.as_ref();
+        let depth = if beside.is_some_and(|cal| cal.whole && cal.beside) {
+            Depth::Card
+        } else {
+            Depth::Overlay
+        };
         let card = div()
             .id("opened-task")
             .w_full()
@@ -491,7 +498,7 @@ impl Shell {
             .map(|el| {
                 if self.places.planner.lies_over() {
                     el.bg(look.tone.raised)
-                        .shadow(look.shadow(Depth::Overlay))
+                        .shadow(look.shadow(depth))
                         .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
                 } else {
                     el.bg(look.fill.quiet).rounded(radius::groove())

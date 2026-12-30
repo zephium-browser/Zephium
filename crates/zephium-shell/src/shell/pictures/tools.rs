@@ -11,7 +11,7 @@ use zephium_core::product::{
 };
 use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
 
-pub(super) fn task(title: &str, due: Option<Date>) -> Task {
+pub(in crate::shell) fn task(title: &str, due: Option<Date>) -> Task {
     Task {
         plan: Box::default(),
         id: ResourceId::generate(),

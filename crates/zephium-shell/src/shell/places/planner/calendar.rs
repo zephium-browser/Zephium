@@ -139,7 +139,7 @@ pub(super) struct Calendar {
     /// It has the middle of the window.
     pub(super) whole: bool,
     /// The open task has a place of its own beside the hours.
-    beside: bool,
+    pub(super) beside: bool,
     /// The month that is shown to pick a day from.
     month: Option<Date>,
     /// What has no day yet is unfolded.
@@ -935,5 +935,48 @@ mod tests {
         let mut hold = Hold::new(What::Top(1u128.into()), hold.slot, point(y(0), y(0)));
         hold.follow(day, 700, point(y(0), y(60)));
         assert_eq!((hold.slot.from, hold.slot.to), (600, 615));
+    }
+
+    /// The day puts what has no hour into its free time in one step, and one
+    /// step takes it back. Shown somewhere else, it opens at what matters.
+    #[test]
+    fn a_day_finds_time_for_all_in_one_step() -> anyhow::Result<()> {
+        use crate::shell::{bench::run, pictures, tools};
+        run(|b| {
+            b.update(|s, w, cx| {
+                s.show_tool(tools::Tool::Tasks, w, cx);
+                let day = s.today().add_days(1);
+                let tasks = [("Swim", Some("12:00")), ("Frames", None), ("Paper", None)];
+                let tasks = tasks.map(|(title, time)| p::Task {
+                    due_time: time.map(String::from),
+                    ..pictures::task(title, day)
+                });
+                s.commit_plan(Edit::Add(tasks.to_vec(), None), cx);
+            })?;
+            b.settle(|_| true, |s| s.settled_tasks())?;
+            b.update(|s, w, cx| {
+                let day = s.today().add_days(1).unwrap();
+                s.open_calendar_on(day, false, w, cx);
+            })?;
+            let hours = |s: &Shell| {
+                let agenda = s.places.planner.calendar.as_ref()?.agenda.as_ref()?;
+                let times = agenda.tasks.iter().filter(|t| t.time.is_some());
+                Some((agenda.tasks.len(), times.count()))
+            };
+            b.settle(|_| true, |s| hours(s) == Some((3, 1)))?;
+            b.update(|s, _, cx| {
+                let day = s.today().add_days(1).unwrap();
+                let cal = s.places.planner.calendar.as_ref().unwrap();
+                assert_eq!(cal.any_time(day).len(), 2);
+                // An hour whole above noon.
+                assert_eq!(cal.scroll.offset().y, space::s8() - y(11 * HOUR));
+                let ids = cal.any_time(day).iter().map(|t| t.id).collect();
+                s.find_time(ids, cx);
+            })?;
+            b.settle(|_| true, |s| s.settled_tasks() && hours(s) == Some((3, 3)))?;
+            b.update(|s, _, cx| s.undo_task(cx))?;
+            b.settle(|_| true, |s| s.settled_tasks() && hours(s) == Some((3, 1)))?;
+            Ok(())
+        })
     }
 }

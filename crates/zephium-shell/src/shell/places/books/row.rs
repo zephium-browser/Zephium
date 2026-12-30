@@ -1,8 +1,8 @@
 //! A note as one reads and writes it: its lines, one under the other.
 
 use gpui::{
-    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Focusable as _,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _,
 };
 use words::{Face, Kind};
@@ -78,7 +78,7 @@ pub(crate) trait Draws: Desk {
             self.note().list()?,
             cx.processor(move |s, i, w, cx| {
                 let line = s.book_row(i, w, cx);
-                let bar = s.bar_over(i, cx);
+                let bar = s.bar_over(i, w, cx);
                 let named = i == 0 && s.note().begins_with_name();
                 let facts = named.then(|| s.under_name(gpui::Pixels::ZERO, cx));
                 div()
@@ -99,10 +99,14 @@ pub(crate) trait Draws: Desk {
 
     /// What can be done with words that are marked over several lines stands
     /// above the first of them.
-    fn bar_over(&self, row: usize, cx: &Context<Self>) -> Option<AnyElement> {
+    fn bar_over(&self, row: usize, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.note().doc.as_ref()?;
         let first = d.anchor?.row;
-        if first != row || first >= d.row || d.press.is_some() || d.input.is_none() {
+        if first != row || first >= d.row || d.press.is_some() {
+            return None;
+        }
+        let (field, _) = d.input.as_ref()?;
+        if !field.focus_handle(cx).is_focused(w) {
             return None;
         }
         let bar = gpui::deferred(
@@ -936,7 +940,9 @@ pub(crate) trait Draws: Desk {
         };
         // What can be done with marked words stands above the first of them,
         // so all of them are seen.
-        let marked = !input.selected_range().is_empty() || d.anchor.is_some();
+        // Words left alone show no mark, and have none of it over them.
+        let marked = field.focus_handle(cx).is_focused(w)
+            && (!input.selected_range().is_empty() || d.anchor.is_some());
         let up = d.linking.is_some() || marked;
         let first = {
             let start = input.selected_range().start;

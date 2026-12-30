@@ -32,6 +32,7 @@ mod settings;
 mod side;
 mod talk;
 mod tools;
+pub(in crate::shell) use tools::task;
 mod voice;
 mod window;
 

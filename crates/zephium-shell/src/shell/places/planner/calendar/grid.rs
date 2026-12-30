@@ -282,6 +282,14 @@ impl Shell {
             )
     }
 
+    /// How much of what begins at this hour has gone out of sight above. Its
+    /// name comes down by that, as far as it has room.
+    fn gone_up(&self, slot: Slot, most: Pixels) -> Pixels {
+        let cal = self.places.planner.calendar.as_ref();
+        let seen = cal.map_or(Pixels::ZERO, |cal| -cal.scroll.offset().y);
+        (seen - y(slot.from)).clamp(Pixels::ZERO, most.max(Pixels::ZERO))
+    }
+
     /// A task on its hours.
     fn hour_task(
         &self,
@@ -312,8 +320,13 @@ impl Shell {
             look.ink.primary
         };
         let step = if marks { text::label() } else { text::small() };
+        let gone_up = if two && !held {
+            self.gone_up(slot, area.height - text::label().line - space::s8())
+        } else {
+            Pixels::ZERO
+        };
         let lines = if two {
-            let free = area.height - text::caption().line - space::s12();
+            let free = area.height - gone_up - text::caption().line - space::s12();
             (free / step.line).floor().max(1.) as usize
         } else {
             1
@@ -414,7 +427,7 @@ impl Shell {
             .when(lies.under, |el| el.items_start().pt(space::s2()))
             .pl(space::s12())
             .pr(space::s8())
-            .when(two, |el| el.py(space::s4()))
+            .when(two, |el| el.py(space::s4()).pt(space::s4() + gone_up))
             .rounded(r)
             .overflow_hidden()
             .cursor_pointer()
