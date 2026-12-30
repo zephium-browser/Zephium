@@ -30,6 +30,14 @@ thread_local! {
 /// the window where the system can tell them.
 pub fn choose_appearance(want: Option<gpui::WindowAppearance>, cx: &mut App) {
     if CHOSEN.replace(want) == want {
+        // The system can change while there are no windows to hear it.
+        #[cfg(windows)]
+        if want.is_none() {
+            let system = look_of(cx.window_appearance());
+            if cx.global::<zephium_ui::Look>().appearance != system {
+                zephium_ui::theme::install(system, cx);
+            }
+        }
         return;
     }
     cx.set_window_appearance(want);

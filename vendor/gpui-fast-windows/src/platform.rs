@@ -102,6 +102,7 @@ pub(crate) struct WindowsPlatformState {
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     graphics: RefCell<Option<GraphicsSession>>,
     low_power_mode_enabled: Cell<bool>,
+    appearance: Cell<Option<WindowAppearance>>,
 }
 
 #[derive(Default)]
@@ -133,6 +134,7 @@ impl WindowsPlatformState {
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
             low_power_mode_enabled: Cell::new(false),
+            appearance: Cell::new(None),
             menus: RefCell::new(Vec::new()),
         }
     }
@@ -812,7 +814,25 @@ impl Platform for WindowsPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        system_appearance().log_err().unwrap_or_default()
+        self.inner.appearance().log_err().unwrap_or_default()
+    }
+
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        self.inner.state.appearance.set(appearance);
+        configure_menu_appearance(self.windows_build_number, appearance);
+        let current = self.window_appearance();
+        // A callback can close another window. Keep its identity and release the lock.
+        let windows: SmallVec<[_; 4]> = self
+            .raw_window_handles
+            .read()
+            .iter()
+            .filter_map(|window| window_from_hwnd(window.as_raw()))
+            .collect();
+        for window in windows {
+            if !window.destroyed.get() {
+                window.apply_appearance(current);
+            }
+        }
     }
 
     fn open_url(&self, url: &str) {
@@ -1210,6 +1230,10 @@ impl Platform for WindowsPlatform {
 }
 
 impl WindowsPlatformInner {
+    pub(crate) fn appearance(&self) -> Result<WindowAppearance> {
+        effective_appearance(self.state.appearance.get(), system_appearance)
+    }
+
     fn new(
         context: &mut PlatformWindowCreateContext,
         dispatcher: Arc<WindowsDispatcher>,

@@ -94,6 +94,7 @@ impl Material {
         }
         #[cfg(target_os = "windows")]
         {
+            // The window already wears the app's look, even without a backdrop.
             if windows_version::OsVersion::current().build < 22621 {
                 return None;
             }
@@ -157,26 +158,23 @@ impl Material {
         });
     }
 
-    /// The person may have chosen a different look from the system.
-    pub fn appearance(&self, _dark: bool) {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_app_kit::{
-                NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
-                NSAppearanceNameDarkAqua,
-            };
-            // SAFETY: these are AppKit's immutable appearance names.
-            let name = unsafe {
-                if _dark {
-                    NSAppearanceNameDarkAqua
-                } else {
-                    NSAppearanceNameAqua
-                }
-            };
-            let look = NSAppearance::appearanceNamed(name);
-            for view in &self.views {
-                view.setAppearance(look.as_deref());
+    /// AppKit views need the look separately. Windows colours the whole frame.
+    #[cfg(target_os = "macos")]
+    pub fn appearance(&self, dark: bool) {
+        use objc2_app_kit::{
+            NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        };
+        // SAFETY: these are AppKit's immutable appearance names.
+        let name = unsafe {
+            if dark {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
             }
+        };
+        let look = NSAppearance::appearanceNamed(name);
+        for view in &self.views {
+            view.setAppearance(look.as_deref());
         }
     }
 }

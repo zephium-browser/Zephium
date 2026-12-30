@@ -418,7 +418,7 @@ impl<H: Capture> Check<'_, H> {
         pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
-            zephium_ui::theme::install(appearance, cx);
+            stand::set_appearance(appearance, cx);
             s.set_look(cx.look(), cx);
             w.refresh();
         })?;

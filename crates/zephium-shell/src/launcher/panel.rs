@@ -19,7 +19,9 @@ use zephium_ui::parts::inline::Rope;
 #[cfg(target_os = "macos")]
 use zephium_ui::parts::launcher::outlines;
 use zephium_ui::parts::launcher::{whole, with_air};
-use zephium_ui::tokens::{size as sizes, ActiveLook as _};
+use zephium_ui::tokens::size as sizes;
+#[cfg(target_os = "macos")]
+use zephium_ui::tokens::ActiveLook as _;
 
 use super::{Around, Asked, Computer, Launcher, To};
 use crate::material::Material;
@@ -43,6 +45,7 @@ struct Shown {
     window: Option<AnyWindowHandle>,
     launcher: WeakEntity<Launcher>,
     front: Front,
+    #[cfg(target_os = "macos")]
     material: Option<Material>,
     _subs: Vec<Subscription>,
 }
@@ -241,6 +244,7 @@ impl Panel {
         let opening = cx.open_window(options, move |window, cx| {
             let state = &this.0;
             let material = clear(window);
+            #[cfg(target_os = "macos")]
             if let Some(material) = &material {
                 material.appearance(cx.look().is_dark());
             }
@@ -259,13 +263,14 @@ impl Panel {
                 move |_, asked_for: &Asked, cx| match *asked_for {
                     Asked::Back => asked.close(true, cx),
                     Asked::Away => asked.close(false, cx),
+                    #[cfg(target_os = "macos")]
                     Asked::Look(dark) => asked.on_material(|material| material.appearance(dark)),
                     #[cfg(target_os = "macos")]
                     Asked::Stands(high) => {
                         asked.on_material(|material| material.lay(&outlines(high)));
                     }
                     #[cfg(not(target_os = "macos"))]
-                    Asked::Stands(_) => {}
+                    Asked::Look(_) | Asked::Stands(_) => {}
                 },
             );
             let left = this.clone();
@@ -304,7 +309,10 @@ impl Panel {
             }
             if let Some(shown) = state.shown.borrow_mut().as_mut() {
                 shown.launcher = launcher.downgrade();
-                shown.material = material;
+                #[cfg(target_os = "macos")]
+                {
+                    shown.material = material;
+                }
                 shown._subs = vec![done, leaves];
             }
             root
@@ -313,6 +321,7 @@ impl Panel {
             window: None,
             launcher: WeakEntity::new_invalid(),
             front,
+            #[cfg(target_os = "macos")]
             material: None,
             _subs: Vec::new(),
         }));
@@ -353,6 +362,7 @@ impl Panel {
         .detach();
     }
 
+    #[cfg(target_os = "macos")]
     fn on_material(&self, does: impl FnOnce(&Material)) {
         let shown = self.0.shown.borrow();
         if let Some(material) = shown.as_ref().and_then(|s| s.material.as_ref()) {

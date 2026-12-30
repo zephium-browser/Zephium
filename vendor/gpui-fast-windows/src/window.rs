@@ -105,7 +105,7 @@ pub(crate) struct WindowsWindowState {
 
 pub(crate) struct WindowsWindowInner {
     pub(crate) hwnd: HWND,
-    platform: Weak<WindowsPlatformInner>,
+    pub(crate) platform: Weak<WindowsPlatformInner>,
     pub(crate) destroyed: Cell<bool>,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
     drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
@@ -546,7 +546,10 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
-        let appearance = system_appearance().unwrap_or_default();
+        let appearance = platform
+            .upgrade()
+            .map_or_else(system_appearance, |platform| platform.appearance())
+            .unwrap_or_default();
         let restore_bounds = restore_bounds(display, params.window_bounds.get_bounds());
         let border_offset =
             WindowBorderOffset::new(dwstyle, dwexstyle, display.dpi(), hide_title_bar)?;

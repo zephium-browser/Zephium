@@ -5,6 +5,19 @@ use crate::shell::tools::Tool;
 use gpui::point;
 use zephium_ui::tokens::size;
 
+pub(super) fn set_appearance(appearance: Appearance, cx: &mut gpui::App) {
+    #[cfg(windows)]
+    {
+        let look = match appearance {
+            Appearance::Light => gpui::WindowAppearance::Light,
+            Appearance::Dark => gpui::WindowAppearance::Dark,
+        };
+        crate::system::choose_appearance(Some(look), cx);
+    }
+    #[cfg(not(windows))]
+    zephium_ui::theme::install(appearance, cx);
+}
+
 impl<H: Capture> Check<'_, H> {
     /// Says what stands there, and waits until its picture is taken.
     pub(super) async fn stand_for(&mut self, name: &str) -> Result<()> {
@@ -44,7 +57,7 @@ impl<H: Capture> Check<'_, H> {
 
     pub(super) fn wear(&mut self, appearance: Appearance) -> Result<()> {
         // The window hears of it as of any other change, its material too.
-        self.update(|_, _, cx| zephium_ui::theme::install(appearance, cx))
+        self.update(|_, _, cx| set_appearance(appearance, cx))
     }
 
     pub(super) async fn stand(&mut self) -> Result<()> {

@@ -137,12 +137,58 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     )
 }
 
-/// This function is used to configure the dark mode for the window built-in title bar.
-pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) {
-    let dark_mode_enabled: BOOL = match appearance {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => true.into(),
-        WindowAppearance::Light | WindowAppearance::VibrantLight => false.into(),
+pub(crate) fn effective_appearance(
+    chosen: Option<WindowAppearance>,
+    system: impl FnOnce() -> Result<WindowAppearance>,
+) -> Result<WindowAppearance> {
+    chosen.map_or_else(system, Ok)
+}
+
+fn dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Native menus follow the process. The frame and backdrop follow the window.
+pub(crate) fn configure_menu_appearance(build: u32, appearance: Option<WindowAppearance>) {
+    use windows::core::{w, PCSTR};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
+
+    // Earlier versions have a different function at ordinal 135.
+    if build < 18362 {
+        return;
+    }
+    let mode = match appearance.map(dark) {
+        None => 1,        // AllowDark
+        Some(true) => 2,  // ForceDark
+        Some(false) => 3, // ForceLight
+    };
+    // SAFETY: resolve both optional exports from the system copy and keep it
+    // loaded through both calls. These signatures apply from build 18362.
+    unsafe {
+        let Ok(theme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
+            return;
+        };
+        if let (Some(set), Some(flush)) = (
+            GetProcAddress(theme, PCSTR(135 as _)),
+            GetProcAddress(theme, PCSTR(136 as _)),
+        ) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            set(mode);
+            flush();
+        }
+        let _ = FreeLibrary(theme);
+    }
+}
+
+pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) {
+    let dark_mode_enabled: BOOL = dark(appearance).into();
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -151,6 +197,23 @@ pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) 
             std::mem::size_of::<BOOL>() as u32,
         )
         .log_err();
+    }
+}
+
+#[test]
+fn window_dark_mode_follows_the_choice_across_system_changes() {
+    use WindowAppearance::{Dark, Light, VibrantDark, VibrantLight};
+    for (chosen, on_light, on_dark) in [
+        (None, false, true),
+        (Some(Light), false, false),
+        (Some(Dark), true, true),
+        (Some(VibrantLight), false, false),
+        (Some(VibrantDark), true, true),
+    ] {
+        for (system, expected) in [(Light, on_light), (Dark, on_dark)] {
+            let look = effective_appearance(chosen, || Ok(system)).unwrap();
+            assert_eq!(dark(look), expected, "{chosen:?} on {system:?}");
+        }
     }
 }
 

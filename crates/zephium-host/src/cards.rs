@@ -76,6 +76,14 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
+/// What the opening frame needs before the workspace is ready.
+#[derive(Default)]
+pub struct OpeningWindow {
+    pub frame: Option<SavedWindow>,
+    #[cfg(windows)]
+    pub look: crate::settings::Settings,
+}
+
 impl SessionMarker {
     pub async fn finish(self) -> bool {
         tokio::task::spawn_blocking(move || std::fs::remove_file(self.0))
@@ -223,7 +231,7 @@ pub(crate) fn load_permissions(
 
 fn registry(
     store: &SqliteStore,
-    layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+    layout: Option<oneshot::Sender<OpeningWindow>>,
 ) -> Result<(PersistedProfile, Vec<SavedWindow>)> {
     let mut load = store.load_session();
     if matches!(load, SessionLoad::Absent) {
@@ -266,7 +274,14 @@ fn registry(
         .and_then(|w| state.profiles.iter().find(|p| p.id == w.scope.profile))
         .cloned()
         .unwrap_or(selected);
-    let _ = layout.send(saved.first().cloned());
+    let _ = layout.send(OpeningWindow {
+        frame: saved.first().cloned(),
+        #[cfg(windows)]
+        // Only the profile owner can claim settings without a prefix.
+        look: Profile::settings_prefix(store, initial.id, true)
+            .map(|prefix| crate::settings::opening(store, initial.id, &prefix))
+            .unwrap_or_default(),
+    });
     Ok((initial, saved))
 }
 
@@ -285,7 +300,7 @@ impl Profile {
     /// Windows also decodes the release record behind the opening window.
     pub async fn prepare_for_shell(
         dir: ProfileDirectory,
-        layout: oneshot::Sender<Option<SavedWindow>>,
+        layout: oneshot::Sender<OpeningWindow>,
     ) -> Result<Self> {
         // Cache presence is a hint only. The normal worker still validates
         // the entire record and falls back to authenticated sources.
@@ -455,7 +470,7 @@ impl Profile {
         mut dir: ProfileDirectory,
         sibling: Option<(Arc<SqliteStore>, ProfileId, crate::profiles::OpenProfiles)>,
         owner: Option<&Self>,
-        layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+        layout: Option<oneshot::Sender<OpeningWindow>>,
     ) -> Result<Self> {
         crate::network::install();
         let private = owner.is_some();
@@ -485,7 +500,7 @@ impl Profile {
                         if let Some(gate) = gate {
                             gate.acquire(|| {
                                 if let Some(layout) = layout.take() {
-                                    let _ = layout.send(None);
+                                    let _ = layout.send(OpeningWindow::default());
                                 }
                             })?;
                             source = crate::migration::original_folder();
