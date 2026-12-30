@@ -270,6 +270,15 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    /// What it was done with may not lie on this canvas any more.
+    pub(super) fn takes_away(&self) -> bool {
+        self.done
+            && matches!(
+                self.does,
+                Some(Do::Close | Do::Move | Do::Delete | Do::Workspace | Do::Undo)
+            )
+    }
+
     pub fn done(says: impl Into<String>, things: Vec<Thing>) -> Self {
         Self {
             done: true,
@@ -539,6 +548,13 @@ impl Known {
         if asked.does == Do::Note && !low(&asked.text).contains(&low(&asked.more)) {
             asked.text = format!("{}\n\n{}", asked.text.trim_end(), asked.more);
         }
+        // What is only its name is said once.
+        if asked.does == Do::Note
+            && let Some((name, rest)) = asked.text.split_once('\n')
+            && low(name.trim_start_matches('#')) == low(rest)
+        {
+            asked.text = name.trim_end().to_owned();
+        }
         // A place is named like an id, wherever it is written.
         if asked.ids.is_empty() && asked.does == Do::Open && !asked.text.is_empty() {
             asked.ids.push(std::mem::take(&mut asked.text));
@@ -772,7 +788,7 @@ pub(super) fn tools(add: &mut dyn FnMut(&str, &str, serde_json::Value)) {
     let does = json!({"enum":["open","close","move","order","workspace","rename","task","note","bookmark","finish","reopen","delete","set","focus","ask","tell","stop","forget_history","undo"]});
     add(
         "do_here",
-        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. A note is kept in Notes, out of sight; where they want it in front of them, next to a page, on the canvas, here, give to: the id or address of what it stands beside, or \"here\". The app finds the place. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did.\nIt asks them itself where it has to. They see each thing it did.",
+        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. A note is kept in Notes, out of sight; where they want it in front of them, next to a page, on the canvas, here, give to: the id or address of what it stands beside, or \"here\". The app finds the place. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did; also where they want back what you closed or deleted.\nIt asks them itself where it has to. They see each thing it did.",
         json!({"steps":{"type":"array","maxItems":STEPS,"items":{"type":"object","required":["does"],"additionalProperties":false,"properties":{
             "does":does,"ids":{"type":"array","items":string},"to":string,"text":string,"more":string,"day":string,"time":string,"minutes":{"type":"integer"},"every":{"enum":["never","day","weekday","week","month","year"]}}}}}),
     );
@@ -868,6 +884,8 @@ pub(super) mod tests {
             (whole("rent"), whole("900 euro")),
             ("# Rent".into(), "# Rent\n\n900 euro".into())
         );
+        let step = json!({"does":"note","text":"# Read about Lisbon\n\nread about Lisbon"});
+        assert_eq!(asked(step).unwrap().text, "# Read about Lisbon");
         assert_eq!(note("here"), (true, None, None));
         assert_eq!(note("this"), (true, Some(Is::Front), None));
         assert_eq!(note("p1"), (true, Some(casa.clone()), None));

@@ -2421,6 +2421,52 @@ async fn a_question_is_looked_up_with_things_of_theirs_on_the_canvas() {
     service.product.close().await.unwrap();
 }
 
+/// They delete a note that goes along with the question: that is what was asked,
+/// and no reason to give up. One that somebody else took away is.
+#[tokio::test]
+async fn what_it_took_away_itself_is_not_missed() {
+    for took in [false, true] {
+        let (_dir, service, first, lead, script) = run(vec![]).await;
+        let scope = first.key().scope();
+        let product = &service.product;
+        let note = CanvasEdit::Note {
+            note: None,
+            text: "Rent".into(),
+        };
+        let now = product.snapshot(scope).await.unwrap();
+        product.edit(scope, now.revision, note).await.unwrap();
+        let now = product.snapshot(scope).await.unwrap();
+        let cards = now.canvas.unwrap().cards;
+        let note = cards.iter().find(|c| matches!(c.kind, CardKind::Note(_)));
+        let note = note.unwrap();
+        let mut asks = talk("delete that note");
+        asks.selected.push(Selection {
+            card: note.id,
+            changed: note.changed,
+            quote: None,
+        });
+        let mut run = service.start(scope, asks).await.unwrap();
+        let gone = CanvasEdit::Remove(vec![note.id]);
+        let base = product.snapshot(scope).await.unwrap().revision;
+        product.edit(scope, base, gone).await.unwrap();
+        if took {
+            run.state.did.push(hands::Receipt {
+                does: Some(hands::Do::Delete),
+                ..hands::Receipt::done("Deleted", vec![])
+            });
+        }
+        (script.0.lock().unwrap()).push((0, vec![("say", json!("Done."))]));
+        let went = loop {
+            match run.advance(&lead).await {
+                Ok(_) if !run.status_now().closed() => {}
+                went => break went,
+            }
+        };
+        assert_eq!(went.is_ok(), took, "{:?}", went.err());
+        service.product.close().await.unwrap();
+    }
+}
+
 /// What was read or listed before can be opened in the next sentence, by the
 /// address it has. One nobody ever saw stays shut.
 #[tokio::test]

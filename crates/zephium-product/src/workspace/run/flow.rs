@@ -218,12 +218,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .any(|c| c.id == id && c.kind == CardKind::Answer(resource)),
             )?;
         }
-        if self
-            .state
-            .request
-            .selected
-            .iter()
-            .any(|s| !canvas.cards.iter().any(|c| c.id == s.card))
+        // What it was told to close, move or delete is not there any more.
+        let took = self.state.did.iter().any(hands::Receipt::takes_away);
+        if !took
+            && self
+                .state
+                .request
+                .selected
+                .iter()
+                .any(|s| !canvas.cards.iter().any(|c| c.id == s.card))
         {
             return Err(Error::Stale);
         }
