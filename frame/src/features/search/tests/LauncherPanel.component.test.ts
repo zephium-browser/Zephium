@@ -57,6 +57,8 @@ afterEach(() => {
 async function glass() {
   const launcher = document.querySelector<HTMLElement>(".launcher")!;
   const sheet = launcher.querySelector<HTMLElement>(".sheet")!;
+  // Let ResizeObserver set the new sheet height before looking for its transition.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   await Promise.all(
     launcher
       .getAnimations({ subtree: true })
@@ -306,6 +308,7 @@ test("renders as two glass objects where native draws the material", async () =>
     await glass();
     await page.screenshot({ path: `../../../../../target/search-launcher-home-${theme}.png` });
   }
+  const home = native.layout.mock.calls.at(-1)![0].sheet!;
   document.documentElement.dataset.theme = "dark";
   await screen.getByRole("combobox").fill("rust");
   await reply("rust", [
@@ -327,6 +330,7 @@ test("renders as two glass objects where native draws the material", async () =>
     },
   ]);
   await glass();
+  expect(native.layout.mock.calls.at(-1)![0].sheet?.height).toBeGreaterThan(home.height ?? 0);
   await page.screenshot({ path: "../../../../../target/search-launcher-dark.png" });
   document.body.style.cssText = "";
 });
@@ -917,17 +921,18 @@ test("a list moving under a resting pointer does not move the selection", async 
     visit("Rust Blog", "https://blog.rust-lang.org/"),
   ]);
   const rows = [...screen.container.querySelectorAll<HTMLElement>('[role="option"]')];
-  const move = (row: HTMLElement, screenX: number, screenY: number) =>
+  const move = async (row: HTMLElement, screenX: number, screenY: number) => {
     row.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, screenX, screenY }));
-  move(rows[1]!, 411, 233);
-  await vi.waitFor(() => expect(rows[1]!.getAttribute("aria-selected")).toBe("true"));
+    await tick();
+  };
+  await move(rows[1]!, 411, 233);
+  expect(rows[1]!.getAttribute("aria-selected")).toBe("true");
   // The browser repeats the last move when content shifts under the pointer.
-  move(rows[2]!, 411, 233);
-  await new Promise((done) => setTimeout(done, 30));
+  await move(rows[2]!, 411, 233);
   expect(rows[1]!.getAttribute("aria-selected")).toBe("true");
   expect(rows[2]!.getAttribute("aria-selected")).toBe("false");
-  move(rows[2]!, 415, 233);
-  await vi.waitFor(() => expect(rows[2]!.getAttribute("aria-selected")).toBe("true"));
+  await move(rows[2]!, 415, 233);
+  expect(rows[2]!.getAttribute("aria-selected")).toBe("true");
 });
 
 test("the sheet stops where a short display lets the window stop", async () => {
