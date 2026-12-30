@@ -169,6 +169,7 @@ pub(super) struct Planner {
     anchor: Option<ResourceId>,
     /// What is carried, and where it would come to stand.
     carried: board::Carried,
+    landing: Option<board::Landing>,
     seats: Seats,
     command: Option<&'static str>,
     pub(super) paste: Vec<Written>,
@@ -284,6 +285,10 @@ impl Planner {
 
     pub(super) fn is_opened(&self, at: At) -> bool {
         self.opened(at).is_some()
+    }
+
+    fn open_task(&self) -> Option<ResourceId> {
+        self.editor.as_ref().map(|e| e.task.id)
     }
 
     /// The open task, where it was opened.
@@ -702,7 +707,11 @@ impl Shell {
             self.places.today_badge.key = Some((scope, self.store.state.attention.revision, today));
             self.places.today_badge.show(&page, today);
         }
-        plan.carried = Default::default();
+        // What was let go can take two edits; between them nothing moves.
+        let sending = &self.places.sending;
+        if plan.carried.lands && !sending.busy && sending.waiting.is_empty() {
+            plan.carried = Default::default();
+        }
         let read = page.revision;
         self.places
             .ticks
@@ -888,8 +897,7 @@ impl Shell {
                 Change::Before(List::Anytime, before) => self.places.planner.before_any(id, before),
                 change => change,
             };
-            let carried = &mut self.places.planner.carried;
-            carried.lands = carried.id.is_some();
+            self.set_down();
             self.change_tasks(id, change, cx);
         }
     }
