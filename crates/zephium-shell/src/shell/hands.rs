@@ -277,6 +277,10 @@ impl Shell {
             return self.go_to(id, cx);
         };
         self.go_back(w, cx);
+        // A search has its own way to where it lies.
+        if self.store.subject(id).is_some() {
+            return self.go_to(id, cx);
+        }
         let to = self.over_card(card);
         self.canvas.update(cx, |canvas, cx| {
             canvas.selection.select(canvas_id(id), false);

@@ -174,10 +174,7 @@ impl Shell {
             this.open_card(id, window, cx)
         });
         let show = self.item("show", "Show on canvas", cx, move |this, window, cx| {
-            if this.place != Place::Canvas {
-                this.go_back(window, cx);
-            }
-            this.go_to(id, cx);
+            this.shows_there(id, window, cx)
         });
         let mut first = vec![
             open.sign(Sign::Open)
