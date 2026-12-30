@@ -13,11 +13,13 @@ mod tiles;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{Anchor, AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Task};
+use gpui::{
+    Anchor, AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Pixels, Styled, Task,
+};
 use zephium_core::zoom;
 pub(super) use zephium_host::page_tools::{PageAsk, PageState as Tools};
 use zephium_ui::movement::between;
-use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed as _};
+use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Name, Opens, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
@@ -94,6 +96,15 @@ impl Coming {
         let part = from + (1. - from) * between(t, 0., 0.5);
         Some((part, 1. - between(t, 0.5, 1.), true))
     }
+}
+
+/// What stays at the end of a page's line: first the figures and what was
+/// pinned give way, then the buttons. That a page is not secure is always said.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(in crate::shell) enum Kept {
+    All,
+    Main,
+    Warning,
 }
 
 impl Shell {
@@ -260,17 +271,49 @@ impl Shell {
         Some((part, strong))
     }
 
+    /// How wide what stands at the end of the line is.
+    pub(super) fn page_end_wide(&self, kept: Kept, cx: &gpui::App) -> Pixels {
+        let Some(id) = self.open_page_id() else {
+            return Pixels::ZERO;
+        };
+        let small = size::control_s() + space::s2();
+        let words = |words: String| {
+            Name::seen(&words.into(), text::label(), Pixels::MAX, cx).1 + size::pad_s().1 * 2.
+        };
+        let percent = self.page_zoom();
+        let zoom = || words(format!("{percent}%")) + space::s2();
+        let whole = kept < Kept::Warning;
+        if self.local_pdf(id) {
+            return if whole { zoom() } else { Pixels::ZERO };
+        }
+        let mut wide = Pixels::ZERO;
+        if self
+            .page_address(id)
+            .is_some_and(|url| !site::unread_by_others(&url))
+        {
+            wide += words("Not secure".into());
+        }
+        if kept == Kept::All && percent != self.usual_zoom() {
+            wide += zoom();
+        }
+        if whole {
+            let sounds = self.page_state(id).is_some_and(|p| p.audible || p.muted);
+            wide += small * (1. + f32::from(u8::from(sounds)));
+        }
+        wide
+    }
+
     /// What stands at the end of the address: only what is so now, and the one
     /// place for what belongs to the site.
-    pub(super) fn page_end(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn page_end(&mut self, kept: Kept, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.open_page_id()?;
         if self.local_pdf(id) {
-            return Some(
+            return (kept < Kept::Warning).then(|| {
                 Button::new("pdf-zoom", format!("{}%", self.page_zoom()))
                     .size(ButtonSize::Small)
                     .on_press(self.on_shell(cx, |s, _, cx| s.zoom_page(None, cx)))
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         let url = self.page_address(id)?;
         let look = cx.look();
@@ -290,7 +333,8 @@ impl Shell {
                 }))
         });
         let percent = self.page_zoom();
-        let zoomed = (percent != self.usual_zoom()).then(|| {
+        let zooms = kept == Kept::All && percent != self.usual_zoom();
+        let zoomed = zooms.then(|| {
             Button::new("page-zoom", format!("{percent}%"))
                 .size(ButtonSize::Small)
                 .on_press(self.on_shell(cx, |this, _, cx| this.zoom_page(None, cx)))
@@ -303,7 +347,8 @@ impl Shell {
                 .text_color(look.status.wait.text)
                 .child("Not secure")
         });
-        let site = self.site_button(id, &url, cx);
+        let whole = kept < Kept::Warning;
+        let site = whole.then(|| self.site_button(id, &url, cx));
         Some(
             gpui::div()
                 .flex()
@@ -312,8 +357,8 @@ impl Shell {
                 .gap(space::s2())
                 .children(open)
                 .children(zoomed)
-                .children(sound)
-                .child(site)
+                .children(sound.filter(|_| whole))
+                .children(site)
                 .into_any_element(),
         )
     }

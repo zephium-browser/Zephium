@@ -142,7 +142,8 @@ impl Shell {
         if unsaved.is_none() && said.is_none() && interrupted.is_none() {
             return None;
         }
-        let width = size::ask().min(px(cw) - space::s24());
+        let (from, to) = self.seen_in_well();
+        let width = size::ask().min(to - from - space::s24()).max(px(0.));
         let foot = if self.flow.grab.is_some() {
             size::table_row() + space::s32() + space::s12()
         } else if self.place == super::Place::Canvas
@@ -156,9 +157,9 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let tall = self.notices.height.clone();
         let height = px(tall.get()).max(size::control_l());
-        let left = self.whole_talk(px(cw), cx).unwrap_or_default();
-        let left = left.min(px(cw) - width - space::s24());
-        let at = point(left + (px(cw) - left - width) / 2., px(ch) - foot - height);
+        let left = self.whole_talk(px(cw), cx).unwrap_or(from);
+        let left = left.min(to - width - space::s24()).max(from);
+        let at = point(left + (to - left - width) / 2., px(ch) - foot - height);
         let el = div()
             .absolute()
             .left(at.x)

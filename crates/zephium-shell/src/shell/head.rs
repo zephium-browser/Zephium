@@ -92,11 +92,14 @@ impl Shell {
     pub(super) fn render_head(
         &mut self,
         well: Bounds<Pixels>,
-        field: Bounds<Pixels>,
+        (field, closed): (Bounds<Pixels>, Bounds<Pixels>),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let away = self.away();
         let (left, right) = self.window_buttons();
+        // What a side only comes out over is not seen there.
+        let seen = self.seen();
+        let right = right.max(well.right() - seen.right());
         let shell = cx.weak_entity();
         let tool = |id: &'static str, sign: Sign, name: &'static str, command: Command| {
             let shell = shell.clone();
@@ -142,9 +145,7 @@ impl Shell {
         let mut head = line();
         if beside > 0. {
             // An empty canvas says where you are in its middle.
-            let field = zephium_ui::parts::field::closed(well.size.width, self.beside());
-            let room = (well.size.width - field) / 2. - left - space::s24();
-            let room = room - private;
+            let room = self.free_before(closed) - private - space::s24();
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let over = self.session_layer.read(cx).whole.is_some();
@@ -152,6 +153,15 @@ impl Shell {
                 (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
             let pad = space::s8();
             let step = text::title();
+            // One word alone is there whole, or not at all.
+            let is_whole = |name: &SharedString| {
+                let (seen, _) = Name::seen(name, step, room - pad * 2., cx);
+                let kept = seen.trim_end_matches('…').len();
+                room >= size::control_l() * 5.
+                    || seen == *name
+                    || !name[kept..].starts_with(char::is_alphanumeric)
+            };
+            name = name.filter(is_whole);
             // Alone it goes on until just before the field.
             let mut across = room + space::s16();
             let mut stands = None;
@@ -214,13 +224,11 @@ impl Shell {
         };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
-        // Count from the outside so the tools that stay never move.
-        let windows = self.chrome == Chrome::Windows;
-        let (before, after) = if windows {
-            tool_slots(well, field, left + private, right + width)
-        } else {
-            (usize::MAX, usize::MAX)
-        };
+        // Count from the outside so the tools that stay never move. Only
+        // while the field opens over them do they fade.
+        let moves = self.chrome == Chrome::Mac && self.field_part() > 0.;
+        let at = if moves { closed } else { field };
+        let (before, after) = tool_slots(well, at, left + private, right + width);
         let from = well.left() + space::s8() + left + private;
         let previous = match self.field_bounds {
             field if field.is_empty() => well.right(),
@@ -230,7 +238,7 @@ impl Shell {
             if n > before {
                 return None;
             }
-            let seen = if windows {
+            let seen = if !moves {
                 1.
             } else {
                 let ends = from + size::control_m() * n as f32;

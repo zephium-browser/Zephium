@@ -8,9 +8,10 @@ use gpui::{
     div, px, AnyElement, Bounds, Context, EventEmitter, IntoElement, ParentElement, Pixels,
     SharedString, Styled,
 };
+use zephium_ui::movement::Spring;
 use zephium_ui::parts::{Button, ButtonSize, Notice, Tone};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size as sizes, space};
+use zephium_ui::tokens::{motion, size as sizes, space};
 
 use super::places::Panel;
 use super::Shell;
@@ -162,7 +163,6 @@ impl Pace {
 }
 
 /// What of the downloads shows.
-#[derive(Default)]
 pub struct DownloadsPlace {
     paces: HashMap<SharedString, Pace>,
     /// The one that just ended, until its line leaves.
@@ -170,6 +170,23 @@ pub struct DownloadsPlace {
     #[cfg(windows)]
     returning: Vec<String>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The line is there, and how far it stands over the foot of the canvas.
+    stands: bool,
+    lift: Spring,
+}
+
+impl Default for DownloadsPlace {
+    fn default() -> Self {
+        Self {
+            paces: HashMap::new(),
+            ended: None,
+            #[cfg(windows)]
+            returning: Vec::new(),
+            height: std::rc::Rc::default(),
+            stands: false,
+            lift: Spring::at(0., motion::open()),
+        }
+    }
 }
 
 impl Downloading {
@@ -330,8 +347,8 @@ impl Shell {
     /// anything else that has to be answered there.
     pub(super) fn render_downloads(
         &mut self,
-        cw: f32,
         ch: f32,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         // The list itself says it all while it is there.
@@ -347,9 +364,39 @@ impl Shell {
         if busy || self.keeps_card() && self.shows_home() {
             return None;
         }
-        let el = self.downloads_line(cx)?;
-        let width = sizes::card() + space::s12();
+        let line = self.downloads_line(cx);
+        self.downloads_place.stands &= line.is_some();
+        let el = line?;
         let gap = space::s12();
+        let (from, to) = self.seen_in_well();
+        let width = (sizes::card() + space::s12()).min(to - from - gap * 2.);
+        if width < sizes::card() / 2. {
+            return None;
+        }
+        let left = from + gap;
+        // The canvas's tools stay free: it stands over them where they are
+        // in its way.
+        let tools = self
+            .island_bounds
+            .filter(|_| self.place == super::Place::Canvas);
+        let tools = tools.map(|at| at - self.well().origin);
+        let is_over = tools.is_some_and(|at| at.left() < left + width + gap);
+        let lift = tools
+            .filter(|_| is_over)
+            .map_or(px(0.), |at| px(ch) - at.top());
+        let place = &mut self.downloads_place;
+        let fresh = !std::mem::replace(&mut place.stands, true);
+        let (to, reduce) = (f32::from(lift), self.reduce());
+        let spring = &mut self.downloads_place.lift;
+        if fresh {
+            *spring = Spring::at(to, motion::open());
+        } else if spring.target() != to {
+            spring.aim(to, motion::open(), reduce);
+        }
+        if spring.step(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
+        let foot = gap + px(self.downloads_place.lift.value());
         let tall = self.downloads_place.height.clone();
         let height = match tall.get() {
             h if h > 0. => px(h),
@@ -357,12 +404,12 @@ impl Shell {
         };
         let el = div()
             .absolute()
-            .left(gap)
-            .bottom(gap)
-            .w(width.min(px(cw) - gap * 2.))
+            .left(left)
+            .bottom(foot)
+            .w(width)
             .child(el)
             .child(super::ask::measured(tall));
-        let at = gpui::point(gap, px(ch) - gap - height);
+        let at = gpui::point(left, px(ch) - foot - height);
         Some((
             el.into_any_element(),
             Bounds::new(at, gpui::size(width, height)),

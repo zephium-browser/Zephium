@@ -8,6 +8,7 @@ mod glance;
 mod local;
 pub(super) mod models;
 mod quick;
+mod room;
 mod sites;
 
 use std::collections::VecDeque;
@@ -20,6 +21,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
 use zephium_ui::movement::{Opening, Spring};
+use zephium_ui::parts::field::under::Glances;
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::motion;
@@ -161,6 +163,8 @@ pub struct FieldState {
     pub(super) attached: Vec<CardId>,
     /// The place at a glance that the keys or the pointer are on.
     glance: Option<usize>,
+    /// How many of them had room.
+    glances: std::cell::Cell<usize>,
     /// Holds everything in the field, its menus too.
     within: FocusHandle,
     /// Where the words in the input were typed.
@@ -217,6 +221,7 @@ impl FieldState {
             models,
             attached: Vec::new(),
             glance: None,
+            glances: std::cell::Cell::new(Glances::MANY),
             within: cx.focus_handle(),
             at: None,
             drafts: VecDeque::new(),

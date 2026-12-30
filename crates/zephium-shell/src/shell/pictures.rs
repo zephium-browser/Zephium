@@ -131,6 +131,7 @@ const SCENES: &[(&str, Play)] = &[
     ("asked", side::asked),
     ("voice", voice::scenes),
     ("window", window::scenes),
+    ("narrow", window::narrow),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),
     ("coders-bug", coders::bug),
