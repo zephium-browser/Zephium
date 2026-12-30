@@ -145,17 +145,21 @@ impl Locale {
 pub(crate) fn home(name: &str) -> Option<Url> {
     // Names an engine has for them, which are not their own, or which more
     // than one goes by.
-    let known = match name {
-        "X" => "x.com",
-        "HBO MAX" | "HBO Max" | "Max" => "www.hbomax.com",
-        "Apple TV" | "Apple TV+" => "tv.apple.com",
-        "Amazon Prime Video" => "www.primevideo.com",
-        "Disney Plus" => "www.disneyplus.com",
-        "SkyShowtime" => "www.skyshowtime.com",
-        "Canal+" => "www.canalplus.com",
-        "Google Play Movies & TV" => "play.google.com",
-        "PlayStation Store" => "store.playstation.com",
-        "Epic Games Store" => "store.epicgames.com",
+    let known = match &*crate::words::joined(name) {
+        "x" => "x.com",
+        "hbomax" | "max" => "www.hbomax.com",
+        "appletv" | "itunes" => "tv.apple.com",
+        "primevideo" | "amazonprimevideo" | "amazonvideo" => "www.primevideo.com",
+        "disneyplus" => "www.disneyplus.com",
+        "skyshowtime" => "www.skyshowtime.com",
+        "canal" | "canalplus" => "www.canalplus.com",
+        "googleplaymoviestv" | "googleplay" => "play.google.com",
+        "playstationstore" | "playstation" | "psstore" => "store.playstation.com",
+        "epicgamesstore" | "epicgames" => "store.epicgames.com",
+        "nintendo" | "nintendoeshop" | "nintendostore" => "www.nintendo.com",
+        "steam" => "store.steampowered.com",
+        "tidal" => "tidal.com",
+        "crunchyroll" => "www.crunchyroll.com",
         _ => "",
     };
     if !known.is_empty() {

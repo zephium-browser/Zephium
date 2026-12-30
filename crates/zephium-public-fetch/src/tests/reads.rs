@@ -1,6 +1,9 @@
 use std::{
     net::IpAddr,
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -10,7 +13,7 @@ use crate::fixture::Fixture;
 use crate::route::Route;
 use crate::{
     Expect, PublicReader, ReadRefusal, ReadRequest, ReaderLimits, SizeLimit, StatusClass,
-    StatusRefusal, TimeoutPhase, MAX_REDIRECTS, USER_AGENT,
+    StatusRefusal, TimeoutPhase, MAX_REDIRECTS, MAX_RULES_REDIRECTS, USER_AGENT,
 };
 
 fn limits() -> ReaderLimits {
@@ -288,6 +291,71 @@ async fn a_name_that_resolves_inward_or_mixed_is_refused_before_connecting() {
     );
     assert_eq!(server.connections.load(Ordering::Acquire), 1);
     assert_eq!(reader.counters().refused(ReadRefusal::DnsRefused), 3);
+}
+
+#[tokio::test]
+async fn rules_are_followed_five_times_also_to_another_host() {
+    const RULES: &[u8] = b"User-agent: *\nDisallow: /private\n";
+    let hops = Arc::new(AtomicUsize::new(0));
+    let most = usize::from(MAX_RULES_REDIRECTS);
+    let server = Server::start({
+        let hops = Arc::clone(&hops);
+        move |seen| match seen.path() {
+            path if path == "/robots.txt" || path.starts_with("/rules/") => {
+                match hops.load(Ordering::Acquire) {
+                    0 => ok("text/plain", RULES),
+                    left => {
+                        hops.store(left - 1, Ordering::Release);
+                        redirect(&format!("/rules/{left}"))
+                    }
+                }
+            }
+            _ => ok("text/plain", RULES),
+        }
+    });
+    let (reader, _) = reader();
+    let read = |path: &str| reader.read(request(server.url(path), Expect::Text));
+    hops.store(most, Ordering::Release);
+    let body = read("/robots.txt").await.unwrap();
+    assert_eq!(usize::from(body.hops), most);
+    assert_eq!(body.bytes, RULES);
+    hops.store(most + 1, Ordering::Release);
+    assert_eq!(
+        read("/robots.txt").await,
+        Err(ReadRefusal::TooManyRedirects)
+    );
+    // Any other text is led on no further than a page.
+    hops.store(usize::from(MAX_REDIRECTS) + 1, Ordering::Release);
+    assert_eq!(read("/rules/x").await, Err(ReadRefusal::TooManyRedirects));
+
+    let other = Server::start(|_| ok("text/plain", RULES));
+    let to = other.url("/kept/rules").to_string();
+    let first = Server::start(move |_| redirect(&to));
+    let asked = request(first.url("/robots.txt"), Expect::Text);
+    let body = reader.read(asked).await.unwrap();
+    assert_eq!(body.final_url, other.url("/kept/rules"));
+    assert_eq!(body.bytes, RULES);
+}
+
+#[tokio::test]
+async fn rules_that_lead_to_a_page_or_to_this_network_are_not_read() {
+    for (to, refusal) in [
+        ("/front", ReadRefusal::WrongContentType),
+        ("https://10.0.0.1/robots.txt", ReadRefusal::RedirectRefused),
+        ("https://localhost/robots.txt", ReadRefusal::RedirectRefused),
+        (
+            "http://docs.example.com/robots.txt",
+            ReadRefusal::RedirectRefused,
+        ),
+    ] {
+        let server = Server::start(move |seen| match seen.path() {
+            "/robots.txt" => redirect(to),
+            _ => ok("text/html", PAGE),
+        });
+        let (reader, _) = reader();
+        let read = reader.read(request(server.url("/robots.txt"), Expect::Text));
+        assert_eq!(read.await, Err(refusal), "{to}");
+    }
 }
 
 #[tokio::test]

@@ -19,8 +19,8 @@ use crate::content::{self, Admission};
 use crate::decode::{Coding, Pipeline};
 use crate::guard::{self, ResolverSlots};
 use crate::limits::{
-    ReaderLimits, MAX_LOCATION_BYTES, MAX_RASTER_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
-    SESSION_IDLE_PER_HOST, SESSION_IDLE_TIMEOUT, SNIFF_BYTES,
+    ReaderLimits, MAX_LOCATION_BYTES, MAX_RASTER_BYTES, MAX_REDIRECTS, MAX_RULES_REDIRECTS,
+    RESOLVER_SLOTS_PER_READ, SESSION_IDLE_PER_HOST, SESSION_IDLE_TIMEOUT, SNIFF_BYTES,
 };
 use crate::pacing::Pacing;
 use crate::probe::{ConnectTiming, ReadProbe};
@@ -756,6 +756,10 @@ impl ReadSession {
             .map_err(|_| ReadRefusal::Transport)?;
         let queued = started.elapsed();
         let mut visited = vec![current.clone()];
+        let most_redirects = match request.is_rules() {
+            true => MAX_RULES_REDIRECTS,
+            false => MAX_REDIRECTS,
+        };
         let (response, first_byte) = loop {
             if self
                 .budget
@@ -822,7 +826,7 @@ impl ReadSession {
                     if !allows(&next) {
                         return Err(ReadRefusal::RedirectRefused);
                     }
-                    if probe.redirects.fetch_add(1, Ordering::AcqRel) >= MAX_REDIRECTS
+                    if probe.redirects.fetch_add(1, Ordering::AcqRel) >= most_redirects
                         || visited.contains(&next)
                     {
                         return Err(ReadRefusal::TooManyRedirects);

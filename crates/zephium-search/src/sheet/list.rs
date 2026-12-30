@@ -8,6 +8,7 @@ use regex::Regex;
 use super::pair::money;
 use super::*;
 use crate::answers::{Flights, Place, Translation, Ware};
+use crate::part::Part;
 use crate::Person;
 
 /// The most that whoever asks wants to pay: "under $300".
@@ -218,6 +219,25 @@ impl Sheet {
             let front = host.and_then(|host| Url::parse(&format!("https://{host}/")).ok());
             if let Some(url) = front.filter(|_| crate::form::is_official(&page.title)) {
                 page.door = Some(super::Door { url, is_sure: true });
+            }
+        }
+    }
+
+    /// The parts of its site, each by one short name of its own.
+    pub(super) fn name_parts(&mut self) {
+        let is_place = crate::form::Sort::of(self) == crate::form::Sort::Place;
+        let mut said = std::collections::HashSet::new();
+        for jump in &mut self.jumps {
+            if jump.at.is_some() || jump.note.is_some() {
+                continue;
+            }
+            let short = match crate::part::short(&jump.name, &self.name) {
+                price if is_place && price == Part::Pricing.name() => "Prices".to_owned(),
+                short => short,
+            };
+            // Two of one kind are told apart by their own names.
+            if said.insert(short.clone()) {
+                jump.name = short;
             }
         }
     }

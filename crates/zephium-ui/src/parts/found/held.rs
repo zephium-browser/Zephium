@@ -153,7 +153,7 @@ impl RenderOnce for Held {
         };
         let mark = self.whose.map(|whose| {
             let above = f32::from(step.line) / 2. - Self::SIGN / 2.;
-            let mark = site_mark(whose.icon, &whose.name, Self::SIGN, &look, s);
+            let mark = site_mark(whose.icon, Self::SIGN, &look, s);
             div().flex_none().mt(s.at(above)).child(mark)
         });
         let behind = div()

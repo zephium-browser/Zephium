@@ -68,7 +68,7 @@ pub fn rests(
                 .items_center()
                 .gap(scale.of(space::s6()))
                 .tooltip(move |_, cx| Tooltip::new(tip.clone()).view(cx))
-                .child(site_mark(page.icon, &page.site, MARK, look, scale))
+                .child(site_mark(page.icon, MARK, look, scale))
                 .children(says.then(|| words(page.site.clone(), step, 1, ink, scale)));
             let name = source_name(&page.site, &page.page);
             let corner = scale.of(radius::mark());

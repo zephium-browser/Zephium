@@ -253,7 +253,7 @@ impl RenderOnce for PageRow {
                             el.child(Glyph::new(sign).size(s.at(MARK)).color(ink))
                         }
                         None if self.icon.is_none() && self.site.is_empty() => el,
-                        None => el.child(site_mark(self.icon, &self.site, MARK, &look, s)),
+                        None => el.child(site_mark(self.icon, MARK, &look, s)),
                     }),
             )
             .child(
@@ -616,7 +616,7 @@ impl RenderOnce for Head {
                     .items_center()
                     .gap(s.of(space::s6()))
                     .children(self.icon.map(|icon| {
-                        site_mark(Some(icon), "", ITS_MARK, &look, s).mr(s.of(space::s8()))
+                        site_mark(Some(icon), ITS_MARK, &look, s).mr(s.of(space::s8()))
                     }))
                     .child(say(self.name, step, 2, ink, s))
                     .when(self.shelf.over || self.shelf.focused, |el| {
@@ -721,7 +721,7 @@ impl RenderOnce for Told {
                 .flex()
                 .items_center()
                 .gap(s.of(space::s6()))
-                .child(site_mark(whose.icon, &whose.name, Self::SIGN, &look, s))
+                .child(site_mark(whose.icon, Self::SIGN, &look, s))
                 .child(say(whose.name, text::label(), 1, ink, s))
         });
         div()

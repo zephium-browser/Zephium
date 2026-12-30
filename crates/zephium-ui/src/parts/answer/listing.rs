@@ -68,7 +68,7 @@ impl Listed {
             .flex()
             .items_center()
             .gap(s.of(space::s6()))
-            .child(site_mark(self.icon.clone(), &self.site, 14., look, s))
+            .child(site_mark(self.icon.clone(), 14., look, s))
             .child(words(self.site.clone(), text::small(), 1, ink, s))
             .child(
                 Glyph::new(Sign::Next)
@@ -128,7 +128,7 @@ impl Listings {
             .justify_center()
             .rounded(s.of(radius::groove()))
             .bg(look.fill.quiet)
-            .child(site_mark(item.icon.clone(), &item.site, 28., look, s))
+            .child(site_mark(item.icon.clone(), 28., look, s))
     }
 
     fn tiles(self, look: &Look) -> Div {

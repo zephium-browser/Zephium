@@ -496,6 +496,14 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
         "filmweb.pl" => small!("filmweb.rgba"),
         "goodreads.com" => small!("goodreads.rgba"),
         "apps.microsoft.com" => small!("microsoft-store.rgba"),
+        "primevideo.com" => small!("primevideo.rgba"),
+        "imdb.com" => small!("imdb.rgba"),
+        "nintendo.com" => small!("nintendo.rgba"),
+        "tripadvisor.com" => small!("tripadvisor.rgba"),
+        "crunchyroll.com" => small!("crunchyroll.rgba"),
+        "letterboxd.com" => small!("letterboxd.rgba"),
+        "tidal.com" => small!("tidal.rgba"),
+        "businessinsider.com" => small!("businessinsider.rgba"),
         _ => return None,
     };
     decode(bytes, 96)

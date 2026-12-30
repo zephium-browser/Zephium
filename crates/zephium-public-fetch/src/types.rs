@@ -22,6 +22,15 @@ pub struct ReadRequest {
     pub deadline: Instant,
 }
 
+impl ReadRequest {
+    /// Whether it asks for what a site lets a reader take.
+    pub fn is_rules(&self) -> bool {
+        self.expect == Expect::Text
+            && self.url.path() == "/robots.txt"
+            && self.url.query().is_none()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusClass {
     Ok,

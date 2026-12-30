@@ -82,7 +82,7 @@ impl RenderOnce for PageTile {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(site_mark(self.icon.clone(), &self.site, 26., &look, s)),
+                        .child(site_mark(self.icon.clone(), 26., &look, s)),
                 )
                 .child(crate::material::edge_layer(corner, pane_edge(&look)))
             })
@@ -119,7 +119,7 @@ impl RenderOnce for PageTile {
                             .flex()
                             .items_center()
                             .gap(s.at(5.))
-                            .child(site_mark(self.icon, &self.site, 12., &look, s))
+                            .child(site_mark(self.icon, 12., &look, s))
                             .child(words(site, text::small(), 1, look.ink.tertiary, s)),
                     ),
             )

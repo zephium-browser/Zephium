@@ -74,7 +74,6 @@ pub(super) struct Film {
     pub picture: Still,
     pub length: SharedString,
     pub icon: Option<Arc<RenderImage>>,
-    pub site: SharedString,
     pub wide: f32,
     /// It is what would play now.
     pub near: bool,
@@ -94,7 +93,7 @@ impl Film {
             .overflow_hidden()
             .map(|el| {
                 if self.picture.is_none() {
-                    let mark = site_mark(self.icon, &self.site, MARK, look, s);
+                    let mark = site_mark(self.icon, MARK, look, s);
                     let middle = div().size_full().flex().items_center().justify_center();
                     el.bg(look.fill.quiet).child(middle.child(mark))
                 } else {
@@ -160,12 +159,11 @@ impl RenderOnce for ClipCard {
         let title = self.title(self.wide, cx);
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
         let by = fit_line(&by, text::small(), self.wide - SIGN - NEAR, cx);
-        let sign = site_mark(self.icon.clone(), &self.site, SIGN, &look, s);
+        let sign = site_mark(self.icon.clone(), SIGN, &look, s);
         let still = Film {
             picture: self.picture,
             length: self.length,
             icon: self.icon,
-            site: self.site,
             wide: self.wide,
             near: self.shelf.over || self.shelf.focused,
             scale: s,

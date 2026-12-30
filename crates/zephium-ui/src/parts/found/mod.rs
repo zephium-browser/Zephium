@@ -25,7 +25,7 @@ pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
 pub use form::{
-    day_line, Chip, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote, Rate, Seen,
+    day_line, Chip, Crest, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote, Rate, Seen,
     SetPage, Social, Standing, Standings, Tile, Words,
 };
 pub use held::{below, cell, Held, HeldName, DRAWN};
@@ -43,6 +43,7 @@ pub use watch::ClipCard;
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, App, Div, Hsla, ParentElement, Pixels, RenderImage, SharedString, Styled, TextRun,
     WindowTextSystem,
@@ -50,7 +51,8 @@ use gpui::{
 
 use super::Typed as _;
 use crate::material::{Lit as _, Reach, Relief};
-use crate::tokens::{text, Depth, Look, Step};
+use crate::sign::{Glyph, Sign};
+use crate::tokens::{Depth, Look, Step};
 
 /// How large the canvas is drawn. 1 is its natural size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,11 +99,13 @@ pub fn say(
                 .bg(color.opacity(color.a * 0.3)),
         );
     }
+    let is_broken = lines > 1 && words.contains('\n');
     div()
         .min_w_0()
         .step(shown)
         .text_color(color)
         .lines(lines)
+        .when(is_broken, |el| el.whitespace_nowrap())
         .child(words)
 }
 
@@ -158,7 +162,7 @@ fn high(step: Step, lines: usize) -> f32 {
 }
 
 /// A piece that lies on the canvas, lifted a little.
-pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
+pub fn lifted(corner: Pixels, look: &Look) -> Div {
     div()
         .size_full()
         .bg(look.tone.raised)
@@ -166,14 +170,9 @@ pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
         .lit(corner, look.edge(Relief::Raised, Reach::Control))
 }
 
-/// A site's own mark, or the first letter of its name.
-pub fn site_mark(
-    icon: Option<Arc<RenderImage>>,
-    site: &str,
-    side: f32,
-    look: &Look,
-    scale: Scale,
-) -> Div {
+/// A site's own mark. One that has none is a site like any other, not a letter
+/// in a square.
+pub fn site_mark(icon: Option<Arc<RenderImage>>, side: f32, look: &Look, scale: Scale) -> Div {
     let at = scale.at(side);
     let corner = at * 0.24;
     let place = div()
@@ -185,21 +184,10 @@ pub fn site_mark(
         .rounded(corner);
     match icon {
         Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
-        None => {
-            let letter: String = site
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_default();
-            place.bg(look.fill.quiet_on).child(
-                div()
-                    .font_family(text::family())
-                    .text_size((at * 0.64 * 2.).round() / 2.)
-                    .line_height(at)
-                    .font_weight(gpui::FontWeight(text::label().weight))
-                    .text_color(look.ink.secondary)
-                    .child(letter),
-            )
-        }
+        None => place.child(
+            Glyph::new(Sign::Page)
+                .size(at * 0.9)
+                .color(look.ink.tertiary),
+        ),
     }
 }

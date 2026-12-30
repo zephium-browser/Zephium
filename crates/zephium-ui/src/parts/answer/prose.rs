@@ -300,7 +300,7 @@ impl RenderOnce for Prose {
                 })
                 .hover(|el| el.opacity(1.).bg(look.fill.quiet_on))
                 .tooltip(move |_, cx| crate::parts::Tooltip::new(tip.clone()).wrapped().view(cx))
-                .child(site_mark(cited.icon, &cited.site, side, &look, Scale(1.)));
+                .child(site_mark(cited.icon, side, &look, Scale(1.)));
             let name = source_name(&cited.site, &cited.page);
             let el = self
                 .trace

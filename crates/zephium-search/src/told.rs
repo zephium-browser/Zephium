@@ -2,11 +2,13 @@
 //! wrote it, and the words that answer. One plain request, no account and no
 //! cookies, and only for what stands large.
 
+use crate::form::Computer;
+use crate::part::Part;
 use crate::words::tokens;
 use crate::{Door, Error, Picture, Pictures, Result};
 use serde::{Deserialize, Serialize};
 use zephium_map::reading::{Block, Reading, Run};
-use zephium_map::DocLimits;
+use zephium_map::{Doc, DocLimits};
 use zephium_map_driver::media;
 
 /// A part of a page as it is read here.
@@ -21,9 +23,15 @@ pub enum Passage {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Told {
     pub picture: Option<Picture>,
+    /// The mark of the site it is on, larger than an engine has it.
+    #[serde(default)]
+    pub mark: Option<url::Url>,
     pub by: Option<String>,
     pub when: Option<String>,
     pub words: Vec<Passage>,
+    /// Where its own site gives it out, by the computer it says it is for.
+    #[serde(default)]
+    pub gets: Vec<(Computer, url::Url)>,
 }
 
 /// More than this has no room before the page is opened.
@@ -60,10 +68,12 @@ impl Pictures {
                     height: None,
                     shape: None,
                 }),
+                mark: glance.icon.map(|url| *url),
                 by: glance.author,
                 when: glance
                     .published
                     .and_then(|day| crate::words::when(day.as_str())),
+                gets: gets(doc),
                 words: reading
                     .map(|reading| begins(&reading, passage.as_deref()))
                     .unwrap_or_default(),
@@ -72,6 +82,56 @@ impl Pictures {
         .await
         .map_err(|_| Error::Unavailable)
     }
+}
+
+/// The pages of its own site that say they give it out for a computer. A link
+/// that names none is for those that a short line of the page names, as
+/// "Available for macOS and Windows" under a button does.
+fn gets(doc: &Doc) -> Vec<(Computer, url::Url)> {
+    const FILES: [&str; 6] = [".dmg", ".pkg", ".zip", ".exe", ".msi", ".msix"];
+    const LINE: usize = 160;
+    let bare = |url: &url::Url| {
+        let host = url.host_str()?;
+        Some(host.trim_start_matches("www.").to_owned())
+    };
+    let Some(home) = bare(doc.page()) else {
+        return Vec::new();
+    };
+    let links = doc.nodes().iter().filter(|n| !n.hidden);
+    let links = links.filter_map(|n| {
+        let url = n
+            .destination
+            .as_ref()
+            .filter(|url| url.scheme() == "https")?;
+        let is_own = bare(url)? == home || bare(url)?.ends_with(&format!(".{home}"));
+        let path = url.path().to_lowercase();
+        let is_page = !FILES.iter().any(|end| path.ends_with(end)) && path != "/";
+        let name = n.accessible_name();
+        let says = Part::of(name, "") == Some(Part::Download)
+            || path
+                .split('/')
+                .any(|part| matches!(part, "download" | "downloads"));
+        (is_own && is_page && says && name.chars().count() < LINE).then(|| (name, path, url))
+    });
+    let links: Vec<_> = links.take(24).collect();
+    let named = |on: Computer| {
+        let mut lines = doc.nodes().iter().map(|n| n.accessible_name());
+        lines.any(|line| line.chars().count() < LINE && on.is_named(line))
+    };
+    [Computer::Mac, Computer::Windows]
+        .into_iter()
+        .filter_map(|on| {
+            let own = |(name, path, _): &&(&str, String, &url::Url)| {
+                on.is_named(name) || on.is_named(path)
+            };
+            let other = |(name, path, _): &&(&str, String, &url::Url)| {
+                Computer::says_any(name) || Computer::says_any(path)
+            };
+            let link = links.iter().find(own);
+            let link = link.or_else(|| links.iter().find(|l| !other(l)).filter(|_| named(on)));
+            link.map(|(.., url)| (on, (*url).clone()))
+        })
+        .collect()
 }
 
 impl Passage {

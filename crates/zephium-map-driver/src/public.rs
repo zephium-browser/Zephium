@@ -136,9 +136,7 @@ impl Fetcher for PublicIo {
             };
             let requested = read.url.clone();
             let icon_host = engine_icon_host(&read.url);
-            let policy_file = read.expect == PublicExpect::Text
-                && read.url.path() == "/robots.txt"
-                && read.url.query().is_none();
+            let policy_file = read.is_rules();
             let work_policy_file = policy_file && refused_redirect.is_some();
             session
                 .read_with_redirect_policy(read, &|url| {
@@ -149,13 +147,12 @@ impl Fetcher for PublicIo {
                     }
                     admits(origin.as_ref(), only, url)
                         && icon_host.is_none_or(|host| url.host_str() == Some(host))
-                        && robots.as_ref().is_none_or(|book| {
-                            if policy_file {
-                                url.path() == "/robots.txt" && url.query().is_none()
-                            } else {
-                                book.permits_redirect(url)
-                            }
-                        })
+                        // Rules lead anywhere public. What stands there is
+                        // obeyed, and a page that is no rules refuses.
+                        && (policy_file
+                            || robots
+                                .as_ref()
+                                .is_none_or(|book| book.permits_redirect(url)))
                 })
                 .await
                 .map(|body| fetch_result(body, request.expect))

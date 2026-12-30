@@ -549,6 +549,7 @@ impl Sheet {
         }
         sheet.tell_map();
         sheet.know_fronts();
+        sheet.name_parts();
         if let Some(person) = person {
             sheet.tell_to(person);
         }

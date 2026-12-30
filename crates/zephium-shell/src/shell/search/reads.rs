@@ -24,6 +24,8 @@ const LARGE: u32 = 1280;
 const STILL: u32 = 480;
 /// How large the mark of a site is read.
 pub(in crate::shell) const ICON: u32 = 64;
+/// One that stands beside a name.
+pub(super) const CREST: u32 = 192;
 /// A picture this small would only be blown up. A tall or a wide one may be
 /// slim, as a thing photographed alone often is.
 const SMALLEST: i32 = 72;
@@ -483,7 +485,8 @@ impl SearchLayer {
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
-                    if side > ICON && !is_large_enough(size.width.0, size.height.0) {
+                    let is_mark = side <= ICON || side == CREST;
+                    if !is_mark && !is_large_enough(size.width.0, size.height.0) {
                         return None;
                     }
                     Some(Ready::new(Arc::new(image)))

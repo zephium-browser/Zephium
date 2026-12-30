@@ -4,11 +4,13 @@
 //! asked for. What is not there in time stays out: nothing that is read
 //! already moves away for it.
 
-use super::reads::{beside, ground, Ready};
+use super::parts::OWN;
+use super::reads::{beside, ground, Ready, CREST};
 use super::*;
 use url::Url;
 use zephium_search::form::{Computer, Form, Large};
-use zephium_search::{Page, Told};
+use zephium_search::{Page, Picture, Told};
+use zephium_ui::parts::found::Crest;
 
 /// How long a page has for its words before what was found is shown alone.
 pub(super) const WORDS: Duration = Duration::from_secs(1);
@@ -34,6 +36,13 @@ pub(super) enum Lead {
         since: Instant,
     },
     Silent,
+}
+
+/// What was read of a page, with its pictures.
+pub(super) struct Heard {
+    told: Told,
+    picture: Option<Ready>,
+    mark: Option<Ready>,
 }
 
 #[derive(Default)]
@@ -68,9 +77,12 @@ impl Leads {
     }
 }
 
-/// Whether it shows something. A mark on an empty ground says less than the
-/// name beside it. One that stands large has to fill more of itself.
+/// Whether it shows something. A mark alone on white paper says less than the
+/// name beside it. On a ground of its own it was made to be looked at, once
+/// what it shows reaches over a good part of it.
 fn shows(image: &RenderImage, large: bool) -> bool {
+    const ACROSS: usize = 12;
+    const DOWN: usize = 6;
     let size = image.size(0);
     let (w, h) = (size.width.0, size.height.0);
     if w < LEAST || h < LEAST / 3 || !(0.55..=3.2).contains(&(w as f32 / h as f32)) {
@@ -82,16 +94,42 @@ fn shows(image: &RenderImage, large: bool) -> bool {
     let Some(bytes) = image.as_bytes(0) else {
         return false;
     };
+    let is_paper = rim.l > 0.92;
     let rim = rim.to_rgb();
     let rim = [rim.b, rim.g, rim.r].map(|part| (part * 255.).round() as i32);
-    let pixels = bytes.as_chunks::<4>().0.iter().step_by(17);
+    let (w, h) = (w as usize, h as usize);
     let (mut all, mut other) = (0usize, 0usize);
-    for pixel in pixels {
+    let mut fields = [(0usize, 0usize); ACROSS * DOWN];
+    let pixels = bytes.as_chunks::<4>().0.iter().enumerate();
+    for (i, pixel) in pixels.step_by(17) {
+        let far = (0..3).any(|n| (i32::from(pixel[n]) - rim[n]).abs() > 18) && pixel[3] > 40;
+        let (x, y) = (i % w * ACROSS / w, i / w * DOWN / h);
+        let Some(field) = fields.get_mut(y * ACROSS + x) else {
+            continue;
+        };
+        field.0 += 1;
+        field.1 += usize::from(far);
         all += 1;
-        let far = (0..3).any(|i| (i32::from(pixel[i]) - rim[i]).abs() > 18);
-        other += usize::from(far && pixel[3] > 40);
+        other += usize::from(far);
     }
-    other * if large { 5 } else { 8 } > all
+    let held = fields.iter().filter(|(all, far)| far * 30 > *all).count();
+    let is_full = other * if large { 5 } else { 8 } > all;
+    is_full || !is_paper && held * 10 > fields.len() * 3
+}
+
+/// A picture as large as it is shown, if it is one to show.
+async fn drawn(
+    reader: &zephium_search::Pictures,
+    picture: &Picture,
+    side: u32,
+    is_good: impl FnOnce(&RenderImage) -> bool + Send + 'static,
+) -> Option<Ready> {
+    let fetched = reader.fetch(picture).await.ok()?.image();
+    let draws = move || {
+        let image = crate::media::decode(&fetched.bytes, side)?;
+        is_good(&image).then(|| Ready::new(Arc::new(image)))
+    };
+    tokio::task::spawn_blocking(draws).await.ok().flatten()
 }
 
 impl SearchLayer {
@@ -99,11 +137,41 @@ impl SearchLayer {
         self.leads.known.get(&key(page.url.as_str()))
     }
 
-    /// The pages that stand large, and how large.
-    fn leading(form: &Form) -> Vec<(usize, u32)> {
-        match (form.large, form.shared) {
-            (Large::Own, Some(of)) => vec![(of, LARGE)],
-            _ => form.reads.iter().map(|i| (*i, ROW)).collect(),
+    /// The pages that stand large, and how large. Of a thing that goes by a
+    /// mark, its own page has that at least.
+    fn leading(form: &Form) -> Vec<(usize, Option<u32>)> {
+        let mut all: Vec<_> = match (form.large, form.shared) {
+            (Large::Own, Some(of)) => vec![(of, Some(LARGE))],
+            _ => form.reads.iter().map(|i| (*i, Some(ROW))).collect(),
+        };
+        if let Some(own) = form.crest()
+            && all.iter().all(|(i, _)| *i != own)
+        {
+            all.push((own, None));
+        }
+        all
+    }
+
+    /// The mark a thing goes by, as large as its name. Until its page has said
+    /// where it is, its place is kept.
+    pub(super) fn crest(&self, form: &Form, sheet: &Sheet) -> Option<Crest> {
+        if let Some(there) = self.own_icon(sheet) {
+            return Some(Crest::Whole(there, 1.));
+        }
+        let page = sheet.pages.get(form.crest()?)?;
+        let mark = match self.lead(page) {
+            Some(Lead::Coming(since)) if since.elapsed() < WORDS => return Some(Crest::Coming),
+            Some(Lead::Told { told, .. }) => told.mark.as_ref(),
+            _ => None,
+        };
+        let whole = mark.and_then(|url| Some((self.reads.still(url)?, self.reads.seen(url))));
+        match whole.filter(|(image, _)| image.size(0).width.0 >= OWN) {
+            Some((image, seen)) => Some(Crest::Whole(image, seen)),
+            None => {
+                let at = page.at.as_ref().unwrap_or(&page.url);
+                let icon = self.site_icon(&page.url, page.icon.as_ref());
+                icon.or_else(|| self.site_icon(at, None)).map(Crest::Small)
+            }
         }
     }
 
@@ -123,38 +191,49 @@ impl SearchLayer {
             };
             match self.leads.known.get(&own) {
                 None => {}
-                // Its picture was let go with the search.
-                Some(Lead::Told {
-                    picture: Some((url, _)),
-                    ..
-                }) => {
-                    let url = url.clone();
-                    self.load(&url, side, cx);
+                // Its pictures were let go with the search.
+                Some(Lead::Told { told, picture, .. }) => {
+                    let picture = picture.as_ref().map(|(url, _)| url.clone());
+                    let mark = told.mark.clone().filter(|_| form.crest() == Some(i));
+                    if let Some((url, side)) = picture.zip(side) {
+                        self.load(&url, side, cx);
+                    }
+                    if let Some(url) = mark {
+                        self.load(&url, CREST, cx);
+                    }
                     continue;
                 }
                 Some(_) => continue,
             }
             self.leads.set(own, Lead::Coming(Instant::now()));
             let (title, passage) = (page.title.clone(), page.text.clone());
+            let has_crest = form.crest() == Some(i);
             let reader = reader.clone();
             let task = cx.spawn(async move |this, cx| {
                 let read = beside(PAGE, async move {
                     let told = reader.told(&door, &title, passage.as_deref()).await.ok()?;
-                    let picture = match &told.picture {
-                        Some(picture) => reader.fetch(picture).await.ok(),
-                        None => None,
+                    let picture = told.picture.clone().zip(side);
+                    let mark = told.mark.clone().filter(|_| has_crest);
+                    let picture = async {
+                        let (picture, side) = picture?;
+                        let is_large = side == LARGE;
+                        drawn(&reader, &picture, side, move |i| shows(i, is_large)).await
                     };
-                    let picture = match picture {
-                        Some(fetched) => {
-                            let draws = move || {
-                                let image = crate::media::decode(&fetched.image().bytes, side)?;
-                                shows(&image, side == LARGE).then(|| Ready::new(Arc::new(image)))
-                            };
-                            tokio::task::spawn_blocking(draws).await.ok().flatten()
-                        }
-                        None => None,
+                    let mark = async {
+                        let mark = Picture {
+                            url: mark?,
+                            width: None,
+                            height: None,
+                            shape: None,
+                        };
+                        drawn(&reader, &mark, CREST, |_| true).await
                     };
-                    Some((told, picture))
+                    let (picture, mark) = tokio::join!(picture, mark);
+                    Some(Heard {
+                        told,
+                        picture,
+                        mark,
+                    })
                 })
                 .await;
                 let _ = this.update(cx, |this, cx| this.hears(own, read, cx));
@@ -175,12 +254,7 @@ impl SearchLayer {
     }
 
     /// What it says, or that it says nothing.
-    pub(super) fn hears(
-        &mut self,
-        own: u64,
-        read: Option<(Told, Option<Ready>)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn hears(&mut self, own: u64, read: Option<Heard>, cx: &mut Context<Self>) {
         self.leads.asking.remove(&own);
         let before = self.leads.known.get(&own);
         let in_time = match before {
@@ -188,7 +262,15 @@ impl SearchLayer {
             _ => true,
         };
         let lead = match read {
-            Some((told, ready)) if in_time => {
+            Some(Heard {
+                told,
+                picture: ready,
+                mark,
+            }) if in_time => {
+                if let Some((url, mut mark)) = told.mark.clone().zip(mark) {
+                    mark.since = Some(Instant::now());
+                    self.reads.keep(url, mark, cx);
+                }
                 let url = told.picture.as_ref().map(|picture| picture.url.clone());
                 let picture = url.zip(ready).map(|(url, mut ready)| {
                     let shape = ready.shape();
@@ -263,11 +345,17 @@ impl SearchLayer {
         page: &Page,
         told: Told,
         image: Option<RenderImage>,
+        mark: Option<RenderImage>,
         cx: &mut Context<Self>,
     ) {
         let large = self.is_large(key(page.url.as_str()));
         let image = image.filter(|image| shows(image, large));
         let image = image.map(|image| Ready::new(Arc::new(image)));
-        self.hears(key(page.url.as_str()), Some((told, image)), cx);
+        let heard = Heard {
+            told,
+            picture: image,
+            mark: mark.map(|mark| Ready::new(Arc::new(mark))),
+        };
+        self.hears(key(page.url.as_str()), Some(heard), cx);
     }
 }

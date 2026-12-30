@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::sheet::{ground, width, PAD};
-use super::{fit, fit_line, high, lifted, say, site_mark, Scale, Shelf};
+use super::{fit, fit_line, high, lifted, say, Scale, Shelf};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::tokens::{radius, text, ActiveLook, Look, Step};
@@ -40,14 +40,15 @@ pub struct Versus {
     pub scale: Scale,
 }
 
-fn badge(party: &Party, side: f32, look: &Look, scale: Scale) -> Div {
+/// A side without a badge goes by its name alone.
+fn badge(party: &Party, side: f32, scale: Scale) -> Div {
     match &party.badge {
         Some(badge) => div().flex_none().size(scale.at(side)).child(
             img(badge.clone())
                 .size_full()
                 .object_fit(ObjectFit::Contain),
         ),
-        None => site_mark(None, &party.name, side, look, scale),
+        None => div(),
     }
 }
 
@@ -88,7 +89,7 @@ impl RenderOnce for Versus {
                 .flex_col()
                 .items_center()
                 .gap(s.at(Self::AIR))
-                .child(badge(party, Self::BADGE, &look, s))
+                .child(badge(party, Self::BADGE, s))
                 .child(say(name, text::title(), 1, look.ink.primary, s))
         };
         let [one, other] = &self.sides;
@@ -180,7 +181,7 @@ impl RenderOnce for VersusRow {
                 .flex()
                 .items_center()
                 .gap(s.at(8.))
-                .child(badge(side, Self::BADGE, &look, s))
+                .child(badge(side, Self::BADGE, s))
                 .child(
                     say(
                         fit(&side.name, step, named, 1, cx),

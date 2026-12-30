@@ -212,7 +212,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
 fn leads(
     name: &str,
     subject: &Subject,
-) -> Vec<(zephium_search::Page, zephium_search::Told, Looks)> {
+) -> Vec<(zephium_search::Page, zephium_search::Told, Looks, Looks)> {
     let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
         return Vec::new();
     };
@@ -250,7 +250,8 @@ fn leads(
         if let Some(told) = told {
             let url = told.picture.iter().map(|picture| picture.url.clone());
             let looks = pictures_at(name, url.collect(), 1280);
-            out.push((page, told, looks));
+            let marks = pictures_at(name, told.mark.iter().cloned().collect(), 192);
+            out.push((page, told, looks, marks));
         }
     }
     out
@@ -338,9 +339,9 @@ pub(in crate::shell) fn show(
         s.fill_map(card, prepared, cx);
         s.search.update(cx, |layer, cx| {
             layer.finish(None, cx);
-            for (page, told, image) in leads {
-                let image = image.into_iter().next().map(|(_, image)| image);
-                layer.prime_told(&page, told, image, cx);
+            for (page, told, image, mark) in leads {
+                let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
+                layer.prime_told(&page, told, image, mark, cx);
             }
         });
     })?;
@@ -708,6 +709,18 @@ fn open(
 ) -> anyhow::Result<()> {
     let key = bench.update(|s, _, cx| s.search.read(cx).key_of(title))?;
     let key = key.ok_or_else(|| anyhow::anyhow!("no result {title}"))?;
+    open_at(bench, search, key, title, url, file).map(|_| ())
+}
+
+/// The same for whatever goes by `key`.
+fn open_at(
+    bench: &mut Bench,
+    search: CardId,
+    key: u64,
+    title: &str,
+    url: &str,
+    file: &str,
+) -> anyhow::Result<Option<CardId>> {
     let before = bench.read(|s| s.cards().len());
     bench.update(|s, _, _| {
         s.enqueue(m::Ask::Edit(Intent::Open {
@@ -726,42 +739,76 @@ fn open(
         let last = s.cards().iter().max_by_key(|c| c.id.bytes());
         last.map(|c| c.id)
     });
-    let bytes = std::fs::read(captures().join("pages").join(format!("{file}.png")))?;
+    let bytes = std::fs::read(captures().join("pages").join(format!("{file}.png")));
+    let bytes = bytes.unwrap_or_default();
     let picture = |side| crate::media::decode(&bytes, side).map(Arc::new);
     if let (Some(card), Some(large), Some(small)) = (card, picture(1600), picture(900)) {
         bench.update(|s, _, cx| {
             s.pages.borrow_mut().pictures.insert(card, large);
             s.board.borrow_mut().media.set_picture(card, small, cx);
+            let seen = crate::shell::board::face::Seen::of(card, &s.board.borrow());
+            s.search.update(cx, |l, _| l.page_comes = seen);
         })?;
     }
+    Ok(card)
+}
+
+/// Sixty pictures a second of something that moves, each at its own moment.
+fn moment(
+    shots: &mut Shots,
+    step: &str,
+    frames: usize,
+    began: std::time::Instant,
+) -> anyhow::Result<()> {
+    for n in 0..frames {
+        let at = began + Duration::from_micros(16_667) * n as u32;
+        zephium_canvas::clock::hold(Some(at));
+        shots.film(&format!("{step}-{n:02}"), 1)?;
+    }
+    zephium_canvas::clock::hold(None);
     Ok(())
 }
 
 /// A page opened from what was found while everything makes room for it, and
-/// closed again.
+/// closed again. `ZEPHIUM_PRESS` is what is pressed, or else the first page.
 pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
     let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let press = std::env::var("ZEPHIUM_PRESS").unwrap_or_default();
+    let frames = std::env::var("ZEPHIUM_FRAMES").ok();
+    let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
     for name in only.split(',').filter(|name| !name.is_empty()) {
         still(shots)?;
         let card = ask(shots.bench, name, None)?;
         shots.take(&format!("{name}-1"))?;
-        let page = shots
+        let thing = shots
             .bench
-            .update(|s, _, cx| s.search.read(cx).first_page())?;
-        let Some((title, url)) = page else { continue };
-        let from = shots.bench.update(|s, _, cx| s.search.read(cx).here())?;
-        open(shots.bench, card, &title, &url, name)?;
+            .update(|s, _, cx| s.search.read(cx).pressable(&press))?;
+        let Some((key, title, url)) = thing else {
+            let all = shots
+                .bench
+                .update(|s, _, cx| s.search.read(cx).all_pressable())?;
+            println!("{name}: nothing called {press}, but {all:?}");
+            continue;
+        };
+        shots.bench.update(|s, _, cx| {
+            let tension = zephium_ui::motion::PANE;
+            s.set_travel(zephium_ui::motion::settle_time(tension), cx);
+        })?;
+        let began = std::time::Instant::now();
+        zephium_canvas::clock::hold(Some(began));
+        let page = open_at(shots.bench, card, key, &title, &url, name)?;
         shots.bench.update(|s, _, cx| s.show_search(cx))?;
-        shots.rest()?;
-        for part in [2, 4, 6, 8] {
-            shots.bench.update(|s, _, cx| {
-                s.search.update(cx, |layer, cx| {
-                    layer.glide_at(&from, part as f32 / 10., cx);
-                });
-            })?;
-            shots.film(&format!("{name}-2-{part}"), 1)?;
-        }
+        moment(shots, &format!("{name}-2"), frames, began)?;
         shots.take(&format!("{name}-3"))?;
+        let Some(page) = page else { continue };
+        let began = std::time::Instant::now();
+        zephium_canvas::clock::hold(Some(began));
+        shots
+            .bench
+            .update(|s, window, cx| s.remove(vec![page], window, cx))?;
+        shots.bench.settle(|_| true, |s| s.card(page).is_none())?;
+        moment(shots, &format!("{name}-4"), frames, began)?;
+        shots.take(&format!("{name}-5"))?;
     }
     Ok(())
 }

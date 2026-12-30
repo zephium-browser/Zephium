@@ -11,7 +11,7 @@ use gpui::{
 use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{cables, heading, Cable, Scale, Shelf, Shot, Still};
+use zephium_ui::parts::found::{cables, heading, lifted, Cable, Scale, Shelf, Shot, Still};
 use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How the canvas lies under the window in this frame.
@@ -21,9 +21,23 @@ struct Sight {
     seen: Rect,
     scale: Scale,
     look: Look,
+    /// The page that comes or goes, and how far it is seen.
+    page: Option<(Rect, f32)>,
 }
 
 impl Sight {
+    /// How much of this place no moving page lies over.
+    fn bare(&self, world: Rect) -> f32 {
+        let Some((page, seen)) = self.page else {
+            return 1.;
+        };
+        let (from, to) = (page.origin, page.end());
+        let wide = to.x.min(world.end().x) - from.x.max(world.origin.x);
+        let high = to.y.min(world.end().y) - from.y.max(world.origin.y);
+        let all = (world.size.x * world.size.y).max(1.);
+        1. - seen * (wide.max(0.) * high.max(0.) / all).min(1.)
+    }
+
     fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
@@ -100,10 +114,12 @@ impl SearchLayer {
 
     pub(super) fn shelf(&self, spot: Spot) -> Shelf {
         let main = self.laid.main.map(|(_, id)| id);
-        let page = |i: usize| Some(key(&self.sheet()?.pages.get(i)?.id));
+        let is_main = || self.thing(spot).is_some_and(|thing| Some(thing.0) == main);
         Shelf {
             open: match spot {
-                Spot::Page(i) => main.is_some() && page(i) == main,
+                Spot::Page(_) | Spot::Jump(_) | Spot::Side(..) | Spot::Shot(_) => {
+                    main.is_some() && is_main()
+                }
                 Spot::Day(day) => self.now.as_ref().is_some_and(|now| now.day == day),
                 _ => false,
             },
@@ -305,6 +321,116 @@ impl SearchLayer {
         })
     }
 
+    /// The lines of the form, and what of it is only read.
+    fn form_things(
+        &self,
+        come: f32,
+        sight: &Sight,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some((corner, _)), Some(formed)) = (&self.laid.open, &self.laid.form) else {
+            return;
+        };
+        let was = self.laid.leaves();
+        let (_, comes) = self.laid.fades();
+        let folds = was.is_some_and(|was| was.form.frame.slim != formed.frame.slim);
+        let seen = come * if folds { comes } else { 1. };
+        out.extend(self.form_lines(formed, *corner, seen, sight));
+        for (id, told, at) in self.told_of(formed, *corner) {
+            let place = self.world(Rect {
+                size: at.size,
+                ..self.gliding(id, at)
+            });
+            let is_new = was.is_some_and(|was| was.comes.contains(&id));
+            if sight.seen.overlaps(place)
+                && let Some(el) = self.form_told(told, at.size, sight.scale, &sight.look, cx)
+            {
+                let seen = come * if is_new { comes } else { 1. };
+                let seen = seen * sight.bare(place);
+                let el = placed(div(), sight.at(place)).opacity(seen).child(el);
+                out.push(el.into_any_element());
+            }
+        }
+    }
+
+    /// What goes out from the name to the branches, and in each to its rows.
+    fn form_lines(
+        &self,
+        formed: &super::form::Formed,
+        corner: Point,
+        seen: f32,
+        sight: &Sight,
+    ) -> Option<AnyElement> {
+        if formed.cables.is_empty() && formed.stems.is_empty() || seen <= 0. {
+            return None;
+        }
+        let ends = |cable: &Vec<Point>, ink| {
+            let at = |p: &Point| {
+                let world = self.world(Rect::new(corner.x + p.x, corner.y + p.y, 0., 0.));
+                let at = sight.at(world).origin;
+                gpui::point(px(at.x), px(at.y))
+            };
+            Cable {
+                points: cable.iter().map(at).collect(),
+                ink,
+                dot: false,
+            }
+        };
+        let stems = formed.stems.iter();
+        let stems = stems.map(|stem| ends(stem, sight.look.stem));
+        let lines = formed.cables.iter();
+        let lines = lines.map(|cable| ends(cable, sight.look.link));
+        let lines: Vec<Cable> = stems.chain(lines).collect();
+        let layer = div().absolute().top_0().left_0().size_full().opacity(seen);
+        Some(layer.child(cables(lines, sight.scale)).into_any_element())
+    }
+
+    /// The form that stood here before, as far as it is still seen. It cannot
+    /// be pressed any more.
+    fn leaving_things(&mut self, sight: &Sight, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let Some((passed, mut was)) = self.laid.take_leaving() else {
+            return;
+        };
+        let (seen, _) = super::place::fades(passed);
+        if seen > 0. {
+            self.turn_to(&mut was);
+            if let Some(formed) = &self.laid.form {
+                if was.folds {
+                    out.extend(self.form_lines(formed, was.corner, seen, sight));
+                }
+                let on = |id: u64, at: Rect| {
+                    let to = was.leaves.get(&id)?;
+                    let to = to.map_or(at.origin, |to| at.origin.lerp(to.origin, passed));
+                    let place = self.world(Rect::new(to.x, to.y, at.size.x, at.size.y));
+                    sight.seen.overlaps(place).then_some(place)
+                };
+                for (id, told, at) in self.told_of(formed, was.corner) {
+                    if let Some(place) = on(id, at)
+                        && let Some(el) =
+                            self.form_told(told, at.size, sight.scale, &sight.look, cx)
+                    {
+                        let at = placed(div(), sight.at(place));
+                        let el = at.opacity(seen).child(el);
+                        out.push(el.into_any_element());
+                    }
+                }
+                for &(spot, id, at) in was.spots.iter() {
+                    if spot != Spot::Name
+                        && let Some(place) = on(id, at)
+                        && let Some((el, _)) = self.face(spot, at.size, sight)
+                    {
+                        let at = placed(div(), sight.at(place));
+                        let el = at.opacity(seen).child(el);
+                        out.push(el.into_any_element());
+                    }
+                }
+            }
+            self.turn_to(&mut was);
+        }
+        self.laid.keep_leaving(was);
+    }
+
     /// Everything that is in view.
     fn things(&mut self, sight: &Sight, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = sight.look;
@@ -326,34 +452,9 @@ impl SearchLayer {
                     out.push(el.into_any_element());
                 }
             }
-        } else if let (Some((corner, _)), Some(formed)) = (&self.laid.open, &self.laid.form) {
-            let corner = *corner;
-            let ends = |cable: &Vec<Point>, ink| {
-                let at = |p: &Point| {
-                    let world = self.world(Rect::new(corner.x + p.x, corner.y + p.y, 0., 0.));
-                    let at = sight.at(world).origin;
-                    gpui::point(px(at.x), px(at.y))
-                };
-                Cable {
-                    points: cable.iter().map(at).collect(),
-                    ink,
-                    dot: false,
-                }
-            };
-            let stems = formed.stems.iter().map(|stem| ends(stem, look.stem));
-            let lines = formed.cables.iter().map(|cable| ends(cable, look.link));
-            let lines: Vec<Cable> = stems.chain(lines).collect();
-            let layer = div().absolute().top_0().left_0().size_full().opacity(come);
-            out.push(layer.child(cables(lines, sight.scale)).into_any_element());
-            for (told, at) in &formed.told {
-                let place = self.world(at.translated(corner));
-                if sight.seen.overlaps(place)
-                    && let Some(el) = self.form_told(*told, at.size, sight.scale, &look, cx)
-                {
-                    let el = placed(div(), sight.at(place)).opacity(come).child(el);
-                    out.push(el.into_any_element());
-                }
-            }
+        } else if self.laid.form.is_some() {
+            self.leaving_things(sight, &mut out, cx);
+            self.form_things(come, sight, &mut out, cx);
         } else if let Some((corner, place)) = &self.laid.open {
             let facts = self
                 .facts(sight.scale)
@@ -406,8 +507,17 @@ impl SearchLayer {
                 }
             }
         }
+        let (_, comes) = self.laid.fades();
         for &(spot, id, to) in self.laid.spots.clone().iter() {
-            let rect = self.world(self.gliding(id, to));
+            let from = self.gliding(id, to);
+            // Only what fills its place grows and shrinks. Words keep theirs.
+            let rect = self.world(match self.fills(spot) {
+                true => from,
+                false => Rect {
+                    size: to.size,
+                    ..from
+                },
+            });
             // The time of a search hangs out in the margin.
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
@@ -430,6 +540,13 @@ impl SearchLayer {
             let seen = match spot {
                 Spot::Past(_) => clear,
                 Spot::Name | Spot::Half(_) => 1.,
+                _ if self
+                    .laid
+                    .leaves()
+                    .is_some_and(|was| was.comes.contains(&id)) =>
+                {
+                    come * comes * sight.bare(rect)
+                }
                 _ => come,
             };
             let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);
@@ -444,7 +561,41 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
+        out.extend(self.moving_page(sight, cx));
         out
+    }
+
+    /// The page that was closed goes back to what it was opened from, as it
+    /// was seen last. One that comes lies over everything on its way.
+    fn moving_page(&mut self, sight: &Sight, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.laid.goes.is_some() && self.laid.going().is_none() {
+            let picture = self.laid.goes.take()?.seen?.picture?;
+            cx.drop_image(picture, None);
+            return None;
+        }
+        let corner = sight.scale.of(zephium_ui::tokens::radius::card());
+        let (page, ground) = match &self.laid.goes {
+            Some(goes) => (goes.seen.clone(), lifted(corner, &sight.look)),
+            None if self.laid.passed().is_some() => {
+                let ground = div().rounded(corner).bg(sight.look.tone.raised);
+                (Some(self.page_comes.clone()?), ground)
+            }
+            None => {
+                self.page_comes = None;
+                return None;
+            }
+        };
+        let (at, seen) = sight.page?;
+        let (near, look) = (sight.camera.zoom(), sight.look.clone());
+        let page = page.map(|page| {
+            let paint = move |at, _: (), w: &mut Window, cx: &mut gpui::App| {
+                page.paint(at, near, &look, w, cx)
+            };
+            gpui::canvas(|_, _, _| (), paint).size_full()
+        });
+        let page = ground.size_full().children(page);
+        let page = placed(div(), sight.at(at)).opacity(seen).child(page);
+        Some(page.into_any_element())
     }
 
     /// Holds on to what is drawn, so its pictures stay.
@@ -517,6 +668,11 @@ impl Render for SearchLayer {
             seen: camera.visible(view),
             scale: Scale(camera.zoom()),
             look,
+            page: self.laid.going().or_else(|| {
+                let (card, _) = self.laid.main.filter(|_| self.laid.passed().is_some())?;
+                let id = crate::shell::canvas_id(card);
+                Some((self.canvas.read(cx).shown(id)?, 1.))
+            }),
         };
         let canvas = self.canvas.read(cx);
         if let Some(id) = self.card()

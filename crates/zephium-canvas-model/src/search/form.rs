@@ -33,9 +33,31 @@ pub struct Frame {
     pub tight: bool,
     /// There is no room for two columns.
     pub one: bool,
+    /// It stands beside something that was opened from it.
+    pub slim: bool,
 }
 
+/// How wide the thing is at most beside what was opened from it, and in a
+/// narrow window.
+const SLIM: [f32; 2] = [440., 380.];
+
 impl Frame {
+    /// The same beside a page: the thing keeps its place and its width, as far
+    /// as the page leaves it that, and has all the rest under it.
+    pub fn slim(self) -> Self {
+        let left = self.left.min(SLIM[usize::from(self.tight)]);
+        Self {
+            wide: left,
+            left,
+            x: 0.,
+            right: left,
+            half: ((left - self.gap) / 2.).floor(),
+            one: true,
+            slim: true,
+            ..self
+        }
+    }
+
     /// For a room this wide. A thing with a picture that says it all has more
     /// of it.
     pub fn of(room: f32, seen: bool) -> Self {
@@ -52,6 +74,7 @@ impl Frame {
                 gap,
                 tight,
                 one: true,
+                slim: false,
             };
         }
         let (share, lane) = match (seen, tight) {
@@ -72,6 +95,7 @@ impl Frame {
             gap,
             tight,
             one: false,
+            slim: false,
         }
     }
 
@@ -99,13 +123,22 @@ pub struct Limb {
     /// Between two of them.
     pub gap: f32,
     pub least: usize,
+    /// It goes without a name.
+    pub bare: bool,
 }
 
 impl Limb {
+    fn name(&self) -> f32 {
+        if self.bare {
+            0.
+        } else {
+            NAME + UNDER
+        }
+    }
     fn high(&self, rows: usize) -> f32 {
         let rows = &self.rows[..rows.min(self.rows.len())];
         let gaps = self.gap * rows.len().saturating_sub(1) as f32;
-        NAME + UNDER + rows.iter().sum::<f32>() + gaps
+        self.name() + rows.iter().sum::<f32>() + gaps
     }
 }
 
@@ -270,6 +303,59 @@ pub fn form(plan: &FormPlan) -> FormPlace {
     }
 }
 
+/// The same in one column beside a page that begins at `top` and is `high`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColumnPlan {
+    pub wide: f32,
+    pub top: f32,
+    pub high: f32,
+    pub blocks: Vec<(f32, f32)>,
+    pub limbs: Vec<Limb>,
+}
+
+/// The parts of the thing, what goes out from it, and where all of it ends.
+pub fn column(plan: &ColumnPlan) -> (Vec<Rect>, Vec<LimbPlace>, f32) {
+    const AIR: f32 = 28.;
+    let mut y = plan.top;
+    let mut blocks = Vec::with_capacity(plan.blocks.len());
+    for (air, high) in &plan.blocks {
+        blocks.push(Rect::new(0., y + air, plan.wide, *high));
+        y += air + high;
+    }
+    let room = plan.top + plan.high - y - AIR;
+    let mut rows = share(room, &plan.limbs, AIR);
+    let taken = |rows: &[usize]| {
+        let shown = plan.limbs.iter().zip(rows).filter(|(_, n)| **n > 0);
+        shown.map(|(limb, n)| limb.high(*n) + AIR).sum::<f32>() - AIR
+    };
+    // Here everything ends with the page.
+    while taken(&rows) > room
+        && let Some(last) = rows.iter_mut().rfind(|n| **n > 0)
+    {
+        *last = 0;
+    }
+    let mut end = y;
+    y += AIR;
+    let places = plan.limbs.iter().zip(rows).map(|(limb, n)| {
+        if n == 0 {
+            return LimbPlace::default();
+        }
+        let name = Rect::new(0., y, plan.wide, NAME);
+        y += limb.name();
+        let rows = limb.rows[..n].iter().map(|high| {
+            let at = Rect::new(0., y, plan.wide, *high);
+            y += high + limb.gap;
+            at
+        });
+        let rows: Vec<Rect> = rows.collect();
+        end = rows.last().map_or(end, |row| row.end().y);
+        y = end + AIR;
+        LimbPlace { name, rows }
+    });
+    let places = places.collect();
+    (blocks, places, end)
+}
+
 /// Pictures in rows as wide as `wide`, each row as high as fits its pictures,
 /// near `high`. Pictures that would make one more row stay out.
 pub fn wall(shapes: &[f32], wide: f32, high: f32, gap: f32) -> Vec<Vec<f32>> {
@@ -313,10 +399,10 @@ pub fn wall_row(shapes: &[f32], wide: f32, most: f32, gap: f32) -> (f32, Vec<(f3
 pub struct ShelfPlan {
     pub frame: Frame,
     pub high: f32,
-    /// The words: how wide they are in one line, and how high all of them.
+    /// Where the first line of the words ends, and the middle of it.
     pub title: Point,
-    /// What stands under them.
-    pub foot: f32,
+    /// How high the words are with what stands under them.
+    pub head: f32,
     pub clips: usize,
     /// The heights of the short rows beside them.
     pub rows: Vec<f32>,
@@ -328,8 +414,6 @@ pub struct ShelfPlan {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShelfPlace {
-    pub title: Rect,
-    pub foot: Rect,
     pub clips: Vec<Rect>,
     pub rows: Vec<Rect>,
     pub pages: Vec<Rect>,
@@ -340,6 +424,9 @@ pub struct ShelfPlace {
 const NEARLY: f32 = 56.;
 /// The words of a still under it.
 pub const CLIP_WORDS: f32 = 24.;
+/// What the words of a question leave of their column, for the line that goes
+/// out from them.
+pub const LEAD: f32 = 40.;
 
 pub fn shelf(plan: &ShelfPlan) -> ShelfPlace {
     let Frame {
@@ -353,10 +440,7 @@ pub fn shelf(plan: &ShelfPlan) -> ShelfPlace {
     let column = ((wide - gap * 2.) / 3.).floor();
     let page = ((wide - gap * (across as f32 - 1.)) / across as f32).floor();
     let aside = !plan.frame.one && (plan.clips > 0 || !plan.rows.is_empty());
-    let named = if aside { column } else { wide };
-    out.title = Rect::new(0., 0., named, plan.title.y);
-    out.foot = Rect::new(0., plan.title.y + 12., named, plan.foot);
-    let mut under = out.foot.end().y;
+    let mut under = plan.head;
     // The stills and the rows share what is right of the words.
     let mut x = column + gap;
     if aside && plan.clips > 0 {
@@ -398,8 +482,8 @@ pub fn shelf(plan: &ShelfPlan) -> ShelfPlace {
     }
     y -= gap;
     if aside && across == 3 {
-        let level = plan.title.y.min(if tight { 40. } else { 52. }) / 2.;
-        let from = Point::new((plan.title.x + 14.).min(column - 12.), level);
+        let level = plan.title.y;
+        let from = Point::new(plan.title.x.min(column - LEAD) + 14., level);
         let trunk = column + gap / 2.;
         let turn = top - if tight { 13. } else { 18. };
         let ends = out.pages.iter().skip(1).rev();
@@ -429,6 +513,7 @@ mod tests {
             rows: vec![high; rows],
             gap: 12.,
             least,
+            bare: false,
         }
     }
 
@@ -482,12 +567,39 @@ mod tests {
     }
 
     #[test]
+    fn beside_a_page_all_of_it_ends_with_the_page() {
+        for room in [900., 1107., 1600.] {
+            let wide = Frame::of(room, true);
+            let frame = wide.slim();
+            assert!(frame.left <= wide.left && frame.right == frame.left);
+            for high in [560., 900., 1031.] {
+                let (blocks, limbs, end) = column(&ColumnPlan {
+                    wide: frame.left,
+                    top: 90.,
+                    high,
+                    blocks: vec![(0., 250.), (26., 62.), (16., 104.), (24., 40.)],
+                    limbs: vec![limb(1, 72., 1), limb(3, 44., 1), limb(4, 34., 1)],
+                });
+                assert_eq!(blocks[0].origin.y, 90.);
+                assert!(end <= 90. + high, "{end}");
+                let mut all = blocks;
+                for limb in limbs.iter().filter(|limb| !limb.rows.is_empty()) {
+                    all.extend(limb.rows.iter().chain([&limb.name]));
+                }
+                for (i, a) in all.iter().enumerate() {
+                    assert!(all[i + 1..].iter().all(|b| !a.overlaps(*b)), "{room} {a:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_pages_of_a_question_end_with_the_window_or_with_their_words() {
         let plan = |pages: Vec<f32>| ShelfPlan {
             frame: Frame::of(1107., false),
             high: 735.,
-            title: Point::new(380., 52.),
-            foot: 30.,
+            title: Point::new(380., 26.),
+            head: 94.,
             clips: 2,
             rows: vec![32.; 6],
             pages,
