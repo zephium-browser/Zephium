@@ -1,4 +1,8 @@
 use super::*;
+fn can_be_kept(url: &str) -> bool {
+    url.len() <= 8 * 1024 && url != "about:blank" && navigation::is_allowed_str(url)
+}
+
 impl CardPages {
     /// Retire the exact discarded view without sending a second close.
     pub fn observe(&mut self, event: &EngineEvent) -> Option<CardId> {
@@ -164,12 +168,7 @@ impl CardPages {
         }
         let record = |url: &str, trail: &mut Trail| {
             let found = trail.next(url);
-            if anonymous
-                || matches!(self.partition, Partition::Ephemeral(_))
-                || url.len() > 8 * 1024
-                || !navigation::is_allowed_str(url)
-                || url == "about:blank"
-            {
+            if anonymous || self.private || !can_be_kept(url) {
                 return None;
             }
             let scope = if self.active {
