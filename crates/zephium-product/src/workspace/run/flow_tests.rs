@@ -2577,7 +2577,7 @@ async fn what_was_said_aloud_is_kept_as_it_was() {
     let document = service.document(scope, kept.card.unwrap().0).await.unwrap();
     let blocks = document.answer.blocks();
     assert!(
-        matches!(&blocks[..], [Block { part: Part::Written { section: answer::Section::Text { words } }, .. }]
+        matches!(blocks, [Block { part: Part::Written { section: answer::Section::Text { words } }, .. }]
         if answer::spoken(words) == "In the evening, near 8. It costs nothing.")
     );
     let run = service.resume(key).await.unwrap();
