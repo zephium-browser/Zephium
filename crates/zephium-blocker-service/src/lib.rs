@@ -2476,7 +2476,7 @@ mod tests {
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -2532,8 +2532,83 @@ mod tests {
         completion.finish(ContentRuleValidationOutcome::Valid);
     }
 
+    fn private_cache_root() -> tempfile::TempDir {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        set_windows_root_security(root.path());
+        root
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn set_windows_root_security(path: &std::path::Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::{
+            AddAccessAllowedAceEx, GetTokenInformation, InitializeAcl,
+            InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl,
+            SetSecurityDescriptorOwner, TokenUser, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE,
+            DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
+            TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut token = HANDLE::default();
+        // SAFETY: The token is owned once. The aligned buffers backing the user
+        // SID, ACL and descriptor remain live through SetFileSecurityW.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).unwrap();
+            let token = OwnedHandle::from_raw_handle(token.0);
+            let mut user = [0usize; 128];
+            let mut bytes = 0;
+            GetTokenInformation(
+                HANDLE(token.as_raw_handle()),
+                TokenUser,
+                Some(user.as_mut_ptr().cast()),
+                std::mem::size_of_val(&user) as u32,
+                &raw mut bytes,
+            )
+            .unwrap();
+            let user_sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut acl = [0usize; 128];
+            let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
+            InitializeAcl(acl_ptr, std::mem::size_of_val(&acl) as u32, ACL_REVISION).unwrap();
+            AddAccessAllowedAceEx(
+                acl_ptr,
+                ACL_REVISION,
+                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                FILE_ALL_ACCESS.0,
+                user_sid,
+            )
+            .unwrap();
+            let mut descriptor = SECURITY_DESCRIPTOR::default();
+            let descriptor = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast());
+            InitializeSecurityDescriptor(descriptor, 1).unwrap();
+            SetSecurityDescriptorOwner(descriptor, Some(user_sid), false).unwrap();
+            SetSecurityDescriptorDacl(descriptor, true, Some(acl_ptr), false).unwrap();
+            let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            assert!(SetFileSecurityW(
+                PCWSTR(path.as_ptr()),
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            )
+            .as_bool());
+        }
+    }
+
     fn cache() -> (tempfile::TempDir, CompiledArtifactCacheConfig) {
-        let root = tempfile::tempdir().unwrap();
+        let root = private_cache_root();
         let config = CompiledArtifactCacheConfig::new(root.path().join("compiled")).unwrap();
         (root, config)
     }
@@ -3652,7 +3727,7 @@ mod tests {
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -3733,7 +3808,7 @@ mod tests {
     #[cfg(feature = "official-https")]
     #[test]
     fn a_clean_shutdown_does_not_mark_a_compiling_list_as_crashed() {
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -3763,14 +3838,7 @@ mod tests {
     #[cfg(feature = "official-https")]
     #[test]
     fn a_quit_that_leaves_a_list_compiling_does_not_mark_it_as_crashed() {
-        // The cache wants a folder nobody else can write to. On Windows a
-        // checkout may lie where everybody can, the person's own never does.
-        let at = if cfg!(windows) {
-            std::env::temp_dir()
-        } else {
-            std::env::current_dir().unwrap()
-        };
-        let root = tempfile::tempdir_in(at).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -3832,7 +3900,7 @@ mod tests {
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
