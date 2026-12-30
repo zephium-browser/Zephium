@@ -19,6 +19,7 @@ mod blank;
 mod coders;
 mod devices;
 mod documents;
+mod drawn;
 mod evening;
 mod extensions;
 mod field;
@@ -74,6 +75,7 @@ const SCENES: &[(&str, Play)] = &[
     ("talk", talk::scenes),
     #[cfg(debug_assertions)]
     ("beside", talk::beside),
+    ("drawn", drawn::scenes),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
     ("time", tools::time),

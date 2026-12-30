@@ -154,7 +154,15 @@ impl Tool {
     }
 }
 
+/// How a tool is drawn before its things are connected.
+#[cfg(test)]
+pub(in crate::shell) type Drawing =
+    fn(&Shell, Pixels, &mut Window, &mut Context<Shell>) -> AnyElement;
+
 pub(in crate::shell) struct Tools {
+    /// Drawn in the card, and in the middle.
+    #[cfg(test)]
+    pub(super) drawn: [Option<Drawing>; 2],
     /// What the card shows.
     pub(super) tool: Tool,
     /// How far the card has come out of the line.
@@ -167,7 +175,7 @@ pub(in crate::shell) struct Tools {
     over: bool,
     near: Near,
     wake: Option<(Instant, gpui::Task<()>)>,
-    pins: Vec<Tool>,
+    pub(super) pins: Vec<Tool>,
     /// The person's presses to keep or hide it, and the last one saved. A
     /// newer press takes the place of one that still waits.
     pub(super) presses: usize,
@@ -193,6 +201,8 @@ impl Tools {
             }
         };
         Self {
+            #[cfg(test)]
+            drawn: [None; 2],
             tool: Tool::Home,
             out: way(!hidden),
             kept: way(!hidden),
@@ -330,6 +340,10 @@ impl Shell {
 
     /// What stands in the card, as a column of the card's width and height.
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        if let Some(draw) = self.tools.drawn[0] {
+            return draw(self, size::card(), window, cx);
+        }
         match tool {
             Tool::Home => self.home_card(window, cx),
             Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
