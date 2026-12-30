@@ -28,6 +28,7 @@ pub use definition::Definition;
 pub use flight::{leads_on, Flight, Flights};
 pub use market::Market;
 pub use meet::{Meet, Side};
+pub(crate) use panel::is_house;
 pub use panel::{Fact, Panel, PanelKind, Person, Spot, Watch};
 pub use pictures::Seen;
 pub use place::Place;

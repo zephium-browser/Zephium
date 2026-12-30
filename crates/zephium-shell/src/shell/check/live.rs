@@ -204,6 +204,11 @@ impl<H: Capture> Check<'_, H> {
                 Some((words, other)) => (words, Some(other)),
                 None => (words, None),
             };
+            // "one > images" has all of them shown, and one of them opened.
+            let (words, wall) = match words.split_once(" > ") {
+                Some((words, wall)) => (words, Some(wall)),
+                None => (words, None),
+            };
             // "-words" are such that nobody wrote.
             let (words, meant) = match words.strip_prefix('-') {
                 Some(words) => (words, Met::Nothing),
@@ -246,6 +251,10 @@ impl<H: Capture> Check<'_, H> {
                     continue;
                 }
             }
+            if let Some(wall) = wall {
+                self.wall(n, wall).await?;
+                continue;
+            }
             // What does not fit in the window stands further down.
             let further = self.update(|s, _, cx| {
                 let canvas = s.canvas.read(cx);
@@ -278,6 +287,68 @@ impl<H: Capture> Check<'_, H> {
             }
         }
         Ok(())
+    }
+
+    /// Shows all pictures or videos of what was found, opens the page of one
+    /// with the keyboard, and goes back one step at a time.
+    async fn wall(&mut self, n: usize, wall: &str) -> Result<()> {
+        use zephium_search::form::Grow;
+        let of = match wall {
+            "videos" => Grow::Videos,
+            _ => Grow::Images,
+        };
+        let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
+        self.cx.update(|w, cx| map.focus(w, cx))?;
+        let start = Instant::now();
+        let first = self.update(|s, _, cx| {
+            s.search.update(cx, |l, cx| l.grow(of, cx));
+            s.search.read(cx).wall_state().map(|(_, count)| count)
+        })?;
+        self.pause(450).await;
+        self.picture(&format!("live-{n:02}-o-{wall}-first"), None)
+            .await?;
+        self.until(20, |s, cx| s.search.read(cx).wall_came().is_some())
+            .await;
+        let came = self.update(|s, _, cx| s.search.read(cx).wall_came())?;
+        println!("WALL_MS {n} {}", start.elapsed().as_millis());
+        self.pause(2500).await;
+        let all = self.update(|s, _, cx| s.search.read(cx).wall_state())?;
+        let all = all.map(|(_, count)| count);
+        println!("SEEN search {n} {wall} {first:?} and then {all:?}, {came:?}");
+        record(&format!("live {wall} of search {n}"), came == Some(true));
+        self.picture(&format!("live-{n:02}-p-{wall}"), None).await?;
+        self.key("down")?;
+        self.key("down")?;
+        if of == Grow::Images {
+            self.key("enter")?;
+            self.pause(2500).await;
+            self.picture(&format!("live-{n:02}-q-{wall}-large"), None)
+                .await?;
+        }
+        self.key("enter")?;
+        let opened = self
+            .until(20, |s, cx| {
+                let seated = s.search.read(cx).seated();
+                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            })
+            .await;
+        record(&format!("live page of the {wall} {n}"), opened);
+        self.pause(3000).await;
+        self.picture(&format!("live-{n:02}-r-{wall}-page"), None)
+            .await?;
+        self.update(|s, w, cx| s.command(Command::Close, w, cx))?;
+        self.pause(1200).await;
+        let back = self.update(|s, _, cx| s.search.read(cx).is_spread())?;
+        self.picture(&format!("live-{n:02}-s-{wall}-back"), None)
+            .await?;
+        for _ in 0..2 {
+            self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+            self.pause(900).await;
+        }
+        let gone = self.update(|s, _, cx| s.search.read(cx).wall_state().is_none())?;
+        record(&format!("live {wall} {n} left again"), back && gone);
+        self.picture(&format!("live-{n:02}-t-{wall}-closed"), None)
+            .await
     }
 
     /// Opens the first page of the list beside it, as a word to it does.

@@ -475,10 +475,12 @@ function results(engine, tileLimit) {
       select(link, "[itemprop=publisher],[data-attrid=source],.VuuXrf,.notranslate span")) || select(card, layout.site));
     const site = siteNode && !omit(siteNode) ? words(siteNode, 100, null, hiddenText) : "";
     // Beside its title a video or a post names who made it, where and when.
+    // Among videos only that stands on a line of its own, under what is said.
+    const maker = !page && select(card, ".gqF9jc");
     let beside = "";
     for (let i = 0; !page && !beside && i < 2; i++) {
       let named = false;
-      lines(parts(i ? card : link, 2048), (text) => {
+      lines(parts(maker || (i ? card : link), 2048), (text) => {
         const own = !named && apply(cut, text, [0, 300]) === title;
         if (own) named = true;
         else if (text !== clock && apply(test, /[\p{L}\p{N}]/u, [text]) && beside.length + text.length < 300) beside += (beside && " · ") + text;

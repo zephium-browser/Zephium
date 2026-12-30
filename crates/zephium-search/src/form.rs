@@ -472,6 +472,9 @@ impl Sort {
                 false => Self::Question,
             };
         }
+        if sheet.thing && crate::answers::is_house(about) {
+            return Self::Company;
+        }
         match sheet.thing || sheet.official {
             true => Self::Thing,
             false => Self::Question,

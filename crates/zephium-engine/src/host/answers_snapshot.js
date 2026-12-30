@@ -403,7 +403,7 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
     return {
       name: read(one, ".gkQHve", 256), price: seen(".lmQWe"), note: seen(".FG68Ac"),
       rating: seen(".yi40Hd"), raters: seen(".RDApEe"),
-      picture: (whole ? source : thumb(img)) || undefined,
+      picture: (whole ? source : photo(img) || thumb(img)) || undefined,
     };
   });
   if (goods.length) add({ kind: "goods", all: goods });

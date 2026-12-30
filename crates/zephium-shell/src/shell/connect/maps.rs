@@ -24,6 +24,8 @@ pub(in crate::shell) struct Map {
     answered: Option<zephium_search::ResultsPage>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
+    /// Reads all the pictures or videos of what was found.
+    spreads: Option<Task<()>>,
 }
 
 /// Searches put beside each other or taken apart, until the workspace has
@@ -402,6 +404,14 @@ impl Shell {
             self.enqueue(m::Ask::Compare(cards, on));
         }
     }
+    /// The cards kept from the current search, each with what it came from.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn kept(&self) -> impl Iterator<Item = (u64, CardId)> + '_ {
+        let current = self.connected.map.current;
+        current
+            .into_iter()
+            .flat_map(|id| self.store.state.canvas.kept(id))
+    }
     pub(super) fn open_run_map(&mut self, id: CardId, cx: &mut Context<Self>) {
         if self.current_search(id) {
             return self.show_search(cx);
@@ -518,7 +528,7 @@ impl Shell {
             return;
         }
         let layer = self.search.read(cx);
-        let subject = layer.subject_of(id).cloned();
+        let subject = layer.subject_for(id, selected.as_ref()).cloned();
         // It lies with its search unless it was let go somewhere else.
         let mut pos = None;
         if let search::Wish::Lay(point) = e.wish {
@@ -558,7 +568,7 @@ impl Shell {
                         || !s
                             .search
                             .read(cx)
-                            .subject_of(id)
+                            .subject_for(id, Some(&link))
                             .is_some_and(|current| current.contains_action(&link))
                     {
                         return s.page_came(key, None, w, cx);
@@ -625,6 +635,32 @@ impl Shell {
             title: e.title.to_string(),
         };
         self.save_result(id, e.key, e.wish, page, pos, cx);
+    }
+
+    /// Reads the rest of a branch for the wall it has become.
+    pub(in crate::shell) fn read_spread(&mut self, e: &search::Spread, cx: &mut Context<Self>) {
+        let kind = match e.of {
+            zephium_search::form::Grow::Videos => zephium_search::Kind::Video,
+            _ => zephium_search::Kind::Image,
+        };
+        let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);
+        self.connected.map.spreads = Some(cx.spawn(async move |this, cx| {
+            let found = match host {
+                Some(host) => host.spread(&subject, kind).await.ok(),
+                None => None,
+            };
+            let found = match found {
+                Some((spread, subject)) => {
+                    let prepare = async move { (spread.pieces, Prepared::new(subject)) };
+                    Some(cx.background_executor().spawn(prepare).await)
+                }
+                None => None,
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.search
+                    .update(cx, |layer, cx| layer.fill_wall(ticket, found, cx));
+            });
+        }));
     }
 
     /// Makes a card of something that was found. It stays tied to what it

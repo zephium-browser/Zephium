@@ -303,7 +303,7 @@ pub(super) struct Laid {
     /// The page that was closed, on its way back there.
     pub goes: Option<Goes>,
     /// It was closed just now.
-    is_back: bool,
+    pub is_back: bool,
 }
 
 /// A closed page is whole until it is nearly back.
@@ -388,7 +388,7 @@ pub(super) fn told_key(of: u64, told: super::form::Told) -> u64 {
 }
 
 /// After which part of its time something has gone `part` of its way.
-fn when_settled(part: f32) -> f32 {
+pub(super) fn when_settled(part: f32) -> f32 {
     let (mut from, mut to) = (0., 1.);
     for _ in 0..16 {
         let middle = (from + to) / 2.;
@@ -525,14 +525,14 @@ impl SearchLayer {
 
     /// A page lies open beside the list.
     pub(super) fn is_beside(&self) -> bool {
-        self.laid.main.is_some()
+        self.laid.main.is_some() || self.has_wall()
     }
 
     /// The page beside the list is laid out for its place there, and not made
     /// smaller.
     pub fn seated(&self) -> Option<(CardId, f32)> {
         let (card, _) = self.laid.main?;
-        self.is_beside().then(|| (card, self.page_size().x))
+        Some((card, self.page_size().x))
     }
 
     /// The size of a page beside the list, so that both fill the window and
@@ -646,6 +646,7 @@ impl SearchLayer {
     /// band, where there is another. Its place closes only while nobody has
     /// begun to look around.
     pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
+        self.walls.lacks(url);
         if self.laid.awaited {
             return self.lay(cx);
         }
@@ -953,7 +954,11 @@ impl SearchLayer {
         }
         let pages = || self.opened_from(&now.row).filter(|p| !p.placed);
         let front = pages().find(|p| Some(p.card) == self.front);
-        let page = front.or_else(|| pages().next())?;
+        let page = match self.has_wall() {
+            // It lies under the one that was opened last, or over all of them.
+            true => front.filter(|_| !self.walls.is_front())?,
+            false => front.or_else(|| pages().next())?,
+        };
         Some((page.card, page.key))
     }
 
@@ -995,7 +1000,7 @@ impl SearchLayer {
             true => self.lay_both(cx),
             false if self.now.is_none() => None,
             false if has_steps => self.lay_steps(cx),
-            false => match self.lay_form(main.is_some(), cx) {
+            false => match self.lay_form(main.is_some() || self.has_wall(), cx) {
                 Some(place) => Some(place),
                 None => {
                     self.laid.slim = model::SLIM;
@@ -1011,9 +1016,9 @@ impl SearchLayer {
         let others: Vec<CardId> = pages.filter(|c| Some(*c) != main).collect();
         // The other pages lie under it, small.
         let under = place.as_mut().map_or(Point::default(), |place| {
-            let under = match main {
-                Some(_) => Point::new(place.beside.origin.x, place.beside.end().y + 2. * SEAT_GAP),
-                None => Point::new(0., place.size.y + 2. * SEAT_GAP),
+            let under = match place.beside.size.y > 0. {
+                true => Point::new(place.beside.origin.x, place.beside.end().y + 2. * SEAT_GAP),
+                false => Point::new(0., place.size.y + 2. * SEAT_GAP),
             };
             let high = match note {
                 Some(_) => OPEN_NOTE.y,
@@ -1160,6 +1165,7 @@ impl SearchLayer {
             .chain(self.laid.earlier.iter().map(|(r, _)| at(r)))
             .fold(0., f32::max);
         self.name_spots();
+        self.arrange_wall(cx);
         let is_same = was.is_some() && self.laid.form.is_some();
         self.set_off(before, was, cx);
         if main.is_some() {
@@ -1168,7 +1174,8 @@ impl SearchLayer {
         if comes.is_some() {
             self.laid.grows = comes;
         }
-        if let Some((card, key)) = stood.filter(|_| main.is_none() && is_same) {
+        let closes = main.is_none() && is_same && !self.walls.is_front();
+        if let Some((card, key)) = stood.filter(|_| closes) {
             self.laid.is_back = true;
             let from = self.canvas.read(cx).shown(crate::shell::canvas_id(card));
             let ways = from.zip(self.slot_of(key));
@@ -1554,6 +1561,7 @@ impl SearchLayer {
             .spots
             .iter()
             .any(|(s, i, _)| (*s, *i) == (spot, id))
+            || matches!(spot, Spot::Piece(i) if self.piece(i).is_some_and(|p| key(&p.id) == id))
     }
 
     /// Whether something still glides. Forgets where it came from once it is
@@ -1683,6 +1691,7 @@ impl SearchLayer {
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {
         let spots = self.laid.spots.iter();
         let mut spots = spots.filter(|(spot, ..)| self.thing(*spot).is_some_and(|t| t.0 == wanted));
-        spots.next().map(|(_, _, r)| self.world(*r))
+        let slot = spots.next().map(|(_, _, r)| self.world(*r));
+        slot.or_else(|| self.slot_in_wall(wanted))
     }
 }

@@ -825,6 +825,95 @@ pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// All pictures of what was found, from a saved tab: `<name>-images.wall`
+/// beside the saved pages. It opens, fills, is scrolled, one of it is looked
+/// at, and it closes.
+pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let press = std::env::var("ZEPHIUM_PRESS").unwrap_or_default();
+    let frames = std::env::var("ZEPHIUM_FRAMES").ok();
+    let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
+    let of = match press.as_str() {
+        "Videos" => Grow::Videos,
+        _ => Grow::Images,
+    };
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        still(shots)?;
+        let original = found(name)?;
+        ask(shots.bench, name, None)?;
+        // The bench's own reads for nobody.
+        let reader = zephium_host::cards::public_pictures();
+        let reader = tokio::runtime::Handle::current().block_on(reader);
+        let reader = reader.with_films(true);
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.set_reader(Some(reader));
+                layer.lay_again(cx);
+            });
+        })?;
+        shots.take(&format!("{name}-1"))?;
+        let moves = |shots: &mut Shots| {
+            shots.bench.update(|s, _, cx| {
+                let tension = zephium_ui::motion::PANE;
+                s.set_travel(zephium_ui::motion::settle_time(tension), cx);
+            })
+        };
+        moves(shots)?;
+        let act = |shots: &mut Shots,
+                   step: &str,
+                   act: &dyn Fn(
+            &mut search::SearchLayer,
+            &mut gpui::Context<search::SearchLayer>,
+        )| {
+            let began = std::time::Instant::now();
+            zephium_canvas::clock::hold(Some(began));
+            shots
+                .bench
+                .update(|s, _, cx| s.search.update(cx, |layer, cx| act(layer, cx)))?;
+            moment(shots, &format!("{name}-{step}"), frames, began)
+        };
+        act(shots, "2", &|layer, cx| layer.grow(of, cx))?;
+        shots.take(&format!("{name}-3"))?;
+        let ticket = shots
+            .bench
+            .update(|s, _, cx| s.search.read(cx).wall_state())?;
+        let Some((ticket, count)) = ticket else {
+            println!("{name}: no wall");
+            continue;
+        };
+        let file = captures().join("tabs").join(format!("{name}-images.wall"));
+        if let (Grow::Images, Ok(tab)) = (of, std::fs::read_to_string(file)) {
+            let page = HiddenPage {
+                reader: &Saved(format!("<main></main>{tab}"), None),
+                engine: original.engine().unwrap_or(SearchEngine::Google),
+            };
+            let spread = page.spread(&original, zephium_search::Kind::Image);
+            let (spread, subject) = tokio::runtime::Handle::current().block_on(spread)?;
+            let urls = spread.pieces.iter().take(60);
+            let urls = urls.filter_map(|p| Some(p.picture.as_ref()?.url.clone()));
+            let looks = pictures_at(name, urls.collect(), 480);
+            println!("{name}: {count} and {} more", spread.pieces.len());
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| {
+                    for (url, image) in looks {
+                        layer.prime(url, image, cx);
+                    }
+                    let found = search::reads::Prepared::new(subject);
+                    layer.fill_wall(ticket, Some((spread.pieces, found)), cx);
+                });
+            })?;
+            shots.take(&format!("{name}-4"))?;
+            act(shots, "5", &|layer, cx| layer.press_piece(1, cx))?;
+            shots.take(&format!("{name}-6"))?;
+            act(shots, "7", &|layer, cx| _ = layer.step_out(cx))?;
+        }
+        act(shots, "8", &|layer, cx| _ = layer.step_out(cx))?;
+        shots.take(&format!("{name}-9"))?;
+    }
+    Ok(())
+}
+
 /// A long list grown in its place, and a page opened beside another.
 pub(super) fn steps(shots: &mut Shots) -> anyhow::Result<()> {
     still(shots)?;

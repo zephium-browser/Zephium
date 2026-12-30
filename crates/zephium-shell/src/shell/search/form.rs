@@ -15,9 +15,9 @@ use zephium_host::cards::runs::regional;
 use zephium_search::form::{At, Computer, Does, Form, Kind, Large, Sort};
 use zephium_search::{Clip, Page};
 use zephium_ui::parts::found::{
-    day_line, width, Chip, ClipCard, Crest, Facts, Foot, Limb, Line, Loud, Named, Part, Passage,
-    Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing, Standings,
-    Still, Tile, VersusRow, Way, Words,
+    day_line, width, Chip, ClipCard, Crest, Facts, Foot, Goods, Limb, Line, Loud, Named, Part,
+    Passage, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing,
+    Standings, Still, Tile, VersusRow, Way, Words,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::text;
@@ -44,10 +44,14 @@ pub(super) enum View {
     Clip,
     /// Only its still and its name.
     Seen,
+    /// What a branch is called that goes on when it is pressed.
+    Limb,
     Quote(SharedString),
     Line,
     Story,
     Tile,
+    /// The same, with its picture large.
+    Goods,
     Chip,
     Set,
     Meet,
@@ -452,8 +456,15 @@ impl SearchLayer {
             let wide = if has_aside { was.asked } else { frame.left };
             vec![self.question_head(&form, sheet, was.frame, wide, cx)]
         };
-        let branches = form.branches.iter();
-        limbs.extend(branches.map(|branch| self.form_limb(&form, branch, frame, sheet, cx)));
+        // All of the one that has grown is there.
+        let branches = form.branches.iter().enumerate();
+        let branches = branches.filter(|(_, branch)| !self.has_grown(branch.grows));
+        let first = limbs.len();
+        let branches: Vec<_> = branches.collect();
+        for (_, branch) in &branches {
+            limbs.push(self.form_limb(&form, branch, frame, sheet, cx));
+        }
+        let branches: Vec<usize> = branches.iter().map(|(i, _)| *i).collect();
         if let Some((_, open)) = self.laid.main {
             for limb in &mut limbs {
                 self.keep_seen(limb, open);
@@ -472,7 +483,6 @@ impl SearchLayer {
             blocks: blocks.iter().map(|b| (b.air, b.high)).collect(),
             limbs: limbs.iter().map(rows).collect(),
         });
-        let first = limbs.len() - form.branches.len();
         let mut out = Formed {
             form,
             frame,
@@ -495,13 +505,32 @@ impl SearchLayer {
                 continue;
             }
             if let Some(i) = i.checked_sub(first) {
-                out.told.push((Told::Limb(i), at.name));
+                self.name_limb(&mut out, branches[i], at.name, cx);
             }
             for (row, at) in limb.rows.into_iter().zip(&at.rows) {
                 out.put(row, at.origin);
             }
         }
         out
+    }
+
+    /// Over a branch stands what it is called. One of which there is more
+    /// leads there.
+    fn name_limb(&self, out: &mut Formed, i: usize, at: Rect, cx: &App) {
+        let branch = &out.form.branches[i];
+        if !branch.grows.is_some_and(|of| self.may_grow(of)) {
+            return out.told.push((Told::Limb(i), at));
+        }
+        let limb = Limb {
+            name: branch.name.clone().into(),
+            grows: true,
+            shelf: Shelf::default(),
+            scale: Scale(1.),
+        };
+        let (x, y) = Limb::AROUND;
+        let wide = limb.width(cx) + 2. * x;
+        let at = Rect::new(at.origin.x - x, at.origin.y - y, wide, at.size.y + 2. * y);
+        out.spots.push((Spot::Grow(i), at, View::Limb));
     }
 
     /// What is open beside it is among the first of its branch.
@@ -636,7 +665,7 @@ impl SearchLayer {
             if at.rows.is_empty() {
                 continue;
             }
-            out.told.push((Told::Limb(i), at.name));
+            self.name_limb(&mut out, i, at.name, cx);
             if limb.stem {
                 let x = at.name.origin.x + 5.;
                 let end = |row: &Rect| Point::new(x + Part::STEM - 8., row.center().y);
@@ -1034,6 +1063,16 @@ impl SearchLayer {
         self.laid.below.iter().enumerate().map(foot).collect()
     }
 
+    /// What of it is sold can be shown.
+    fn seen_wares(&self, branch: &zephium_search::form::Branch, sheet: &Sheet) -> Vec<At> {
+        let is_seen = |at: &&At| {
+            let At::Ware(i) = at else { return false };
+            let ware = sheet.wares.get(*i).and_then(|ware| ware.picture.as_ref());
+            ware.is_some_and(|picture| self.reads.may_come(&picture.url))
+        };
+        branch.items.iter().filter(is_seen).copied().collect()
+    }
+
     /// One branch with all its rows. How many of them stand is decided with
     /// the others.
     fn form_limb(
@@ -1165,6 +1204,15 @@ impl SearchLayer {
                     .collect();
                 out.stem = true;
                 out.least = 3;
+            }
+            Kind::Wares if !frame.slim && self.seen_wares(branch, sheet).len() >= 3 => {
+                let across = if right > 420. { 3 } else { 2 };
+                let wide = cells(across, 1.)[0].size.x;
+                let high = Goods::height(wide);
+                let seen = self.seen_wares(branch, sheet).into_iter();
+                let place = |(at, place): (At, Rect)| Some((spot(&at)?, place, View::Goods));
+                let row = seen.zip(cells(across, high)).filter_map(place).collect();
+                out.rows.push(Block::row(high, row));
             }
             Kind::Where | Kind::Wares => {
                 let across = match branch.kind {
@@ -1796,6 +1844,9 @@ impl SearchLayer {
             View::Shot => {
                 let Spot::Shot(i) = spot else { return None };
                 let shot = sheet.shots.get(*self.laid.band.get(i)?)?;
+                if self.walls.carry(&shot.id) {
+                    return None;
+                }
                 let leads = shot.page.as_ref().map_or(&shot.name, |(_, title)| title);
                 let el = Shot {
                     picture: self.picture(Some(&shot.picture)),
@@ -1804,6 +1855,17 @@ impl SearchLayer {
                     scale,
                 };
                 (el.into_any_element(), shot.name.clone().into())
+            }
+            View::Limb => {
+                let Spot::Grow(i) = spot else { return None };
+                let name: SharedString = formed.form.branches.get(i)?.name.clone().into();
+                let el = Limb {
+                    name: name.clone(),
+                    grows: true,
+                    shelf,
+                    scale,
+                };
+                (el.into_any_element(), format!("All {name}").into())
             }
             View::Press(words, sign, main) => {
                 let el = Press {
@@ -1848,7 +1910,7 @@ impl SearchLayer {
             View::Clip => {
                 let Spot::Side(_, i) = spot else { return None };
                 let clip = sheet.clips.get(i)?;
-                let mut card: ClipCard = self.clip_card(clip, self.still_of(clip), shelf, scale);
+                let mut card: ClipCard = self.clip_card(clip, self.still_here(clip), shelf, scale);
                 card.wide = words;
                 card.icon = card.icon.map(tuned);
                 let name = card.title.clone();
@@ -1857,7 +1919,7 @@ impl SearchLayer {
             View::Seen => {
                 let Spot::Side(_, i) = spot else { return None };
                 let clip = sheet.clips.get(i)?;
-                let card = self.clip_card(clip, self.still_of(clip), shelf, scale);
+                let card = self.clip_card(clip, self.still_here(clip), shelf, scale);
                 let el = Seen {
                     title: card.title.clone(),
                     length: card.length,
@@ -1889,6 +1951,11 @@ impl SearchLayer {
                 tile.icon = tile.icon.map(tuned);
                 let name = tile.name.clone();
                 (tile.into_any_element(), name)
+            }
+            View::Goods => {
+                let tile = self.tile(sheet, spot, room.x, shelf, scale)?;
+                let name = tile.name.clone();
+                (tile.shown().into_any_element(), name)
             }
             View::Chip => {
                 let Spot::Cast(i) = spot else { return None };
@@ -1922,6 +1989,14 @@ impl SearchLayer {
             }
             View::Foot => return None,
         })
+    }
+
+    /// The still of a clip in its branch, unless it is on its way.
+    fn still_here(&self, clip: &Clip) -> Still {
+        match self.walls.carry(&clip.id) {
+            true => Still::Away,
+            false => self.still_of(clip),
+        }
     }
 
     fn large(&self, formed: &Formed, spot: Spot, sheet: &Sheet) -> Option<(Still, SharedString)> {
@@ -2060,6 +2135,7 @@ impl SearchLayer {
                 | View::Rate
                 | View::Part
                 | View::Chip
+                | View::Limb
                 | View::Way
                 | View::Go(_)
                 | View::Foot => format!("{view:?} {}", at.size.y),

@@ -18,6 +18,7 @@ mod spans;
 mod steps;
 mod things;
 mod versus;
+mod wall;
 mod watch;
 
 pub use cable::{cables, paint_cable, Cable};
@@ -25,8 +26,8 @@ pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
 pub use form::{
-    day_line, Chip, Crest, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote, Rate, Seen,
-    SetPage, Social, Standing, Standings, Tile, Words,
+    day_line, Chip, Crest, Goods, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote,
+    Rate, Seen, SetPage, Social, Standing, Standings, Tile, Words,
 };
 pub use held::{below, cell, Held, HeldName, DRAWN};
 pub use order::Order;
@@ -39,6 +40,7 @@ pub use spans::Span;
 pub use steps::{Film, Needs, OneStep, StepCard};
 pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
+pub use wall::{WallButton, WallName, WallTold};
 pub use watch::ClipCard;
 
 use std::sync::Arc;

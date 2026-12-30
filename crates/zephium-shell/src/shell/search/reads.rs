@@ -202,6 +202,21 @@ impl Reads {
         }
     }
 
+    /// Lets go of these at once.
+    pub(super) fn forget(
+        &mut self,
+        urls: impl Iterator<Item = Url>,
+        cx: &mut Context<SearchLayer>,
+    ) {
+        for url in urls {
+            self.release(std::iter::once(&url));
+            self.used.remove(&url);
+            if let Some(old) = self.ready.remove(&url) {
+                cx.drop_image(old.image, None);
+            }
+        }
+    }
+
     pub(super) fn leave(&mut self, card: Option<CardId>, cx: &mut Context<SearchLayer>) {
         if let Some(id) = card {
             self.previous
@@ -259,6 +274,11 @@ impl Reads {
     /// It is there or on its way.
     pub fn awaits(&self, url: &Url) -> bool {
         self.ready.get(url).is_some() || self.coming.contains_key(url)
+    }
+
+    /// It is there, or it can be asked for and nobody said no.
+    pub fn may_come(&self, url: &Url) -> bool {
+        self.awaits(url) || self.reader.is_some() && !self.failed.contains(url)
     }
 
     /// A picture that is there.
@@ -405,11 +425,13 @@ impl SearchLayer {
         self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
-            .chain(sheet.wares.iter().map(|ware| &ware.picture))
             .chain(sheet.brought.iter().map(|it| &it.page.picture))
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
+        }
+        for ware in sheet.wares.iter().filter_map(|w| w.picture.as_ref()) {
+            self.load(&ware.url, 400, cx);
         }
     }
 
@@ -500,6 +522,7 @@ impl SearchLayer {
                 match image {
                     Some(mut ready) => {
                         ready.since = Some(Instant::now());
+                        this.walls.knows(&url);
                         this.reads.keep(url, ready, cx);
                         if this.laid.awaited {
                             this.lay(cx);

@@ -62,7 +62,10 @@ impl Shell {
             when(self.writes_aside(window, cx), Layer::Aside),
             when(writes || self.card_over(), Layer::Card),
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
-            when(self.page_beside(cx).is_some(), Layer::Beside),
+            when(
+                self.page_beside(cx).is_some() || self.has_wall(cx),
+                Layer::Beside,
+            ),
             when(steps, Layer::Steps),
             when(reads, Layer::Reading),
             when(self.front.find.is_some(), Layer::Find),

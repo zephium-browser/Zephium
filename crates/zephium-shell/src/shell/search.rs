@@ -10,6 +10,7 @@
 
 mod draw;
 mod form;
+mod gallery;
 mod hand;
 mod ink;
 mod keys;
@@ -23,6 +24,7 @@ mod steps;
 mod told;
 mod weather;
 
+pub(super) use gallery::Spread;
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
 pub(super) use pair::{Compare, Paired, Unlike};
@@ -317,6 +319,7 @@ pub struct SearchLayer {
     picked: Vec<several::Picked>,
     /// The notes about them.
     notes: HashMap<CardId, Note>,
+    walls: gallery::Walls,
 }
 
 /// What stands for a result here, and for its card on the canvas.
@@ -366,6 +369,7 @@ impl SearchLayer {
             next_to: None,
             picked: Vec::new(),
             notes: HashMap::new(),
+            walls: Default::default(),
         }
     }
 
@@ -454,6 +458,7 @@ impl SearchLayer {
         self.picked.clear();
         self.slow = None;
         let marks = self.marks_of_now();
+        self.drop_walls(cx);
         self.leave_other(cx);
         self.leads.stop();
         self.reads.leave(self.card(), cx);
@@ -711,11 +716,13 @@ impl SearchLayer {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.drop_walls(cx);
         self.reads.leave(self.card(), cx);
         self.clear(cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.drop_walls(cx);
         self.reads.clear(&[], cx);
         for mark in self.trail.drain(..).flat_map(|row| row.marks) {
             cx.drop_image(mark, None);
@@ -810,6 +817,7 @@ impl SearchLayer {
             return;
         }
         if open {
+            self.drop_walls(cx);
             self.reads.clear(&[], cx);
             self.now = None;
             self.slow = None;
@@ -826,6 +834,7 @@ impl SearchLayer {
     /// Puts a page of the open search beside its list, in front of others.
     pub(super) fn put_beside(&mut self, page: CardId, cx: &mut Context<Self>) {
         self.front = Some(page);
+        self.walls.under();
         self.lay(cx);
     }
 

@@ -22,7 +22,8 @@ pub struct Spread {
 #[derive(Clone)]
 pub struct Piece {
     pub id: String,
-    pub url: Url,
+    /// The page it is on, where that is known.
+    pub url: Option<Url>,
     pub title: String,
     pub site: String,
     /// What is known of it where it is a video.
@@ -31,6 +32,8 @@ pub struct Piece {
     pub picture: Option<Picture>,
     /// The picture itself, where its site has it.
     pub full: Option<Url>,
+    /// How many points that one is wide.
+    pub wide: Option<u32>,
     /// Its colour, for the time until it is there.
     pub tint: Option<[u8; 3]>,
 }
@@ -39,30 +42,41 @@ impl Piece {
     pub fn of_clip(clip: &crate::Clip) -> Self {
         Self {
             id: clip.id.clone(),
-            url: clip.url.clone(),
+            url: Some(clip.url.clone()),
             title: clip.title.clone(),
             site: clip.site.clone(),
             clip: Some(Arc::new(clip.clone())),
             picture: clip.picture.clone(),
             full: None,
+            wide: None,
             tint: None,
         }
     }
 
-    /// One the page of results has already, with the page it is from.
-    pub fn of_shot(shot: &crate::Shot) -> Option<Self> {
-        let (url, title) = shot.page.clone()?;
-        let host = url.host_str().unwrap_or_default();
-        Some(Self {
-            id: shot.picture.url.to_string(),
+    /// One the page of results has already.
+    pub fn of_shot(shot: &crate::Shot) -> Self {
+        let (url, title) = shot.page.clone().unzip();
+        let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
+        Self {
+            id: shot.id.clone(),
             site: host.trim_start_matches("www.").to_owned(),
+            title: title.unwrap_or_else(|| shot.name.clone()),
             url,
-            title,
             clip: None,
             picture: Some(shot.picture.clone()),
             full: None,
+            wide: None,
             tint: None,
-        })
+        }
+    }
+
+    /// Whether both show the same.
+    pub fn is(&self, other: &Self) -> bool {
+        let same = |of: fn(&Self) -> Option<&Url>| of(self).is_some() && of(self) == of(other);
+        let picture = |piece: &Self| piece.picture.as_ref().map(|p| p.url.clone());
+        same(|piece| piece.url.as_ref())
+            || picture(self).is_some() && picture(self) == picture(other)
+            || self.clip.is_some() && self.title == other.title
     }
 
     /// How wide it is for its height.
@@ -122,7 +136,7 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
         });
         Some(Piece {
             id: picture.to_string(),
-            url: public(&raw.url)?,
+            url: Some(public(&raw.url)?),
             title: words(&raw.title, 300),
             site: words(&raw.site, 100),
             clip: None,
@@ -133,6 +147,7 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
                 shape: None,
             }),
             full: raw.full.and_then(|full| public(&full)),
+            wide: Some(raw.width),
             tint,
         })
     };

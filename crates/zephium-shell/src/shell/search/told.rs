@@ -292,6 +292,19 @@ impl SearchLayer {
         }
     }
 
+    /// What the pages of the open search show of themselves.
+    pub(super) fn told_pictures(&self, sheet: &Sheet) -> Vec<Url> {
+        let leads = sheet.pages.iter().filter_map(|page| self.lead(page));
+        let urls = leads.flat_map(|lead| match lead {
+            Lead::Told { told, picture, .. } => {
+                let own = picture.there().map(|(url, _)| url.clone());
+                [own, told.mark.clone()]
+            }
+            _ => [None, None],
+        });
+        urls.flatten().collect()
+    }
+
     /// What it says, or that it says nothing. Its picture comes after its
     /// words.
     pub(super) fn hears(
