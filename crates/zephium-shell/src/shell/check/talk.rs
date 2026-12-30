@@ -372,7 +372,13 @@ impl<H: Capture> Check<'_, H> {
         )
         .await?;
         let (answer, expected) = self.update(|s, _, cx| {
-            ensure!(s.answer_layer.read(cx).is_empty(), "page run on canvas");
+            // What they asked the canvas before stands there still.
+            let shown = s.answer_layer.read(cx).place().map(|(card, _)| card);
+            let mut runs = s.store.state.runs.entries.values();
+            ensure!(
+                !runs.any(|r| r.beside && r.answer.is_some() && r.answer == shown),
+                "page run on canvas"
+            );
             let row = s
                 .store
                 .state
