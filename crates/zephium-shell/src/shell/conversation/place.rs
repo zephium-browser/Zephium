@@ -214,6 +214,11 @@ impl Shell {
             folded(grows, self.field_wide(), row)
         });
         let line_high = text::body().line;
+        let hidden = spoken.is_some() && !writes;
+        let end = match spoken.is_some() {
+            true => space::s8(),
+            false => size::control_m() + edge * 2.,
+        };
         let corner = radius::card();
         Some(
             div()
@@ -226,20 +231,16 @@ impl Shell {
                 .bg(look.fill.quiet)
                 .lit(corner, look.edge(Relief::Field, Reach::Control))
                 .capture_key_down(cx.listener(Self::talk_key))
-                .when(writes || spoken.is_none(), |el| {
-                    let end = if spoken.is_some() {
-                        space::s8()
-                    } else {
-                        size::control_m() + edge * 2.
-                    };
-                    el.child(
-                        div()
-                            .pl(space::s8())
-                            .pr(end)
-                            .py((size::control_l() - line_high) / 2.)
-                            .child(inline::field(line, creature::ask())),
-                    )
-                })
+                .child(
+                    div()
+                        .pl(space::s8())
+                        .pr(end)
+                        .py((size::control_l() - line_high) / 2.)
+                        // It keeps the keyboard, also while the voice is seen
+                        // in its place.
+                        .when(hidden, |el| el.absolute().inset_0().opacity(0.))
+                        .child(inline::field(line, creature::ask())),
+                )
                 .children(spoken)
                 .when(!along.is_empty(), |el| {
                     el.child(
