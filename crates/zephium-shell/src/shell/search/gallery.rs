@@ -516,6 +516,33 @@ impl SearchLayer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn has_large(&self) -> bool {
+        let large = self
+            .walls
+            .open
+            .as_ref()
+            .and_then(|wall| wall.large.as_ref());
+        large.is_some_and(|large| large.turn.to == 1.)
+    }
+
+    /// Shows a picture of the branch large, where all of them are.
+    pub(super) fn show_large(&mut self, i: usize, cx: &mut Context<Self>) {
+        let shot = self.laid.band.get(i).copied();
+        let shot = shot.and_then(|n| self.sheet()?.shots.get(n));
+        let Some(id) = shot.map(|shot| shot.id.clone()) else {
+            return;
+        };
+        if !self.has_grown(Some(Grow::Images)) || !self.is_spread() {
+            self.grow(Grow::Images, cx);
+        }
+        let open = self.walls.open.as_ref();
+        let at = open.and_then(|wall| wall.pieces.iter().position(|piece| piece.id == id));
+        if let Some(at) = at.filter(|_| self.is_spread()) {
+            self.enlarge(at, cx);
+        }
+    }
+
     fn known_wall(&self, of: Grow) -> Option<(Vec<Piece>, Arc<Subject>)> {
         let own = super::place::row_key(&self.now.as_ref()?.row);
         let mut known = self.walls.known.iter();

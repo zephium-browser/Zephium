@@ -512,6 +512,12 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 assert!(layer.wall_key("escape", false, cx) && !layer.is_spread());
                 assert_eq!(there(layer), before);
                 assert!(!layer.step_out(cx) && layer.wall_state().is_none());
+                // One of the branch is large at once, and all are behind it.
+                layer.press(Spot::Shot(1), cx);
+                assert!(layer.is_spread() && layer.has_large());
+                assert!(layer.wall_key("escape", false, cx) && layer.is_spread());
+                assert!(!layer.has_large());
+                assert!(layer.wall_key("escape", false, cx) && !layer.is_spread());
                 // It is known now, and gone with its search.
                 layer.grow(Grow::Images, cx);
                 assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));

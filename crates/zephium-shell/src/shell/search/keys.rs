@@ -274,6 +274,10 @@ impl SearchLayer {
                     cx.emit(Again(next, zephium_search::Depth::Engine));
                 }
             }
+            // Large among all the others, with the way to its page there.
+            Spot::Shot(i) if self.may_grow(zephium_search::form::Grow::Images) => {
+                self.show_large(i, cx)
+            }
             // A picture whose page is not known leads to the engine's own.
             Spot::Shot(_) if !self.has_page(spot) => {
                 if let Some(page) = self.engine_pictures() {
