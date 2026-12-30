@@ -143,22 +143,27 @@ pub(super) struct Drag {
 }
 impl gpui::Render for Drag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.look();
-        div()
-            .flex()
-            .items_center()
-            .gap(space::s12())
-            .px(space::s12())
-            .h(size::control_l())
-            .max_w(size::peek())
-            .bg(look.tone.overlay)
-            .shadow(look.shadow(Depth::Overlay))
-            .lit(radius::row(), look.edge(Relief::Raised, Reach::Panel))
-            .step(text::label())
-            .text_color(look.ink.primary)
-            .child(StandMark::new(self.stand))
-            .child(div().one_line().child(self.title.clone()))
+        pill(self.title.clone(), self.stand, cx)
     }
+}
+
+/// A task in the hand, as one line.
+pub(super) fn pill(title: SharedString, stand: Stand, cx: &App) -> gpui::Div {
+    let look = cx.look();
+    div()
+        .flex()
+        .items_center()
+        .gap(space::s12())
+        .px(space::s12())
+        .h(size::control_l())
+        .max_w(size::peek())
+        .bg(look.tone.overlay)
+        .shadow(look.shadow(Depth::Overlay))
+        .lit(radius::row(), look.edge(Relief::Raised, Reach::Panel))
+        .step(text::label())
+        .text_color(look.ink.primary)
+        .child(StandMark::new(stand))
+        .child(div().one_line().child(title))
 }
 
 /// The mark of a page's site, or that it is a page.
@@ -1036,12 +1041,8 @@ impl Shell {
             .on_drag(
                 Carry::Task(u128::from_be_bytes(id.bytes())),
                 move |_, grip, _, cx| {
-                    let held = cx.new(|_| Drag {
-                        title: title.clone(),
-                        stand: mark,
-                    });
-                    let view = held.clone().into();
-                    let _ = owner.update(cx, |s, cx| s.carry_task(id, view, grip, cx));
+                    let held = cx.new(|_| board::Held::line(title.clone(), mark, grip));
+                    let _ = owner.update(cx, |s, cx| s.carry_task(id, held.clone(), grip, cx));
                     held
                 },
             )

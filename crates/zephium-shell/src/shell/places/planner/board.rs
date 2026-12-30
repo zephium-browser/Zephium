@@ -4,9 +4,9 @@ use super::super::act;
 use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, App,
-    DragMoveEvent, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    canvas, div, point, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, App,
+    DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, RenderImage, SharedString, StatefulInteractiveElement, Styled,
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use zephium_ui::{
@@ -15,7 +15,7 @@ use zephium_ui::{
     parts::{
         beside::{dot, thumb, Days},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, Fold, StandMark, Typed as _, Weight,
+        Button, ButtonKind, ButtonSize, Fold, Stand, StandMark, Typed as _, Weight,
     },
     sign::Sign,
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -33,7 +33,7 @@ pub(super) struct Carried {
     /// It was let go, and keeps its place until the list says so too.
     pub lands: bool,
     /// What the hand holds, where it is, and where in it the pointer is.
-    pub held: Option<gpui::AnyView>,
+    pub held: Option<Entity<Held>>,
     pub at: Point<Pixels>,
     pub grip: Point<Pixels>,
 }
@@ -41,12 +41,13 @@ pub(super) struct Carried {
 /// Let go, it goes from the hand to its place.
 pub(super) struct Landing {
     id: ResourceId,
-    held: gpui::AnyView,
+    held: Entity<Held>,
     from: Point<Pixels>,
     /// Known once the place was drawn. A day takes it where it is.
     to: Rc<Cell<Option<Point<Pixels>>>>,
     /// A card is what lies there. A line in the hand turns into a row.
     card: bool,
+    day: Option<i32>,
     opening: Opening,
 }
 
@@ -56,6 +57,17 @@ const AWAY: usize = usize::MAX;
 /// The card on its way under the pointer.
 pub(super) struct Held {
     title: SharedString,
+    stand: Stand,
+    /// The card it was taken up as, or a line of the list.
+    card: Option<Card>,
+    /// Over the days it makes itself small and hangs under the pointer, so
+    /// the day it would go to can be seen.
+    small: bool,
+    grip: Point<Pixels>,
+}
+
+#[derive(Clone)]
+struct Card {
     picture: Option<Arc<RenderImage>>,
     facts: Facts,
     wide: Pixels,
@@ -99,19 +111,33 @@ impl Facts {
 
 impl gpui::Render for Held {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let foot = self.facts.draw(cx);
+        let title = self.title.clone();
+        if self.small {
+            let hangs = self.grip + point(space::s8(), space::s16());
+            let line = draw::pill(title, self.stand, cx);
+            return div().pl(hangs.x).pt(hangs.y).child(line);
+        }
+        let Some(card) = &self.card else {
+            return draw::pill(title, self.stand, cx);
+        };
         let look = cx.look();
-        face(
-            self.title.clone(),
-            false,
-            self.wide,
-            self.picture.clone(),
-            cx,
-        )
-        .w(self.wide)
-        .bg(look.tone.overlay)
-        .shadow(look.shadow(Depth::Overlay))
-        .children(foot)
+        face(title, false, card.wide, card.picture.clone(), cx)
+            .w(card.wide)
+            .bg(look.tone.overlay)
+            .shadow(look.shadow(Depth::Overlay))
+            .children(card.facts.draw(cx))
+    }
+}
+
+impl Held {
+    pub fn line(title: SharedString, stand: Stand, grip: Point<Pixels>) -> Self {
+        Self {
+            title,
+            stand,
+            card: None,
+            small: false,
+            grip,
+        }
     }
 }
 
@@ -200,7 +226,8 @@ impl Landing {
 }
 
 impl Shell {
-    pub(super) fn task_board(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
+    /// The columns keep their width in less room, and are scrolled.
+    pub(super) fn task_board(&self, width: Pixels, room: Pixels, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let plan = &self.places.planner;
         let gap = space::s8();
@@ -281,7 +308,7 @@ impl Shell {
             .track_scroll(&plan.board_scroll)
             .flex()
             .h_full()
-            .w(width)
+            .w(room)
             .pt(space::s12())
             .pb(space::s16())
             .mx(-space::s4())
@@ -377,7 +404,13 @@ impl Shell {
         let last = at + 1 == plan.columns[column].len();
         let on = self.places.hands.tasks.cursor == Some(id) || plan.selected.contains(&id);
         let open = plan.opened(At::Tasks).is_some_and(|e| e.task.id == id);
-        let held = (title.clone(), picture.clone(), facts.clone());
+        let stand = draw::stand(t.state, false);
+        let held = Card {
+            picture: picture.clone(),
+            facts: facts.clone(),
+            wide,
+        };
+        let held = (title.clone(), held);
         let owner = cx.weak_entity();
         let seats = plan.seats.clone();
         let card = face(title.clone(), closed, wide, picture, cx)
@@ -421,15 +454,12 @@ impl Shell {
             .on_drag(
                 Carry::Task(u128::from_be_bytes(id.bytes())),
                 move |_, grip, _, cx| {
-                    let (title, picture, facts) = held.clone();
+                    let (title, card) = held.clone();
                     let held = cx.new(|_| Held {
-                        title,
-                        picture,
-                        facts,
-                        wide,
+                        card: Some(card),
+                        ..Held::line(title, stand, grip)
                     });
-                    let view = held.clone().into();
-                    let _ = owner.update(cx, |s, cx| s.carry_task(id, view, grip, cx));
+                    let _ = owner.update(cx, |s, cx| s.carry_task(id, held.clone(), grip, cx));
                     held
                 },
             );
@@ -491,7 +521,7 @@ impl Shell {
     pub(super) fn carry_task(
         &mut self,
         id: ResourceId,
-        held: gpui::AnyView,
+        held: Entity<Held>,
         grip: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -530,6 +560,7 @@ impl Shell {
             from: c.at - c.grip,
             to: Default::default(),
             card: plan.on_board && c.day.is_none(),
+            day: c.day,
             opening,
         });
     }
@@ -566,7 +597,14 @@ impl Shell {
     /// carried. They take it, and nothing else moves for them.
     pub(super) fn days_over(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let plan = &self.places.planner;
-        plan.carried.id.filter(|_| cx.has_active_drag())?;
+        // The day that took it is seen until it has it.
+        let took = plan.landing.as_ref().filter(|l| l.day.is_some());
+        let carried = plan.carried.id.is_some() && cx.has_active_drag();
+        if !carried && took.is_none() {
+            return None;
+        }
+        let day = took.map_or(plan.carried.day, |l| l.day);
+        let shown = took.map_or(1., |l| 1. - arrival(l.opening.part(), 0.6));
         let look = cx.look();
         let today = self.today();
         let days = self.days_from(today);
@@ -583,6 +621,12 @@ impl Shell {
                         carried.day = here.then_some(key);
                         // The others close its room.
                         carried.over = here.then_some((AWAY, None));
+                        if let Some(held) = carried.held.clone() {
+                            held.update(cx, |held, cx| {
+                                held.small = here;
+                                cx.notify();
+                            });
+                        }
                         cx.notify();
                     }
                 }))
@@ -607,7 +651,7 @@ impl Shell {
                 div()
                     .relative()
                     .px(space::s6())
-                    .child(Days::new("days-over", days, None, |_, _, _| {}).over(plan.carried.day))
+                    .child(Days::new("days-over", days, None, |_, _, _| {}).over(day))
                     .child(
                         div()
                             .absolute()
@@ -625,6 +669,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .opacity(shown)
                 .child(strip)
                 .into_any_element(),
         )
@@ -661,7 +706,8 @@ mod tests {
             let (first, last) = (ids[0], ids[2]);
             let drop = |b: &mut crate::shell::bench::Bench, column, before| {
                 b.update(|s, _, cx| {
-                    let held = cx.new(|_| gpui::Empty).into();
+                    let mark = draw::stand(p::TaskState::Ready, false);
+                    let held = cx.new(|_| Held::line("Three".into(), mark, Default::default()));
                     s.carry_task(last, held, Default::default(), cx);
                     s.places.planner.carried.over = Some((column, before));
                     s.land_task(last, column, cx);

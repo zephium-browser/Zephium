@@ -47,7 +47,7 @@ impl Shell {
         let (on_board, list) = (plan.on_board, plan.list);
         let beside = wide - panel() - space::s24();
         // It lies over what has no room to give way.
-        let over = on_board || beside < size::card();
+        let over = beside < size::card();
         // One form for the list, open or not: nothing jumps when one opens.
         let two_lines = beside < size::menu_wide() * 2.2;
         let opened = plan.opened(At::Tasks).map(|e| e.task.id);
@@ -74,7 +74,7 @@ impl Shell {
         let body = if self.places.planner.rows().is_empty() {
             self.no_tasks(cx)
         } else if on_board {
-            self.task_board(wide + space::s8(), cx)
+            self.task_board(wide + space::s8(), column + space::s8(), cx)
         } else {
             let scroll = self.places.planner.scroll();
             gpui::list(
