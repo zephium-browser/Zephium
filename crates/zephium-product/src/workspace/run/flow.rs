@@ -1284,7 +1284,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .guides
                             .last()
                             .filter(|n| self.host.uses_skill(n))
-                            .and_then(|n| skills::guide(personal, n))
+                            .and_then(|n| {
+                                let body = skills::guide(personal, n);
+                                // One of their own may bear the name of ours.
+                                if skills::guide(&[], n) != body {
+                                    let known = &mut self.state.chat.known;
+                                    known.sees(body.unwrap_or_default(), true);
+                                }
+                                body
+                            })
                     } else {
                         library
                             .as_ref()

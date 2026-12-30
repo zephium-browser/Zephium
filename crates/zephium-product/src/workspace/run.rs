@@ -138,6 +138,20 @@ impl State {
             .iter()
             .any(|a| matches!(a, Activity::Visited(_)))
     }
+    /// They gave it something of theirs along, it was read signed in as them,
+    /// or it opened what was kept for them. What was looked at in the browser,
+    /// and what stands on the canvas by its name, is held against each search
+    /// by itself.
+    pub(super) fn given(&self) -> bool {
+        let mut guides = self.guides.iter();
+        self.request.workspace
+            || self.chosen().next().is_some()
+            || self.earlier.private
+            || self.visited()
+            || !self.request.workflows.is_empty()
+            || !self.recalled.is_empty()
+            || guides.any(|name| skills::guide(&[], name).is_none())
+    }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
         self.lines(format!("{ASKED}{}\n", truncate(&self.request.words, 600).0))
@@ -760,12 +774,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let item = card(&self.product, scope, s.card).await?;
         let state = self.answered(scope, s.card).await?;
         earlier.cards.push(s.card);
-        earlier.private |= state.private_outline
-            || state.request.workspace
-            || state.chosen().next().is_some()
-            || !state.request.workflows.is_empty()
-            || state.earlier.private
-            || state.visited();
+        earlier.private |= state.given();
         let mut words = state.written()?;
         for did in state.did.iter().filter(|did| did.done) {
             let undone = if did.undone { ", taken back since" } else { "" };
@@ -1480,6 +1489,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     CardKind::Objective(_) => "objective",
                     CardKind::Artifact { .. } => "artifact",
                 };
+                if !title.is_empty() {
+                    let own = !matches!(
+                        c.kind,
+                        CardKind::Page(_) | CardKind::Search(_) | CardKind::Answer(_)
+                    );
+                    self.state.chat.known.sees(title, own);
+                }
                 let mut item = json!({"name":title,"kind":kind});
                 let read = self.state.sources.iter().position(|s| s.card == c.id);
                 if let Some(index) = read {
@@ -1526,6 +1542,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if share {
             let name = &canvas.workspace.name;
             if safe(name, 160) && !name.contains("://") {
+                self.state.chat.known.sees(name, true);
                 outline["name"] = json!(name);
             }
             let library = self
@@ -1547,6 +1564,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 } else {
                     "Workspace memory"
                 };
+                self.state.chat.known.sees(label, true);
                 knowledge.push(json!({"id":k.page.id,"name":label}));
             }
             self.state.private_outline |= !cards.is_empty()
@@ -1556,6 +1574,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     && !name.is_empty()
                     && self.state.named.as_ref() != Some(name);
             outline["knowledge"] = json!(knowledge);
+        }
+        for own in &personal {
+            let when = own.instructions.trim().lines().next().unwrap_or_default();
+            self.state.chat.known.sees(&own.name, true);
+            self.state.chat.known.sees(when, true);
         }
         let mut skills = skills::index(&personal);
         if let Some(list) = skills.as_array_mut() {

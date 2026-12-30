@@ -829,14 +829,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
                 require(validate_public_search_query(&query).is_ok())?;
-                if !super::query::public_query_allowed(&query, &self.state.words(), self.given()) {
+                if !super::query::public_query_allowed(
+                    &query,
+                    &self.state.words(),
+                    self.state.given(),
+                ) {
                     return Err(why(
                         "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
                     ));
                 }
                 let known = &self.state.chat.known;
                 let words = self.state.words();
-                let public = (self.led && known.looked()).then(|| self.public());
+                let public = (self.led && known.holds()).then(|| self.public());
                 if public.is_some()
                     && known.is_full()
                     && !super::query::public_query_allowed(&query, &words, true)
@@ -1413,19 +1417,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Something of theirs was read, by whatever way.
     pub(super) fn private(&self) -> bool {
-        self.given() || self.state.chat.known.looked()
-    }
-
-    /// They gave it something of theirs along, or it was read signed in as
-    /// them. What was looked at in the browser is held against each search by
-    /// itself.
-    fn given(&self) -> bool {
-        self.state.private_outline
-            || self.state.request.workspace
-            || self.state.chosen().next().is_some()
-            || self.state.earlier.private
-            || self.state.visited()
-            || !self.state.request.workflows.is_empty()
+        self.state.given() || self.state.private_outline || self.state.chat.known.looked()
     }
 
     /// Asks to open pages of one site as the person: only a site they named

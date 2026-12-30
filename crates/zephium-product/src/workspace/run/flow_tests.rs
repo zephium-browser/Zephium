@@ -2368,3 +2368,41 @@ async fn what_a_page_wants_takes_nothing_of_theirs_along() {
         assert!(run.execute(tool).await.is_ok());
     }
 }
+
+/// Something stands on the canvas nearly always. That is no reason to look
+/// nothing up, and what it is called stays here.
+#[tokio::test]
+async fn a_question_is_looked_up_with_things_of_theirs_on_the_canvas() {
+    let (_dir, service, first, ..) = run(vec![]).await;
+    let scope = first.key().scope();
+    let product = &service.product;
+    let note = CanvasEdit::Note {
+        note: None,
+        text: "Call Anna about 48215736".into(),
+    };
+    let base = product.snapshot(scope).await.unwrap().revision;
+    product.edit(scope, base, note).await.unwrap();
+    let words = "which headphones should i buy for long flights";
+    let mut run = service.start(scope, talk(words)).await.unwrap();
+    // As the app does it, which shows what stands there by its name.
+    run.state.request.workspace = true;
+    let canvas = product.snapshot(scope).await.unwrap();
+    let outline = run.outline(&canvas.canvas.unwrap()).await.unwrap();
+    assert!(outline.to_string().contains("Call Anna"), "{outline}");
+    run.state.request.workspace = false;
+    assert!(run.private());
+    let search = |query: &str| Tool::WebSearch {
+        query: query.into(),
+        step: None,
+        pages: None,
+    };
+    for theirs in ["headphones Anna", "headphones 48215736"] {
+        assert!(run.execute(search(theirs)).await.is_err(), "{theirs}");
+    }
+    let free = "best noise cancelling headphones 2026 battery";
+    assert!(run.execute(search(free)).await.is_ok());
+    // What was kept for them and opened is more than a name.
+    run.state.recalled.push(ResourceId::generate());
+    assert!(run.execute(search("quiet earbuds weight")).await.is_err());
+    service.product.close().await.unwrap();
+}

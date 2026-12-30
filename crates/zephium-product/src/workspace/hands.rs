@@ -333,6 +333,11 @@ pub(super) struct Known {
     titles: String,
     /// The same of what they kept, loaded or were on before.
     before: String,
+    /// What their own things on this canvas and what they work on are called.
+    /// Only the names were seen, and nothing of what stands in them.
+    outline: String,
+    /// The same of the pages, searches and answers that stand there.
+    stand: String,
     /// More was read than is held here.
     full: bool,
 }
@@ -376,6 +381,23 @@ impl Known {
                 .any(|held| !held.is_empty())
     }
 
+    /// The name of something on the canvas was seen.
+    pub fn sees(&mut self, name: &str, own: bool) {
+        let held = if own {
+            &mut self.outline
+        } else {
+            &mut self.stand
+        };
+        if !held.lines().any(|line| line == name) {
+            self.full |= !hold(held, name);
+        }
+    }
+
+    /// Anything is held against what leaves the browser.
+    pub fn holds(&self) -> bool {
+        self.looked() || !self.outline.is_empty() || !self.stand.is_empty()
+    }
+
     /// What was known before a question that goes on from there.
     pub fn carries(&mut self, mut before: Known, said: &str) {
         for thing in std::mem::take(&mut before.things) {
@@ -385,6 +407,9 @@ impl Known {
         }
         self.outside |= before.outside;
         self.full |= before.full;
+        // What was answered by the names alone holds nothing of theirs.
+        self.full |= !hold(&mut self.outline, &before.outline);
+        self.full |= !hold(&mut self.stand, &before.stand);
         if before.looked() {
             self.full |= !hold(&mut self.written, &before.written);
             self.full |= !hold(&mut self.written, said);
@@ -413,16 +438,19 @@ impl Known {
             words.map(str::to_lowercase).collect()
         };
         let (query, asked) = (low(query), low(asked));
-        let (written, titles) = (low(&self.written), low(&self.titles));
-        let before = low(&self.before);
-        let theirs = names(&self.written);
+        let written = format!("{}\n{}", self.written, self.outline);
+        let theirs = names(&written);
+        let (written, before) = (low(&written), low(&self.before));
+        let titles = low(&format!("{}\n{}", self.titles, self.stand));
         for word in &query {
             if asked.contains(word) {
                 continue;
             }
-            let digits = word.chars().filter(char::is_ascii_digit).count();
-            let exact = digits > 4 || word.contains('@');
             let own = written.contains(word) || before.contains(word);
+            // A number of theirs, and not what a thing for sale is called.
+            let digits = word.chars().filter(char::is_ascii_digit).count();
+            let model = !own && word.chars().any(char::is_alphabetic);
+            let exact = digits > 4 + usize::from(model) || word.contains('@');
             let held = own || titles.contains(word);
             let page = titles.contains(word) || before.contains(word);
             if exact && held || theirs.contains(word) && !page {
@@ -832,8 +860,8 @@ pub(super) mod tests {
     #[test]
     fn whom_they_know_stays_here_when_it_searches() {
         let known = known();
-        let may =
-            |query: &str| known.may_search(query, "two more hotels like these, for Ana", None);
+        let asked = "two more hotels like these, for Ana";
+        let may = |query: &str| known.may_search(query, asked, None);
         assert_eq!(may("hotels Lisbon March two people under 300 euro"), Ok(()));
         assert_eq!(may("foldable headphones under 500 euro glasses"), Ok(()));
         assert_eq!(may("hotels Ana"), Ok(()));
@@ -883,6 +911,35 @@ pub(super) mod tests {
             known.may_search("clinic", "", Some("")),
             Err("clinic".into())
         );
+    }
+
+    /// A canvas with something on it is no reason to look nothing up.
+    #[test]
+    fn the_names_on_the_canvas_let_a_question_be_searched() {
+        let mut known = Known::default();
+        known.sees("Sony WH-1000XM5", false);
+        known.sees("6,650 km (4,132 miles) long", false);
+        known.sees("Call Anna about account 12345678", true);
+        assert!(known.holds() && !known.looked());
+        let asked = "which headphones should i buy for long flights";
+        let may = |query: &str, public| known.may_search(query, asked, public);
+        assert_eq!(may("best headphones long flights 2026", None), Ok(()));
+        assert_eq!(may("Sony WH-1000XM5 weight", None), Ok(()));
+        assert_eq!(may("headphones Anna", None), Err("anna".into()));
+        assert_eq!(may("headphones 12345678", None), Err("12345678".into()));
+        // A page may ask for more, and gets nothing of what they work on.
+        assert_eq!(may("headphones account", Some("")), Err("account".into()));
+        assert_eq!(may("headphones test", Some("")), Ok(()));
+        // Nor does a page get to hear that a name it says is one of theirs.
+        assert!(may("headphones Anna", Some("Anna tests headphones")).is_err());
+        // It is taken along, and what was answered then is not held as theirs.
+        let mut next = Known::default();
+        next.carries(known, "Look at the Bose QuietComfort first.");
+        assert_eq!(
+            next.may_search("Bose QuietComfort weight", "", None),
+            Ok(())
+        );
+        assert!(next.may_search("Anna", "", None).is_err());
     }
 
     #[test]
