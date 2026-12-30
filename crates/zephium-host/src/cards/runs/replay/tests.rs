@@ -226,10 +226,11 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         "What resolution does it have?",
         "And how much does it cost?",
     ] {
+        let beside = page.is_some();
         let request = Request {
             words: question.into(),
             typed: false,
-            beside: page.is_some(),
+            beside,
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
             workflows: vec![],
@@ -250,8 +251,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         })
         .await
         .unwrap();
-        // Half a sentence may still be words on the way to a look.
-        assert!(!streamed);
+        // Beside a page one reads along. On the canvas half a sentence may
+        // still be words on the way to a look.
+        assert_eq!(streamed, beside);
         let answer = run.answer_card().unwrap().0;
         let doc = service.document(scope, answer).await.unwrap();
         let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
