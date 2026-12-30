@@ -76,7 +76,7 @@ impl Shell {
                 label,
                 chosen,
             )
-            .child(tile(kin, size::control_l() + space::s8()))
+            .child(tile(kin, size::control_l()))
             .on_press(press)
         };
         let mut seen = Vec::new();
@@ -103,7 +103,7 @@ impl Shell {
                         .child(words)
                         .child(div().text_color(look.ink.tertiary).child(now)),
                 )
-                .child(div().flex().gap(space::s6()).children(tiles))
+                .child(div().flex().flex_wrap().gap(space::s6()).children(tiles))
         };
         let called = crate::shell::creature::called();
         let name = self.typed(
