@@ -1,6 +1,8 @@
 //! What was added to the browser: what each extension may do and where, what
 //! it costs, and a few that are worth adding.
 
+mod beside;
+
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
@@ -11,16 +13,15 @@ use gpui::{
 use zephium_core::ids::ExtensionInstallId;
 use zephium_host::extensions::{requested, Extension, ExtensionAsk, Extensions, SiteAccess};
 use zephium_ui::material::{Lit as _, Reach, Relief};
-use zephium_ui::parts::place::{self, Empty, GroupHead, PlaceHead};
+use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, Chip, KeyHint, Segment, Segmented, Switch, TextField, Tone,
-    Turning, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Menu, MenuButton, MenuItem, Opens,
+    Segment, Segmented, Switch, TextField, Tone, Turning, Typed as _,
 };
-use zephium_ui::sign::Sign;
+use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _};
 
 use super::{act, hands::At, Panel};
-use crate::shell::extension_bar::{at_button, Mark};
 use crate::shell::Shell;
 
 #[derive(Default)]
@@ -135,7 +136,7 @@ impl Shell {
         }
         let task = cx.spawn(async move |this, cx| loop {
             let asked = this.update(cx, |s, _| {
-                if s.places.open != Some(Panel::Extensions) {
+                if !s.in_sight(Panel::Extensions) {
                     s.everyday.added.weighing = None;
                     return None;
                 }
@@ -167,7 +168,7 @@ impl Shell {
         self.everyday.added.weighing = Some(task);
     }
 
-    /// Opens the place at one of them.
+    /// Opens the place at one of them, where it stands already or in the card.
     pub(in crate::shell) fn show_extension(
         &mut self,
         install: Option<ExtensionInstallId>,
@@ -175,8 +176,7 @@ impl Shell {
     ) {
         self.everyday.added.open = install;
         self.everyday.settings.forget("extension-site");
-        self.show_panel(Some(Panel::Extensions), cx);
-        cx.notify();
+        self.bring(Panel::Extensions, cx);
     }
 
     pub(super) fn arrive_extensions(&mut self, cx: &mut Context<Self>) {
@@ -200,52 +200,6 @@ impl Shell {
         let board = self.board.borrow();
         let found = board.extensions.get(&e.id).and_then(|e| e.icon.clone());
         picture(found, &e.name, side, cx)
-    }
-
-    /// Those that are on, in the sidebar: a press uses one, the pin keeps it
-    /// in the page bar.
-    pub(super) fn extensions_beside(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mark = Mark::default();
-        let lines = self.extension_lines(&mark, cx);
-        let head = self
-            .first_line(true)
-            .gap(space::s4())
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .one_line()
-                    .step(text::title())
-                    .child("Extensions"),
-            )
-            .child(
-                place::split_button("beside-extensions", true)
-                    .on_press(act(cx, |s, _, cx| s.show_extension(None, cx))),
-            );
-        let none = lines.is_empty().then(|| {
-            Empty::new("None are on", "They add small tools to the pages you open.").action(
-                Button::new("find-extensions", "Look around")
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |s, _, cx| s.show_extension(None, cx))),
-            )
-        });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .px(space::s8())
-            .gap(space::s2())
-            .child(at_button(head, mark))
-            .child(
-                div()
-                    .id("extensions-beside")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(none)
-                    .children(lines),
-            )
-            .into_any_element()
     }
 
     pub(super) fn render_extensions(
@@ -369,7 +323,7 @@ impl Shell {
             }
         }
         column = column.children(self.worth(all, wide, cx));
-        self.place_frame(At::Middle, "extensions-place", cx)
+        self.place_frame(At::Extensions, "extensions-place", cx)
             .child(
                 div()
                     .id("extensions-scroll")
@@ -401,7 +355,7 @@ impl Shell {
                 .when(n > 0, |el| el.child(rule(cx)))
                 .child(line)
                 .when(open, |el| {
-                    let facts = self.facts(e, window, cx);
+                    let facts = self.facts(e, false, window, cx);
                     let beside = space::s12() + size::control_l() + space::s12();
                     el.child(
                         facts
@@ -576,25 +530,35 @@ impl Shell {
     }
 
     /// Everything else there is to know about it, and to decide.
-    fn facts(&mut self, e: &Extension, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// `narrow` where the names of the facts stand over them.
+    fn facts(
+        &mut self,
+        e: &Extension,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let look = cx.look();
         let install = e.install;
         let fact = |name: &'static str, value: AnyElement| {
             div()
                 .flex()
-                .gap(space::s16())
+                .map(|el| match narrow {
+                    true => el.flex_col().gap(space::s4()),
+                    false => el.gap(space::s16()),
+                })
                 .child(
                     div()
                         .flex_none()
-                        .w(size::kept())
-                        .when(name == "Works on", |el| el.pt(space::s6()))
-                        .step(text::body())
+                        .when(!narrow, |el| el.w(size::kept()))
+                        .when(name == "Works on" && !narrow, |el| el.pt(space::s6()))
+                        .step(if narrow { text::small() } else { text::body() })
                         .text_color(look.ink.tertiary)
                         .child(name),
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .when(!narrow, |el| el.flex_1())
                         .min_w_0()
                         .step(text::body())
                         .text_color(look.ink.primary)
@@ -609,7 +573,7 @@ impl Shell {
                 .children(words.iter().cloned().map(|w| div().child(w)))
                 .into_any_element()
         };
-        let sites = (!e.hosts.is_empty()).then(|| self.sites_of(e, window, cx));
+        let sites = (!e.hosts.is_empty()).then(|| self.sites_of(e, narrow, window, cx));
         let weight = self.everyday.added.weights.get(&install).copied();
         let weight = match weight {
             _ if !e.running || !cfg!(target_os = "macos") => None,
@@ -653,6 +617,7 @@ impl Shell {
         let name: SharedString = e.name.clone().into();
         let foot = div()
             .flex()
+            .when(narrow, |el| el.flex_wrap())
             .items_center()
             .gap(space::s8())
             .children(self.extension_opener(install, cx))
@@ -665,7 +630,7 @@ impl Shell {
                         })),
                 )
             })
-            .when(!e.sideloaded, |el| {
+            .when(!e.sideloaded && !narrow, |el| {
                 el.child(
                     Button::new("extension-listing", "Its page in the store")
                         .kind(ButtonKind::Bare)
@@ -676,16 +641,20 @@ impl Shell {
                         })),
                 )
             })
-            .child(div().flex_1())
-            .child(
-                div()
-                    .step(text::small())
-                    .text_color(look.ink.tertiary)
-                    .child(format!("{} {from}", e.version)),
-            )
+            .when(!narrow, |el| {
+                el.child(div().flex_1()).child(
+                    div()
+                        .step(text::small())
+                        .text_color(look.ink.tertiary)
+                        .child(format!("{} {from}", e.version)),
+                )
+            })
             .child(
                 Button::new("extension-remove", "Remove…")
-                    .kind(ButtonKind::Bare)
+                    .kind(match e.options.as_ref().filter(|_| e.running) {
+                        Some(_) => ButtonKind::Bare,
+                        None => ButtonKind::Soft,
+                    })
                     .size(ButtonSize::Small)
                     .on_press({
                         let id = e.id.clone();
@@ -711,7 +680,7 @@ impl Shell {
             .child(fact(
                 "It can",
                 if may.is_empty() {
-                    lines(&["See nothing of yours".into()])
+                    lines(&["Work without seeing your pages".into()])
                 } else {
                     lines(&may)
                 },
@@ -731,6 +700,7 @@ impl Shell {
     fn sites_of(
         &mut self,
         e: &Extension,
+        narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -767,13 +737,18 @@ impl Shell {
             SiteAccess::Sites { .. } => 1,
             SiteAccess::Click => 2,
         };
-        let shell = cx.weak_entity();
-        let names = ways.iter().map(|(name, _)| Segment::new(*name)).collect();
-        let choice =
-            Segmented::new("extension-sites", "Works on", names, at).on_change(move |n, _, cx| {
-                let ask = ExtensionAsk::Access(install, ways[n].1.clone());
-                let _ = shell.update(cx, |this, cx| this.extend(ask, cx));
-            });
+        let choice = if narrow {
+            self.reach_menu(install, ways, at, cx)
+        } else {
+            let shell = cx.weak_entity();
+            let names = ways.iter().map(|(name, _)| Segment::new(*name)).collect();
+            Segmented::new("extension-sites", "Works on", names, at)
+                .on_change(move |n, _, cx| {
+                    let ask = ExtensionAsk::Access(install, ways[n].1.clone());
+                    let _ = shell.update(cx, |this, cx| this.extend(ask, cx));
+                })
+                .into_any_element()
+        };
         let Some(sites) = few else {
             return div().flex().child(choice).into_any_element();
         };
@@ -859,6 +834,52 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Where it works, as one button for the card.
+    fn reach_menu(
+        &self,
+        install: ExtensionInstallId,
+        ways: Vec<(&'static str, SiteAccess)>,
+        at: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let now = ways[at].0;
+        let rows = ways.into_iter().enumerate().map(|(n, (name, access))| {
+            let run = move |s: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                s.extend(ExtensionAsk::Access(install, access.clone()), cx)
+            };
+            let item: MenuItem = self.item(("reach", n), name, cx, run);
+            if n == at {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        let menu = Menu::new("reach-menu", size::menu_wide()).group(rows.collect());
+        Opens::new(
+            "extension-reach",
+            move |open, press| {
+                MenuButton::new("extension-reach-button", now)
+                    .size(ButtonSize::Small)
+                    .open(open)
+                    .on_press(move |window, cx| press(window, cx))
+            },
+            Body::Menu(menu),
+        )
+        .into_any_element()
+    }
+
+    fn read_worth(&mut self) {
+        if self.everyday.added.pictures.is_empty() {
+            let read = |w: &Worth| crate::media::decode(w.picture, 64).map(Arc::new);
+            self.everyday.added.pictures = WORTH.iter().filter_map(read).collect();
+        }
+    }
+
+    fn get_worth(&mut self, w: &Worth, cx: &mut Context<Self>) {
+        let listing = ExtensionAsk::ReviewListing(format!("{STORE}detail/{}", w.id));
+        self.review_extension(w.id.into(), listing, cx)
+    }
+
     /// A few to begin with, without those that are there.
     fn worth(
         &mut self,
@@ -867,10 +888,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let look = cx.look();
-        if self.everyday.added.pictures.is_empty() {
-            let read = |w: &Worth| crate::media::decode(w.picture, 64).map(Arc::new);
-            self.everyday.added.pictures = WORTH.iter().filter_map(read).collect();
-        }
+        self.read_worth();
         let left = WORTH
             .iter()
             .enumerate()
@@ -923,14 +941,7 @@ impl Shell {
                         .spoken(format!("Get {}", w.name))
                         .size(ButtonSize::Small)
                         .busy(reads.then_some(Turning::Going))
-                        .on_press(act(cx, |this, _, cx| {
-                            let listing = format!("{STORE}detail/{}", w.id);
-                            this.review_extension(
-                                w.id.into(),
-                                ExtensionAsk::ReviewListing(listing),
-                                cx,
-                            )
-                        })),
+                        .on_press(act(cx, |this, _, cx| this.get_worth(w, cx))),
                 )
         });
         let cards: Vec<_> = cards.collect();

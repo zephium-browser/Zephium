@@ -258,6 +258,9 @@ impl Surfaces {
     pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.main.as_ref()?.borrow().search_pictures()
     }
+    pub fn page_check(&self) -> Option<zephium_host::cards::PageCheck> {
+        self.main.as_ref()?.borrow().page_check()
+    }
     pub fn downloads(
         &self,
         call: zephium_core::downloads::DownloadCall,

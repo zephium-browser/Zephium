@@ -2293,7 +2293,7 @@ impl Shell {
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),
-            Command::Downloads => self.toggle_downloads(cx),
+            Command::Downloads => self.turn_tool(places::Panel::Downloads, window, cx),
             Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {

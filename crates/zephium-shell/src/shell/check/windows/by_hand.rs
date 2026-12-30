@@ -192,8 +192,15 @@ impl Walk<'_> {
                     said(found == rest, found)
                 }
                 "zoom" => said(s.page_zoom() as usize == count, s.page_zoom().to_string()),
-                "downloads" => {
-                    let open = s.downloads_place.open;
+                "downloads" | "history" => {
+                    // In the card, with the keyboard in it.
+                    use crate::shell::places::Panel;
+                    let panel = if what == "history" {
+                        Panel::History
+                    } else {
+                        Panel::Downloads
+                    };
+                    let open = s.card_shows(panel) && s.card_writes(w, cx);
                     said(open == (rest == "open"), open.to_string())
                 }
                 "finding" | "not-finding" => {

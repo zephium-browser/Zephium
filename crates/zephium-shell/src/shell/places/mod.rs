@@ -63,6 +63,7 @@ pub(crate) mod keyboard;
 pub(crate) mod keys;
 mod lexicon;
 pub(super) mod library;
+pub(super) mod listed;
 mod needs;
 mod passwords;
 pub(super) mod people;
@@ -120,6 +121,8 @@ pub enum Panel {
     Bookmarks,
     Downloads,
     Extensions,
+    /// Whole, they are a part of the settings.
+    Passwords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,6 +375,9 @@ impl Shell {
 
     /// Goes to a place, or back to what was there before.
     pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        if panel == Some(Panel::Passwords) {
+            return self.show_settings(settings::Group::Passwords, cx);
+        }
         if panel == self.places.open {
             if let Some(panel) = panel {
                 self.leave_view(At::of(panel), cx);
@@ -697,10 +703,11 @@ impl Shell {
             Panel::Time => self.render_hours(width, side, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
-            Panel::History => self.render_history(width, window, cx),
-            Panel::Bookmarks => self.render_bookmarks(width, window, cx),
-            Panel::Downloads => self.render_downloaded(width, window, cx),
-            Panel::Extensions if side => self.extensions_beside(cx),
+            Panel::History => self.render_history(width, side, window, cx),
+            Panel::Bookmarks => self.render_bookmarks(width, side, window, cx),
+            Panel::Downloads => self.render_downloaded(width, side, window, cx),
+            Panel::Passwords => self.passwords_beside(width, window, cx),
+            Panel::Extensions if side => self.extensions_beside(window, cx),
             Panel::Extensions => self.render_extensions(wide, window, cx),
         }
     }
@@ -806,7 +813,8 @@ impl Shell {
                     Panel::Tasks => true,
                     // Its list, where a note is found or begun.
                     Panel::Notes => this.places.open != Some(panel) && this.places.books.lists(),
-                    Panel::History | Panel::Bookmarks | Panel::Downloads => true,
+                    Panel::History | Panel::Bookmarks | Panel::Downloads | Panel::Passwords => true,
+                    Panel::Extensions => this.places.open != Some(panel),
                     _ => false,
                 };
                 if writes && this.places.hands.at(at).cursor.is_none() {

@@ -1,9 +1,6 @@
 //! The line of tools at the left edge and the card beside it, which shows
 //! what is in the chosen one. Kept open it stands beside the page; hidden it
 //! comes out over the page while the pointer is there.
-//!
-//! A tool gets into the card with a place in [`Tool::in_card`] and its
-//! content in [`Shell::card_of`]. Until then its button opens it whole.
 
 mod near;
 mod pull;
@@ -60,24 +57,19 @@ impl Tool {
         Self::Passwords,
     ];
 
-    /// Whether it has something to show in the card.
-    fn in_card(self) -> bool {
-        matches!(
-            self,
-            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Extensions
-        )
-    }
-
     /// Whether its list goes on standing in the card while the rest of it is
     /// whole in the middle.
     fn lists(self) -> bool {
-        matches!(self, Self::Tasks | Self::Notes | Self::Time)
+        matches!(
+            self,
+            Self::Tasks | Self::Notes | Self::Time | Self::Bookmarks
+        )
     }
 
     /// The tool of the card that a place belongs to.
     pub(in crate::shell) fn of(panel: Panel) -> Option<Self> {
-        let mut first = Self::FIRST.into_iter();
-        first.find(|tool| tool.whole() == Some(panel))
+        let mut all = Self::FIRST.into_iter().chain(Self::MORE);
+        all.find(|tool| tool.whole() == Some(panel))
     }
 
     fn name(self) -> &'static str {
@@ -143,7 +135,8 @@ impl Tool {
     /// What of it can stand whole in the middle of the window.
     pub(in crate::shell) fn whole(self) -> Option<Panel> {
         Some(match self {
-            Self::Home | Self::Passwords => return None,
+            Self::Home => return None,
+            Self::Passwords => Panel::Passwords,
             Self::Tasks => Panel::Tasks,
             Self::Notes => Panel::Notes,
             Self::Time => Panel::Time,
@@ -321,7 +314,7 @@ impl Shell {
     /// Whether the card shows a place now.
     pub(super) fn card_shows(&self, panel: Panel) -> bool {
         let tool = self.tools.tool;
-        self.card_out() && tool.in_card() && tool.whole() == Some(panel)
+        self.card_out() && tool.whole() == Some(panel)
     }
 
     /// Whether the card holds a tool's list while the rest of it stands in
@@ -353,22 +346,16 @@ impl Shell {
         if let Some(draw) = self.tools.drawn[0] {
             return draw(self, self.tools.width(), window, cx);
         }
-        match tool {
-            Tool::Home => self.home_card(window, cx),
-            Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
-                let Some(panel) = tool.whole() else {
-                    return div().into_any_element();
-                };
-                self.arrive_once(panel, window, cx);
-                let body = self.panel_body(panel, self.tools.width(), true, window, cx);
-                div()
-                    .size_full()
-                    .pb(space::s8())
-                    .child(body)
-                    .into_any_element()
-            }
-            _ => div().into_any_element(),
-        }
+        let Some(panel) = tool.whole() else {
+            return self.home_card(window, cx);
+        };
+        self.arrive_once(panel, window, cx);
+        let body = self.panel_body(panel, self.tools.width(), true, window, cx);
+        div()
+            .size_full()
+            .pb(space::s8())
+            .child(body)
+            .into_any_element()
     }
 
     // How it comes and goes ---------------------------------------------------
@@ -493,6 +480,7 @@ impl Shell {
             || self.side.dragging()
             || cx.has_active_drag()
             || self.writes_in_card(window, cx)
+            || self.everyday.passwords.asks()
     }
 
     /// The keyboard is in a field of the card.
@@ -635,14 +623,6 @@ impl Shell {
     }
 
     pub(super) fn show_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        if !tool.in_card() {
-            if let Some(panel) = tool.whole() {
-                self.show_panel(Some(panel), cx);
-            } else if let Some(group) = tool.settings() {
-                self.show_settings(group, cx);
-            }
-            return;
-        }
         // Home is also the way back from what stands whole in the middle.
         if tool == Tool::Home {
             self.show_panel(None, cx);
@@ -864,7 +844,7 @@ impl Shell {
         if let Some(card) = super::measure::overlay::fixture(self, window, cx) {
             return card;
         }
-        self.follow_tools();
+        self.follow_tools(cx);
         let layout = self.layout();
         let band = div()
             .id("side-band")

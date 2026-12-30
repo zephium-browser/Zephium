@@ -35,14 +35,11 @@ fn picture_height(wide: Pixels) -> Pixels {
     wide * 0.625
 }
 
-/// The height of a line of them, with the room under it.
-pub fn line_height(wide: Pixels) -> Pixels {
-    picture_height(wide) + space::s8() + text::label().line + text::small().line + space::s24()
-}
-
-/// One line of tiles.
-pub fn line(wide: Pixels) -> Div {
-    div().flex().gap(gap()).h(line_height(wide))
+/// One line of tiles, each saying at most so many lines under its name.
+pub fn line(wide: Pixels, said: usize) -> Div {
+    let words = text::label().line + space::s2() + text::small().line * said as f32;
+    let high = picture_height(wide) + space::s8() + words;
+    div().flex().gap(gap()).h(high + space::s16() + space::s4())
 }
 
 /// What stands on a tile.
@@ -63,6 +60,9 @@ pub struct Tile {
     shown: Shown,
     name: SharedString,
     under: SharedString,
+    /// The site it is of, before its name.
+    mark: Option<AnyElement>,
+    ink: Option<Hsla>,
     editor: Option<AnyElement>,
     actions: Vec<AnyElement>,
     cursor: bool,
@@ -84,12 +84,23 @@ impl Tile {
             shown,
             name: name.into(),
             under: under.into(),
+            mark: None,
+            ink: None,
             editor: None,
             actions: Vec::new(),
             cursor: false,
             ring: false,
             press: None,
         }
+    }
+    pub fn mark(mut self, mark: impl IntoElement) -> Self {
+        self.mark = Some(mark.into_any_element());
+        self
+    }
+    /// The colour of what is said under its name.
+    pub fn ink(mut self, ink: Hsla) -> Self {
+        self.ink = Some(ink);
+        self
     }
     /// What its name is written in, while it is changed.
     pub fn editor(mut self, editor: impl IntoElement) -> Self {
@@ -195,35 +206,38 @@ impl RenderOnce for Tile {
                         .color(look.ink.tertiary),
                 )
                 .into_any_element(),
+            // The first as large as the others together, on one ground.
             Shown::Folder(inside) => {
+                // Two share the height, and one has it alone.
+                let count = inside.len();
                 let mut inside = inside.into_iter();
-                let mut place = || {
+                // Each is told its size: a picture's own never counts.
+                let mut place = |wide: Pixels, high: Pixels, round: Pixels| {
                     let picture = inside.next();
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .min_w_0()
-                        .rounded(radius::row())
+                    let place = div().flex_none().w(wide).h(high).rounded(round);
+                    place
                         .when(picture.is_some(), |el| el.bg(look.fill.quiet))
-                        .relative()
                         .children(picture.flatten().map(|p| {
-                            // Its own height never stretches the line.
-                            let seen = div().absolute().inset_0();
-                            seen.child(fill(p, radius::row()))
+                            let seen = img(p).w(wide).h(high).aspect_ratio(wide / high);
+                            seen.object_fit(gpui::ObjectFit::Cover).rounded(round)
                         }))
                 };
-                let lines = [(); 2].map(|()| {
-                    let line = div().flex().flex_1().min_h_0().gap(space::s6());
-                    line.child(place()).child(place())
-                });
-                let pad = space::s8();
+                let (gap, all) = (space::s4(), self.wide - space::s8() * 2.);
+                let low = picture_height(self.wide) * 0.33;
+                let high = picture_height(self.wide) - space::s8() * 2. - gap - low;
+                let half = if count > 2 { (all - gap) / 2. } else { all };
+                let high = if count > 1 { high } else { high + gap + low };
+                let first = place(all, high, radius::row());
+                let rest = (1..count.min(3)).map(|_| place(half, low, radius::mark()));
+                let rest = div().flex().gap(gap).children(rest.collect::<Vec<_>>());
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .gap(space::s6())
-                    .p(pad)
-                    .children(lines)
+                    .gap(space::s4())
+                    .p(space::s8())
+                    .child(first)
+                    .child(rest)
                     .into_any_element()
             }
         };
@@ -247,7 +261,10 @@ impl RenderOnce for Tile {
                     .w_full()
                     .h(picture_height(self.wide))
                     .rounded(round)
-                    .bg(look.fill.quiet)
+                    .map(|el| match folder {
+                        true => el.bg(look.tone.raised).shadow(look.shadow(Depth::Control)),
+                        false => el.bg(look.fill.quiet),
+                    })
                     .child(shown)
                     .child(edge_layer(round, edge))
                     .when(self.ring, |el| el.child(focus_ring(round, &look)))
@@ -279,21 +296,16 @@ impl RenderOnce for Tile {
                     .px(space::s4())
                     .step(text::label())
                     .text_color(look.ink.primary)
-                    .when(folder, |el| {
-                        el.child(
-                            Glyph::new(Sign::Folder)
-                                .size(size::icon_s())
-                                .color(look.ink.secondary),
-                        )
-                    })
+                    .children(self.mark)
                     .child(name),
             )
             .child(
                 div()
                     .px(space::s4())
-                    .one_line()
+                    .pt(space::s2())
+                    .lines(2)
                     .step(text::small())
-                    .text_color(look.ink.tertiary)
+                    .text_color(self.ink.unwrap_or(look.ink.tertiary))
                     .child(self.under),
             );
         touch.wire(el, self.press)

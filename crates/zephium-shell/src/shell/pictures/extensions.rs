@@ -254,6 +254,48 @@ pub(super) fn places(shots: &mut Shots) -> anyhow::Result<()> {
     questions(shots, all)
 }
 
+/// In the card beside a page.
+pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
+    super::library::ready(shots)?;
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        let of = crate::model::Origin::Field;
+        s.open_page("https://github.com/zed-industries/zed".into(), of);
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty(),
+    )?;
+    let page = shots.bench.read(|s| s.cards()[0].id);
+    shots.bench.update(|s, w, cx| s.show_page(page, w, cx))?;
+    shots.rest()?;
+    let all = Arc::new(Extensions {
+        installed: installed(),
+        ..Default::default()
+    });
+    let give = |shots: &mut Shots, all: &Arc<Extensions>, open: Option<usize>| {
+        shots.bench.update(|s, w, cx| {
+            have(s, all.clone());
+            s.extensions_changed(&all.installed, w, cx);
+            let weights = all.installed.iter().zip([220, 50, 110, 40, 60]);
+            s.everyday.added.weights = weights.map(|(e, mb)| (e.install, mb)).collect();
+            s.everyday.added.open = open.map(|n| all.installed[n].install);
+            s.bring(crate::shell::places::Panel::Extensions, cx);
+        })
+    };
+    give(shots, &Arc::default(), None)?;
+    shots.take("0-none")?;
+    give(shots, &all, None)?;
+    shots.take("1-list")?;
+    shots.point(gpui::point(200., 200.).map(gpui::Pixels::from))?;
+    shots.take("2-hover")?;
+    for (step, open) in [("3-open", 0), ("4-some", 1), ("5-failed", 5)] {
+        give(shots, &all, Some(open))?;
+        shots.take(step)?;
+    }
+    Ok(())
+}
+
 /// A press of the button `at`, where it was drawn.
 fn press(shots: &mut Shots, at: usize, button: MouseButton) -> anyhow::Result<()> {
     let at = shots.bench.read(|s| s.services.anchors[at].1.get());

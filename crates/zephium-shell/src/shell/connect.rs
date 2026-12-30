@@ -300,8 +300,8 @@ impl Shell {
                             if let Ok(DownloadResponse::Restart(url)) = reply {
                                 s.open_from_place(url.0, String::new(), w, cx)
                             } else {
-                                s.show_panel(Some(places::Panel::Downloads), cx);
-                                s.prompt_address(true, w, cx)
+                                s.bring(places::Panel::Downloads, cx);
+                                s.prompt_address(places::listed::Of::Downloads, w, cx)
                             }
                         });
                     }),

@@ -3316,42 +3316,32 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
 fn escape_closes_what_opened_last() -> anyhow::Result<()> {
     run(|b| {
         let (first, _) = pages(b)?;
-        let open = |b: &mut Bench| {
-            b.update(|s, _, _| {
-                let place = s.places.open.is_some();
-                (s.downloads_place.open, place, s.front.find.is_some())
-            })
-        };
+        let open =
+            |b: &mut Bench| b.update(|s, _, _| (s.places.open.is_some(), s.front.find.is_some()));
+        let writes = |b: &mut Bench| b.update(|s, w, cx| s.card_writes(w, cx));
         let escape = |b: &mut Bench| {
             b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
             draw(b)
         };
-        // Over a page, the list of downloads goes before the page does.
+        // Over a page, the list of downloads is left before the page is.
         b.update(|s, w, cx| s.open(first, w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.find_words(w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (true, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), true));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
-        // The other way round the line for finding words goes first.
-        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
-        draw(b)?;
-        b.update(|s, w, cx| s.find_words(w, cx))?;
-        draw(b)?;
-        escape(b)?;
-        assert_eq!(open(b)?, (true, false, false));
-        // Somewhere else the list is gone, and what came last closes.
+        // What came last closes.
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (false, true, false));
+        assert_eq!(open(b)?, (true, false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
         // A coding agent that is begun on the canvas is left the same way.
         escape(b)?;
@@ -3361,8 +3351,9 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
+        assert!(writes(b)?);
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert!(!writes(b)?);
         assert!(b.read(|s| s.working.new.is_some()));
         escape(b)?;
         assert!(b.read(|s| s.working.new.is_none()));

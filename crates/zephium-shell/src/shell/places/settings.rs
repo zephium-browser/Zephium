@@ -957,7 +957,7 @@ impl Shell {
             self.settings_index(group, words.is_empty(), &find, find_hint, cx)
         };
         let sure = self
-            .render_sure(cx)
+            .render_sure(wide, cx)
             .or_else(|| self.render_profile_sheet(cx));
         let said = self.render_said(gpui::px(0.), cx);
         self.place_frame(At::Middle, "settings", cx)

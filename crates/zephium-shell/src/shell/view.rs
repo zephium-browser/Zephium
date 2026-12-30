@@ -38,7 +38,7 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.follow_tools();
+        self.follow_tools(cx);
         let now = cx.background_executor().now();
         // The sidebar and the canvas's own side are one movement.
         let mut moving = self.tools.kept.step(now);

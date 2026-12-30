@@ -12,21 +12,16 @@ expect finding
 key escape
 expect not-finding
 expect page
-# The other way round.
+# Downloads stands beside the page, and keeps the keyboard until Escape.
 key secondary-shift-j
 expect downloads open
-key secondary-f
-expect finding
-key escape
-expect not-finding
-expect downloads open
-# The list of downloads goes when somebody goes somewhere else.
-key secondary-y
-expect panel
+key secondary-shift-j
 expect downloads shut
+key secondary-y
+expect history open
 key escape
+expect history shut
 expect page
-expect typing
 key secondary-shift-j
 expect downloads open
 key secondary-t
