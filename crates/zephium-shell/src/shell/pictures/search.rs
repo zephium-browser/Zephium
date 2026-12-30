@@ -801,6 +801,18 @@ pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
         moment(shots, &format!("{name}-2"), frames, began)?;
         shots.take(&format!("{name}-3"))?;
         let Some(page) = page else { continue };
+        // Another search comes while it is open, and then the old one again.
+        if let Ok(next) = std::env::var("ZEPHIUM_NEXT") {
+            still(shots)?;
+            ask(shots.bench, &next, None)?;
+            shots.take(&format!("{name}-6"))?;
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |l, cx| l.open_past(cx));
+                s.show_search(cx);
+            })?;
+            shots.take(&format!("{name}-7"))?;
+            continue;
+        }
         let began = std::time::Instant::now();
         zephium_canvas::clock::hold(Some(began));
         shots

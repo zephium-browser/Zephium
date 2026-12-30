@@ -343,6 +343,8 @@ fn add_site(site: &Suggestion, alone: bool, rows: &mut Vec<Found>) {
     let (Action::Address(url), None) = (&site.action, &site.shortcut_query) else {
         return;
     };
+    // Return opens what one uses there, and searches a name.
+    let alone = alone && zephium_search::used_for(url).is_some();
     let url = url.to_string();
     let Some(address) = pages::address(&url) else {
         return;

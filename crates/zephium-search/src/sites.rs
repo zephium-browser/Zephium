@@ -6,6 +6,55 @@ pub fn known_site(text: &str) -> Option<(&'static str, Url)> {
     Some((site.name, site.url()?))
 }
 
+/// A place people go to in order to use it, not a name they look up. Each line
+/// says what for, where, and what else than its name in the catalog leads there.
+struct Used {
+    word: &'static str,
+    address: &'static str,
+    names: std::str::Split<'static, char>,
+}
+
+fn used() -> impl Iterator<Item = Used> {
+    include_str!("../catalog/places.tsv")
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            Some(Used {
+                word: parts.next()?,
+                address: parts.next()?,
+                names: parts,
+            })
+        })
+}
+
+fn at(address: &str) -> Option<Url> {
+    Url::parse(&format!("https://{address}")).ok()
+}
+
+/// What this address is used for in a browser: mail, video, maps. Return may
+/// go there for its name alone.
+pub fn used_for(url: &Url) -> Option<&'static str> {
+    let address = url.as_str().strip_prefix("https://")?;
+    let address = address.trim_end_matches('/');
+    used().find(|u| u.address == address).map(|u| u.word)
+}
+
+/// The place whose name was typed.
+pub fn place_to_use(text: &str) -> Option<(&'static str, Url)> {
+    let typed = text.trim().to_lowercase();
+    let is_typed = |name: &str| name.to_lowercase() == typed;
+    let own = used().find_map(|mut place| {
+        let first = place.names.next()?;
+        let named = is_typed(first) || place.names.any(is_typed);
+        named.then_some((first, at(place.address)?))
+    });
+    own.or_else(|| {
+        let known = crate::catalog::exact(&typed).into_iter();
+        let mut known = known.filter_map(|site| Some((site.name, site.url()?)));
+        known.find(|(_, url)| used_for(url).is_some())
+    })
+}
+
 fn host(u: &Url) -> &str {
     let name = u.domain().unwrap_or_default();
     name.strip_prefix("www.").unwrap_or(name)

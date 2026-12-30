@@ -483,7 +483,8 @@ impl Sheet {
             let sites: Vec<_> = sheet.pages.iter().filter_map(site).collect();
             let titles = sheet.pages.iter().map(|p| &*p.title);
             let titles = titles.chain(sites.iter().map(|s| &**s));
-            let name = words::spelled(query.trim(), titles);
+            let told = sheet.pages.iter().filter_map(|p| p.text.as_deref());
+            let name = words::spelled(query.trim(), titles, told);
             // Its pictures say that it is a film.
             let name = if sheet.shots.is_empty() {
                 name

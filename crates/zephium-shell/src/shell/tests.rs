@@ -122,12 +122,16 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
     use super::field::Pick;
     run(|b| {
         b.update(|s, w, cx| {
+            // A name is looked up, and its site is one key away.
             s.type_in_field("amazon", w, cx);
             assert!(matches!(
                 &s.field.rows[..],
-                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                [field::Row { pick: Pick::Search { .. }, .. }, field::Row { pick: Pick::Go(url), .. }, ..]
                     if url == "https://www.amazon.com/"
             ));
+            // What one goes to in order to use it is opened.
+            s.type_in_field("github", w, cx);
+            assert!(matches!(s.field.rows[0].pick, Pick::App(_) | Pick::Go(_)));
             let query = "coastal walk !videos";
             let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
             s.type_in_field(query, w, cx);
@@ -570,9 +574,9 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
             for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
                 publish(s, w, cx, None);
                 s.type_in_field("amazon", w, cx);
-                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
-                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
-                s.field.highlight = usize::from(search);
+                assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
+                assert_eq!(s.field.rows[1].pick, Pick::Go(HOME.into()));
+                s.field.highlight = usize::from(!search);
                 let before = s.field.rows[s.field.highlight].pick.clone();
                 publish(s, w, cx, Some(url));
                 assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
@@ -713,6 +717,79 @@ fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
         assert!(place == Place::Closing(id));
         Ok(())
     })
+}
+
+#[test]
+fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        b.cx.update(bind_keys);
+        let subject = found("descale a kettle", KETTLES)?;
+        let (search, _) =
+            super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        let old = notes_here(b)?;
+        for key in [if cfg!(windows) { "ctrl-w" } else { "cmd-w" }, "escape"] {
+            let result =
+                b.update(|s, _, cx| s.search.read(cx).key_of("Descale it with vinegar"))?;
+            let result = result.ok_or_else(|| anyhow::anyhow!("nothing found"))?;
+            let there = b.read(|s| s.cards().len());
+            b.update(|s, _, cx| {
+                // Something else was chosen before.
+                s.select(old, cx);
+                let page = Open::Page {
+                    url: "https://one.example/a".into(),
+                    title: "Descale it with vinegar".into(),
+                };
+                s.save_result(search, result, super::search::Wish::Open, page, None, cx);
+            })?;
+            b.settle(|_| true, |s| s.cards().len() > there)?;
+            b.settle(|_| true, |s| s.board.borrow().in_use.is_some())?;
+            let page = b.read(|s| s.board.borrow().in_use);
+            let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert_eq!(s.page_beside(cx), Some(page));
+                s.set_travel(Duration::ZERO, cx);
+                w.refresh();
+            })?;
+            b.settle(|_| true, |s| s.pages.borrow().presented(page))?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert!(s.pages.borrow().has_keyboard(page, w, cx));
+            })?;
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.dispatch_keystroke(key, cx)
+            })?;
+            b.settle(|_| true, |s| s.card(page).is_none())?;
+            assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
+            draw(b)?;
+            // With nothing open and nothing chosen it closes nothing.
+            b.update(|s, w, cx| {
+                assert_eq!(s.board.borrow().in_use, None);
+                s.command(Command::Close, w, cx);
+            })?;
+            assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
+        }
+        Ok(())
+    })
+}
+
+/// A note that lies on the canvas, for what must stay as it is.
+fn notes_here(b: &mut Bench) -> anyhow::Result<CardId> {
+    let there = b.read(|s| s.cards().len());
+    b.update(|s, _, _| s.new_note("Kept".into()))?;
+    b.settle(
+        |_| true,
+        |s| s.cards().len() > there && s.waiting_edits.borrow().is_empty(),
+    )?;
+    b.update(|s, w, cx| s.go_back(w, cx))?;
+    draw(b)?;
+    b.settle(|_| true, |s| s.place == Place::Canvas)?;
+    let notes = |s: &Shell| s.cards().iter().map(|c| c.id).max_by_key(|id| id.bytes());
+    b.read(notes).ok_or_else(|| anyhow::anyhow!("no note"))
 }
 
 #[test]

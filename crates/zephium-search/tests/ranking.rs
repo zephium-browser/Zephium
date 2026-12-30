@@ -195,7 +195,7 @@ fn exact_sites_prefer_personal_homes_but_never_a_lookalike_or_page_title() {
     for (input, home) in [
         ("  GiThUb", "https://github.com/"),
         ("youtube", "https://youtube.com/"),
-        ("amazon", "https://www.amazon.com/"),
+        ("maps", "https://maps.google.com/"),
         ("mywork", "https://www.mywork.example/"),
         (
             "github.com.evil.example",

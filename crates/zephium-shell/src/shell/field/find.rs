@@ -196,6 +196,8 @@ impl Shell {
             let Action::Address(url) = suggestion.action else {
                 continue;
             };
+            // Return opens what one uses there, and searches a name.
+            let used = zephium_search::used_for(&url).is_some();
             let url = url.to_string();
             let Some(address) = pages::address(&url) else {
                 continue;
@@ -210,12 +212,13 @@ impl Shell {
                 && !rows
                     .iter()
                     .any(|r| matches!(&r.pick, Pick::Go(other) if other == &url));
-            let first = i == 0
+            let leads = i == 0
                 && (keep
                     || rows
                         .first()
                         .is_none_or(|r| matches!(r.pick, Pick::Search { .. })));
-            if !first
+            let first = leads && used;
+            if !leads
                 && !keep
                 && rows.iter().any(|r| {
                     r.address().is_some_and(|p| {
@@ -234,6 +237,8 @@ impl Shell {
             };
             if first {
                 rows.insert(0, row);
+            } else if leads {
+                rows.insert(1.min(rows.len()), row);
             } else {
                 rows.push(row);
             }

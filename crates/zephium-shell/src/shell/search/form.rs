@@ -3,7 +3,7 @@
 //! here each part of it gets its content and its place.
 
 use super::place::{within, Below, Beside, AIR};
-use super::told::{Lead, SHARED, WORDS};
+use super::told::{Lead, Shared, HELD, SHARED};
 use super::*;
 use gpui::{AnyElement, App, IntoElement as _};
 use url::Url;
@@ -425,7 +425,7 @@ impl SearchLayer {
         let mut cut = was.cut;
         let blocks = if form.sort.is_one() {
             loop {
-                let blocks = self.form_blocks(&form, frame, sheet, self.room.y - AIR, cut, cx);
+                let blocks = self.form_blocks(&form, frame, sheet, self.form_height(), cut, cx);
                 let all: f32 = blocks.iter().map(|b| b.air + b.high).sum();
                 if all <= high || cut == 3 {
                     break blocks;
@@ -522,6 +522,11 @@ impl SearchLayer {
         super::place::clear(self.room)
     }
 
+    /// How high it may be, with the line of the search before it over it.
+    fn form_height(&self) -> f32 {
+        self.room.y - AIR - self.line_over()
+    }
+
     /// What else can be done with it. All but the first of them wait behind
     /// one sign.
     fn below_form(&self) -> Vec<Below> {
@@ -568,7 +573,7 @@ impl SearchLayer {
     }
 
     fn form_thing(&self, form: Form, frame: Frame, sheet: &Sheet, cx: &App) -> Formed {
-        let high = self.room.y - AIR;
+        let high = self.form_height();
         let one = Scale(1.);
         let mut cut = 0;
         let blocks = loop {
@@ -780,20 +785,25 @@ impl SearchLayer {
         let page = sheet.pages.get(form.shared?)?;
         match self.lead(page)? {
             // It is most often the same one, only larger.
-            Lead::Coming(since) if form.instead.is_none() || since.elapsed() < WORDS => {
-                let instead = form.instead.filter(|_| form.own != form.shared);
-                let shape = instead.map_or(SHARED, |i| self.shape_of(sheet, i));
-                Some((None, shape))
+            Lead::Coming(since) if form.instead.is_none() || since.elapsed() < HELD => {
+                Some((None, self.kept_shape(form, sheet)))
             }
-            Lead::Told {
-                picture: Some((url, shape)),
-                ..
-            } if self.reads.awaits(url) => {
-                let is_near = (1.5..2.5).contains(shape);
-                Some((Some(url.clone()), if is_near { SHARED } else { *shape }))
-            }
+            Lead::Told { picture, .. } => match picture {
+                Shared::Coming => Some((None, self.kept_shape(form, sheet))),
+                Shared::There(url, shape) if self.reads.awaits(url) => {
+                    let is_near = (1.5..2.5).contains(shape);
+                    Some((Some(url.clone()), if is_near { SHARED } else { *shape }))
+                }
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// How the place is shaped until its picture is there.
+    fn kept_shape(&self, form: &Form, sheet: &Sheet) -> f32 {
+        let instead = form.instead.filter(|_| form.own != form.shared);
+        instead.map_or(SHARED, |i| self.shape_of(sheet, i))
     }
 
     fn form_words(
@@ -1301,7 +1311,7 @@ impl SearchLayer {
             .collect();
         let plan = ShelfPlan {
             frame,
-            high: self.room.y - AIR,
+            high: self.form_height(),
             title: Point::new(end.0, end.1),
             head: head.high,
             clips: clips.len(),
@@ -1486,9 +1496,11 @@ impl SearchLayer {
             words = told.words.iter().map(passage).collect();
             by = by.or_else(|| told.by.clone().filter(|by| by.chars().count() < 32));
             when = when.or_else(|| told.when.as_deref().map(regional));
-            if let Some((url, _)) = shared.as_ref().filter(|(url, _)| self.reads.awaits(url)) {
-                picture = self.still_at(url.clone());
-            }
+            picture = match shared {
+                Shared::Coming => Still::Coming,
+                Shared::There(url, _) if self.reads.awaits(url) => self.still_at(url.clone()),
+                _ => Still::None,
+            };
         }
         if picture.is_none() {
             // The small pictures of an engine are only blown up in a large
@@ -1619,11 +1631,18 @@ impl SearchLayer {
             line.picture = match (self.lead(page), own) {
                 (
                     Some(Lead::Told {
-                        picture: Some((url, _)),
+                        picture: Shared::There(url, _),
                         ..
                     }),
                     _,
                 ) if self.reads.awaits(url) => self.still_at(url.clone()),
+                (
+                    Some(Lead::Told {
+                        picture: Shared::Coming,
+                        ..
+                    }),
+                    None,
+                ) => Still::Coming,
                 (_, Some(picture)) => self.picture(Some(picture)),
                 _ => Still::None,
             };

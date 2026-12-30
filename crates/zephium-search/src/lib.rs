@@ -22,7 +22,7 @@ mod price;
 mod sites;
 mod told;
 pub use catalog::{sites_starting_with, SiteMatch};
-pub use sites::{known_site, matches_site};
+pub use sites::{known_site, matches_site, place_to_use, used_for};
 pub use told::{Passage, Told};
 mod sheet;
 mod source;

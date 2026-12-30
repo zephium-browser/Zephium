@@ -14,8 +14,11 @@ use zephium_ui::parts::found::Crest;
 
 /// How long a page has for its words before what was found is shown alone.
 pub(super) const WORDS: Duration = Duration::from_secs(1);
-/// And how long it is waited for at all.
+/// How long the place for its picture is kept where another could stand there.
+pub(super) const HELD: Duration = Duration::from_secs(3);
+/// And how long it is waited for at all, and after it for its pictures.
 const PAGE: Duration = Duration::from_secs(6);
+const PICTURE: Duration = Duration::from_secs(6);
 /// The side its picture is decoded at, large and in a row of three.
 const LARGE: u32 = 1280;
 const ROW: u32 = 720;
@@ -32,17 +35,35 @@ pub(super) enum Lead {
     Coming(Instant),
     Told {
         told: Arc<Told>,
-        picture: Option<(Url, f32)>,
+        picture: Shared,
         since: Instant,
     },
     Silent,
 }
 
-/// What was read of a page, with its pictures.
-pub(super) struct Heard {
-    told: Told,
-    picture: Option<Ready>,
-    mark: Option<Ready>,
+/// The picture a page shares.
+#[derive(Clone, PartialEq)]
+pub(super) enum Shared {
+    None,
+    /// It has one, and its place is kept.
+    Coming,
+    There(Url, f32),
+}
+
+impl Shared {
+    pub(super) fn there(&self) -> Option<(&Url, f32)> {
+        match self {
+            Self::There(url, shape) => Some((url, *shape)),
+            _ => None,
+        }
+    }
+}
+
+/// The pictures of a page, once they were read.
+#[derive(Default)]
+pub(super) struct Pictured {
+    pub picture: Option<Ready>,
+    pub mark: Option<Ready>,
 }
 
 #[derive(Default)]
@@ -66,14 +87,17 @@ impl Leads {
 
     /// Nobody looks at it any more. What did not come is asked for again.
     pub(super) fn stop(&mut self) {
-        self.asking.clear();
-        self.known
-            .retain(|_, lead| !matches!(lead, Lead::Coming(_)));
+        let asking = std::mem::take(&mut self.asking);
+        self.known.retain(|key, _| !asking.contains_key(key));
         self.order.retain(|key| self.known.contains_key(key));
     }
 
     pub(super) fn is_coming(&self) -> bool {
         !self.asking.is_empty()
+    }
+
+    fn is_asked(&self, page: &Page) -> bool {
+        self.asking.contains_key(&key(page.url.as_str()))
     }
 }
 
@@ -164,6 +188,10 @@ impl SearchLayer {
             Some(Lead::Told { told, .. }) => told.mark.as_ref(),
             _ => None,
         };
+        let is_near = |url: &Url| self.reads.still(url).is_none() && self.leads.is_asked(page);
+        if mark.is_some_and(is_near) {
+            return Some(Crest::Coming);
+        }
         let whole = mark.and_then(|url| Some((self.reads.still(url)?, self.reads.seen(url))));
         match whole.filter(|(image, _)| image.size(0).width.0 >= OWN) {
             Some((image, seen)) => Some(Crest::Whole(image, seen)),
@@ -193,7 +221,7 @@ impl SearchLayer {
                 None => {}
                 // Its pictures were let go with the search.
                 Some(Lead::Told { told, picture, .. }) => {
-                    let picture = picture.as_ref().map(|(url, _)| url.clone());
+                    let picture = picture.there().map(|(url, _)| url.clone());
                     let mark = told.mark.clone().filter(|_| form.crest() == Some(i));
                     if let Some((url, side)) = picture.zip(side) {
                         self.load(&url, side, cx);
@@ -210,10 +238,23 @@ impl SearchLayer {
             let has_crest = form.crest() == Some(i);
             let reader = reader.clone();
             let task = cx.spawn(async move |this, cx| {
-                let read = beside(PAGE, async move {
-                    let told = reader.told(&door, &title, passage.as_deref()).await.ok()?;
-                    let picture = told.picture.clone().zip(side);
-                    let mark = told.mark.clone().filter(|_| has_crest);
+                let read = beside(PAGE, {
+                    let reader = reader.clone();
+                    async move { reader.told(&door, &title, passage.as_deref()).await.ok() }
+                });
+                let told = read.await;
+                let picture = told.as_ref().and_then(|told| told.picture.clone());
+                let picture = picture.zip(side);
+                let mark = told.as_ref().and_then(|told| told.mark.clone());
+                let mark = mark.filter(|_| has_crest);
+                let has_more = picture.is_some() || mark.is_some();
+                let hears = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.hears(own, told, picture.is_some(), cx);
+                };
+                if this.update(cx, hears).is_err() || !has_more {
+                    return;
+                }
+                let read = beside(PICTURE, async move {
                     let picture = async {
                         let (picture, side) = picture?;
                         let is_large = side == LARGE;
@@ -229,64 +270,83 @@ impl SearchLayer {
                         drawn(&reader, &mark, CREST, |_| true).await
                     };
                     let (picture, mark) = tokio::join!(picture, mark);
-                    Some(Heard {
-                        told,
-                        picture,
-                        mark,
-                    })
-                })
-                .await;
-                let _ = this.update(cx, |this, cx| this.hears(own, read, cx));
+                    Some(Pictured { picture, mark })
+                });
+                let read = read.await.unwrap_or_default();
+                let _ = this.update(cx, |this, cx| this.sees(own, read, cx));
             });
             self.leads.asking.insert(own, task);
-            // The words are not held back for a slow one.
+            // The words are not held back for a slow one, nor the place for ever.
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(WORDS).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.laid.form.is_some() && this.is_coming(own) {
-                        this.lay(cx);
-                    }
-                    cx.notify();
-                });
+                for wait in [WORDS, HELD - WORDS] {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.laid.form.is_some() && this.is_coming(own) {
+                            this.lay(cx);
+                        }
+                        cx.notify();
+                    });
+                }
             })
             .detach();
         }
     }
 
-    /// What it says, or that it says nothing.
-    pub(super) fn hears(&mut self, own: u64, read: Option<Heard>, cx: &mut Context<Self>) {
-        self.leads.asking.remove(&own);
-        let before = self.leads.known.get(&own);
-        let in_time = match before {
-            Some(Lead::Coming(since)) => since.elapsed() < WORDS || self.is_awaited(own),
+    /// What it says, or that it says nothing. Its picture comes after its
+    /// words.
+    pub(super) fn hears(
+        &mut self,
+        own: u64,
+        told: Option<Told>,
+        pictured: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let in_time = match self.leads.known.get(&own) {
+            Some(Lead::Coming(since)) => {
+                since.elapsed() < WORDS || self.is_awaited(own, since.elapsed())
+            }
             _ => true,
         };
-        let lead = match read {
-            Some(Heard {
-                told,
-                picture: ready,
-                mark,
-            }) if in_time => {
-                if let Some((url, mut mark)) = told.mark.clone().zip(mark) {
-                    mark.since = Some(Instant::now());
-                    self.reads.keep(url, mark, cx);
-                }
-                let url = told.picture.as_ref().map(|picture| picture.url.clone());
-                let picture = url.zip(ready).map(|(url, mut ready)| {
-                    let shape = ready.shape();
-                    ready.since = Some(Instant::now());
-                    self.reads.keep(url.clone(), ready, cx);
-                    (url, shape)
-                });
-                Lead::Told {
-                    told: Arc::new(told),
-                    picture,
-                    since: Instant::now(),
-                }
-            }
-            _ => Lead::Silent,
+        let lead = match told.filter(|_| in_time) {
+            Some(told) => Lead::Told {
+                told: Arc::new(told),
+                picture: match pictured {
+                    true => Shared::Coming,
+                    false => Shared::None,
+                },
+                since: Instant::now(),
+            },
+            None => Lead::Silent,
         };
+        if !pictured || matches!(lead, Lead::Silent) {
+            self.leads.asking.remove(&own);
+        }
         self.leads.set(own, lead);
+        self.lay_told(cx);
+    }
+
+    /// Its pictures are there. Where there is none to show, the place that was
+    /// kept for it closes.
+    pub(super) fn sees(&mut self, own: u64, read: Pictured, cx: &mut Context<Self>) {
+        self.leads.asking.remove(&own);
+        let Some(Lead::Told { told, picture, .. }) = self.leads.known.get_mut(&own) else {
+            return;
+        };
+        let url = told.picture.as_ref().map(|picture| picture.url.clone());
+        let mark = told.mark.clone().zip(read.mark);
+        let ready = url.zip(read.picture);
+        *picture = match &ready {
+            Some((url, ready)) => Shared::There(url.clone(), ready.shape()),
+            None => Shared::None,
+        };
+        for (url, mut ready) in mark.into_iter().chain(ready) {
+            ready.since = Some(Instant::now());
+            self.reads.keep(url, ready, cx);
+        }
+        self.lay_told(cx);
+    }
+
+    fn lay_told(&mut self, cx: &mut Context<Self>) {
         if self.laid.form.is_some() {
             self.lay(cx);
         }
@@ -298,9 +358,10 @@ impl SearchLayer {
     }
 
     /// Nothing else stands in the place that is kept for its picture.
-    fn is_awaited(&self, own: u64) -> bool {
+    fn is_awaited(&self, own: u64, waited: Duration) -> bool {
         let formed = self.laid.form.as_ref();
-        self.is_large(own) && formed.is_some_and(|formed| formed.form.instead.is_none())
+        let is_free = |formed: &super::form::Formed| formed.form.instead.is_none();
+        self.is_large(own) && (waited < HELD || formed.is_some_and(is_free))
     }
 
     /// Whether it is the one thing, which has kept a place for its picture.
@@ -350,12 +411,13 @@ impl SearchLayer {
     ) {
         let large = self.is_large(key(page.url.as_str()));
         let image = image.filter(|image| shows(image, large));
-        let image = image.map(|image| Ready::new(Arc::new(image)));
-        let heard = Heard {
-            told,
-            picture: image,
-            mark: mark.map(|mark| Ready::new(Arc::new(mark))),
+        let ready = |image| Ready::new(Arc::new(image));
+        let own = key(page.url.as_str());
+        self.hears(own, Some(told), image.is_some(), cx);
+        let read = Pictured {
+            picture: image.map(ready),
+            mark: mark.map(ready),
         };
-        self.hears(key(page.url.as_str()), Some(heard), cx);
+        self.sees(own, read, cx);
     }
 }
