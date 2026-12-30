@@ -106,8 +106,12 @@ impl RenderOnce for SettingRow {
             .child(
                 div()
                     .flex()
+                    // A wide control goes under the words where both have no
+                    // room beside each other.
+                    .flex_wrap()
                     .items_center()
-                    .gap(space::s24())
+                    .gap_x(space::s24())
+                    .gap_y(space::s8())
                     .min_h(size::control_m())
                     .children(self.lead.map(|lead| {
                         // Nearer to its name than the control is.
@@ -118,7 +122,7 @@ impl RenderOnce for SettingRow {
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(size::menu_choices())
                             .gap(space::s2())
                             .child(
                                 div()
@@ -138,6 +142,8 @@ impl RenderOnce for SettingRow {
                         div()
                             .flex()
                             .flex_none()
+                            .max_w_full()
+                            .ml_auto()
                             .items_center()
                             .gap(space::s4())
                             .children(quiet)

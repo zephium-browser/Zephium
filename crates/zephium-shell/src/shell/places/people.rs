@@ -244,13 +244,10 @@ impl Shell {
         let Some(view) = self.profiles() else {
             return Vec::new();
         };
-        let head = SettingRow::new("profiles-about", "Keep things apart")
-            .about(
-                "Each profile is a browser of its own, with its own sign-ins, history, bookmarks \
-                 and workspaces, in windows of its own.",
-            )
+        let head = SettingRow::new("profiles-about", "Add a profile")
+            .about("Each has its own sign-ins, history and bookmarks.")
             .control(
-                Button::new("profiles-new", "New profile")
+                Button::new("profiles-new", "Add…")
                     .on_press(act(cx, |this, window, cx| this.new_profile(window, cx))),
             );
         let mut rows = vec![(
@@ -276,7 +273,7 @@ impl Shell {
             rows.push((
                 format!("profile links {} {title}", profile.name),
                 SettingRow::new(("link-rule", i), title)
-                    .about(format!("Open in {} on this computer", profile.name))
+                    .about(format!("Opens in {}", profile.name))
                     .control(Button::new(("forget-link", i), "Forget").on_press(act(
                         cx,
                         move |s, _, cx| {
@@ -722,7 +719,7 @@ impl Shell {
             .means(if self.profiles().is_some_and(|v| v.shared.contains(id)) {
                 "This erases its history, bookmarks and workspaces here, and its sign-ins and site data in both Zephium 1.0 and 2.0. You can’t undo this."
             } else {
-                "Its windows close. Its sign-ins, history, bookmarks and workspaces are erased from this computer and can’t be brought back."
+                "This closes its windows and deletes its sign-ins, history, bookmarks and workspaces from this computer. You can’t undo this."
             })
             .width(size::ask())
             .answer(leave("Keep it").disabled(*busy))
@@ -760,7 +757,7 @@ impl Shell {
         let (title, means, yes) = match sheet.of {
             None => (
                 "New profile",
-                "A browser of its own: nothing you do in it mixes with this one.",
+                "Nothing in it mixes with your other profiles.",
                 "Make profile",
             ),
             Some(_) => ("Change profile", "", "Done"),

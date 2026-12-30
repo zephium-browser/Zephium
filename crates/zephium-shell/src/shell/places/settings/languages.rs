@@ -65,7 +65,7 @@ impl Shell {
                 languages(
                     P::Language,
                     "Interface language",
-                    "Menus and main words change at once. The rest is still English.",
+                    "Only some words are translated so far.",
                 ),
             ),
             (
@@ -73,7 +73,7 @@ impl Shell {
                 languages(
                     P::PageLanguage,
                     "Preferred website languages",
-                    "Sites that come in several languages show you this one.",
+                    "Some sites follow it. Others use your system’s language.",
                 ),
             ),
             (
@@ -82,7 +82,7 @@ impl Shell {
                     P::Spelling,
                     "Check spelling",
                     self.is_on(P::Spelling, true),
-                    "Underlines mistakes as you write on a page.",
+                    "Underline mistakes as you type.",
                     cx,
                 ),
             ),

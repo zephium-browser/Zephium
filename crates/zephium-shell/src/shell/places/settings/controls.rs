@@ -22,15 +22,13 @@ impl Shell {
         let state = match lists.phase {
             Phase::Fresh if !lists.refresh => "Updated with Zephium.",
             Phase::Fresh => "Up to date.",
-            Phase::Refreshing => "Looking for newer ones…",
-            Phase::Idle | Phase::Stale => "Newer ones come by themselves.",
-            Phase::Failed(_) => "The last update failed. What is here still works.",
-            Phase::Unavailable(_) | Phase::Shutdown => {
-                "They couldn’t be read. Quit Zephium and open it again."
-            }
+            Phase::Refreshing => "Checking for updates…",
+            Phase::Idle | Phase::Stale => "Updates automatically.",
+            Phase::Failed(_) => "Last update failed. Current lists still work.",
+            Phase::Unavailable(_) | Phase::Shutdown => "Couldn’t read the lists. Restart Zephium.",
         };
         let about = match lists.count {
-            Some(n) => format!("{n} lists of ads and trackers. {state}"),
+            Some(n) => format!("{n} lists. {state}"),
             None => state.to_owned(),
         };
         let mut row = SettingRow::new("lists", "Filter lists").about(about);
@@ -167,9 +165,10 @@ impl Shell {
                                         Button::new(("forget-memory", index), self.tr("Forget"))
                                             .size(ButtonSize::Small)
                                             .on_press(act(cx, move |this, w, cx| {
-                                                this.confirm_setting(
+                                                this.confirm_change(
                                                     w,
                                                     "Forget this memory?".into(),
+                                                    this.tr("Forget"),
                                                     move |this, cx| {
                                                         this.browse(
                                                             Ask::Edit(Intent::Forget(id)),
@@ -220,7 +219,6 @@ impl Shell {
                 ),
             );
         }
-        row = row.about("What it remembers in this profile, space and workspace.");
         if self.everyday.settings.clearing_memory {
             row = row.about("Clearing memories…");
         } else if query.is_empty() {
@@ -237,12 +235,13 @@ impl Shell {
         let original = self.store.state.attention.clone();
         let count = original.facts.len();
         let message = format!(
-            "Remove all {count} memories here? Profile memories will disappear from every space. \
-             Memories specific to other spaces or workspaces will stay."
+            "Clear all {count} memories here? Profile memories are cleared from every space. \
+             Those of other spaces or workspaces stay."
         );
-        self.confirm_setting(
+        self.confirm_change(
             window,
             message,
+            "Clear",
             move |this, cx| {
                 this.everyday.settings.clearing_memory = true;
                 this.clear_memories(scope, original, 0, cx);
@@ -263,7 +262,7 @@ impl Shell {
     ) {
         let Some((id, (next, _))) = original.facts.get_index(index) else {
             self.everyday.settings.clearing_memory = false;
-            self.say(Sign::Tick, "Memories removed", None, cx);
+            self.say(Sign::Tick, "Memories cleared", None, cx);
             return;
         };
         let frame = &self.store.state;
@@ -275,10 +274,7 @@ impl Shell {
                 .is_none_or(|(fact, _)| fact != next)
         {
             self.everyday.settings.clearing_memory = false;
-            self.notice(
-                "Memory changed. Check what’s left before clearing again.",
-                cx,
-            );
+            self.notice("Memories changed. Check the list and try again.", cx);
             return;
         }
         self.then(Ask::Edit(Intent::Forget(*id)), move |this, done, _, cx| {
@@ -309,7 +305,7 @@ impl Shell {
             row = row.about("Collecting…");
         } else {
             row = row
-                .about("For a report: the version, your system and counts. No pages, no names.")
+                .about("For bug reports: version, system and counts. No pages or names.")
                 .control(
                     Button::new("show-report", "Read").on_press(act(cx, |this, _, cx| {
                         this.everyday.settings.controls.report =

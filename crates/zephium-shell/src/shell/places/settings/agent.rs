@@ -22,7 +22,7 @@ const SITES: &str = "sites addresses websites agent access allow block never pag
 const ACTIONS: [(Action, &str, &str); 6] = [
     (
         Action::Local,
-        "Use controls on a page",
+        "Click and type on pages",
         "The agent can click and fill fields while it works.",
     ),
     (
@@ -47,8 +47,8 @@ const ACTIONS: [(Action, &str, &str); 6] = [
     ),
     (
         Action::Irreversible,
-        "Other permanent changes",
-        "The agent can make a change you can’t undo once you approve it.",
+        "Anything else it can’t undo",
+        "The agent will ask before anything it can’t undo.",
     ),
 ];
 fn name(action: Action) -> &'static str {
@@ -69,7 +69,7 @@ impl Shell {
         let state = &mut self.everyday.settings.agent;
         state.problem = None;
         let invalid =
-            "Use a unique name, a short description and instructions under 4 KB without secrets.";
+            "Use a new name and a short description, under 4 KB, with no passwords or keys.";
         state.reading = Some(cx.spawn(async move |this, cx| {
             let result = query.await;
             let _ = this.update(cx, |this, cx| {
@@ -211,9 +211,7 @@ impl Shell {
             rows.push(row(
                 SKILLS,
                 SettingRow::new("write-skill", self.tr("New skill"))
-                    .about(
-                        "Review the instructions before adding them. Leave out keys and passwords.",
-                    )
+                    .about("Review before adding. Don’t include passwords or keys.")
                     .under(fields),
             ));
         } else {
@@ -229,8 +227,8 @@ impl Shell {
                 .child(
                     Button::new("import-skill", "From file…").on_press(act(cx, Self::skill_file)),
                 );
-            let row_title = SettingRow::new("add-skill", "Teach it something")
-                .about("A skill is a name, when to use it, and what to do. A text file has them in that order, one below the other.")
+            let row_title = SettingRow::new("add-skill", "Add a skill")
+                .about("Instructions the agent follows for a kind of task.")
                 .error(state.problem)
                 .control(add);
             rows.push(row(SKILLS, row_title));
@@ -251,15 +249,12 @@ impl Shell {
                 .items_center()
                 .gap(space::s8())
                 .child(
-                    Button::new(
-                        ("inspect-skill", i),
-                        if inside { "Close" } else { "Look inside" },
-                    )
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |this, _, cx| {
-                        this.everyday.settings.agent.inside = (!inside).then(|| name.clone());
-                        cx.notify()
-                    })),
+                    Button::new(("inspect-skill", i), if inside { "Close" } else { "View" })
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, move |this, _, cx| {
+                            this.everyday.settings.agent.inside = (!inside).then(|| name.clone());
+                            cx.notify()
+                        })),
                 )
                 .child(toggle);
             let mut r = SettingRow::new(("skill", i), s.name.clone())
@@ -450,7 +445,7 @@ impl Shell {
         may.push(row(
             "cookies refuse reject optional banner consent",
             SettingRow::new("refuse-cookies", "Refuse optional cookies")
-                .about("Only on pages it opens for itself. It never accepts any.")
+                .about("Only on pages the agent opens. It never accepts any.")
                 .control(self.rule_switch(
                     "refuse-cookies-switch",
                     "Refuse optional cookies",
@@ -468,7 +463,7 @@ impl Shell {
         let mut memory = vec![row(
             "memory off remember forget facts",
             SettingRow::new("use-memory", "Remember things about you")
-                .about("Turned off, what it knows stays here and is left out of answers.")
+                .about("When off, memories are kept but not used.")
                 .control(self.rule_switch(
                     "use-memories",
                     "Remember things about you",
@@ -504,8 +499,8 @@ impl Shell {
         });
         row(
             SITES,
-            SettingRow::new("other-sites", "The agent reads")
-                .about("On every site without a rule of its own.")
+            SettingRow::new("other-sites", "The agent can read")
+                .about("Unless a site has its own rule.")
                 .control(choice("other-sites-menu", said, choices.into())),
         )
     }
@@ -517,9 +512,9 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let word = |value| match value {
-            None => "As every other site",
-            Some(Access::Never) => "Never reads it",
-            Some(_) => "May read it",
+            None => "Default",
+            Some(Access::Never) => "Blocked",
+            Some(_) => "Allowed",
         };
         let choices = [None, Some(Access::Allow), Some(Access::Never)].map(|value| {
             let site = name.to_owned();
@@ -539,11 +534,11 @@ impl Shell {
         let own = rules.sites.len();
         rows.push(row(
             SITES,
-            SettingRow::new("agent-sites", "Settings for one site")
+            SettingRow::new("agent-sites", "Site settings")
                 .about(match own {
-                    0 => "Let it read one site, or keep it out of one.".to_owned(),
-                    1 => "One site has a rule of its own.".to_owned(),
-                    n => format!("{n} sites have a rule of their own."),
+                    0 => "Allow or block single sites.".to_owned(),
+                    1 => "1 site has its own rule.".to_owned(),
+                    n => format!("{n} sites have their own rules."),
                 })
                 .control(
                     Button::new("agent-sites-open", "Sites…")
@@ -559,7 +554,7 @@ impl Shell {
                 &format!("{SITES} signed in as me open {site} {name}"),
                 SettingRow::new(("enters", i), format!("Opens {name} as you"))
                     .about(format!(
-                        "Without asking, when you name it. It only reads on {site}."
+                        "Read only on {site}, without asking, when you mention it."
                     ))
                     .control(
                         Button::new(("enters-ask", i), "Ask each time")
@@ -570,22 +565,20 @@ impl Shell {
             ));
         }
         let show = self.everyday.settings.agent.history;
-        let mut history = SettingRow::new("rule-history", "Changes to the agent’s rules")
-            .about("When each rule was changed, the latest first.")
-            .control(
-                Button::new(
-                    "history-rules",
-                    if show {
-                        self.tr("Hide")
-                    } else {
-                        self.tr("Show")
-                    },
-                )
-                .on_press(act(cx, move |this, _, cx| {
-                    this.everyday.settings.agent.history = !show;
-                    cx.notify()
-                })),
-            );
+        let mut history = SettingRow::new("rule-history", "Rule history").control(
+            Button::new(
+                "history-rules",
+                if show {
+                    self.tr("Hide")
+                } else {
+                    self.tr("Show")
+                },
+            )
+            .on_press(act(cx, move |this, _, cx| {
+                this.everyday.settings.agent.history = !show;
+                cx.notify()
+            })),
+        );
         if show {
             let mut list = div().flex().flex_col().gap(space::s8());
             if rules.history.is_empty() {

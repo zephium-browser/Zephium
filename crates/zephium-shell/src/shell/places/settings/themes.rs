@@ -161,7 +161,7 @@ impl Shell {
         let about = if worn == book.current(&id).recipe.text {
             ""
         } else {
-            "Large, because Windows text is set bigger."
+            "Larger to match your Windows text size."
         };
         self.one_of(
             ["Text size", about, "font type larger smaller"],
@@ -253,7 +253,7 @@ impl Shell {
                     }
                     this.save_copy(file, cx)
                 } else {
-                    this.notice("Choose a valid Zephium theme under 2 KB.", cx);
+                    this.notice("That file isn’t a Zephium theme.", cx);
                 }
             });
         }));
@@ -276,7 +276,7 @@ impl Shell {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if saved.is_none() {
-                    this.notice("Couldn’t save the theme. Choose a new file name.", cx);
+                    this.notice("Couldn’t save. Try another file name.", cx);
                 } else {
                     this.say(Sign::Tick, "Theme saved", None, cx);
                 }
@@ -460,7 +460,7 @@ impl Shell {
                 let back = name.to_owned();
                 controls = controls
                     .child(
-                        Button::new("revert", "Put back")
+                        Button::new("revert", "Undo changes")
                             .kind(ButtonKind::Bare)
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
@@ -476,9 +476,9 @@ impl Shell {
             let new = Menu::new("new-theme-menu", size::kept() * 1.5).group(vec![
                 MenuItem::new("surprise", "Surprise me")
                     .on_press(act(cx, |this, _, cx| this.surprise(cx))),
-                MenuItem::new("new-theme", "Save this one…")
+                MenuItem::new("new-theme", "Save current theme…")
                     .on_press(act(cx, |this, w, cx| this.name_theme(w, cx))),
-                MenuItem::new("import-theme", "From a file…")
+                MenuItem::new("import-theme", "Import from a file…")
                     .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
             ]);
             let new = Opens::new(
@@ -508,21 +508,10 @@ impl Shell {
             .child(picks);
         let themes = vec![(words, heading.under(picks).into_any_element())];
         let mut rows = Vec::new();
-        let places = &self.store.state.places;
-        let space_name = places
-            .spaces
-            .iter()
-            .find(|s| s.id == places.space)
-            .map_or("this space", |s| s.name.as_str());
         let shell = cx.weak_entity();
         rows.push((
             "space private work theme".into(),
             SettingRow::new("space-style", "Use a separate theme for this space")
-                .about(if local {
-                    format!("Only {space_name} looks like this.")
-                } else {
-                    format!("Only {space_name} will look like this.")
-                })
                 .control(Switch::new("use-local", "Separate theme", local).on_change(
                     move |on, _, cx| {
                         let _ = shell.update(cx, |this, cx| {
@@ -550,17 +539,7 @@ impl Shell {
         );
         rows.push((
             "less movement animation reduce motion accessibility".into(),
-            self.switch(
-                P::Motion,
-                "Less movement",
-                self.is_on(P::Motion, false),
-                if crate::system::read().reduce_motion {
-                    "Your computer already limits movement."
-                } else {
-                    "Switch views without sliding or growing."
-                },
-                cx,
-            ),
+            self.motion_row(cx),
         ));
         let light = rows;
         let mut window_rows = self.canvas_rows(current, cx);
@@ -570,7 +549,7 @@ impl Shell {
             self.choice(
                 P::Sidebar,
                 "Sidebar",
-                "Hidden, it comes out while the pointer is at the left edge.".into(),
+                "When hidden, point at the left edge to show it.".into(),
                 vec![
                     ("Show".into(), V::Text("default".into())),
                     ("Hide".into(), V::Text("hidden".into())),
@@ -583,8 +562,23 @@ impl Shell {
             Part::new("", themes).bare(),
             Part::new("", light),
             Part::new("Colour", self.colour_rows(current, window, cx)),
-            Part::new("Shape and letters", self.shape_rows(current, cx)),
+            Part::new("Text and shape", self.shape_rows(current, cx)),
             Part::new("Window", window_rows),
         ]
+    }
+
+    /// Where the system already asks for it, there is nothing to choose.
+    fn motion_row(&self, cx: &Context<Self>) -> AnyElement {
+        const NAME: &str = "Less movement";
+        if !crate::system::read().reduce_motion {
+            let on = self.is_on(P::Motion, false);
+            return self.switch(P::Motion, NAME, on, "", cx);
+        }
+        SettingRow::new(("set", P::Motion as usize), self.tr(NAME))
+            .about("On in your system settings.")
+            .control(
+                Switch::new(("switch", P::Motion as usize), self.tr(NAME), true).disabled(true),
+            )
+            .into_any_element()
     }
 }

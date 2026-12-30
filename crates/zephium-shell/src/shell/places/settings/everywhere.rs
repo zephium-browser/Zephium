@@ -275,14 +275,14 @@ impl Shell {
             })
             .when(asks, |el| {
                 el.child(
-                    small("own-leave", "Leave it")
+                    small("own-leave", "Cancel")
                         .kind(ButtonKind::Bare)
                         .on_press(act(cx, |this, _, cx| {
                             this.settings_escape(cx);
                         })),
                 )
                 .child(
-                    small("own-move", "Move it here")
+                    small("own-move", "Reassign")
                         .on_press(act(cx, |this, _, cx| this.move_everywhere(cx))),
                 )
             })
@@ -312,15 +312,11 @@ impl Shell {
                         Has::Window(_, name) => format!("{keys} is “{name}” in Zephium."),
                     })
                 }
-                _ => {
-                    Some("Other apps won’t get this shortcut while Zephium is running.".to_owned())
-                }
+                _ => Some("Other apps can’t use it while Zephium is open.".to_owned()),
             },
-            None if deaf && n == 0 => {
-                Some("This copy of Zephium doesn’t listen for shortcuts in other apps.".to_owned())
-            }
+            None if deaf && n == 0 => Some("Not available in this version.".to_owned()),
             None => match (stands, &keys) {
-                (Key::Gone, _) => Some("It isn’t there any more. Its shortcut is free.".to_owned()),
+                (Key::Gone, _) => Some("No longer exists.".to_owned()),
                 // Whether they get here can only be known from a press.
                 (Key::Waiting, Some(keys)) => Some(format!("Press {keys} to try it.")),
                 (Key::Proven, _) => Some("Works".to_owned()),
@@ -335,7 +331,7 @@ impl Shell {
             Some(No::Refused) => Some(launcher::REFUSED),
             _ if stands == Key::Refused && still => Some(launcher::REFUSED),
             _ if n == 0 && launcher::unsaved(cx) => {
-                Some("The shortcuts couldn’t be saved. They last until Zephium quits.")
+                Some("Couldn’t save. Changes are lost when you quit.")
             }
             _ => None,
         };
