@@ -57,6 +57,11 @@ pub(super) fn seed(shots: &mut Shots) -> anyhow::Result<()> {
         ]
         .map(|(title, notes)| TaskProject {
             id: ResourceId::generate(),
+            ink: match title {
+                "Home" => 6,
+                "New headphones" => 8,
+                _ => 1,
+            },
             title: title.into(),
             notes: notes.into(),
             headings: if notes.is_empty() {
@@ -218,7 +223,6 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         ("08-project", TaskMenu::Project),
         ("09-priority", TaskMenu::Priority),
         ("10-more", TaskMenu::Task),
-        ("10-add", TaskMenu::Add),
     ] {
         shots.bench.update(|s, w, cx| {
             if let Some(id) = s.task_named("Choose the headphones") {
@@ -304,6 +308,52 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("21-agents-work")?;
     Ok(())
+}
+
+/// Everything a task goes through in the card.
+pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+    shots.take("01-empty")?;
+    seed(shots)?;
+    shots.take("02-list")?;
+    shots.bench.update(|s, w, cx| s.write_a_task(w, cx))?;
+    types(shots, "Send the invoice to Maya tomorrow at 3, high")?;
+    shots.take("03-writes")?;
+    let part = |shots: &mut Shots, id: &'static str| {
+        shots.bench.update(|s, w, cx| s.press_part(id, w, cx))
+    };
+    part(shots, "day")?;
+    shots.film("04-unfolds", 8)?;
+    shots.take("05-day")?;
+    part(shots, "list")?;
+    shots.take("06-lists")?;
+    part(shots, "priority")?;
+    shots.take("07-priority")?;
+    press(shots, keys("enter", 1))?;
+    shots.film("08-adds", 10)?;
+    shots.take("09-added")?;
+    press(shots, keys("down", 3))?;
+    shots.take("10-cursor")?;
+    press(shots, keys("x", 1))?;
+    press(shots, keys("shift-down", 2))?;
+    shots.take("11-several")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    press(shots, keys("e", 1))?;
+    shots.film("12-ticks", 14)?;
+    open(shots, "Choose the headphones")?;
+    shots.film("13-opens", 8)?;
+    shots.take("14-open")?;
+    press(shots, keys("down", 1))?;
+    shots.take("15-next")?;
+    press(shots, keys("d", 1))?;
+    shots.take("16-day-menu")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.take("17-back")
 }
 
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {

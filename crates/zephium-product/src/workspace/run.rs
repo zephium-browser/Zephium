@@ -661,6 +661,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             broken: 0,
             empty: 0,
             puts: 0,
+            led: false,
             events: vec![],
             failed: false,
             dropped: None,
@@ -1086,6 +1087,8 @@ pub struct Run<H> {
     broken: u8,
     /// How often nothing was left of what it wrote.
     empty: u8,
+    /// What others wrote was there when it was last asked what to do next.
+    led: bool,
     /// How often it did something in the browser after its time to look.
     puts: u8,
     /// What the last publish left out, told to the lead next turn.

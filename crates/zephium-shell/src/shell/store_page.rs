@@ -330,7 +330,7 @@ impl Shell {
         // Leaving the page is an answer, and so is one given elsewhere.
         let here = match card {
             Some(card) => self.on_listing(card, &id),
-            None => self.places.open == Some(super::places::Panel::Extensions),
+            None => self.in_sight(super::places::Panel::Extensions),
         };
         let Some(asks) = asks.filter(|_| here) else {
             self.store_answer(false, cx);

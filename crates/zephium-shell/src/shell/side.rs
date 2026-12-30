@@ -475,6 +475,7 @@ impl Shell {
         let current = self.workspace();
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
         let mut model = SidebarModel {
+            width: Some(self.tools.width()),
             // The person's apps stay with the person.
             apps: if self.store.link.private {
                 Vec::new()
@@ -663,8 +664,11 @@ impl Shell {
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space(self.store.state.places.space), cx);
-        let download = self
-            .downloads_line(cx)
+        // The list says it all where it is open.
+        let listed = self.places.open == Some(super::places::Panel::Downloads);
+        let download = (!listed)
+            .then(|| self.downloads_line(cx))
+            .flatten()
             .map(|line| line.set_in().into_any_element());
         let marks = self.space_marks(cx);
         let over_apps = (download.is_some() || marks.is_some()).then(|| {

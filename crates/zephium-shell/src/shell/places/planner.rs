@@ -2,8 +2,10 @@
 use super::hands::At;
 use super::{week_start, words, Panel, Shell, Written};
 use crate::model::{Ask, ResourceId};
-use gpui::{AppContext as _, Context, Entity, KeyDownEvent, ListAlignment, ListState, Window};
-use std::collections::VecDeque;
+use gpui::{
+    AppContext as _, Context, Entity, KeyDownEvent, ListAlignment, ListState, Pixels, Window,
+};
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use zephium_core::{
     product::{self as p, PlannerEdit as Edit, TaskChange as Change, TaskList as List},
@@ -11,6 +13,8 @@ use zephium_core::{
 };
 use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
+mod add;
+mod beside;
 mod calendar;
 mod draw;
 mod gives;
@@ -99,8 +103,15 @@ pub(super) struct Tick {
     base: p::Revision,
     change: Change,
     ids: Vec<ResourceId>,
+    /// They are on their way out of the list, and it is told to the store.
+    leaves: bool,
+    /// The store has it since this. The list read then no longer needs it.
+    saved: Option<p::Revision>,
     _delay: gpui::Task<()>,
 }
+
+/// Where the tasks that show stand.
+type Seats = std::rc::Rc<std::cell::RefCell<HashMap<ResourceId, gpui::Bounds<Pixels>>>>;
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -125,7 +136,16 @@ pub(super) struct Planner {
     spots: draw::Spots,
     lanes: [Option<ListState>; 4],
     columns: [Vec<usize>; 4],
-    before_command: Option<super::Line>,
+    /// Where a task is written, what was pressed for it, and what of that is
+    /// unfolded.
+    words: Option<(Entity<TextareaState>, gpui::Subscription)>,
+    /// How wide the open task is.
+    wide: Pixels,
+    chosen: add::Chosen,
+    unfolded: Option<add::Part>,
+    counts: p::TaskCounts,
+    /// They were written just now, and come in.
+    fresh: Vec<ResourceId>,
     pub(super) runs: bool,
     card: Option<p::CardId>,
     quote: String,
@@ -147,6 +167,7 @@ pub(super) struct Planner {
     selected: Vec<ResourceId>,
     anchor: Option<ResourceId>,
     gap: Option<ResourceId>,
+    seats: Seats,
     command: Option<&'static str>,
     pub(super) paste: Vec<Written>,
     literal: Option<(Range<usize>, String)>,
@@ -228,22 +249,30 @@ impl Planner {
         {
             self.literal = None;
         }
-        words::parse(
-            text,
-            today,
-            week_start(),
-            self.literal.as_ref().map(|(r, _)| r.clone()),
-        )
+        let literal = self.literal.as_ref().map(|(r, _)| r.clone());
+        words::parse_for(text, today, week_start(), literal, &self.lists_by_name())
+    }
+    fn lists_by_name(&self) -> Vec<(ResourceId, String)> {
+        let lists = self.projects.iter();
+        lists.map(|p| (p.id, p.title.clone())).collect()
     }
     pub(super) fn subview(&self) -> usize {
         usize::from(self.runs)
     }
 
-    /// Its own line, where a command has taken the place.
-    pub(super) fn give_line_back(&mut self, line: &mut Option<super::Line>) {
-        if self.command.is_some() {
-            *line = self.before_command.take();
-        }
+    /// Forgets everything of a space but the words half written.
+    pub(super) fn leave_space(&mut self) {
+        let words = self.words.take();
+        *self = Self {
+            words,
+            ..Default::default()
+        };
+    }
+
+    /// Where a task is written, while nothing else is asked there.
+    pub(super) fn words(&self) -> Option<&Entity<TextareaState>> {
+        let words = self.words.as_ref().map(|(words, _)| words);
+        words.filter(|_| self.command.is_none() && !self.runs)
     }
 
     pub(super) fn is_opened(&self, at: At) -> bool {
@@ -412,30 +441,21 @@ impl Planner {
             .collect()
     }
     fn capture(&self, w: Written, today: Date) -> p::Task {
-        let someday = w.later;
-        let fallback = match self.list {
-            List::Today => Some(today),
-            List::Upcoming => today.add_days(1),
-            _ => None,
-        };
+        let w = self.meant(Some(&w), today);
         p::Task {
             id: ResourceId::generate(),
             title: w.title,
             notes: String::new(),
-            due: if someday { None } else { w.due.or(fallback) },
+            due: w.due,
             due_time: w.time,
             deadline: w.deadline,
             repeat: w.repeat,
-            project: if let List::Project(id) = self.list {
-                Some(id)
-            } else {
-                None
-            },
+            project: w.list,
             plan: Box::new(p::TaskPlan {
                 priority: w.priority,
                 duration: w.duration,
                 labels: w.labels,
-                someday,
+                someday: w.later,
                 ..Default::default()
             }),
             context: p::TaskContext {
@@ -553,19 +573,17 @@ impl Shell {
     }
 
     fn begin_command(&mut self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        let plan = &mut self.places.planner;
-        let line = self.places.hands.tasks.line.take();
-        if plan.command.replace(key).is_none() {
-            plan.before_command = line;
-        }
+        self.places.planner.command = Some(key);
+        self.places.planner.unfolded = None;
+        self.places.hands.tasks.line = None;
         self.places.hands.tasks.written = None;
         let asks = match key {
-            "/" => "Find in all tasks",
+            "/" => "Find a task",
             "f" => "How many minutes do you have?",
             "heading" => "Name the new heading",
-            "notes" => "What is this project about?",
-            "rename" => "Name the project",
-            _ => "Name the new project",
+            "notes" => "What is this list about?",
+            "rename" => "Name the list",
+            _ => "Name the new list",
         };
         self.line(At::Tasks, asks, Self::write_task, w, cx);
         self.focus_line(At::Tasks, w, cx);
@@ -576,7 +594,7 @@ impl Shell {
         if plan.command.take().is_none() {
             return false;
         }
-        self.places.hands.tasks.line = plan.before_command.take();
+        self.places.hands.tasks.line = None;
         self.read_line(At::Tasks, cx);
         true
     }
@@ -624,9 +642,10 @@ impl Shell {
         plan.key = Some(key);
         let query = p::Query::TaskList(plan.list, plan.offset, plan.filter.clone());
         plan.loading = Some(cx.spawn(async move |weak, cx| {
-            let (rows, projects) = futures_util::future::join(
+            let (rows, projects, counts) = futures_util::future::join3(
                 super::load(&weak, cx, scope, |link| link.read(query.clone())),
                 super::load(&weak, cx, scope, |link| link.read(p::Query::TaskProjects)),
+                super::load(&weak, cx, scope, |link| link.read(p::Query::TaskCounts)),
             )
             .await;
             let _ = weak.update(cx, |s, cx| {
@@ -639,6 +658,9 @@ impl Shell {
                 }
                 if let Ok(p::View::TaskProjects(value)) = projects {
                     plan.projects = value;
+                }
+                if let Ok(p::View::TaskCounts(value)) = counts {
+                    plan.counts = value;
                 }
                 if let Ok(p::View::TaskList(page)) = rows {
                     let projects = std::mem::take(&mut plan.projects);
@@ -668,6 +690,10 @@ impl Shell {
             self.places.today_badge.key = Some((scope, self.store.state.attention.revision, today));
             self.places.today_badge.show(&page, today);
         }
+        let read = page.revision;
+        self.places
+            .ticks
+            .retain(|t| t.saved.is_none_or(|saved| saved > read));
         plan.projects = projects;
         lines::sort(&mut page.rows, list, &plan.projects, today);
         if page.rows.is_empty() && plan.offset > 0 {
@@ -710,6 +736,8 @@ impl Shell {
         plan.before_search = None;
         plan.list = list;
         plan.turned.clear();
+        plan.fresh.clear();
+        plan.seats.borrow_mut().clear();
         plan.after = None;
         plan.suggestion = None;
         plan.offset = offset;
@@ -795,11 +823,22 @@ impl Shell {
         sending.busy = true;
         let base = base.max(sending.last);
         let scope = sending.scope;
+        let ticked = match &edit {
+            Edit::Change(ids, Change::Complete | Change::Reopen) => ids.clone(),
+            _ => Vec::new(),
+        };
         self.then(Ask::Planner(base, edit), move |s, done, w, cx| {
             if s.places.sending.scope != scope {
                 return;
             }
             s.places.sending.busy = false;
+            let mut ticks = s.places.ticks.iter_mut();
+            if let Some(i) = ticks.position(|t| t.leaves && t.saved.is_none() && t.ids == ticked) {
+                match &done {
+                    Some(done) => s.places.ticks[i].saved = Some(done.revision),
+                    None => drop(s.places.ticks.remove(i)),
+                }
+            }
             if let Some(done) = done {
                 s.places.sending.last = done.revision;
                 if Some(s.store.scope().0) == scope {
@@ -838,6 +877,9 @@ impl Shell {
     }
 
     fn change_tasks(&mut self, id: ResourceId, change: Change, cx: &mut Context<Self>) {
+        if id == add::new() {
+            return self.choose_part(change, cx);
+        }
         self.keep_opened(cx);
         let ids = self.places.planner.ids(id);
         self.commit_plan(Edit::Change(ids, change), cx);
@@ -926,6 +968,7 @@ impl Shell {
                     title: text.into(),
                     notes: String::new(),
                     headings: vec![],
+                    ink: p::TaskProject::next_ink(&plan.projects),
                 });
                 self.finish_command(cx);
                 let shown: After =
@@ -966,6 +1009,7 @@ impl Shell {
                 if plan.selection.is_some() {
                     return self.notice("Still reading the selection", cx);
                 }
+                let plan = &self.places.planner;
                 let mut tasks: Vec<_> = items.into_iter().map(|w| plan.capture(w, today)).collect();
                 if self.places.hands.tasks.to_agent && plan.paste.is_empty() {
                     for task in &mut tasks {
@@ -991,6 +1035,9 @@ impl Shell {
                             match plan.list {
                                 List::Today => day.is_some_and(|d| d <= today),
                                 List::Upcoming => day.is_some_and(|d| d > today),
+                                List::Inbox => {
+                                    !t.plan.someday && day.is_none() && t.project.is_none()
+                                }
                                 List::Someday => t.plan.someday,
                                 List::Anytime => !t.plan.someday && day.is_none(),
                                 List::Project(id) => t.project == Some(id),
@@ -1003,7 +1050,21 @@ impl Shell {
             }
         };
         if command.is_none() {
-            self.places.planner.after = None;
+            let plan = &mut self.places.planner;
+            if let Edit::Add(tasks, _) = &edit {
+                plan.fresh = tasks.iter().map(|t| t.id).collect();
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(zephium_ui::tokens::motion::fold() * 6)
+                        .await;
+                    let _ = weak.update(cx, |s, _| s.places.planner.fresh.clear());
+                })
+                .detach();
+            }
+            plan.chosen = plan.chosen.over();
+            plan.unfolded = None;
+            plan.after = None;
+            plan.literal = None;
             self.places.planner.card = None;
             self.places.planner.quote.clear();
         }
@@ -1023,10 +1084,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((line, _)) = &self.places.hands.tasks.line else {
+        let Some(words) = self.places.planner.words() else {
             return;
         };
-        let state = line.read(cx);
+        let state = words.read(cx);
         let raw = state.value();
         let k = &e.keystroke;
         if k.key == "backspace"
@@ -1043,8 +1104,13 @@ impl Shell {
             && let Some(word) = raw.get(r.clone())
         {
             self.places.planner.literal = Some((r.clone(), word.into()));
-            self.places.hands.tasks.written =
-                Some(words::parse(&raw, self.today(), week_start(), Some(r)));
+            self.places.hands.tasks.written = Some(words::parse_for(
+                &raw,
+                self.today(),
+                week_start(),
+                Some(r),
+                &self.places.planner.lists_by_name(),
+            ));
         } else if k.key == "v"
             && k.modifiers.secondary(cx)
             && raw.is_empty()
@@ -1217,10 +1283,20 @@ impl Shell {
             }
         } else if plan.list == List::Trash && !matches!(key, "up" | "down") {
             return;
-        } else if matches!(k.key.as_str(), "up" | "down") {
-            if !self.plan_move(if k.key == "up" { -1 } else { 1 }, k.modifiers.shift, cx) {
+        } else if matches!(key, "up" | "down" | "j" | "k") {
+            let up = matches!(key, "up" | "k");
+            let open = plan.opened(At::Tasks).is_some();
+            if self.plan_move(if up { -1 } else { 1 }, k.modifiers.shift && !open, cx) {
+                // The open one goes along.
+                if let Some(id) = self.places.hands.tasks.cursor.filter(|_| open) {
+                    self.unfold(id, false, window, cx);
+                }
+            } else if !open {
                 self.focus_line(At::Tasks, window, cx);
             }
+        } else if k.modifiers.shift && matches!(key, "d" | "l") {
+            let what = if key == "d" { "deadline" } else { "labels" };
+            self.run_command(what, window, cx);
         } else if let Some(&key) = COMMANDS
             .iter()
             .find(|key| **key == k.key.as_str() || **key == "enter" && k.key == "space")
@@ -1237,7 +1313,7 @@ impl Shell {
             .places
             .ticks
             .iter()
-            .rposition(|t| t.scope == self.store.scope().0)
+            .rposition(|t| t.scope == self.store.scope().0 && !t.leaves)
         {
             self.places.ticks.remove(i);
             cx.notify();
@@ -1256,7 +1332,8 @@ impl Shell {
         self.fold_task(cx);
         let scope = self.store.scope().0;
         let sending = std::mem::take(&mut self.places.sending);
-        let ticks = std::mem::take(&mut self.places.ticks);
+        let mut ticks = std::mem::take(&mut self.places.ticks);
+        ticks.retain(|t| !t.leaves);
         if self.places.planner.editor.is_some()
             || (!sending.waiting.is_empty() && sending.scope != Some(scope))
             || ticks.iter().any(|tick| tick.scope != scope)
@@ -1311,7 +1388,9 @@ impl Shell {
             .iter()
             .position(|tick| tick.scope == scope && ids.iter().any(|id| tick.ids.contains(id)))
         {
-            self.places.ticks.remove(i);
+            if !self.places.ticks[i].leaves {
+                self.places.ticks.remove(i);
+            }
             return cx.notify();
         }
         let delay = cx.spawn(async move |weak, cx| {
@@ -1327,10 +1406,25 @@ impl Shell {
                 else {
                     return;
                 };
-                let tick = s.places.ticks.remove(i);
-                if s.store.scope().0 == scope {
-                    s.send_plan(tick.base, Edit::Change(tick.ids, tick.change), None, cx);
+                if s.store.scope().0 != scope {
+                    s.places.ticks.remove(i);
+                    return cx.notify();
                 }
+                let tick = &mut s.places.ticks[i];
+                tick.leaves = true;
+                let (base, ids, change) = (tick.base, tick.ids.clone(), tick.change.clone());
+                // The next one is at hand for the keys.
+                let plan = &mut s.places.planner;
+                let cursor = &mut s.places.hands.tasks.cursor;
+                if plan.editor.is_none() && cursor.is_some_and(|id| ids.contains(&id)) {
+                    let rows = plan.visible();
+                    let from = rows.iter().position(|id| Some(*id) == *cursor).unwrap_or(0);
+                    let stays = |id: &&ResourceId| !ids.contains(id);
+                    let next = rows[from.min(rows.len())..].iter().find(stays);
+                    *cursor = next.or(rows.iter().rfind(stays)).copied();
+                }
+                plan.selected.retain(|id| !ids.contains(id));
+                s.send_plan(base, Edit::Change(ids, change), None, cx);
                 cx.notify();
             });
         });
@@ -1343,6 +1437,8 @@ impl Shell {
                 Change::Complete
             },
             ids,
+            leaves: false,
+            saved: None,
             _delay: delay,
         });
         cx.notify();
@@ -1358,7 +1454,7 @@ impl Shell {
         match key {
             "b" => return self.split_panel(Panel::Tasks, cx),
             "undo" => return self.undo_task(cx),
-            "n" => {
+            "n" | "c" => {
                 plan.after = self
                     .places
                     .hands
@@ -1431,10 +1527,12 @@ impl Shell {
                 self.focus_at(At::Tasks, window, cx);
                 return cx.notify();
             }
-            "s" => return self.task_menu(TaskMenu::Day(id), window, cx),
-            "d" => return self.task_menu(TaskMenu::Deadline(id), window, cx),
-            "p" => return self.task_menu(TaskMenu::Project(id), window, cx),
-            "l" => return self.task_menu(TaskMenu::Labels(id), window, cx),
+            "s" => return self.task_menu(TaskMenu::State(id), window, cx),
+            "d" => return self.task_menu(TaskMenu::Day(id), window, cx),
+            "deadline" => return self.task_menu(TaskMenu::Deadline(id), window, cx),
+            "l" => return self.task_menu(TaskMenu::Project(id), window, cx),
+            "labels" => return self.task_menu(TaskMenu::Labels(id), window, cx),
+            "p" => return self.task_menu(TaskMenu::Priority(id), window, cx),
             "." => return self.task_menu(TaskMenu::Task(id), window, cx),
             _ => return,
         };
@@ -1460,6 +1558,7 @@ const COMMANDS: &[&str] = &[
     "4",
     "0",
     "n",
+    "c",
     "x",
     "/",
     "?",
@@ -1501,6 +1600,11 @@ impl Planner {
     ) -> Option<crate::shell::voice::Editor> {
         use crate::shell::voice::Editor;
         use gpui::Focusable as _;
+        if let Some(words) = self.words()
+            && words.read(cx).focus_handle(cx).is_focused(w)
+        {
+            return Some(Editor::Area(words.clone()));
+        }
         let editor = self.editor.as_ref()?;
         if let Some((_, step, _)) = &editor.step
             && step.read(cx).focus_handle(cx).is_focused(w)
@@ -1594,6 +1698,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn escape_in_the_card_leaves_one_thing_at_a_time() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+            let draw = |b: &mut crate::shell::bench::Bench| {
+                b.cx.run_until_parked();
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
+            };
+            draw(b)?;
+            b.update(|s, w, cx| {
+                s.write_a_task(w, cx);
+                s.write_in_place("Call Ada", w, cx);
+                s.submit_plan(w, cx);
+            })?;
+            b.settle(
+                |_| true,
+                |s| s.settled_tasks() && !s.places.planner.rows().is_empty(),
+            )?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                s.plan_move(1, false, cx);
+                s.run_command("x", w, cx);
+                s.write_a_task(w, cx);
+                s.press_part("day", w, cx);
+            })?;
+            draw(b)?;
+            let mut left = Vec::new();
+            for _ in 0..3 {
+                b.update(|s, w, cx| s.escape(w, cx))?;
+                draw(b)?;
+                left.push(b.read(|s| {
+                    let plan = &s.places.planner;
+                    (plan.unfolded.is_some(), plan.selected.len())
+                }));
+            }
+            assert_eq!(left, [(false, 1), (false, 0), (false, 0)]);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn a_task_half_written_is_there_after_a_look_at_the_calendar() -> anyhow::Result<()> {
         crate::shell::bench::run(|b| {
             b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
@@ -1616,16 +1760,7 @@ mod tests {
                 s.places_escape(w, cx);
                 assert_eq!(s.places.open, Some(Panel::Tasks));
                 assert_eq!(
-                    s.places
-                        .hands
-                        .tasks
-                        .line
-                        .as_ref()
-                        .unwrap()
-                        .0
-                        .read(cx)
-                        .value()
-                        .as_ref(),
+                    s.places.planner.words().unwrap().read(cx).value().as_ref(),
                     "Book a train tomorrow"
                 );
                 s.focus_line(At::Tasks, w, cx);
@@ -1635,16 +1770,7 @@ mod tests {
                 assert!(s.places.open.is_none());
                 s.show_panel(Some(Panel::Tasks), cx);
                 assert_eq!(
-                    s.places
-                        .hands
-                        .tasks
-                        .line
-                        .as_ref()
-                        .unwrap()
-                        .0
-                        .read(cx)
-                        .value()
-                        .as_ref(),
+                    s.places.planner.words().unwrap().read(cx).value().as_ref(),
                     "Book a train tomorrow"
                 );
             })

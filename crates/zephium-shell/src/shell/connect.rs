@@ -316,10 +316,11 @@ impl Shell {
                                 }
                                 Ok(DownloadResponse::Error {
                                     error: zephium_core::downloads::DownloadError::Source,
-                                }) => s.notice(
-                                    "This link can’t be reused. Get a new link from the site.",
-                                    cx,
-                                ),
+                                }) => {
+                                    let words = "This link can’t be used again. Paste a new one.";
+                                    s.notice(words, cx);
+                                    s.ask_new_link(w, cx)
+                                }
                                 Ok(DownloadResponse::Error { error }) => {
                                     s.notice(zephium_host::downloads::message(error), cx)
                                 }

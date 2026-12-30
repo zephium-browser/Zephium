@@ -28,6 +28,7 @@ pub(super) fn day(s: &mut Shell, n: u8, today: Date, cx: &mut Context<Shell>) {
             } else {
                 String::new()
             },
+            ink: 1,
             headings: vec!["Catalogue".into(), "Studio".into(), "Opening night".into()],
         })
         .collect::<Vec<_>>();
@@ -153,6 +154,7 @@ pub(super) async fn pins(seed: &mut Seed) -> anyhow::Result<()> {
         title: "Winter exhibition".into(),
         notes: String::new(),
         headings: vec![],
+        ink: 1,
     };
     seed.edit(CanvasEdit::Planner(PlannerEdit::Project(project)))
         .await?;

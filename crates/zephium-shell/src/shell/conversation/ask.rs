@@ -43,6 +43,8 @@ pub(super) struct Begins {
 }
 
 pub(in crate::shell) struct Speech {
+    /// They talk here while something is done for them, and go on here after.
+    pub(in crate::shell) stays: bool,
     /// The creature, while there is nothing else here.
     pub home: Option<gpui::Entity<crate::shell::creature::Creature>>,
     opening: Option<Rc<Passage>>,
@@ -77,6 +79,7 @@ pub(in crate::shell) struct Speech {
 impl Default for Speech {
     fn default() -> Self {
         Self {
+            stays: false,
             home: None,
             opening: None,
             line: None,
@@ -472,6 +475,7 @@ impl Shell {
                 }
             }
             T::TakeBack(run) => {
+                self.speak_here(w, cx);
                 if let Some(key) = self.run_key(*run) {
                     let back = m::Ask::Run(RunAsk::TakeBack(key));
                     let asked = self.over_kept(back, cx);
@@ -486,6 +490,7 @@ impl Shell {
                 }
             }
             T::Decide(run, yes) => {
+                self.speak_here(w, cx);
                 let row = self.store.state.runs.entries.get(run);
                 if let Some((key, id)) = row.and_then(|r| Some((r.key, r.permission.as_ref()?.id)))
                 {

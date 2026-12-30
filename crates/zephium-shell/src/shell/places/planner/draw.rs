@@ -15,13 +15,14 @@ use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{
         answer::{site_mark, Scale},
-        place::{self, Empty, GroupHead},
+        beside::dot,
+        place::{self, Empty},
         sidebar::Carry,
         Button, ButtonKind, ButtonSize, ListRow, Name, RunState, Segment, Segmented, Stand,
         StandButton, StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
-    tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
+    tokens::{motion, radius, size, space, text, ActiveLook as _, Depth, People},
 };
 
 /// Where things that open a menu stand in the window.
@@ -29,17 +30,22 @@ pub(super) type Spots = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
 pub(super) type Listed = (List, &'static str, Sign);
 /// What is there to do, before the projects.
-pub(super) const LISTS: [Listed; 3] = [
+pub(super) const LISTS: [Listed; 5] = [
+    (List::Inbox, "Inbox", Sign::Inbox),
     (List::Today, "Today", Sign::Today),
     (List::Upcoming, "Upcoming", Sign::Calendar),
-    (List::Anytime, "Anytime", Sign::Inbox),
+    (List::Someday, "Someday", Sign::Moon),
+    (List::All, "All tasks", Sign::Task),
 ];
 pub(super) const DONE: Listed = (List::Done, "Done", Sign::Tick);
 /// Seldom gone to, so they are kept in the menu of the list.
-pub(super) const RARE: [Listed; 2] = [
-    (List::All, "All tasks", Sign::Task),
-    (List::Trash, "Removed", Sign::Delete),
-];
+pub(super) const RARE: [Listed; 1] = [(List::Trash, "Removed", Sign::Delete)];
+
+pub(super) fn sign_of_list(list: List) -> Sign {
+    let mut all = LISTS.iter().chain([&DONE]).chain(&RARE);
+    all.find(|(other, ..)| *other == list)
+        .map_or(Sign::Task, |(_, _, sign)| *sign)
+}
 
 fn bare(id: impl Into<gpui::ElementId>, name: impl Into<SharedString>) -> Button {
     Button::new(id, name)
@@ -229,10 +235,20 @@ impl Shell {
         )
     }
 
-    pub(super) fn ticking(&self, id: ResourceId) -> bool {
+    /// It was ticked, or the other way round, and what was read of it does not
+    /// say so yet.
+    pub(super) fn ticking(&self, id: ResourceId, closed: bool) -> bool {
+        self.tick_of(id, closed).is_some()
+    }
+
+    fn tick_of(&self, id: ResourceId, closed: bool) -> Option<&Tick> {
         let scope = self.store.scope().0;
         let mut ticks = self.places.ticks.iter();
-        ticks.any(|tick| tick.scope == scope && tick.ids.contains(&id))
+        ticks.find(|tick| {
+            tick.scope == scope
+                && tick.ids.contains(&id)
+                && closed == matches!(tick.change, Change::Reopen)
+        })
     }
 
     /// The name, the site and the picture of a page a task is about.
@@ -309,13 +325,13 @@ impl Shell {
         if !cx.has_active_drag() {
             self.places.planner.gap = None;
         }
-        let folded = side || place::narrow(room);
+        if side {
+            self.places.planner.on_board = false;
+            return self.tasks_beside(room, window, cx);
+        }
+        let folded = place::narrow(room);
         let nav = !folded && !apart;
-        let width = if side {
-            room - space::s8() * 2.
-        } else {
-            place::content_width(room)
-        };
+        let width = place::content_width(room);
         let rail = size::menu_choices() - space::s24();
         let wide = if nav {
             width - rail - space::s32()
@@ -323,15 +339,14 @@ impl Shell {
             width
         };
         let plan = &mut self.places.planner;
-        plan.on_board = plan.board && !side && !matches!(plan.list, List::Done | List::Trash);
+        plan.on_board = plan.board && !matches!(plan.list, List::Done | List::Trash);
         let on_board = plan.on_board;
         let list = plan.list;
         let two_lines = wide < size::menu_choices() * 3.;
         let finds = plan.command == Some("/");
         let head = self.list_head(side, folded && !apart, cx);
         let about = self.list_about(cx);
-        let compose =
-            (list != List::Trash || finds).then(|| self.render_compose(two_lines, window, cx));
+        let compose = (list != List::Trash || finds).then(|| self.render_add(false, window, cx));
         let plan = &self.places.planner;
         let open = plan.opened(At::Tasks);
         let over = open.filter(|_| on_board).map(|e| {
@@ -401,8 +416,23 @@ impl Shell {
             )
             .children(self.list_foot(cx))
             .children(over);
-        self.place_frame(At::Tasks, "tasks-place", cx)
+        self.tasks_frame(cx)
             .flex_row()
+            .gap(space::s32())
+            .w(width)
+            .mx_auto()
+            .h_full()
+            .children(nav.then(|| {
+                let nav = self.task_nav(false, cx).pt(size::table_row());
+                nav.w(rail).h_full()
+            }))
+            .child(main)
+            .into_any_element()
+    }
+
+    /// What the keys and what is let go do anywhere among the tasks.
+    pub(super) fn tasks_frame(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.place_frame(At::Tasks, "tasks-place", cx)
             .on_key_down(cx.listener(Self::plan_key))
             .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, w, cx| {
                 if s.places
@@ -423,19 +453,9 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .gap(space::s32())
-            .w(width)
-            .mx_auto()
-            .h_full()
-            .children(nav.then(|| {
-                let nav = self.task_nav(false, cx).pt(size::table_row());
-                nav.w(rail).h_full()
-            }))
-            .child(main)
-            .into_any_element()
     }
 
-    fn list_name(&self) -> SharedString {
+    pub(super) fn list_name(&self) -> SharedString {
         let plan = &self.places.planner;
         match plan.project() {
             Some(project) => project.title.clone().into(),
@@ -444,7 +464,7 @@ impl Shell {
                 .chain([&DONE])
                 .chain(&RARE)
                 .find(|(list, ..)| *list == plan.list)
-                .map_or("Project", |(_, name, _)| *name)
+                .map_or("List", |(_, name, _)| *name)
                 .into(),
         }
     }
@@ -550,7 +570,7 @@ impl Shell {
         })
     }
 
-    fn list_foot(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn list_foot(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let plan = &self.places.planner;
         let (list, offset) = (plan.list, plan.offset);
         let more = plan.page.as_ref().is_some_and(|p| p.more);
@@ -591,7 +611,7 @@ impl Shell {
         })
     }
 
-    fn no_tasks(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn no_tasks(&self, cx: &Context<Self>) -> AnyElement {
         let plan = &self.places.planner;
         if plan.page.is_none() {
             // It is read in a moment, which needs no words.
@@ -610,28 +630,36 @@ impl Shell {
         if !plan.filter.is_empty() {
             return Empty::new("Nothing found", "Try another word or a label.").into_any_element();
         }
+        if let Some(first) = self.first_tasks(cx) {
+            return first;
+        }
         let (name, about) = match plan.list {
-            List::Today => ("A free day", ""),
+            List::Today => ("Nothing left for today", ""),
+            List::Inbox => ("The inbox is empty", ""),
             List::Upcoming => (
                 "Nothing ahead",
                 "Write a day with a task, like “Friday 15:00”.",
             ),
-            List::Anytime | List::Someday => ("Nothing waits", "Tasks without a day stand here."),
+            List::Anytime => ("Nothing waits", "Tasks without a day stand here."),
+            List::Someday => (
+                "Nothing put off",
+                "What can wait stands here, and never gets late.",
+            ),
             List::All => ("No tasks yet", ""),
             List::Done => ("Nothing done yet", "What you finish is kept here."),
             List::Trash => (
                 "Nothing removed",
                 "Removed tasks can be put back from here.",
             ),
-            List::Project(_) => ("An empty project", "Write its first task above."),
+            List::Project(_) => ("Nothing in this list yet", "Write its first task above."),
         };
         if about.is_empty() {
             // A day with nothing in it needs no more than a word, where the
             // first task will stand.
             return div()
                 .id("no-tasks")
-                .px(space::s16())
-                .pt(space::s12())
+                .px(space::s8())
+                .pt(space::s16())
                 .step(text::body())
                 .text_color(cx.look().ink.tertiary)
                 .child(name)
@@ -685,14 +713,17 @@ impl Shell {
             .flex_none()
             .step(text::body())
             .text_color(look.ink.secondary);
-        let today = self.today();
-        let tab = |i: usize, list: List, name: &str, sign: Sign| {
-            let change = match list {
-                List::Today => Change::Day(Some(today)),
-                List::Upcoming => Change::Day(today.add_days(1)),
-                List::Anytime => Change::Schedule(None, None),
-                List::Project(id) => Change::Project(Some(id), None),
-                _ => Change::Complete,
+        let counts = &plan.counts;
+        let tab = |i: usize, list: List, name: &str, sign: Sign, ink: Option<u8>| {
+            let change = self.list_change(list);
+            let count = match list {
+                List::Inbox => counts.inbox,
+                List::Today => counts.today,
+                List::Project(id) => {
+                    let mut all = counts.projects.iter();
+                    all.find(|(other, _)| *other == id).map_or(0, |c| c.1)
+                }
+                _ => 0,
             };
             let on = plan.list == list && !plan.runs;
             div()
@@ -709,23 +740,30 @@ impl Shell {
                         .slim(slim)
                         .on_press(act(cx, move |s, w, cx| s.show_list(list, 0, w, cx)))
                         .chosen(on)
-                        .lead(Glyph::new(sign).color(if on {
-                            look.ink.primary
-                        } else {
-                            look.ink.secondary
-                        }))
-                        .when_some(
-                            self.task_count().filter(|_| list == List::Today),
-                            |el, count| {
-                                el.end(
-                                    div()
-                                        .step(text::small())
-                                        .figures()
-                                        .text_color(look.ink.tertiary)
-                                        .child(count),
-                                )
-                            },
-                        ),
+                        .lead(match ink {
+                            Some(ink) => div()
+                                .flex()
+                                .w(size::icon_m())
+                                .justify_center()
+                                .child(dot(People::of(ink)))
+                                .into_any_element(),
+                            None => Glyph::new(sign)
+                                .color(if on {
+                                    look.ink.primary
+                                } else {
+                                    look.ink.secondary
+                                })
+                                .into_any_element(),
+                        })
+                        .when_some((count > 0).then(|| count.to_string()), |el, count| {
+                            el.end(
+                                div()
+                                    .step(text::small())
+                                    .figures()
+                                    .text_color(look.ink.tertiary)
+                                    .child(count),
+                            )
+                        }),
                 )
         };
         let head = div()
@@ -738,22 +776,28 @@ impl Shell {
             .justify_between()
             .step(text::small())
             .text_color(look.ink.tertiary)
-            .child("Projects")
+            .child("Lists")
             .child(
-                Button::icon("new-project", Sign::Add, "New project")
+                Button::icon("new-project", Sign::Add, "New list")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
                     .on_press(act(cx, |s, w, cx| s.run_command("project", w, cx))),
             );
         let projects = plan.projects.iter().enumerate();
         let lists = LISTS.iter().enumerate();
-        let lists = lists.map(|(i, (list, name, sign))| tab(i, *list, name, *sign));
+        let lists = lists.map(|(i, (list, name, sign))| tab(i, *list, name, *sign, None));
         let (done, name, sign) = DONE;
         nav.children(lists)
             .child(head)
             .children(projects.map(|(i, project)| {
                 let at = LISTS.len() + 1 + i;
-                tab(at, List::Project(project.id), &project.title, Sign::Folder)
+                tab(
+                    at,
+                    List::Project(project.id),
+                    &project.title,
+                    Sign::Folder,
+                    Some(project.ink),
+                )
             }))
             .child(div().h(space::s16()))
             // Nothing speaks of an agent before one has worked.
@@ -766,7 +810,22 @@ impl Shell {
                         .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
                 )
             })
-            .child(tab(LISTS.len(), done, name, sign))
+            .child(tab(LISTS.len(), done, name, sign, None))
+    }
+
+    /// What a task becomes when it is let go on a list.
+    pub(super) fn list_change(&self, list: List) -> Change {
+        let today = self.today();
+        match list {
+            List::Today => Change::Day(Some(today)),
+            List::Upcoming => Change::Day(today.add_days(1)),
+            List::Inbox => Change::Project(None, None),
+            List::Someday => Change::Someday,
+            List::Project(id) => Change::Project(Some(id), None),
+            List::Done => Change::Complete,
+            List::Trash => Change::Remove,
+            _ => Change::Schedule(None, None),
+        }
     }
 
     /// The lists in the card, while their tasks stand in the middle.
@@ -786,7 +845,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn line_at(
+    pub(super) fn line_at(
         &mut self,
         i: usize,
         two_lines: bool,
@@ -813,24 +872,10 @@ impl Shell {
                 }))
                 .into_any_element(),
             Line::Head { group, count, open } => {
-                let name = group.name(today);
-                let count = match group {
-                    Group::Day(_) => 0,
-                    _ => *count,
-                };
                 let takes = group.takes(list, today);
-                let turned = group.clone();
-                let head = GroupHead::new(("group", i), name, count);
-                let head = if group.folds() {
-                    let turn = act(cx, move |s, _, cx| s.fold_group(turned.clone(), cx));
-                    head.folds(*open, turn)
-                } else {
-                    head
-                };
+                let head = self.group_head(i, group, *count, *open, cx);
                 div()
                     .id(("group-drop", i))
-                    .ml(-space::s4())
-                    .when(i > 0, |el| el.pt(space::s8()))
                     .when_some(takes, |el, change| {
                         el.drag_over::<Carry>(move |el, _, _, _| el.bg(look.fill.quiet_on))
                             .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
@@ -846,14 +891,15 @@ impl Shell {
     }
 
     /// Its day and hour, where the list does not say them.
-    fn say_when(&self, t: &p::TaskSummary) -> (String, bool) {
+    pub(super) fn say_when(&self, t: &p::TaskSummary) -> (String, bool) {
         let today = self.today();
         let list = self.places.planner.list;
         let due = day(t);
         let late = !t.state.closed() && due.is_some_and(|d| d < today);
         let said = match due {
             _ if t.state.closed() => None,
-            Some(d) if list == List::Upcoming || list == List::Today && d == today => None,
+            Some(_) if list == List::Upcoming => None,
+            Some(d) if list == List::Today && (d == today || today.add_days(1) == Some(d)) => None,
             Some(d) => Some(say_day(d, today)),
             None => None,
         };
@@ -907,13 +953,7 @@ impl Shell {
     }
 
     /// What else is known of it: the page, the project.
-    fn say_facts(
-        &self,
-        t: &p::TaskSummary,
-        two_lines: bool,
-        short: bool,
-        cx: &Context<Self>,
-    ) -> Option<gpui::Div> {
+    fn say_facts(&self, t: &p::TaskSummary, cx: &Context<Self>) -> Option<gpui::Div> {
         let look = cx.look();
         let plan = &self.places.planner;
         let today = self.today();
@@ -926,14 +966,6 @@ impl Shell {
             words.push(project.title.clone());
         }
         words.extend(facts(t, today));
-        if two_lines {
-            // The rest shows when it is open.
-            words.truncate(match (t.page.is_some(), short) {
-                (true, true) => 0,
-                (true, false) | (false, true) => 1,
-                (false, false) => 2,
-            });
-        }
         let page = t.page.map(|card| {
             let (_, site, _) = self.page_words(card);
             let mark = self.mark_of(card, size::ring_m(), cx);
@@ -980,7 +1012,8 @@ impl Shell {
         let key = |s: &str| SharedString::from(format!("{s}-{id}"));
         let list = plan.list;
         let closed = t.state.closed();
-        let ticking = self.ticking(id);
+        let tick = self.tick_of(id, closed);
+        let (ticking, leaves) = (tick.is_some(), tick.is_some_and(|t| t.leaves));
         let over = closed != ticking;
         let keys = self
             .places
@@ -999,24 +1032,13 @@ impl Shell {
         let (when, late) = self.say_when(t);
         let title = div()
             .min_w_0()
-            .step(if two_lines {
-                text::label()
-            } else {
-                text::reading()
-            })
+            .step(text::reading())
             .text_color(if over {
                 look.ink.tertiary
             } else {
                 look.ink.primary
             })
-            .map(|el| {
-                // Beside a page a long name may take a second line.
-                if two_lines {
-                    el.line_clamp(2).text_ellipsis().child(t.title.clone())
-                } else {
-                    el.child(Name::new(t.title.clone()))
-                }
-            });
+            .child(Name::new(t.title.clone()));
         let has = self.who_has(id, cx).filter(|_| !closed);
         let (has, doing) = match has {
             Some((at, words, mark)) => {
@@ -1035,32 +1057,11 @@ impl Shell {
             }
             None => (None, self.say_doing(t, false, cx)),
         };
-        // Beside a page there is room for one of them.
-        let facts = self
-            .say_facts(t, two_lines, !when.is_empty(), cx)
-            .filter(|_| !two_lines || doing.is_none());
-        let priority = if over { Default::default() } else { t.priority };
-        // The name has its line to itself where there is another one.
-        let below = two_lines && (doing.is_some() || facts.is_some());
-        let mut known = say_known(priority, when, late, cx);
-        let words = if two_lines {
-            let second = below.then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s8())
-                    .child(div().flex_1().min_w_0().children(doing).children(facts))
-                    .children(known.take())
-            });
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(title)
-                .children(second)
+        let (words, known) = if two_lines {
+            (self.words_beside(t, over, doing, cx), None)
         } else {
-            div()
+            let priority = if over { Default::default() } else { t.priority };
+            let line = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -1068,7 +1069,8 @@ impl Shell {
                 .gap(space::s12())
                 .child(title.flex_shrink_0().max_w_full())
                 .children(doing)
-                .children(facts)
+                .children(self.say_facts(t, cx));
+            (line, say_known(priority, when, late, cx))
         };
         let mark = if list == List::Trash {
             StandMark::new(stand(state, false)).into_any_element()
@@ -1102,8 +1104,14 @@ impl Shell {
                     })
             });
         let waits = t.agent && run.is_none() && has.is_none() && !closed;
-        let ends =
-            known.is_some() || has.is_some() || waits || run.is_some() || list == List::Trash;
+        let last = (two_lines && has.is_none() && list != List::Trash)
+            .then(|| self.row_end(t, over, key("task"), cx));
+        let ends = known.is_some()
+            || last.is_some()
+            || has.is_some()
+            || waits
+            || run.is_some()
+            || list == List::Trash;
         let end = div()
             .flex()
             .flex_none()
@@ -1113,6 +1121,7 @@ impl Shell {
             .when(waits, |el| el.child(at_work(RunState::Starting)))
             .children(run)
             .children(has)
+            .children(last)
             .when(list == List::Trash, |el| {
                 el.child(
                     bare(key("back"), "Put back").on_press(act(cx, move |s, _, cx| {
@@ -1121,12 +1130,13 @@ impl Shell {
                 )
             });
         let first = |el: gpui::Div| {
-            el.when(two_lines, |el| el.h(text::label().line))
+            el.when(two_lines, |el| el.h(text::body().line))
                 .flex()
                 .items_center()
         };
         let row = div()
             .id(key("task"))
+            .group(key("task"))
             .role(gpui::Role::ListItem)
             .aria_label(t.title.clone())
             .aria_selected(marked)
@@ -1139,10 +1149,7 @@ impl Shell {
             .min_h(row_height(two_lines))
             .py(space::s6())
             // What stands beside the name keeps to its first line.
-            .when(two_lines, |el| {
-                el.items_start()
-                    .py((row_height(true) - text::label().line) / 2.)
-            })
+            .when(two_lines, |el| el.items_start().py(space::s6()))
             .gap(space::s12())
             .px(space::s8())
             .rounded(radius::row())
@@ -1215,6 +1222,22 @@ impl Shell {
                 }
             }))
             .child(match plan.folded.filter(|(folded, ..)| *folded == id) {
+                _ if leaves && !self.reduce() => {
+                    let high = plan.seats.borrow().get(&id).map(|b| b.size.height);
+                    let high = high.unwrap_or(row_height(two_lines));
+                    div()
+                        .overflow_hidden()
+                        .child(row)
+                        .with_animation(
+                            SharedString::from(format!("leaves-{id}")),
+                            Animation::new(motion::fold()),
+                            move |el, t| {
+                                let left = (1. - t).powi(3);
+                                el.h(high * left).opacity(left)
+                            },
+                        )
+                        .into_any_element()
+                }
                 Some((_, high, turn)) if !self.reduce() => div()
                     .child(row)
                     .with_animation(
@@ -1228,7 +1251,40 @@ impl Shell {
                         },
                     )
                     .into_any_element(),
-                _ => row,
+                _ if plan.fresh.contains(&id) && !self.reduce() => div()
+                    .overflow_hidden()
+                    .rounded(radius::row())
+                    .child(row)
+                    .with_animation(
+                        SharedString::from(format!("fresh-{id}")),
+                        Animation::new(motion::fold() * 2),
+                        move |el, t| {
+                            // It makes its room first, and is there after.
+                            let room = (t * 2.).min(1.);
+                            let way = 1. - (1. - room).powi(3);
+                            el.when(room < 1., |el| el.max_h(size::table_row() * 2. * way))
+                                .opacity(way)
+                                .bg(look.fill.quiet_on.opacity(1. - t))
+                        },
+                    )
+                    .into_any_element(),
+                _ => {
+                    let seats = plan.seats.clone();
+                    div()
+                        .relative()
+                        .child(row)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    seats.borrow_mut().insert(id, bounds);
+                                },
+                                |_, _, _, _| (),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                }
             })
             .into_any_element()
     }
@@ -1326,9 +1382,7 @@ impl Shell {
         let closed = t.state.closed();
         let priority = if closed { Priority::None } else { t.priority };
         let doing = self.say_doing(t, true, cx);
-        let facts = self
-            .say_facts(t, true, !when.is_empty(), cx)
-            .filter(|_| doing.is_none());
+        let facts = self.say_facts(t, cx).filter(|_| doing.is_none());
         // One line says it all; an icon never stands on a line of its own.
         let foot = !when.is_empty() || facts.is_some() || doing.is_some();
         let mut known = say_known(priority, when, late, cx);
@@ -1401,131 +1455,5 @@ impl Shell {
                     ),
             )
             .into_any_element()
-    }
-
-    /// The line new tasks are written on, and what was understood from it.
-    pub(in crate::shell::places) fn render_compose(
-        &mut self,
-        narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let field = self.compose_field(narrow, window, cx);
-        let look = cx.look();
-        let today = self.today();
-        let plan = &self.places.planner;
-        let command = plan.command;
-        let agent = self.places.hands.tasks.to_agent;
-        let mut said = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(space::s6())
-            .px(space::s8())
-            .pt(space::s6())
-            .step(text::small())
-            .text_color(look.ink.secondary);
-        let mut any = false;
-        if command.is_none() && !plan.paste.is_empty() {
-            any = true;
-            said = said.child(
-                Button::new("add-lines", format!("Add {} tasks", plan.paste.len()))
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |s, w, cx| s.submit_plan(w, cx))),
-            );
-        } else if command.is_none()
-            && let Some(w) = &self.places.hands.tasks.written
-        {
-            any = true;
-            let without = match plan.list {
-                _ if agent => "Now",
-                List::Today => "Today",
-                List::Upcoming => "Tomorrow",
-                _ => "Any day",
-            };
-            let read = understood(w, without, today);
-            // Where there is little room it stands above what can be pressed.
-            let words = div()
-                .map(|el| if narrow { el.w_full() } else { el.flex_1() })
-                .min_w_0()
-                .one_line()
-                .child(read);
-            let gives = (agent || self.others_help()).then(|| {
-                Button::new("to-agent", "Give to agent")
-                    .sign(Sign::Agent)
-                    .help_keys(if cfg!(windows) {
-                        "Ctrl Enter"
-                    } else {
-                        "⌘↩"
-                    })
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on(agent)
-                    .on_press(act(cx, |s, _, cx| {
-                        s.places.hands.tasks.to_agent = !s.places.hands.tasks.to_agent;
-                        cx.notify();
-                    }))
-            });
-            said = said
-                .child(words)
-                .children(self.page_chip(cx))
-                .children(gives);
-        } else if command.is_none()
-            && let Some(chip) = self.page_chip(cx).filter(|_| plan.card.is_some())
-        {
-            any = true;
-            said = said.child(chip);
-        } else if command == Some("/") && !plan.filter.is_empty() {
-            any = true;
-            let words = match plan.rows().len() {
-                1 => "1 task".to_owned(),
-                many => format!("{many} tasks"),
-            };
-            said = said.child(words);
-        }
-        let said = any.then(|| {
-            said.with_animation("said", Animation::new(motion::menu_seen()), |el, t| {
-                el.opacity(t)
-            })
-        });
-        div()
-            .flex_none()
-            .pt(space::s4())
-            .pb(space::s4())
-            .child(field)
-            .children(said)
-            .into_any_element()
-    }
-
-    /// The page in front, to write the task about.
-    fn page_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let plan = &self.places.planner;
-        let card = plan.card.or(self.front_page())?;
-        let on = plan.card.is_some();
-        let (_, site, picture) = self.page_words(card);
-        let mark = page_mark(picture, &site, size::icon_s(), cx);
-        let name = if plan.quote.is_empty() {
-            "This page"
-        } else {
-            "This page and the words you chose"
-        };
-        Some(
-            zephium_ui::parts::Chip::new("about-page", name)
-                .flat()
-                .picture(mark)
-                .on(on)
-                .on_press(act(cx, move |s, _, cx| {
-                    let plan = &mut s.places.planner;
-                    plan.selection = None;
-                    plan.quote.clear();
-                    plan.card = if plan.card.is_some() {
-                        None
-                    } else {
-                        Some(card)
-                    };
-                    cx.notify();
-                }))
-                .into_any_element(),
-        )
     }
 }

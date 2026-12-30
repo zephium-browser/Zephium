@@ -94,6 +94,7 @@ fn read(names: &[&str]) -> Vec<Did> {
         sign: Sign::Page,
         words: name.to_string().into(),
         url: Some("https://example.com".into()),
+        given: false,
     };
     names.iter().map(page).collect()
 }

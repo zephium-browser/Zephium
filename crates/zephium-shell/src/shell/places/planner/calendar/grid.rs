@@ -282,7 +282,7 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         let id = t.id;
-        let done = t.done != self.ticking(id);
+        let done = t.done != self.ticking(id, t.done);
         // Only its first line is sure to be seen under another.
         let two =
             !lies.under && area.height >= text::label().line + text::caption().line + space::s8();
@@ -333,7 +333,7 @@ impl Shell {
                         format!("Done: {}", t.title),
                         if done { Stand::Done } else { Stand::Todo },
                     )
-                    .fresh(self.ticking(id))
+                    .fresh(self.ticking(id, t.done))
                     .on_press(press),
                 )
         });
@@ -852,7 +852,7 @@ impl Shell {
     pub(super) fn hourless(&self, t: &p::Planned, chip: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let id = t.id;
-        let ticking = self.ticking(id);
+        let ticking = self.ticking(id, t.done);
         let cal = self.places.planner.calendar.as_ref();
         let chosen = cal.is_some_and(|c| c.selected == Some(id));
         let stand = if ticking { Stand::Done } else { Stand::Todo };

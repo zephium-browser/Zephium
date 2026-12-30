@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use zephium_core::preferences::Preference;
 use zephium_host::cards::outside::Coder;
 use zephium_ui::{
-    parts::{Button, ButtonKind, ButtonSize, Chip, Menu, MenuItem, Typed as _},
+    parts::{Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _},
     sign::Sign,
     tokens::{size, space, text, ActiveLook as _},
 };
@@ -322,30 +322,6 @@ impl Shell {
             menu = menu.titled("Workflows", workflows);
         }
         menu
-    }
-
-    /// Who has it, on a task that was given away.
-    pub(super) fn who_chip(&self, id: ResourceId, cx: &Context<Self>) -> Option<Chip> {
-        let item = self.work.item(id)?;
-        let doer = &item.assignment.doer;
-        if *doer == p::Doer::Person {
-            return None;
-        }
-        let known = self.doer(doer, item.run.unwrap_or(id));
-        let mut words = known.name();
-        if let p::Doer::Coding { folder, .. } = doer {
-            words = format!("{words} in {}", folder_name(folder)).into();
-        }
-        if let Some(at) = item.assignment.start_ms.filter(|at| *at > self.clock_ms()) {
-            words = format!("{words}, at {}", work::hour(at)).into();
-        }
-        let mark = work::mark(
-            &self.doer_face(&known),
-            At::Planned,
-            size::icon_s(),
-            &cx.look(),
-        );
-        Some(Chip::new("task-who", words).flat().picture(mark))
     }
 
     /// How far it is with whoever has it, and what the person can do now.

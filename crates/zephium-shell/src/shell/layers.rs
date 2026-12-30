@@ -3,7 +3,6 @@
 //! here, and no rule of its own.
 use super::places::Panel;
 use super::{Place, Shell};
-use crate::model::{CardId, WorkspaceId};
 use gpui::{Context, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +28,6 @@ pub(super) enum Layer {
     Models,
     Island,
     Focus,
-    Downloads,
     Switcher,
     Flow,
     Question(u64),
@@ -46,15 +44,7 @@ pub(super) enum Layer {
     Extension,
 }
 
-/// The page, the place and the workspace somebody looks at.
-pub(super) type Whereabouts = (Option<CardId>, Option<Panel>, Option<WorkspaceId>);
-
 impl Shell {
-    pub(super) fn whereabouts(&self) -> Whereabouts {
-        let workspace = self.store.state.canvas.workspace.id;
-        (self.place.card(), self.places.open, Some(workspace))
-    }
-
     /// What came at the same moment stands in the order written here.
     fn open_layers(&self, window: &Window, cx: &Context<Self>) -> Vec<Layer> {
         let asked = self.asked_page();
@@ -88,10 +78,6 @@ impl Shell {
             when(self.choosing(window, cx), Layer::Models),
             when(self.island.open, Layer::Island),
             when(self.island.focus_open, Layer::Focus),
-            when(
-                self.downloads_place.open && place != Some(Layer::Place(Panel::Downloads)),
-                Layer::Downloads,
-            ),
             when(self.switcher.is_some(), Layer::Switcher),
             when(self.flow_leaves(), Layer::Flow),
             question,
@@ -116,9 +102,6 @@ impl Shell {
 
     /// Learns what opened and what went. Called whenever the window is drawn.
     pub(super) fn follow_layers(&mut self, window: &Window, cx: &Context<Self>) {
-        if self.downloads_place.open && self.downloads_place.over != self.whereabouts() {
-            self.downloads_place.open = false;
-        }
         let mut open = self.open_layers(window, cx);
         self.layers.retain(|layer| open.contains(layer));
         open.retain(|layer| !self.layers.contains(layer));
@@ -169,7 +152,6 @@ impl Shell {
             Layer::Models => self.close_models(window, cx),
             Layer::Island => self.island.open = false,
             Layer::Focus => self.island.focus_open = false,
-            Layer::Downloads => self.show_downloads(false, cx),
             Layer::Switcher => self.switcher = None,
             Layer::Flow => return self.flow_escape(cx),
             Layer::Question(_) => return self.dismiss_question(cx),

@@ -5,7 +5,7 @@ use gpui::{
 };
 use zephium_ui::{
     parts::{place, Typed as _},
-    tokens::{size, space, text, ActiveLook as _},
+    tokens::{space, text, ActiveLook as _},
 };
 
 impl Shell {
@@ -113,7 +113,7 @@ impl Shell {
                     .h_full()
                     .flex_none()
                     .when(folded, |el| el.w_full())
-                    .when(!folded, |el| el.w(size::card()))
+                    .when(!folded, |el| el.w(self.tools.width()))
                     .children(folder)
                     .children(trouble)
                     .child(div().flex_1().min_h_0().child(el))

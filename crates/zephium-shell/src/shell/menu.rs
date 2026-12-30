@@ -28,6 +28,10 @@ pub(super) enum Subject {
     Visit(i64),
     /// A bookmark or a folder of them.
     Kept(i64),
+    /// A download, by what tells it apart.
+    Got(u64),
+    /// A saved password, never the secret itself.
+    Login(u64),
     /// Something of a task, or of its list.
     Task(super::places::planner::TaskMenu),
     /// Who does a step on the way there.
@@ -136,6 +140,8 @@ impl Shell {
             Subject::Notes => self.render_notes_menu(cx),
             Subject::Visit(id) => self.render_visit_menu(id, cx),
             Subject::Kept(id) => self.render_kept_menu(id, cx),
+            Subject::Got(id) => self.render_got_menu(id, cx),
+            Subject::Login(id) => self.render_login_menu(id, cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),
             Subject::Step(i) => self
                 .on_the_way_now(i)

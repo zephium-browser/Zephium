@@ -575,6 +575,9 @@ impl Shell {
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
+            if before.value(Preference::Width) != now.value(Preference::Width) {
+                self.read_width(&now.value(Preference::Width), cx);
+            }
             if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
                 self.follow_kept(cx);
             }
@@ -793,6 +796,7 @@ impl Shell {
         } else if self.place == Place::Canvas {
             self.come_in(cx);
         }
+        self.settles(window, cx);
     }
     pub(super) fn result_saved(
         &mut self,

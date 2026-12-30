@@ -3761,42 +3761,32 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
 fn escape_closes_what_opened_last() -> anyhow::Result<()> {
     run(|b| {
         let (first, _) = pages(b)?;
-        let open = |b: &mut Bench| {
-            b.update(|s, _, _| {
-                let place = s.places.open.is_some();
-                (s.downloads_place.open, place, s.front.find.is_some())
-            })
-        };
+        let open =
+            |b: &mut Bench| b.update(|s, _, _| (s.places.open.is_some(), s.front.find.is_some()));
+        let writes = |b: &mut Bench| b.update(|s, w, cx| s.card_writes(w, cx));
         let escape = |b: &mut Bench| {
             b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
             draw(b)
         };
-        // Over a page, the list of downloads goes before the page does.
+        // Over a page, the list of downloads is left before the page is.
         b.update(|s, w, cx| s.open(first, w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.find_words(w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (true, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), true));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
-        // The other way round the line for finding words goes first.
-        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
-        draw(b)?;
-        b.update(|s, w, cx| s.find_words(w, cx))?;
-        draw(b)?;
-        escape(b)?;
-        assert_eq!(open(b)?, (true, false, false));
-        // Somewhere else the list is gone, and what came last closes.
+        // What came last closes.
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (false, true, false));
+        assert_eq!(open(b)?, (true, false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
         // A coding agent that is begun on the canvas is left the same way.
         escape(b)?;
@@ -3806,8 +3796,9 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
+        assert!(writes(b)?);
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert!(!writes(b)?);
         assert!(b.read(|s| s.working.new.is_some()));
         escape(b)?;
         assert!(b.read(|s| s.working.new.is_none()));
@@ -4309,5 +4300,80 @@ fn the_view_keeps_what_was_in_sight() -> anyhow::Result<()> {
                 "it did not go back"
             );
         })
+    })
+}
+
+/// Whatever is opened, closed or left for somebody who talks in the chat,
+/// the next words are said there too. What they open themselves takes it.
+#[test]
+fn who_talks_keeps_the_keyboard() -> anyhow::Result<()> {
+    use zephium_host::cards::runs::own::{Is, Thing};
+    let card = |room, id| Thing {
+        is: Some(Is::Card(room, id)),
+        title: String::new(),
+        facts: String::new(),
+        url: None,
+        text: String::new(),
+    };
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let home = b.read(|s| s.workspace()).unwrap();
+        b.update(|s, w, cx| {
+            s.go_back(w, cx);
+            s.toggle_talk(w, cx);
+        })?;
+        draw(b)?;
+        draw(b)?;
+        b.update(|s, w, cx| s.speak_here(w, cx))?;
+        let stays = |b: &mut Bench, what: &str, place: fn(Place) -> bool| -> anyhow::Result<()> {
+            b.settle(
+                |_| true,
+                |s| place(s.place) && s.waiting_edits.borrow().is_empty(),
+            )?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| assert!(s.speaks_here(w, cx), "{what}"))
+        };
+        let open = |place| matches!(place, Place::Open(_));
+        let new = b.update(|s, _, _| s.opens("https://new.invalid/".into(), "New".into(), true))?;
+        stays(b, "a new page took it", open)?;
+        drop(new);
+        for id in [first, second] {
+            b.update(|s, w, cx| {
+                let thing = card(home, id);
+                s.by_hand(w, cx, |s, w, cx| s.brings_up(thing, w, cx))
+                    .unwrap();
+            })?;
+            b.settle(|_| true, |s| s.open_page_id() == Some(id))?;
+            stays(b, "a page brought to the front took it", open)?;
+        }
+        let closed =
+            b.update(|s, w, cx| s.by_hand(w, cx, |s, w, cx| s.lets_go(vec![second], w, cx)))?;
+        assert!(closed.is_some());
+        b.settle(|_| true, |s| s.card(second).is_none())?;
+        stays(b, "a page that was closed took it", |place| {
+            matches!(place, Place::Open(_) | Place::Canvas)
+        })?;
+        b.update(|s, _, _| {
+            s.enqueue(m::Ask::Edit(Intent::CreateWorkspace("Move".into())));
+        })?;
+        b.settle(|_| true, |s| s.workspace() != Some(home))?;
+        b.update(|s, w, cx| s.speak_here(w, cx))?;
+        b.update(|s, w, cx| {
+            let thing = card(home, first);
+            s.by_hand(w, cx, |s, w, cx| s.brings_up(thing, w, cx))
+                .unwrap();
+        })?;
+        b.settle(|_| true, |s| s.open_page_id() == Some(first))?;
+        stays(b, "another workspace took it", open)?;
+        // It is theirs to take away.
+        b.update(|s, w, cx| {
+            assert!(!s.companion.stays);
+            s.go_back(w, cx);
+            s.focus_canvas(w, cx);
+            s.open_card(first, w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        b.update(|s, w, cx| assert!(!s.speaks_here(w, cx)))
     })
 }

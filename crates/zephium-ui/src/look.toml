@@ -458,7 +458,10 @@ tool = 40
 tool_step = 46
 tool_icon = 23
 # The card a tool opens, and the one of the agent at the other side.
-card = 262
+card = 280
+# How narrow and how wide a person can pull it.
+card_least = 240
+card_most = 400
 agent = 364
 # How far the corner with the window's own buttons reaches along the top.
 corner = 124

@@ -32,12 +32,30 @@ fn personal_address(url: &str) -> Result<url::Url> {
     Ok(parsed)
 }
 
+/// It came from the web, and is none of their own cards.
+fn public(source: &Source) -> bool {
+    source.page.is_some() || matches!(source.kind, CardKind::Search(_))
+}
+
 /// It names a site or a plain place in it, and has no room for more.
 fn bare_address(url: &str) -> bool {
     personal_address(url).is_ok_and(|url| {
         url.query().is_none()
             && url.path().len() <= 48
             && url.host_str().is_some_and(|host| host.len() <= 48)
+    })
+}
+
+/// The site itself, which they named by its own name. Nothing else has room
+/// for a word a page could want to have.
+fn named_alone(url: &str, words: &str) -> bool {
+    personal_address(url).is_ok_and(|parsed| {
+        let host = parsed.host_str().unwrap_or_default();
+        let bare = host.strip_prefix("www.").unwrap_or(host);
+        parsed.path() == "/"
+            && parsed.query().is_none()
+            && sites::site_of(url).as_deref() == Some(bare)
+            && sites::names_site(words, bare)
     })
 }
 
@@ -817,7 +835,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
                 let known = &self.state.chat.known;
-                if let Err(own) = known.may_search(&query, &self.state.words()) {
+                let words = self.state.words();
+                let public = (self.led && known.looked()).then(|| self.public());
+                if public.is_some()
+                    && known.is_full()
+                    && !super::query::public_query_allowed(&query, &words, true)
+                {
+                    return Err(why(
+                        "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
+                    ));
+                }
+                if let Err(own) = known.may_search(&query, &words, public.as_deref()) {
                     return Err(why(format!(
                         "A search leaves the browser, and “{own}” is theirs. Ask the same without it."
                     )));
@@ -882,6 +910,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Note { text, source } => {
                 require(safe(&text, 8192))?;
+                if self.private()
+                    && self.led
+                    && !hands::addresses(&text).all(|url| self.known_address(url))
+                {
+                    return Err(why(
+                        "Leave out the addresses that stood on no page you read.".into(),
+                    ));
+                }
                 let from = self.state.source(source)?.card;
                 let op = self
                     .product
@@ -1068,7 +1104,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 // What a page says may have led to this.
                 let outside = known.outside || self.state.searches() > 0 || self.pages() > 0;
                 // An address could carry out what was read here.
-                if self.private() {
+                if self.private() && self.led {
+                    let own = |is: &hands::Is| match is {
+                        hands::Is::Page(url) => known.has(is) || self.known_address(url),
+                        _ => true,
+                    };
+                    let written = |s: &hands::Step| {
+                        [&s.text, &s.more]
+                            .into_iter()
+                            .flat_map(|words| hands::addresses(words))
+                            .all(|url| self.known_address(url))
+                    };
+                    if !steps.iter().all(|s| s.with.iter().all(own) && written(s)) {
+                        return Err(why(
+                            "Only addresses that stood on a page of this search or that they gave, or the front page of a site they named. Leave the others out."
+                                .into(),
+                        ));
+                    }
+                } else if self.private() {
                     let words = self.state.words();
                     let mut led = (steps.iter())
                         .filter(|s| matches!(s.does, hands::Do::Open | hands::Do::Move));
@@ -1235,6 +1288,31 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// The search of this run that listed `url`.
+    /// It stood somewhere already, letter for letter, or is the front page of
+    /// a site they named.
+    fn known_address(&self, url: &str) -> bool {
+        let words = self.state.words();
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        let same = |u: &str| url::Url::parse(u).is_ok_and(|u| u == parsed);
+        let read = self.state.sources.iter().filter(|s| public(s));
+        hands::addresses(&words).any(same)
+            || self.state.tried.iter().any(|u| same(u))
+            || read.into_iter().any(|s| {
+                s.page.as_ref().is_some_and(|(u, _)| same(u)) || hands::addresses(&s.text).any(same)
+            })
+            || named_alone(url, &words)
+    }
+
+    /// What went out in searches or came in from outside until now.
+    fn public(&self) -> String {
+        let read = self.state.sources.iter().filter(|s| public(s));
+        let read = read.flat_map(|s| [s.page.as_ref().map_or("", |(_, t)| t), &s.text]);
+        let all = self.queries.iter().map(String::as_str).chain(read);
+        all.collect::<Vec<_>>().join("\n")
+    }
+
     fn result_of(&self, url: &str) -> Option<CardId> {
         self.state
             .sources

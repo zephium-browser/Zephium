@@ -37,10 +37,14 @@ pub struct HistoryPage {
     pub kept: u32,
     pub imported: Option<u32>,
     pub loaded: bool,
+    /// How many visits there were between each of these moments and the next.
+    pub days: (Vec<i64>, Vec<u32>),
 }
 #[derive(Clone)]
 pub enum HistoryAsk {
     Find(Find),
+    /// How full some days were, by where each begins and the last ends.
+    Days(Vec<i64>),
     /// The next visits after those read so far.
     More,
     /// Every visit of one page between two moments, Unix seconds, end
@@ -57,6 +61,8 @@ pub enum HistoryAsk {
         end: i64,
     },
     Clear,
+    /// What was read on the pages. The visits stay.
+    ForgetWords,
     /// Brings back what was removed last.
     Restore,
     /// Visits of another browser on this computer.
@@ -68,10 +74,22 @@ pub enum HistoryAsk {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Visit(Arc<AtomicI64>);
+/// How a page was come to, as far as the page itself can tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// By a link or an address.
+    #[default]
+    Otherwise,
+    /// Whatever its card was opened from.
+    ByCard,
+    /// From the results of a search for these words.
+    By(String),
+}
 pub(crate) enum Work {
     Ask(HistoryAsk),
-    Record(Scope, CardId, String, Visit),
+    Record(Scope, CardId, String, Found, Visit),
     Title(Visit, String),
+    Words(Visit, String, String),
 }
 pub struct History(Owner<Work, HistoryPage>);
 pub(crate) struct HistoryLine(Line<Work>);
@@ -144,10 +162,21 @@ impl History {
     pub(crate) async fn drain(self) -> bool {
         self.0.drain().await
     }
-    pub(crate) fn record(&self, scope: Scope, card: CardId, url: String) -> Result<Visit> {
+    pub(crate) fn record(
+        &self,
+        scope: Scope,
+        card: CardId,
+        url: String,
+        found: Found,
+    ) -> Result<Visit> {
         let visit = Visit::default();
-        self.0.ask(Work::Record(scope, card, url, visit.clone()))?;
+        self.0
+            .ask(Work::Record(scope, card, url, found, visit.clone()))?;
         Ok(visit)
+    }
+    /// What the page of this visit says, to find it by later.
+    pub(crate) fn words(&self, visit: Visit, url: String, words: String) -> Result<Receipt> {
+        self.0.ask(Work::Words(visit, url, words))
     }
     pub(crate) fn title(&self, visit: Visit, title: String) -> Result<Receipt> {
         self.0.ask(Work::Title(visit, title))
@@ -190,6 +219,7 @@ impl History {
             // How many to read again after a change; what is known of the
             // others still holds.
             let mut again = None;
+            let counts = matches!(work, Work::Ask(_) | Work::Record(..));
             // A page closed lately is in the history too.
             let forget = |which| {
                 tokio::runtime::Handle::current()
@@ -206,11 +236,21 @@ impl History {
                 Result::Ok(())
             };
             match work {
-                Work::Record(scope, card, url, visit) => {
-                    if scope.profile != id || !personal_page(&product, scope, card) {
+                Work::Record(scope, card, url, found, visit) => {
+                    if scope.profile != id {
                         return Ok(page);
                     }
-                    let row = store.edit_visit(id, VisitEdit::Record(url)).ok_or(WRITE)?;
+                    let Some(origin) = personal_page(&product, scope, card) else {
+                        return Ok(page);
+                    };
+                    let search = match found {
+                        Found::Otherwise => None,
+                        Found::ByCard => origin,
+                        Found::By(words) => Some(words),
+                    };
+                    let row = store
+                        .edit_visit(id, VisitEdit::Record(url, search))
+                        .ok_or(WRITE)?;
                     visit.0.store(row, Ordering::Release);
                     if page.loaded {
                         fresh(&mut page)?;
@@ -229,6 +269,16 @@ impl History {
                         fresh(&mut page)?;
                     }
                 }
+                Work::Words(visit, url, words) => {
+                    if visit.0.load(Ordering::Acquire) != 0 {
+                        store.edit_visit(id, VisitEdit::Words(url, words));
+                    }
+                    return Ok(page);
+                }
+                Work::Ask(HistoryAsk::ForgetWords) => {
+                    store.edit_visit(id, VisitEdit::ForgetWords).ok_or(WRITE)?;
+                    again = Some(PAGE);
+                }
                 Work::Ask(HistoryAsk::Find(find)) => {
                     if find.words.len() > 4096 {
                         return Err("Use a shorter history search.");
@@ -237,6 +287,7 @@ impl History {
                     page.loaded = true;
                     again = Some(PAGE);
                 }
+                Work::Ask(HistoryAsk::Days(moments)) => page.days = (moments, Vec::new()),
                 Work::Ask(HistoryAsk::More) => {
                     let (true, Some(last)) = (page.loaded && page.more, page.visits.oldest())
                     else {
@@ -355,6 +406,10 @@ impl History {
                 page.more = more;
                 page.visits = Visits::of(visits);
             }
+            if counts && !page.days.0.is_empty() {
+                let days = store.visits_between(id, page.days.0.clone());
+                page.days.1 = days.unwrap_or_default();
+            }
             Ok(page)
         }))
     }
@@ -370,14 +425,16 @@ fn brought_back(v: HistoryVisit) -> ImportedVisit {
 
 // Engine identifiers alone cannot distinguish a person's card from a run.
 // Follow the stored ancestry. Missing, cyclic or unreasonably deep chains fail closed.
-fn personal_page(product: &Product, scope: Scope, mut id: CardId) -> bool {
+/// The words of the search the page's card was opened from, if it was one.
+fn personal_page(product: &Product, scope: Scope, mut id: CardId) -> Option<Option<String>> {
     tokio::runtime::Handle::current().block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut search = None;
             for depth in 0..32 {
                 let card = match product.read(scope, Query::Card(id)).await {
                     Ok(View::Card(Some(card))) => card,
                     Ok(View::Card(None)) if depth == 0 => {
-                        return product
+                        let home = product
                             .snapshot(Scope {
                                 workspace: None,
                                 ..scope
@@ -387,22 +444,26 @@ fn personal_page(product: &Product, scope: Scope, mut id: CardId) -> bool {
                                 s.home.pages.iter().any(|page| {
                                     page.open && page.view == id && !page.saved.anonymous
                                 })
-                            })
+                            });
+                        return home.then_some(None);
                     }
-                    _ => return false,
+                    _ => return None,
                 };
                 if !personal_link(&card.kind, card.origin, depth) {
-                    return false;
+                    return None;
+                }
+                if search.is_none() && matches!(card.kind, CardKind::Search(_)) {
+                    search = Some(card.title.clone());
                 }
                 let Some(parent) = card.origin.parent() else {
-                    return true;
+                    return Some(search.filter(|words| !words.trim().is_empty()));
                 };
                 id = parent;
             }
-            false
+            None
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(None)
     })
 }
 
@@ -573,7 +634,7 @@ mod tests {
             crate::cards::load_permissions(&db, profile).unwrap();
         }
         let url = "https://a.example.org/";
-        let record = |p, s: &str| db.edit_visit(p, VisitEdit::Record(s.into())).unwrap();
+        let record = |p, s: &str| db.edit_visit(p, VisitEdit::Record(s.into(), None)).unwrap();
         let first = record(id, url);
         let second = record(id, url);
         record(other, url);

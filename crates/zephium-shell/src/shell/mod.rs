@@ -827,6 +827,7 @@ impl Shell {
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
         let mut resolution = None;
         let pins = settings.value(Preference::Tools);
+        let wide = settings.value(Preference::Width);
         subs.push(cx.observe_in(
             &canvas,
             window,
@@ -886,7 +887,7 @@ impl Shell {
             field,
             blank: blank::Blank::default(),
             side,
-            tools: tools::Tools::new(hidden, &pins, cx),
+            tools: tools::Tools::new(hidden, &pins, &wide, cx),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -1830,6 +1831,8 @@ impl Shell {
         if self.store.link.sealed() {
             return;
         }
+        self.stays_here(window, cx);
+        self.companion.stays = false;
         match entered {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);
@@ -2377,7 +2380,7 @@ impl Shell {
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),
-            Command::Downloads => self.toggle_downloads(cx),
+            Command::Downloads => self.turn_tool(places::Panel::Downloads, window, cx),
             Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {

@@ -949,7 +949,7 @@ impl Profile {
     }
 }
 
-fn sensitive_page(url: &str) -> bool {
+pub(crate) fn sensitive_page(url: &str) -> bool {
     #[cfg(debug_assertions)]
     if zephium_engine::page_reader::camera_page(url) {
         return false;

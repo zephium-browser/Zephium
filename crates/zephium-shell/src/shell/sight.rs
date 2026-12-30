@@ -72,6 +72,7 @@ impl Shell {
         let corner = self.tools.corner;
         Layout {
             window: gpui::size(gpui::px(w), gpui::px(h)),
+            card: self.tools.width(),
             corner: (corner > gpui::px(0.)).then_some(corner),
             out: self.tools.out.part(),
             kept: self.tools.kept.part(),
@@ -95,6 +96,7 @@ impl Shell {
         Layout {
             kept: self.tools.kept.goal(),
             agent: self.aside_goal(),
+            card: self.tools.settled_width(),
             ..self.layout()
         }
         .well()

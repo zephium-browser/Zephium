@@ -111,7 +111,9 @@ impl<H: Capture> Check<'_, H> {
         let page = self.enter(&format!("{}playing", self.url)).await?;
         let whole = self.cx.update(|w, _| w.viewport_size())?;
         let over_page = point(whole.width * 0.7, whole.height / 2.);
-        let on_card = card(whole).center();
+        let on_card = self
+            .update(|s, _, _| card(whole, s.tools.width()))?
+            .center();
         self.point_at(over_page)?;
 
         // Kept, it is hidden by its key, and the page takes its room.
@@ -162,7 +164,7 @@ impl<H: Capture> Check<'_, H> {
         );
         // It has to be on screen before a press can reach it.
         self.pause(300).await;
-        let field = card(whole);
+        let field = self.update(|s, _, _| card(whole, s.tools.width()))?;
         let field = point(
             field.center().x,
             field.top() + space::s4() + size::table_row() + space::s24(),

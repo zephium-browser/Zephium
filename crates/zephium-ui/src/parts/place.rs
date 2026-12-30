@@ -684,7 +684,7 @@ impl RenderOnce for Empty {
             .flex_col()
             .items_start()
             .gap(space::s4())
-            .px(space::s12())
+            .px(space::s8())
             .pt(space::s16())
             .step(text::body())
             .child(

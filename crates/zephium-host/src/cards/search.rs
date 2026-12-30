@@ -1127,6 +1127,24 @@ impl WorkspaceSearch {
             .suggest(self.scope, self.revision, input, publish)
             .await
     }
+    /// The picture the open page names as its own. Nothing is asked of its
+    /// site: the address is read off the page as it stands.
+    pub async fn own_picture(&self, item: ItemId, address: String) -> Option<url::Url> {
+        let search = &self.search;
+        let doc = search.hidden.once(&search.engine, item).await?.ok()?;
+        if doc.url != address {
+            return None;
+        }
+        let page = ResultsPage {
+            url: url::Url::parse(&doc.url).ok()?,
+            html: doc.html.0,
+            truncated: doc.truncated,
+        };
+        tokio::task::spawn_blocking(move || zephium_search::named_picture(&page))
+            .await
+            .ok()?
+    }
+
     /// What the engine shows on its own page, which the person has open to
     /// answer a question it had. None for as long as it still asks, and where
     /// nothing on it is known here.

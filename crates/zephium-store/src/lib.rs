@@ -36,11 +36,22 @@ pub use work_frames::{WorkFrameRecord, WorkFrameStore};
 
 /// Exact visit operations, serialized with the store's buffered visit writes.
 pub enum VisitEdit {
-    Record(String),
+    /// A page that was opened, and the words of the search it was found with.
+    Record(String, Option<String>),
+    /// The same at another time, for the gallery and the app check.
+    #[cfg(debug_assertions)]
+    Seed(zephium_core::ports::store::ImportedVisit, Option<String>),
+    /// What a visited or kept page says, to find it by later.
+    Words(String, String),
+    /// Every page's words.
+    ForgetWords,
     Title(i64, String),
     Remove(i64),
     Site(String),
-    Range { start: i64, end: i64 },
+    Range {
+        start: i64,
+        end: i64,
+    },
 }
 /// Visits in the order they happened, newest first. Both bounds are Unix
 /// seconds, the later one exclusive.

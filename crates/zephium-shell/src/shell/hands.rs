@@ -2,7 +2,7 @@
 //! shows or can let go of. It is done with the window's own steps, as if they
 //! had, and the answer says what came of it.
 
-use gpui::{Context, Window};
+use gpui::{Context, Focusable as _, Window};
 use tokio::sync::oneshot;
 use zephium_core::preferences::PreferenceValue;
 use zephium_core::product::WorkspaceId;
@@ -14,7 +14,7 @@ use zephium_host::settings::SettingChange;
 use super::field::Pick;
 use super::over::commands::{self, Change, Here, Stand};
 use super::places::{Act, Panel, SettingsGroup};
-use super::Shell;
+use super::{Place, Shell};
 use crate::model::{Ask, CardId, Intent, Open, Origin};
 
 type Answer = oneshot::Receiver<Option<Done>>;
@@ -46,6 +46,7 @@ impl Shell {
                                 let Ok(asked) = asked else { return };
                                 let done = asked.await.ok().flatten();
                                 let new = done.and_then(place);
+                                let _ = this.update_in(cx, |s, w, cx| s.settles(w, cx));
                                 opened.extend(new);
                                 let _ = reply.send(match new {
                                     Some(_) => Ok(opened),
@@ -53,17 +54,32 @@ impl Shell {
                                 });
                                 continue;
                             }
-                            None => this.update_in(cx, |s, w, cx| s.brings_up(last, w, cx)),
+                            None => this.update_in(cx, |s, w, cx| {
+                                let away = match last.is {
+                                    Some(Is::Card(room, _) | Is::Workspace(room)) => {
+                                        Some(room) != s.workspace()
+                                    }
+                                    _ => false,
+                                };
+                                let shown = s.by_hand(w, cx, |s, w, cx| s.brings_up(last, w, cx));
+                                if !away {
+                                    s.settles(w, cx);
+                                }
+                                shown
+                            }),
                         };
                         shown.map(|shown| drop(reply.send(shown.map(|()| opened))))
                     }
                     Order::Close(cards, reply) => {
-                        let asked = this.update_in(cx, |s, w, cx| s.lets_go(cards, w, cx));
+                        let asked = this.update_in(cx, |s, w, cx| {
+                            s.by_hand(w, cx, |s, w, cx| s.lets_go(cards, w, cx))
+                        });
                         let Ok(asked) = asked else { return };
                         let done = match asked {
                             Some(done) => done.await.ok().flatten().is_some(),
                             None => false,
                         };
+                        let _ = this.update_in(cx, |s, w, cx| s.settles(w, cx));
                         let why = "It has changes that are not saved. Say that they are asked here";
                         let _ = reply.send(done.then_some(()).ok_or_else(|| why.into()));
                         Ok(())
@@ -104,6 +120,42 @@ impl Shell {
         }));
     }
 
+    /// Does what an agent asked for. Whoever talks in the chat goes on there:
+    /// only their own press takes the keyboard into a page.
+    pub(super) fn by_hand<R>(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        does: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R,
+    ) -> R {
+        let nobody = self.focus.is_focused(w);
+        self.companion.stays = self.speaks_here(w, cx) || self.companion.stays && nobody;
+        let done = does(self, w, cx);
+        self.stays_here(w, cx);
+        done
+    }
+
+    /// What was left on the way had the keyboard taken from the chat, and
+    /// nobody has it now.
+    pub(super) fn stays_here(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let canvas = self.canvas.read(cx).focus_handle(cx);
+        let nobody = || {
+            let has = w.focused(cx);
+            has.is_none_or(|has| has == self.focus || has == canvas)
+        };
+        if self.companion.stays && nobody() {
+            self.speak_here(w, cx);
+        }
+    }
+
+    /// The same once all of it is there. What still moves says so itself.
+    pub(super) fn settles(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stays_here(w, cx);
+        if matches!(self.place, Place::Canvas | Place::Open(_)) {
+            self.companion.stays = false;
+        }
+    }
+
     /// Asks, and tells whoever waits for it once the window has it too.
     fn asked_for(&self, ask: Ask) -> Answer {
         let (told, answer) = oneshot::channel();
@@ -114,7 +166,7 @@ impl Shell {
         answer
     }
 
-    fn opens(&mut self, url: String, title: String, front: bool) -> Answer {
+    pub(super) fn opens(&mut self, url: String, title: String, front: bool) -> Answer {
         let (told, answer) = oneshot::channel();
         let open = Intent::Open {
             content: Open::Page { url, title },
@@ -132,7 +184,9 @@ impl Shell {
                 preview: None,
             }));
             if front {
-                s.page_saved(Origin::Field, None, done, w, cx);
+                s.by_hand(w, cx, |s, w, cx| {
+                    s.page_saved(Origin::Field, None, done, w, cx);
+                });
             }
             cx.notify();
         });
@@ -199,7 +253,7 @@ impl Shell {
 
     /// Closes these pages. Nothing where they have to be asked first, which
     /// this window does.
-    fn lets_go(
+    pub(super) fn lets_go(
         &mut self,
         cards: Vec<CardId>,
         w: &mut Window,

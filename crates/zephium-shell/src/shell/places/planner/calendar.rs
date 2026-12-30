@@ -479,7 +479,11 @@ impl Shell {
             let from = first.unwrap_or(9 * HOUR).saturating_sub(HOUR);
             cal.scroll.set_offset(point(Pixels::ZERO, -y(from)));
         }
+        let read = agenda.revision;
         cal.agenda = Some(agenda);
+        self.places
+            .ticks
+            .retain(|t| t.saved.is_none_or(|saved| saved > read));
         cx.notify();
     }
 

@@ -680,6 +680,7 @@ pub enum Query {
     TaskPin(ResourceId),
     Calendar(Date),
     TaskProjects,
+    TaskCounts,
     ClosedPages,
     Outline,
     /// The runs of a workspace that are answered in the chat.
@@ -713,6 +714,7 @@ pub enum View {
     TaskPin(Option<TaskPin>),
     Calendar(Agenda),
     TaskProjects(Vec<TaskProject>),
+    TaskCounts(TaskCounts),
     ClosedPages(Vec<ClosedPage>),
     Outline(Vec<CardId>),
     Talks(Vec<ResourceId>),

@@ -702,6 +702,7 @@ impl Hands {
             title: name.to_owned(),
             notes: String::new(),
             headings: vec![],
+            ink: p::TaskProject::next_ink(&all),
         });
         self.edit(key.scope(), CanvasEdit::Planner(project)).await?;
         back.push(Back::Tasks(key.scope(), PlannerEdit::RemoveProject(id)));

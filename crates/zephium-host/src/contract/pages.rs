@@ -956,6 +956,9 @@ impl MainThread {
     pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.core.search_pictures()
     }
+    pub fn page_check(&self) -> Option<crate::cards::PageCheck> {
+        self.core.page_check()
+    }
     pub fn search(&self) -> Option<Search> {
         Some(self.search.clone())
     }

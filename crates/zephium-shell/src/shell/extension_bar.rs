@@ -319,12 +319,19 @@ impl Shell {
                 },
             )]);
         }
-        let unpin = self.item(
-            "extension-unpin",
-            "Unpin from the page bar",
-            cx,
-            move |s, _, cx| s.extend(ExtensionAsk::Pin(install, false), cx),
-        );
-        Some(groups.group(vec![unpin]))
+        let pinned = e.pinned;
+        let words = if pinned {
+            "Unpin from the page bar"
+        } else {
+            "Pin to the page bar"
+        };
+        let pin = self.item("extension-pin", words, cx, move |s, _, cx| {
+            s.extend(ExtensionAsk::Pin(install, !pinned), cx)
+        });
+        let id = e.id.clone();
+        let remove = self.item("extension-remove", "Remove", cx, move |s, _, cx| {
+            s.ask_remove(id.clone(), install, cx)
+        });
+        Some(groups.group(vec![pin]).group(vec![remove]))
     }
 }
