@@ -10,7 +10,7 @@ use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::island::Spoken;
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{line, size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use crate::shell::island::{self, Voice};
 use crate::shell::Shell;
@@ -53,7 +53,7 @@ impl Render for Wave {
         canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
-                let wide = line::mark().max(px(2.));
+                let wide = space::s2();
                 let many = (bounds.size.width / px(STEP)) as usize;
                 for n in 0..many {
                     let level = past.get(n).copied().unwrap_or(0.);
