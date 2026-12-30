@@ -8,3 +8,11 @@ The marks of the search shortcuts (Amazon, ArchWiki, Bing, Brave, docs.rs,
 DuckDuckGo, eBay, Google Images, Google Maps, Hacker News, Internet Archive,
 Kagi, MDN, Perplexity, Stack Overflow, Startpage, Translate, Twitch and
 Wolfram Alpha) are the ones Zephium 1.0 shipped for the same shortcuts.
+
+The marks of Apple Music, Apple TV, Bandcamp, Canal+, Deezer, Disney+,
+Filmweb, GOG, Goodreads, Google Play, HBO Max, Metacritic, Microsoft Store,
+Netflix, Paramount+, PlayStation, Rotten Tomatoes, SkyShowtime, SoundCloud,
+Steam, Vimeo and Xbox are each site's own public favicon or touch icon, taken
+from the site in December 2026 and scaled to 32 × 32 RGBA images. The
+PlayStation one is drawn in the white the site's icon uses on dark grounds.
+These marks identify the respective sites and belong to their owners.
