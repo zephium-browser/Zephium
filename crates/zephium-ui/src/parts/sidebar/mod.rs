@@ -157,10 +157,16 @@ impl Sidebar {
         }
         let gap = space::s6();
         let side = space::s8();
-        let room = size::card() - side * 2.;
-        let limit = ((room / size::control_l()) as usize).clamp(3, 5);
+        let room = self.model.width.unwrap_or(size::card()) - side * 2.;
+        // Buttons of one size, in columns, so a few don't grow into bars.
         let n = self.model.apps.len();
-        let lines = n.div_ceil(limit);
+        let columns = match n {
+            0..=4 => 4,
+            5 => 5,
+            6..=8 => 4,
+            _ => 5,
+        };
+        let wide = (room - gap * (columns - 1) as f32) / columns as f32;
         let tile = |(i, app): (usize, &SidebarApp), wide| {
             let tile = AppTile::new(("app", i), app.icon.clone())
                 .name(
@@ -168,10 +174,10 @@ impl Sidebar {
                         .as_ref()
                         .map_or_else(|| app.name.clone(), |k| format!("{}  {k}", app.name).into()),
                 )
-                .bare()
+                .pinned()
                 .width(wide)
                 .open(app.selected)
-                .running(app.open && !app.sound && !app.selected)
+                .running(app.open && !app.sound)
                 .news(app.news);
             let tile = match self.actions.on_app.clone() {
                 Some(press) => tile.on_press(move |window, cx| press(i, window, cx)),
@@ -249,15 +255,9 @@ impl Sidebar {
                     )
                 })
         };
-        // Divide spare tiles across the first rows so the last is never stranded.
-        let lines = (0..lines).map(|row| {
-            let base = n / lines;
-            let spare = n % lines;
-            let from = base * row + row.min(spare);
-            let count = base + usize::from(row < spare);
-            let columns = count.max(3);
-            let wide = (room - gap * (columns - 1) as f32) / columns as f32;
-            let tiles = (from..from + count).map(|i| tile((i, &self.model.apps[i]), wide));
+        let lines = (0..n).step_by(columns).map(|from| {
+            let tiles =
+                (from..(from + columns).min(n)).map(|i| tile((i, &self.model.apps[i]), wide));
             div().flex().flex_none().gap(gap).children(tiles)
         });
         Some(
@@ -785,7 +785,8 @@ impl RenderOnce for Sidebar {
         if let Some(actions) = actions {
             self.actions = actions;
         }
-        let (width, offset, fade) = (size::card(), self.offset, self.fade);
+        let width = self.model.width.unwrap_or(size::card());
+        let (offset, fade) = (self.offset, self.fade);
         let part = (offset.abs() / width).min(1.);
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();

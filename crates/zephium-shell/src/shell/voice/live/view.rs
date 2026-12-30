@@ -1,9 +1,13 @@
 use super::*;
 use zephium_core::product::Revision;
 
+pub(super) type Numbers = Vec<(CardId, Revision)>;
+
 pub(super) struct Snapshot {
-    cards: Vec<(CardId, Revision)>,
+    /// In the order they are numbered for whoever names them.
+    pub cards: Numbers,
     pointed: Option<CardId>,
+    found: Vec<(String, String)>,
     pub serial: u64,
     pub heard: String,
 }
@@ -23,7 +27,12 @@ fn name(s: &str) -> String {
 }
 
 impl Snapshot {
-    pub fn new(s: &Shell, selected: &[Selection], point: Option<Point>) -> Self {
+    pub fn new(
+        s: &Shell,
+        selected: &[Selection],
+        point: Option<Point>,
+        found: Vec<(String, String)>,
+    ) -> Self {
         let pointed = point.and_then(|at| {
             s.cards()
                 .iter()
@@ -54,6 +63,7 @@ impl Snapshot {
         Self {
             cards,
             pointed,
+            found,
             serial: s.flow_serial(),
             heard: String::new(),
         }
@@ -106,6 +116,7 @@ impl Snapshot {
             .take(5)
             .map(|r| Agent {
                 name: r.by.as_deref().map(name),
+                work: name(&r.words),
                 state: r.state,
                 waiting: r.permission.is_some() || r.needs_page.is_some(),
             })
@@ -114,6 +125,14 @@ impl Snapshot {
             name(&s.workspace_name()),
             jiff::Zoned::now().datetime().to_string(),
             cards,
+            self.found
+                .iter()
+                .enumerate()
+                .map(|(i, (title, site))| voice::Found {
+                    number: i + 1,
+                    name: name(title),
+                    site: name(site),
+                }),
             agents,
             s.flow.stop.is_some() || !s.outside.is_empty() || !s.asking.is_empty(),
         )

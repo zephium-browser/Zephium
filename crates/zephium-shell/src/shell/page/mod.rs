@@ -7,7 +7,7 @@ mod find;
 mod reading;
 pub(super) mod screen;
 mod site;
-mod talk;
+pub(super) mod talk;
 mod tiles;
 
 use std::sync::Arc;
@@ -39,13 +39,13 @@ pub(super) struct Front {
     pub(super) card: Option<CardId>,
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
+    /// A citation waiting for this front page's document and presentation.
+    pub(super) passage: Option<(String, String)>,
     coming: Coming,
     pub(super) find: Option<find::Find>,
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
-    /// What was being written to the agent beside the page before this one.
-    draft: Option<gpui::Entity<zephium_ui::parts::inline::TextareaState>>,
     pub beside: Option<beside::Beside>,
     sides: beside::Sides,
     /// The field's way to the side it belongs to.
@@ -110,10 +110,10 @@ impl Shell {
                 field: was.field,
                 file_task: was.file_task,
                 close_task: was.close_task,
-                draft: was.talk.map(|talk| talk.input).or(was.draft),
                 ..Default::default()
             };
         }
+        self.find_passage(cx);
         let Some(id) = id.filter(|_| self.front.follows.is_none()) else {
             return;
         };
@@ -122,6 +122,7 @@ impl Shell {
         };
         self.front.tools = feed.borrow_and_update().clone();
         self.find_watch(cx);
+        self.find_passage(cx);
         if self.front.talk.is_some() {
             self.refresh_talk(cx);
         }
@@ -136,6 +137,7 @@ impl Shell {
             // The page was put away; the next one has tools of its own.
             let _ = this.update(cx, |this, cx| {
                 this.front.follows = None;
+                this.front.passage = None;
                 cx.notify();
             });
         }));
@@ -144,6 +146,7 @@ impl Shell {
     fn take_tools(&mut self, tools: Arc<Tools>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.front.tools, tools);
         self.find_watch(cx);
+        self.find_passage(cx);
         if self.front.talk.is_some()
             && (old.epoch != self.front.tools.epoch || self.front.tools.needs_about())
         {

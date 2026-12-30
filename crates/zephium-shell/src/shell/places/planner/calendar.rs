@@ -156,6 +156,8 @@ pub(super) struct Calendar {
     selected: Option<ResourceId>,
     scroll: ScrollHandle,
     across: ScrollHandle,
+    /// Those without an hour, over the hours of the side.
+    above: ScrollHandle,
     grid: Grid,
 }
 
@@ -184,6 +186,7 @@ impl Calendar {
             placed: false,
             selected: None,
             scroll: ScrollHandle::new(),
+            above: ScrollHandle::new(),
             across: ScrollHandle::new(),
             grid: Grid::default(),
         }
@@ -476,7 +479,11 @@ impl Shell {
             let from = first.unwrap_or(9 * HOUR).saturating_sub(HOUR);
             cal.scroll.set_offset(point(Pixels::ZERO, -y(from)));
         }
+        let read = agenda.revision;
         cal.agenda = Some(agenda);
+        self.places
+            .ticks
+            .retain(|t| t.saved.is_none_or(|saved| saved > read));
         cx.notify();
     }
 

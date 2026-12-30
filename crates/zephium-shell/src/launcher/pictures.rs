@@ -1,101 +1,78 @@
-//! The launcher over a made-up desktop, drawn to pictures without a screen.
+//! The launcher drawn to pictures without a screen, clear where the system
+//! lays its material and everything behind it.
 //!
 //! `ZEPHIUM_PICTURES=<directory> ZEPHIUM_DESK=<directory> cargo test -p zephium-shell --lib launcher::pictures -- --ignored`
 //!
-//! The desk directory holds `<name>-sharp.png` and `<name>-soft.png` of a
-//! desktop, and pictures of pages. Nothing of the person's own is read: apps
-//! are those that come with the system, everything else is written here.
+//! The desk directory holds pictures of pages. Beside the pictures lies
+//! `highs.txt` with how high the piece is in each. Nothing of the person's own
+//! is read: apps come from a test folder on Windows and the system folder on
+//! macOS.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 
-use gpui::{
-    div, img, prelude::*, px, size, AnyWindowHandle, HeadlessAppContext, Keystroke, ObjectFit,
-    Render,
-};
-use zephium_ui::tokens::{radius, ActiveLook as _};
+use gpui::prelude::*;
+use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke};
+use zephium_ui::parts::launcher::{whole, with_air};
 use zephium_ui::Appearance;
 
 use super::*;
-use crate::media;
+
+mod keys;
 
 #[path = "made.rs"]
 pub(super) mod made;
 pub(crate) use made::clips as made_clips;
 use made::Made;
 
-/// A desktop with the launcher where it opens.
-struct Desk {
-    launcher: Entity<Launcher>,
-    sharp: Option<Arc<RenderImage>>,
-    soft: Option<Arc<RenderImage>>,
-    /// How much of it is seen, in the film that shows what it could do instead.
-    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
-}
+/// A window without a screen is filled. The launcher's has nothing in it that
+/// isn't drawn.
+struct Clear(Entity<Launcher>);
 
-const WIDE: f32 = 1100.;
-const HIGH: f32 = 760.;
-
-impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use zephium_ui::tokens::size;
-        let look = cx.look();
-        let (wide, high) = (size::launcher(), size::launcher_high());
-        let left = (px(WIDE) - wide) / 2.;
-        let top = px(130.);
-        let whole = |image: Option<Arc<RenderImage>>| {
-            image.map(|image| {
-                img(image)
-                    .absolute()
-                    .w(px(WIDE))
-                    .h(px(HIGH))
-                    .object_fit(ObjectFit::Cover)
-            })
-        };
-        // The system's own material is a blur under a cover of this tone.
-        let cover = look.tone.material.opacity(0.72);
-        div()
-            .relative()
+impl Render for Clear {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let clear = gpui::canvas(
+            |_, _, _| (),
+            |bounds, (), window, _| window.paint_opening(99, bounds, Default::default()),
+        );
+        gpui::div()
             .size_full()
-            .children(whole(self.sharp.clone()))
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(wide)
-                    .h(self.part.get().unwrap_or(high))
-                    .rounded(radius::window())
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .children(
-                        whole(self.soft.clone())
-                            .map(|i| i.left(-left).top(-top).rounded(radius::window())),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(wide)
-                    .h(self.part.get().unwrap_or(high))
-                    .rounded(radius::window())
-                    .overflow_hidden()
-                    .bg(cover)
-                    .child(div().w(wide).h(high).child(self.launcher.clone())),
-            )
+            .child(clear.absolute().inset_0())
+            .child(self.0.clone())
     }
 }
 
 pub(super) struct Shots {
     pub cx: HeadlessAppContext,
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     dir: PathBuf,
     name: String,
-    part: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    pub launcher: Entity<Launcher>,
+    pub made: Rc<Made>,
 }
 
 impl Shots {
+    pub fn window(&self) -> AnyWindowHandle {
+        self.window
+    }
+    /// The person's things were read again, or an agent is further.
+    pub fn news(&mut self) {
+        let launcher = self.launcher.clone();
+        self.cx.update(|cx| {
+            launcher.update(cx, |launcher, cx| {
+                launcher.news(cx);
+                launcher.heard(cx);
+            });
+        });
+        self.cx.run_until_parked();
+    }
+    pub fn types(&mut self, words: &str) -> anyhow::Result<()> {
+        for c in words.chars() {
+            self.press(&c.to_string())?;
+            self.frame()?;
+        }
+        Ok(())
+    }
     pub fn frame(&mut self) -> anyhow::Result<std::time::Duration> {
         let took = self.cx.update_window(self.window, |_, w, cx| {
             w.simulate_next_frame(cx);
@@ -107,7 +84,7 @@ impl Shots {
         Ok(took)
     }
     fn take(&mut self, step: &str) -> anyhow::Result<()> {
-        for _ in 0..12 {
+        for _ in 0..32 {
             self.cx.run_until_parked();
             self.cx.update_window(self.window, |_, w, _| w.refresh())?;
             self.frame()?;
@@ -117,9 +94,23 @@ impl Shots {
         self.save(step)
     }
     fn save(&mut self, step: &str) -> anyhow::Result<()> {
-        let path = self.dir.join(format!("{}-{step}.png", self.name));
+        let name = format!("{}-{step}", self.name);
+        let path = self.dir.join(format!("{name}.png"));
         self.cx.capture_screenshot(self.window)?.save(&path)?;
+        self.writes(&name)
+    }
+    /// How high the piece is in this picture, for who lays it on something.
+    fn writes(&mut self, name: &str) -> anyhow::Result<()> {
+        let mut highs = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("highs.txt"))?;
+        writeln!(highs, "{name} {}", self.high())?;
         Ok(())
+    }
+    pub fn high(&mut self) -> f32 {
+        let launcher = self.launcher.clone();
+        self.cx.update(|cx| launcher.read(cx).foot.told().into())
     }
     pub fn press(&mut self, key: &str) -> anyhow::Result<()> {
         let key = match key {
@@ -128,45 +119,29 @@ impl Shots {
                 key_char: Some(" ".into()),
                 ..Default::default()
             },
-            "cmd-shift-v" => Keystroke {
-                key: "v".into(),
-                modifiers: gpui::Modifiers {
-                    platform: cfg!(target_os = "macos"),
-                    control: cfg!(not(target_os = "macos")),
-                    shift: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            key if key.starts_with("shift-") => Keystroke {
-                key: key[6..].into(),
-                modifiers: gpui::Modifiers {
-                    shift: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            key if key.starts_with("cmd-") => Keystroke {
-                key: key[4..].into(),
-                modifiers: gpui::Modifiers {
-                    platform: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
             key if key.chars().count() == 1 => Keystroke {
                 key: key.to_lowercase(),
                 key_char: Some(key.into()),
                 ..Default::default()
             },
-            key => Keystroke {
-                key: key.to_owned(),
-                ..Default::default()
-            },
+            key => self
+                .cx
+                .update(|cx| Keystroke::parse_with_os(key, cx.platform_info().os))?,
         };
         self.cx.update_window(self.window, |_, w, cx| {
             w.dispatch_keystroke(key, cx);
         })
+    }
+    /// The key for shortcuts is held, or let go.
+    fn holds(&mut self, held: bool) -> anyhow::Result<()> {
+        let launcher = self.launcher.clone();
+        self.cx.update(|cx| {
+            launcher.update(cx, |launcher, cx| {
+                launcher.held = held;
+                cx.notify();
+            });
+        });
+        self.frame().map(drop)
     }
     pub fn words(&mut self, words: &str) -> anyhow::Result<()> {
         for _ in 0..4 {
@@ -182,18 +157,16 @@ impl Shots {
 
 pub(super) fn stage(
     look: Appearance,
-    desk: &std::path::Path,
     made: Made,
     dir: PathBuf,
     name: String,
 ) -> anyhow::Result<Shots> {
-    staged(look, desk, made, dir, name, |_| {})
+    staged(look, made, dir, name, |_| {})
 }
 
 /// The same, with what else there is when it opens.
 pub(super) fn staged(
     look: Appearance,
-    desk: &std::path::Path,
     made: Made,
     dir: PathBuf,
     name: String,
@@ -211,44 +184,175 @@ pub(super) fn staged(
         also(cx);
     });
     cx.run_until_parked();
-    let wall = if look == Appearance::Dark {
-        "sonoma"
-    } else {
-        "wall"
-    };
-    let read = |end: &str| {
-        let bytes = std::fs::read(desk.join(format!("{wall}-{end}.png"))).ok()?;
-        media::decode(&bytes, 1600).map(Arc::new)
-    };
-    let (sharp, soft) = (read("sharp"), read("soft"));
-    let part = Rc::new(std::cell::Cell::new(None));
-    let seen = part.clone();
+    let made = Rc::new(made);
+    let (around, there) = (made.clone(), Rc::new(RefCell::new(None)));
+    let kept = there.clone();
     let window: AnyWindowHandle = cx
-        .open_window(size(px(WIDE), px(HIGH)), |window, cx| {
-            let computer = Rc::new(made::computer());
+        .open_window(with_air(whole()), |window, cx| {
+            let mut computer = around.computer();
+            computer.meaning = Some(|word| {
+                let lull = "lull | lʌl | noun a time of quiet between two that are \
+                            loud: there was a lull in the storm.";
+                (word == "lull").then(|| lull.into())
+            });
+            let computer = Rc::new(computer);
             let launcher = cx.new(|cx| {
-                let mut launcher = Launcher::new(Rc::new(made), computer, window, cx);
+                let mut launcher = Launcher::new(around, computer, window, cx);
                 launcher.come(window, cx);
                 launcher
             });
-            let desk = cx.new(|_| Desk {
-                launcher,
-                sharp,
-                soft,
-                part: seen,
-            });
-            cx.new(|cx| gpui_component::Root::new(desk, window, cx))
+            kept.replace(Some(launcher.clone()));
+            let clear = cx.new(|_| Clear(launcher));
+            cx.new(|cx| gpui_component::Root::new(clear, window, cx).bg(gpui::transparent_black()))
         })?
         .into();
     cx.update_window(window, |_, w, _| w.activate_window())?;
     cx.run_until_parked();
+    let launcher = there.take().expect("it was just made");
     Ok(Shots {
+        launcher,
+        made,
         cx,
         window,
         dir,
         name,
-        part,
     })
+}
+
+/// Notes, tasks, agents and their answers.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn own() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let stage = |waits: bool, bare: bool| {
+            let made = Made::new(&desk, waits, bare);
+            stage(look, made, dir.clone(), format!("{word}-own"))
+        };
+        let mut shots = stage(false, false)?;
+        shots.take("a-start")?;
+        shots.holds(true)?;
+        shots.take("a-start-held")?;
+        shots.holds(false)?;
+        shots.press("up")?;
+        shots.take("a-start-place")?;
+        shots.press("down")?;
+        shots.press("down")?;
+        shots.take("a-start-next")?;
+        let mut shots = stage(true, false)?;
+        shots.take("a-start-asked")?;
+        shots.press("down")?;
+        shots.take("a-start-asked-yes")?;
+        let mut shots = stage(true, false)?;
+        shots.made.waits.set(2);
+        shots.words("")?;
+        shots.press("a")?;
+        shots.press("backspace")?;
+        shots.take("a-start-asked-two")?;
+        let mut shots = stage(false, false)?;
+        shots.made.places.set(1);
+        shots.press("a")?;
+        shots.press("backspace")?;
+        shots.take("a-start-one")?;
+        shots.press("down")?;
+        shots.take("a-start-one-app")?;
+        stage(false, true)?.take("a-start-bare")?;
+
+        let mut shots = stage(false, false)?;
+        shots.press("secondary-t")?;
+        shots.take("b-tasks")?;
+        for key in ["down", "enter", "down", "enter"] {
+            shots.press(key)?;
+        }
+        shots.take("b-ticked")?;
+        shots.types("Call the harbour office tomorrow at 9:30 !2")?;
+        shots.take("b-writing")?;
+        shots.press("enter")?;
+        shots.take("b-added")?;
+        shots.types("boots")?;
+        shots.press("down")?;
+        shots.take("b-found")?;
+        shots.press("tab")?;
+        shots.take("b-with")?;
+        for _ in 0..4 {
+            shots.press("escape")?;
+        }
+        shots.take("b-back")?;
+        let mut shots = stage(false, true)?;
+        shots.press("secondary-t")?;
+        shots.take("b-none")?;
+
+        // A program, our own place and files with the same name.
+        let mut shots = stage(false, false)?;
+        for words in ["notes", "tasks", "clipboard", "calendar"] {
+            shots.words(words)?;
+            shots.take(&format!("f-{words}"))?;
+        }
+
+        let mut shots = stage(false, false)?;
+        shots.words("notes")?;
+        shots.take("c-found")?;
+        shots.press("down")?;
+        shots.press("enter")?;
+        shots.take("c-notes")?;
+        shots.press("down")?;
+        shots.press("down")?;
+        shots.take("c-third")?;
+        shots.press("tab")?;
+        shots.take("c-with")?;
+        shots.press("escape")?;
+        shots.types("harbour")?;
+        shots.take("c-harbour")?;
+        shots.press("up")?;
+        shots.take("c-new")?;
+        shots.press("down")?;
+        shots.press("enter")?;
+        shots.take("d-open")?;
+        shots.types(" and the good knife")?;
+        shots.press("enter")?;
+        shots.types("Ask Maya for the **big** tent")?;
+        shots.take("d-written")?;
+        shots.press("escape")?;
+        shots.take("d-left")?;
+        let mut shots = stage(false, false)?;
+        shots.words("A shed by the water")?;
+        shots.press("secondary-n")?;
+        shots.take("d-begun")?;
+        shots.types("Two rooms, one stove.")?;
+        shots.take("d-begun-more")?;
+        for _ in 0..4 {
+            shots.press("escape")?;
+        }
+        shots.take("d-go-on")?;
+        let mut shots = stage(false, false)?;
+        shots.press("secondary-n")?;
+        shots.take("d-blank")?;
+        let mut shots = stage(false, true)?;
+        shots.press("secondary-n")?;
+        shots.press("secondary-f")?;
+        shots.take("c-none")?;
+
+        let mut shots = stage(false, false)?;
+        shots.made.says(0.);
+        shots.words("What does Pin really do?")?;
+        shots.press("secondary-enter")?;
+        shots.take("e-asked")?;
+        shots.made.says(0.5);
+        shots.news();
+        shots.take("e-coming")?;
+        shots.made.says(1.);
+        shots.news();
+        shots.take("e-answer")?;
+        shots.press("secondary-n")?;
+        shots.take("e-kept")?;
+    }
+    Ok(())
 }
 
 /// Every state of what was copied.
@@ -267,12 +371,12 @@ fn copied() -> anyhow::Result<()> {
             let made = Made::new(&desk, false, false);
             let own = desk.clone();
             let name = format!("{word}-copied");
-            staged(look, &desk, made, dir.clone(), name, move |cx| {
+            staged(look, made, dir.clone(), name, move |cx| {
                 made::clips(&own, on, cx);
             })
         };
         let mut shots = stage(false)?;
-        shots.press("cmd-shift-v")?;
+        shots.press("secondary-shift-v")?;
         shots.take("a-off")?;
         let mut shots = stage(true)?;
         shots.take("b-empty")?;
@@ -325,7 +429,7 @@ fn copied() -> anyhow::Result<()> {
             shots.take(name)?;
         }
         let mut shots = level()?;
-        for key in ["cmd-enter", "down", "down", "cmd-enter"] {
+        for key in ["secondary-enter", "down", "down", "secondary-enter"] {
             shots.press(key)?;
         }
         shots.take("o-several")?;
@@ -361,25 +465,20 @@ fn launcher() -> anyhow::Result<()> {
         let made = |waits, bare| Made::new(&desk, waits, bare);
         stage(
             look,
-            &desk,
             made(true, false),
             dir.clone(),
             format!("{word}-asked"),
         )?
         .take("1-empty")?;
-        stage(
-            look,
-            &desk,
-            made(false, true),
-            dir.clone(),
-            format!("{word}-new"),
-        )?
-        .take("2-empty")?;
-        let mut shots = stage(look, &desk, made(false, false), dir.clone(), word.into())?;
+        stage(look, made(false, true), dir.clone(), format!("{word}-new"))?.take("2-empty")?;
+        let mut shots = stage(look, made(false, false), dir.clone(), word.into())?;
         shots.take("3-empty")?;
         for (name, words) in [
-            ("4-app", "cal"),
+            ("4-app", "mess"),
+            ("4-calendar", "cal"),
             ("5-page", "chorus"),
+            ("5-word", "define lull"),
+            ("5-address", "ferrytimes.example/coast"),
             ("6-everything", "coast"),
             ("7-figure", "1200 usd in eur"),
             ("8-web", "moving to the coast"),
@@ -396,7 +495,7 @@ fn launcher() -> anyhow::Result<()> {
         }
         shots.take("c-down")?;
         shots.words("ask Maya about the keys")?;
-        shots.press("cmd-n")?;
+        shots.press("secondary-n")?;
         shots.take("d-note")?;
         for (name, words) in [
             ("e-dark", "dark"),
@@ -465,7 +564,7 @@ fn few() -> anyhow::Result<()> {
         }
         let made = Made::new(&desk, false, false);
         let name = format!("{word}-few");
-        let mut shots = stage(look, &desk, made, dir.clone(), name)?;
+        let mut shots = stage(look, made, dir.clone(), name)?;
         for (name, words, keys) in [
             ("a-money", "1200 usd in eur", &[][..]),
             ("b-unit", "5 mi in km", &[]),
@@ -474,11 +573,28 @@ fn few() -> anyhow::Result<()> {
             ("e-two", "handbook", &[]),
             ("f-deed", "sketch", &["down", "down"]),
             ("g-file", "annual", &[]),
+            ("g-document", "lease", &[]),
             ("h-note", "questions for", &[]),
             ("i-command", "dark mode", &[]),
+            ("k-library", "hello wor", &[]),
             ("j-nothing", "zqxv", &[]),
         ] {
             shots.words(words)?;
+            for key in keys {
+                shots.press(key)?;
+            }
+            shots.take(name)?;
+        }
+        shots.words("timetable")?;
+        shots.take("p-alike")?;
+        for (name, keys) in [
+            (
+                "p-alike-all",
+                &["down", "down", "down", "down", "down", "down", "enter"][..],
+            ),
+            ("p-alike-typed", &["o", "l", "d"]),
+            ("p-alike-one", &["tab"]),
+        ] {
             for key in keys {
                 shots.press(key)?;
             }
@@ -527,7 +643,7 @@ fn lengths() -> anyhow::Result<()> {
         }
         let made = Made::new(&desk, false, false);
         let name = format!("{word}-length");
-        let mut shots = staged(look, &desk, made, dir.clone(), name, |cx| {
+        let mut shots = staged(look, made, dir.clone(), name, |cx| {
             made::texts(&words, cx);
         })?;
         shots.words("clipboard")?;
@@ -543,11 +659,10 @@ fn lengths() -> anyhow::Result<()> {
 }
 
 /// Films, sixty pictures a second: what somebody sees who types, and how often
-/// it was drawn for it.
+/// it was drawn for it. `keys.txt` says what was pressed in which picture.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() -> anyhow::Result<()> {
-    use zephium_ui::tokens::{motion, size as sizes};
     const TICK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
     /// Between two letters of somebody quick, and so long one reads.
     const LETTER: usize = 6;
@@ -563,57 +678,56 @@ fn film() -> anyhow::Result<()> {
             ". c h o r u s . backspace backspace backspace . escape .",
         ),
         ("few", ". h a n d b . down . backspace backspace . escape ."),
-        ("sizes", ". c h o r u s . escape . ."),
+        ("whole", ". m e s s . down . down . down . up . up . up . escape . escape"),
         (
             "clipboard",
-            ". cmd-shift-v . down . down . down . down . down . right . right . escape .",
+            ". secondary-shift-v . down . down . down . down . down . right . right . escape .",
+        ),
+        (
+            "note",
+            ". secondary-n . T h e _ h a r b o u r enter T w o _ r o o m s . escape . secondary-n . secondary-f . down . down . enter . escape . escape .",
+        ),
+        (
+            "tasks",
+            ". secondary-t . down . enter . C a l l _ t h e _ h a r b o u r _ t o m o r r o w . enter . . down . enter . escape .",
         ),
     ];
+    let which = std::env::var("ZEPHIUM_FILM").unwrap_or_default();
     for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         if !word.contains(only.as_str()) {
             continue;
         }
         for (film, keys) in films {
+            if !which.is_empty() && !which.split(' ').any(|one| one == film) {
+                continue;
+            }
             let own = dir.join(format!("{word}-{film}"));
             std::fs::create_dir(&own)?;
             let clips = desk.clone();
             let made = Made::new(&desk, false, false);
-            let mut shots = staged(look, &desk, made, own, "f".into(), move |cx| {
+            let mut keys_txt = std::fs::File::create(own.join("keys.txt"))?;
+            let mut shots = staged(look, made, own, "f".into(), move |cx| {
                 made::clips(&clips, true, cx);
                 // Its blinking isn't what is counted.
                 zephium_ui::theme::set_caret_live(false, cx);
             })?;
-            let (line, whole) = (sizes::launcher_line(), sizes::launcher_high());
-            let grows = film == "sizes";
-            let mut since = None;
-            if grows {
-                shots.part.set(Some(line));
-            }
             let (mut n, mut drawn, mut last) = (0, 0, None);
             for key in keys.split(' ') {
                 if key != "." {
-                    shots.press(key)?;
-                    since.get_or_insert(n);
+                    shots.press(if key == "_" { " " } else { key })?;
                 }
                 for _ in 0..if key == "." { REST } else { LETTER } {
                     shots.cx.advance_clock(TICK);
                     shots.cx.run_until_parked();
                     std::thread::sleep(std::time::Duration::from_millis(2));
                     shots.cx.run_until_parked();
-                    if let (true, Some(since)) = (grows, since) {
-                        let part = TICK.as_secs_f32() * (n - since) as f32;
-                        let part = (part / motion::lead().as_secs_f32()).min(1.);
-                        let part = zephium_ui::motion::ease_out(part);
-                        shots.part.set(Some(line + (whole - line) * part));
-                        shots
-                            .cx
-                            .update_window(shots.window, |_, w, _| w.refresh())?;
-                    }
                     shots.cx.update_window(shots.window, |_, w, cx| {
                         w.simulate_next_frame(cx);
                     })?;
                     // Nothing is asked to draw here: only what draws by itself
                     // is counted.
+                    writeln!(keys_txt, "f-{n:04} {key}")?;
+                    shots.writes(&format!("f-{n:04}"))?;
                     let now = shots.cx.capture_screenshot(shots.window)?;
                     let own = |n: usize| shots.dir.join(format!("f-{n:04}.png"));
                     if last.as_ref() == Some(&now) {

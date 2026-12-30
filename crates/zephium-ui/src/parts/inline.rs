@@ -1,5 +1,7 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
-use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
+use gpui::{
+    div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+};
 pub use gpui_base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 pub use gpui_base::input::{Rope, RopeExt};
 pub use gpui_component::input::{
@@ -8,6 +10,7 @@ pub use gpui_component::input::{
     MoveUp, OutdentInline, Paste, Redo, SelectAll, SelectToEnd, SelectToStart, TextareaState, Undo,
 };
 use gpui_component::input::{Input, Textarea};
+use gpui_component::Sizable as _;
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,
@@ -133,8 +136,21 @@ pub fn paragraph(
     )
 }
 
+/// The words of a field that is one line until more is written.
+pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        // The field it lies in keeps the room around it.
+        .with_size(gpui_component::Size::XSmall)
+        .text_size(text::body().size)
+        .aria_label(name)
+}
+
 /// A single line until the text wraps. The state owns the row limits.
-pub fn composer(state: &Entity<TextareaState>, name: &'static str) -> impl IntoElement {
+pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
     Textarea::new(state)
         .appearance(false)
         .bordered(false)
@@ -142,4 +158,77 @@ pub fn composer(state: &Entity<TextareaState>, name: &'static str) -> impl IntoE
         .py_0()
         .text_size(text::reading().size)
         .aria_label(name)
+}
+
+/// The same in another size.
+pub fn written(
+    state: &Entity<TextareaState>,
+    name: impl Into<SharedString>,
+    step: crate::tokens::Step,
+) -> impl IntoElement {
+    bare().child(
+        Textarea::new(state)
+            .appearance(false)
+            .bordered(false)
+            .px_0()
+            .py_0()
+            .text_size(step.size)
+            .line_height(step.line)
+            .aria_label(name),
+    )
+}
+
+/// The words of a field that were understood as something get a soft ground.
+/// It lies over the field, which knows where they are.
+pub fn understood(
+    state: &Entity<TextareaState>,
+    marks: Vec<std::ops::Range<usize>>,
+) -> impl IntoElement {
+    use crate::tokens::{radius, space, ActiveLook as _};
+    let state = state.clone();
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let input = state.read(cx);
+            let (raw, clip) = (input.value(), input.input_bounds());
+            let ink = cx.look().fill.quiet_on;
+            // Two that stand right beside each other are one ground.
+            let mut joined: Vec<std::ops::Range<usize>> = Vec::new();
+            for mark in &marks {
+                match joined.last_mut() {
+                    Some(last) if raw.get(last.end..mark.start) == Some(" ") => last.end = mark.end,
+                    _ => joined.push(mark.clone()),
+                }
+            }
+            for mark in &joined {
+                // It can go on in the next line, and gets a ground in each.
+                let mut plates: Vec<gpui::Bounds<gpui::Pixels>> = Vec::new();
+                let mut from = mark.start;
+                for word in raw.get(mark.clone()).unwrap_or_default().split(' ') {
+                    let at = from..from + word.len();
+                    from = at.end + 1;
+                    let Some(b) = input.range_to_bounds(&at).filter(|_| !word.is_empty()) else {
+                        continue;
+                    };
+                    match plates.last_mut().filter(|p| p.top() == b.top()) {
+                        Some(plate) => *plate = plate.union(&b),
+                        None => plates.push(b),
+                    }
+                }
+                for plate in plates {
+                    let grown = gpui::Edges {
+                        left: space::s2(),
+                        right: space::s2(),
+                        ..Default::default()
+                    };
+                    let plate = plate.extend(grown);
+                    if plate.top() >= clip.top() && plate.bottom() <= clip.bottom() + space::s2() {
+                        window.paint_quad(gpui::fill(plate, ink).corner_radii(radius::mark()));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }

@@ -2,9 +2,78 @@
 
 use gpui::{Window, WindowBackgroundAppearance};
 
+#[cfg(target_os = "macos")]
+type View = objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>;
+
 pub struct Material {
+    /// One under the whole window, or one under each piece of it.
     #[cfg(target_os = "macos")]
-    view: objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>,
+    views: Vec<View>,
+}
+
+/// A piece of a window that is clear around it, and its corners.
+#[cfg(target_os = "macos")]
+pub type Piece = (gpui::Bounds<gpui::Pixels>, gpui::Pixels);
+
+/// The content of this window, below which its material goes.
+#[cfg(target_os = "macos")]
+fn content(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // SAFETY: GPUI keeps the content view alive for this main-thread update.
+    let surface = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    surface.window()?.contentView()
+}
+
+/// GPUI's Blurred removes the system tint. This is AppKit's own material, so a
+/// bright desktop cannot wash out dark-mode text.
+#[cfg(target_os = "macos")]
+fn lay(content: &objc2_app_kit::NSView, at: objc2_foundation::NSRect) -> View {
+    use objc2::MainThreadOnly as _;
+    use objc2_app_kit::{NSVisualEffectMaterial, NSVisualEffectView, NSWindowOrderingMode};
+    let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(content.mtm()), at);
+    view.setMaterial(NSVisualEffectMaterial::Sidebar);
+    content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, None);
+    view
+}
+
+/// The same place in a view that counts from below.
+#[cfg(target_os = "macos")]
+fn within(
+    content: &objc2_app_kit::NSView,
+    at: gpui::Bounds<gpui::Pixels>,
+) -> objc2_foundation::NSRect {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let [x, y, wide, tall] =
+        [at.left(), at.top(), at.size.width, at.size.height].map(|side| f64::from(f32::from(side)));
+    let high = content.bounds().size.height;
+    NSRect::new(NSPoint::new(x, high - y - tall), NSSize::new(wide, tall))
+}
+
+/// A black form with these corners that stretches between them.
+#[cfg(target_os = "macos")]
+fn form(corner: f64) -> objc2::rc::Retained<objc2_app_kit::NSImage> {
+    use objc2_app_kit::{NSBezierPath, NSColor, NSImage, NSImageResizingMode};
+    use objc2_foundation::{NSEdgeInsets, NSRect, NSSize};
+    let draw = block2::RcBlock::new(move |all: NSRect| {
+        NSColor::blackColor().setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(all, corner, corner).fill();
+        true.into()
+    });
+    let side = corner * 2. + 1.;
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &draw);
+    image.setCapInsets(NSEdgeInsets {
+        top: corner,
+        left: corner,
+        bottom: corner,
+        right: corner,
+    });
+    image.setResizingMode(NSImageResizingMode::Stretch);
+    image
 }
 
 impl Material {
@@ -16,31 +85,12 @@ impl Material {
         }
         #[cfg(target_os = "macos")]
         {
-            use objc2::MainThreadOnly;
-            use objc2_app_kit::{
-                NSAutoresizingMaskOptions as Resize, NSView, NSVisualEffectMaterial,
-                NSVisualEffectView, NSWindowOrderingMode,
-            };
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let RawWindowHandle::AppKit(handle) =
-                HasWindowHandle::window_handle(window).ok()?.as_raw()
-            else {
-                return None;
-            };
-            // SAFETY: GPUI keeps the content view alive for this main-thread update.
-            let surface = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-            let content = surface.window()?.contentView()?;
-            // GPUI's Blurred removes the system tint. Keep AppKit's own
-            // material so a bright desktop cannot wash out dark-mode text.
-            let view = NSVisualEffectView::initWithFrame(
-                NSVisualEffectView::alloc(surface.mtm()),
-                content.bounds(),
-            );
-            view.setMaterial(NSVisualEffectMaterial::Sidebar);
+            use objc2_app_kit::NSAutoresizingMaskOptions as Resize;
+            let content = content(window)?;
+            let view = lay(&content, content.bounds());
             view.setAutoresizingMask(Resize::ViewWidthSizable | Resize::ViewHeightSizable);
-            content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, None);
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-            Some(Self { view })
+            Some(Self { views: vec![view] })
         }
         #[cfg(target_os = "windows")]
         {
@@ -52,10 +102,50 @@ impl Material {
         }
     }
 
+    /// The same only under these pieces of a window that is clear otherwise.
+    /// It looks the same whichever app is in front: the launcher lies over the
+    /// one that is.
+    #[cfg(target_os = "macos")]
+    pub fn under(window: &mut Window, pieces: &[Piece]) -> Option<Self> {
+        use objc2_app_kit::NSVisualEffectState;
+        window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+        if std::env::var_os("ZEPHIUM_NO_MATERIAL").is_some() {
+            return None;
+        }
+        let content = content(window)?;
+        let views = pieces.iter().map(|(at, corner)| {
+            let view = lay(&content, within(&content, *at));
+            view.setState(NSVisualEffectState::Active);
+            view.setMaskImage(Some(&form(f64::from(f32::from(*corner)))));
+            view
+        });
+        let this = Self {
+            views: views.collect(),
+        };
+        this.lay(pieces);
+        Some(this)
+    }
+
+    /// The pieces are here now. One without any height isn't there.
+    #[cfg(target_os = "macos")]
+    pub fn lay(&self, pieces: &[Piece]) {
+        for (view, (at, _)) in self.views.iter().zip(pieces) {
+            view.setHidden(at.size.height <= gpui::px(0.));
+            // SAFETY: a view is only used on the main thread, where its
+            // window is.
+            let Some(content) = (unsafe { view.superview() }) else {
+                continue;
+            };
+            view.setFrame(within(&content, *at));
+        }
+    }
+
     #[cfg(feature = "measure")]
     pub fn enable(&self, on: bool, window: &mut Window) {
         #[cfg(target_os = "macos")]
-        self.view.setHidden(!on);
+        for view in &self.views {
+            view.setHidden(!on);
+        }
         #[cfg(target_os = "macos")]
         let background = WindowBackgroundAppearance::Transparent;
         #[cfg(windows)]
@@ -83,8 +173,10 @@ impl Material {
                     NSAppearanceNameAqua
                 }
             };
-            self.view
-                .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            let look = NSAppearance::appearanceNamed(name);
+            for view in &self.views {
+                view.setAppearance(look.as_deref());
+            }
         }
     }
 }

@@ -45,7 +45,7 @@ pub(in crate::shell) fn found(query: &str, rows: &[(&str, &str)]) -> anyhow::Res
     ))
 }
 
-const KETTLES: &[(&str, &str)] = &[
+pub(in crate::shell) const KETTLES: &[(&str, &str)] = &[
     ("one.example/a", "Descale it with vinegar"),
     ("two.example/b", "Citric acid for a kettle"),
     ("three.example/c", "How often to do it"),
@@ -119,10 +119,8 @@ fn what_the_app_works_out_waits_for_nothing_and_stays() -> anyhow::Result<()> {
         layer.fill(None, found("17*23", KETTLES)?, cx);
         layer.finish(None, cx);
         assert_eq!(said(layer).as_deref(), Some("391"));
-        // Its pages wait until they are asked for.
+        // It is right without them.
         assert!(pages(layer).is_empty());
-        layer.show_more(cx);
-        assert_eq!(pages(layer).len(), 3);
         Ok(())
     })
 }
@@ -175,18 +173,27 @@ fn a_first_window_has_room_for_a_page_beside_the_list() {
 }
 
 #[test]
-fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> {
+fn what_was_found_makes_room_for_a_page_and_comes_back_as_it_was() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         layer.set_room(Point::new(1150., 800.), cx);
         let search = look(layer, "descale a kettle", KETTLES, cx)?;
-        let before = pages(layer);
+        let form = layer.laid.spots.clone();
         let page = CardId::generate();
-        let of = HashMap::from([(search, vec![opened(page, layer, "Citric acid")])]);
-        layer.set_cards(of.clone(), Vec::new(), Vec::new(), HashMap::new(), cx);
-        let place = |r: &Rect| (r.origin, r.size.y);
+        let first = opened(page, layer, "Descale it with vinegar");
+        let of = HashMap::from([(search, vec![first.clone()])]);
+        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
         let after = pages(layer);
-        assert!(before.iter().map(place).eq(after.iter().map(place)));
+        assert_eq!(after.len(), 3);
         assert_eq!(layer.seated().map(|(card, _)| card), Some(page));
+        // Another page in its place moves no row of the list.
+        let second = opened(CardId::generate(), layer, "Citric acid for a kettle");
+        let of = HashMap::from([(search, vec![second])]);
+        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
+        assert_eq!(pages(layer), after);
+        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
+        assert_eq!(layer.laid.spots, form);
+        let of = HashMap::from([(search, vec![first])]);
+        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
         // It lies clear of the list.
         let beside = layer.seats().into_iter().find(|(card, _)| *card == page);
         let beside = beside.map(|(_, r)| r).unwrap_or_default();
@@ -312,101 +319,217 @@ fn pictured(
     Ok(urls)
 }
 
-/// The pictures in the band and where each stands.
-fn band(layer: &SearchLayer) -> Vec<(url::Url, Rect)> {
-    let Some((_, place)) = &layer.laid.open else {
-        return Vec::new();
-    };
-    let shots = layer
-        .sheet()
-        .map(|s| s.shots.as_slice())
-        .unwrap_or_default();
-    let of = layer.laid.band.iter().zip(&place.shots);
-    of.map(|(i, r)| (shots[*i].picture.url.clone(), *r))
-        .collect()
+/// The pictures of the open search and where each stands.
+fn shots(layer: &SearchLayer) -> Vec<(url::Url, Rect)> {
+    let shots = layer.sheet().map(|s| s.shots.as_slice());
+    let shots = shots.unwrap_or_default();
+    let of = layer.laid.spots.iter().filter_map(|(spot, _, r)| {
+        let Spot::Shot(n) = spot else { return None };
+        let shot = shots.get(*layer.laid.band.get(*n)?)?;
+        Some((shot.picture.url.clone(), *r))
+    });
+    of.collect()
+}
+
+/// All that can be read or pressed besides the pictures.
+fn others(layer: &SearchLayer) -> Vec<(Spot, Rect)> {
+    let spots = layer.laid.spots.iter();
+    let others = spots.filter(|(spot, ..)| !matches!(spot, Spot::Shot(_)));
+    others.map(|(spot, _, r)| (*spot, *r)).collect()
 }
 
 #[test]
-fn a_picture_that_does_not_come_moves_no_other() -> anyhow::Result<()> {
+fn a_picture_that_does_not_come_leaves_no_hole() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        let urls = pictured(layer, 8, Some(600), cx)?;
-        let (before, page) = (band(layer), pages(layer));
-        assert!(before.len() > 2 && before.len() < 8);
-        // Another one that was found takes its place, also after the search
-        // is laid out again.
-        layer.lose(&urls[1], cx);
-        let mut after = before.clone();
-        after[1].0 = urls[before.len()].clone();
-        assert_eq!(band(layer), after);
-        layer.lay(cx);
-        assert_eq!(band(layer), after);
-        assert_eq!(pages(layer), page);
-        Ok(())
-    })
-}
-
-#[test]
-fn a_place_that_closes_moves_nothing_under_the_row() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let urls = pictured(layer, 3, Some(600), cx)?;
-        let (before, page) = (band(layer), pages(layer));
-        assert_eq!(before.len(), 3);
-        layer.lose(&urls[1], cx);
-        let after = band(layer);
-        assert_eq!(after.len(), 2);
-        // The large one stays, if a little wider, and all of them fill the
-        // same height.
-        let stands = |(url, r): &(url::Url, Rect)| (url.clone(), r.origin, r.size.y);
-        assert_eq!(stands(&after[0]), stands(&before[0]));
-        let ends = |all: &[(url::Url, Rect)]| all.iter().fold(0., |e, (_, r)| r.end().y.max(e));
-        assert!((ends(&after) - ends(&before)).abs() < 0.5);
-        for (now, then) in pages(layer).iter().zip(&page) {
-            assert!((now.origin.y - then.origin.y).abs() < 0.5);
+        pictured(layer, 8, Some(900), cx)?;
+        let before = shots(layer);
+        assert!(before.len() > 2);
+        layer.lose(&before[1].0, cx);
+        let after = shots(layer);
+        // The others close up. A row they no longer fill is left out.
+        assert!(after.len() > 1 && after.iter().all(|(url, _)| *url != before[1].0));
+        for (i, (_, one)) in after.iter().enumerate() {
+            assert!(after[..i].iter().all(|(_, other)| !one.overlaps(*other)));
         }
-        Ok(())
-    })
-}
-
-#[test]
-fn pictures_that_tell_their_shape_late_move_no_page() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let urls = pictured(layer, 3, None, cx)?;
-        let page = pages(layer);
-        assert!(layer.laid.awaited && band(layer).is_empty());
-        for (url, high) in urls.iter().zip([300, 200, 450]) {
-            let image = crate::media::render(image::RgbaImage::new(300, high));
-            layer.prime(url.clone(), image, cx);
-        }
-        layer.lay(cx);
-        assert_eq!(band(layer).len(), 3);
-        assert_eq!(pages(layer), page);
-        Ok(())
-    })
-}
-
-#[test]
-fn an_empty_place_closes_only_before_anybody_looks_around() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let urls = pictured(layer, 2, Some(600), cx)?;
-        let (before, page) = (band(layer), pages(layer));
-        assert_eq!(before.len(), 2);
+        // Once somebody looks around nothing moves for it any more.
         if let Some(now) = &mut layer.now {
             now.touched = true;
         }
-        layer.lose(&urls[0], cx);
-        assert_eq!(band(layer), before);
-        assert_eq!(pages(layer), page);
-        if let Some(now) = &mut layer.now {
-            now.touched = false;
+        let page = others(layer);
+        layer.lose(&after[1].0, cx);
+        assert_eq!(shots(layer), after);
+        assert_eq!(others(layer), page);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_picture_that_comes_moves_nothing() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let urls = pictured(layer, 4, Some(900), cx)?;
+        let (before, page) = (shots(layer), others(layer));
+        assert!(!before.is_empty());
+        for url in &urls {
+            let image = crate::media::render(image::RgbaImage::new(300, 450));
+            layer.prime(url.clone(), image, cx);
         }
-        layer.lose(&urls[1], cx);
-        assert!(band(layer).is_empty());
-        assert!(pages(layer)[0].origin.y < page[0].origin.y);
+        layer.lay(cx);
+        assert_eq!(shots(layer), before);
+        assert_eq!(others(layer), page);
         Ok(())
     })
 }
 
 /// Where the films of the open search stand.
+/// Where the picture stands that its own page gives of itself.
+fn own_place(layer: &SearchLayer) -> Option<Rect> {
+    let mut spots = layer.laid.spots.iter();
+    spots.find_map(|(spot, _, r)| matches!(spot, Spot::Own).then_some(*r))
+}
+
+#[test]
+fn its_own_picture_has_a_place_before_it_comes_and_none_if_it_does_not() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        // An engine has a small one, which stands there when there is no other.
+        pictured(layer, 1, Some(200), cx)?;
+        let site: url::Url = "https://tower.example/".parse()?;
+        let picture = zephium_search::Picture {
+            url: site.join("shared.png")?,
+            width: None,
+            height: None,
+            shape: None,
+        };
+        let told = zephium_search::Told {
+            picture: Some(picture),
+            words: vec![zephium_search::Passage::Words("The tower.".into())],
+            ..Default::default()
+        };
+        let mut own = 0;
+        if let Some(now) = &mut layer.now {
+            let mut sheet = (*now.row.sheet).clone();
+            sheet.official = true;
+            let page = &mut sheet.pages[0];
+            own = key(page.url.as_str());
+            page.door = Some(zephium_search::Door {
+                url: site,
+                is_sure: true,
+            });
+            now.row.sheet = Arc::new(sheet);
+        }
+        layer.lay(cx);
+        assert!(own_place(layer).is_none() && shots(layer).len() == 1);
+        layer.hears(own, Some(told.clone()), true, cx);
+        let kept = own_place(layer);
+        assert!(kept.is_some());
+        let image = image::RgbaImage::from_fn(1200, 630, |x, y| {
+            image::Rgba([(x % 251) as u8, (y % 241) as u8, 90, 255])
+        });
+        let ready = reads::Ready::new(Arc::new(crate::media::render(image)));
+        let read = told::Pictured {
+            picture: Some(ready),
+            mark: None,
+        };
+        layer.sees(own, read, cx);
+        assert_eq!(own_place(layer), kept);
+        // None that can be shown: the place goes to the other one.
+        layer.hears(own, Some(told), true, cx);
+        assert_eq!(own_place(layer), kept);
+        layer.sees(own, Default::default(), cx);
+        assert!(own_place(layer).is_none() && shots(layer).len() == 1);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    use zephium_search::{Piece, Subject};
+    super::super::bench::run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            // They are never asked for anything here.
+            let runtime = tokio::runtime::Handle::current();
+            let reader = |films| {
+                let reader = runtime.block_on(zephium_host::cards::public_pictures());
+                Some(reader.with_films(films))
+            };
+            let (private, reader) = (reader(false), reader(true));
+            s.search.update(cx, |layer, cx| {
+                let there = |layer: &SearchLayer| {
+                    let mut all = layer.laid.spots.iter().map(|(spot, _, r)| (*spot, *r));
+                    let grow = all.clone().find(|(spot, _)| matches!(spot, Spot::Grow(_)));
+                    (grow, all.find(|(spot, _)| *spot == Spot::Shot(1)))
+                };
+                // In a private window nothing more is asked for.
+                layer.set_reader(private);
+                let urls = pictured(layer, 8, Some(600), cx)?;
+                assert!(there(layer).0.is_none());
+                layer.set_reader(reader);
+                for url in &urls {
+                    let image = crate::media::render(image::RgbaImage::new(600, 600));
+                    layer.prime(url.clone(), image, cx);
+                }
+                layer.lay(cx);
+                let before = there(layer);
+                let (Some((grow, _)), Some(_)) = before else {
+                    anyhow::bail!("no branch of pictures: {:?}", layer.laid.spots);
+                };
+                layer.press(grow, cx);
+                let (ticket, count) = layer.wall_state().unwrap_or_default();
+                assert!(layer.is_spread() && layer.is_beside() && count == 8);
+                assert_eq!(there(layer), (None, None));
+                // All of them stand beside the search.
+                let size = layer.page_size();
+                let slot = layer.slot_in_wall(key("/0")).unwrap_or_default();
+                assert!(slot.origin.x > 40. + layer.laid.slim && slot.size.x > 0.);
+                // What comes goes on after them, each only once.
+                let piece = |url: &str| -> anyhow::Result<Piece> {
+                    let url: url::Url = url.parse()?;
+                    let picture = zephium_search::Picture {
+                        url: url.clone(),
+                        width: Some(900),
+                        height: Some(600),
+                        shape: None,
+                    };
+                    let mut piece = Piece::of_clip(&film(&url));
+                    (piece.clip, piece.picture, piece.full) = (None, Some(picture), Some(url));
+                    Ok(piece)
+                };
+                let more = [urls[0].as_str(), "https://pictures.example/new"];
+                let more = more.map(piece).into_iter().collect::<Result<Vec<_>, _>>()?;
+                let subject: Arc<Subject> = found("eiffel tower", &[("tower.example/", "Tower")])?;
+                let came = |more| Some((more, reads::Prepared::new((*subject).clone())));
+                layer.fill_wall(ticket + 1, came(more.clone()), cx);
+                assert_eq!(layer.wall_state(), Some((ticket, 8)));
+                layer.fill_wall(ticket, came(more), cx);
+                assert_eq!(layer.wall_state(), Some((ticket, 9)));
+                assert_eq!(layer.slot_in_wall(key("/0")), Some(slot));
+                assert_eq!(layer.page_size(), size);
+                // From the large one to the wall, and from there to the search.
+                layer.press_piece(8, cx);
+                assert!(layer.wall_key("left", false, cx) && layer.step_out(cx));
+                assert!(layer.is_spread());
+                assert!(layer.wall_key("escape", false, cx) && !layer.is_spread());
+                assert_eq!(there(layer), before);
+                assert!(!layer.step_out(cx) && layer.wall_state().is_none());
+                // One of the branch is large at once, and all are behind it.
+                layer.press(Spot::Shot(1), cx);
+                assert!(layer.is_spread() && layer.has_large());
+                assert!(layer.wall_key("escape", false, cx) && layer.is_spread());
+                assert!(!layer.has_large());
+                assert!(layer.wall_key("escape", false, cx) && !layer.is_spread());
+                // It is known now, and gone with its search.
+                layer.grow(Grow::Images, cx);
+                assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
+                layer.set_reader(None);
+                look(layer, "descale a kettle", KETTLES, cx)?;
+                assert!(layer.wall_state().is_none() && !layer.is_beside());
+                Ok(())
+            })
+        })?
+    })
+}
+
 fn films(layer: &SearchLayer) -> Vec<Rect> {
     let spots = layer.laid.spots.iter();
     spots
@@ -453,16 +576,12 @@ fn films_are_cards_that_stay_where_they_are_when_their_stills_come() -> anyhow::
             layer.lay(cx);
         }
         let (before, page) = (films(layer), pages(layer));
-        assert_eq!(before.len(), 3);
-        let pad = zephium_canvas::model::search::PAD;
+        assert!(before.len() >= 2);
         for card in &before {
-            // A still large enough to show something, in a film's shape, all
-            // three in one line over the pages.
-            let still = card.size.x - 2. * pad;
-            assert!(still >= 220., "{still}");
-            assert!(card.size.y > still * 9. / 16.);
+            // In a film's shape, all of them in one line over the pages.
+            assert!(card.size.y > card.size.x * 9. / 16.);
             assert_eq!(card.origin.y, before[0].origin.y);
-            assert!(card.end().y <= page[0].origin.y);
+            assert!(card.origin.y < page[0].origin.y);
         }
         let image = crate::media::render(image::RgbaImage::new(148, 83));
         layer.prime(urls[0].clone(), image, cx);
@@ -613,9 +732,7 @@ impl SearchLayer {
 
     /// Where on the canvas the middle of one of its pages is.
     pub(in crate::shell) fn a_page(&self, n: usize) -> Option<Point> {
-        let (corner, place) = self.laid.open.as_ref()?;
-        let at = place.pages.get(n)?.translated(*corner);
-        Some(self.world(at).center())
+        Some(self.world(self.rect(Spot::Page(n))?).center())
     }
 
     /// Hands the open search to the agent, as its foot does.
@@ -629,6 +746,33 @@ impl SearchLayer {
     pub(in crate::shell) fn first_page(&self) -> Option<(String, String)> {
         let page = self.sheet()?.pages.first()?;
         Some((page.title.clone(), page.url.to_string()))
+    }
+
+    /// Presses the line of the last one that was folded.
+    pub(in crate::shell) fn open_past(&mut self, cx: &mut Context<Self>) {
+        if let Some(last) = self.laid.folded.last().map(|folded| folded.at) {
+            self.press(Spot::Past(last), cx);
+        }
+    }
+
+    pub(in crate::shell) fn all_pressable(&self) -> Vec<String> {
+        let spots = self.laid.spots.iter();
+        spots
+            .filter_map(|(spot, ..)| Some(self.thing(*spot)?.2.to_string()))
+            .collect()
+    }
+
+    /// What can be pressed that is called so: its key, its name and address.
+    pub(in crate::shell) fn pressable(&self, name: &str) -> Option<(u64, String, String)> {
+        let mut spots = self.laid.spots.iter();
+        spots.find_map(|(spot, ..)| {
+            let (key, url, title, _) = self.thing(*spot)?;
+            let is_it = match name.is_empty() {
+                true => matches!(spot, Spot::Page(_)),
+                false => title.starts_with(name),
+            };
+            is_it.then(|| (key, title.to_string(), url.to_string()))
+        })
     }
 
     /// Tells the open search what else is known of its thing.

@@ -8,6 +8,7 @@ mod big;
 pub mod clipboard;
 pub mod files;
 pub mod helper;
+pub mod keyboard;
 mod lines;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -21,18 +22,20 @@ pub use big::Big;
 pub use clipboard::Clipboard;
 pub use files::File;
 pub use helper::{look, Looked};
-pub use settings::{display_off, lock, open_allows, open_pane, panes, sleep, Allows, Pane};
+pub use settings::{
+    display_off, lock, may_look_into, open_allows, open_pane, panes, sleep, Allows, Pane,
+};
 
 #[cfg(target_os = "windows")]
 use self::windows as system;
 #[cfg(target_os = "macos")]
 use mac as system;
 
-#[cfg(target_os = "windows")]
-pub use system::round;
-pub use system::Front;
 #[cfg(target_os = "macos")]
-pub use system::SpaceKey;
+pub use system::OwnKey;
+#[cfg(target_os = "windows")]
+pub use system::{message_time, named_here, writes, Ear};
+pub use system::{Before, Front};
 
 /// A square picture, four bytes a point: blue, green, red and how much of it
 /// covers what is below, already multiplied.
@@ -41,6 +44,13 @@ pub struct Picture {
     pub side: u32,
     pub bgra: Vec<u8>,
 }
+
+/// What the system's own dictionary writes of a word. Nothing where the system
+/// has none.
+#[cfg(target_os = "macos")]
+pub const MEANING: Option<fn(&str) -> Option<String>> = Some(system::meaning);
+#[cfg(not(target_os = "macos"))]
+pub const MEANING: Option<fn(&str) -> Option<String>> = None;
 
 /// The icon of an app or a file as the system shows it.
 pub fn icon(path: &str, side: u32) -> Option<Picture> {

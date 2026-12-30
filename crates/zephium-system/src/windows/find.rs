@@ -13,7 +13,7 @@ use windows::Win32::System::Search::{
     IRowset, DBACCESSOR_ROWDATA, DBBINDING, DBPART_LENGTH, DBPART_STATUS, DBPART_VALUE,
     DBSTATUS_S_OK, DBTYPE_WSTR, HACCESSOR, MSDAINITIALIZE,
 };
-use windows::Win32::UI::Shell::{FOLDERID_Profile, FOLDERID_Recent};
+use windows::Win32::UI::Shell::FOLDERID_Recent;
 
 use super::{item, known, text, Com};
 use crate::File;
@@ -38,7 +38,7 @@ struct Row {
 pub fn find(words: &[String], within: Option<&str>, many: usize) -> Vec<File> {
     let folder = match within {
         Some(folder) => Some(folder.to_owned()),
-        None => known(&FOLDERID_Profile).and_then(|home| home.to_str().map(str::to_owned)),
+        None => super::home().and_then(|home| home.to_str().map(str::to_owned)),
     };
     let Some(question) = folder.and_then(|folder| question(words, &folder, many)) else {
         return Vec::new();
@@ -57,6 +57,7 @@ pub fn find(words: &[String], within: Option<&str>, many: usize) -> Vec<File> {
             Some(File {
                 used: recent.as_deref().and_then(|r| used(r, &name, &path)),
                 folder: kind == "Directory",
+                theirs: false,
                 name,
                 path,
             })

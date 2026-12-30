@@ -54,6 +54,7 @@ mod find;
 mod location;
 mod native;
 mod navigation;
+mod page_keys;
 pub(crate) mod page_save;
 pub(crate) mod person;
 pub mod private_api;
@@ -408,6 +409,7 @@ pub(crate) fn new_ephemeral_data_store() -> Result<WebsiteDataStore, &'static st
     let mtm = MainThreadMarker::new().ok_or("WKWebsiteDataStore requires the main thread")?;
     let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
     validate_ephemeral_data_store(&store)?;
+    page_keys::answer(&store)?;
     Ok(store)
 }
 

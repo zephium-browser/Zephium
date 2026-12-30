@@ -95,7 +95,7 @@ impl Document {
         self.body.slice_line(row).to_string()
     }
 
-    fn lines(&self, first: usize, last: usize) -> std::ops::Range<usize> {
+    pub(super) fn lines(&self, first: usize, last: usize) -> std::ops::Range<usize> {
         self.body.line_start_offset(first)..self.body.line_end_offset(last)
     }
 
@@ -144,7 +144,7 @@ impl Document {
         }
     }
 
-    fn number(&mut self, row: usize, mark: &str, count: u32) {
+    pub(super) fn number(&mut self, row: usize, mark: &str, count: u32) {
         let at = self.body.line_start_offset(row) + indent(mark).len();
         // A number may be written with zeros before it.
         let long = mark.trim_start().len() - 2;
@@ -152,7 +152,7 @@ impl Document {
     }
 
     /// A line leaves its list, and the next one takes its number.
-    fn hand_number(&mut self, row: usize, was: &str) {
+    pub(super) fn hand_number(&mut self, row: usize, was: &str) {
         let was = words::lead(was);
         let Kind::Number(count) = was.kind else {
             return;
@@ -169,24 +169,25 @@ impl Document {
     }
 }
 
-impl Shell {
+/// Writing in the open note, wherever it is open.
+pub(crate) trait Writes: Desk {
     fn doc(&self) -> Option<&Document> {
-        self.places.books.doc.as_ref()
+        self.note().doc.as_ref()
     }
     fn doc_mut(&mut self) -> Option<&mut Document> {
-        self.places.books.doc.as_mut()
+        self.note_mut().doc.as_mut()
     }
     fn field(&self) -> Option<Entity<TextareaState>> {
         Some(self.doc()?.input.as_ref()?.0.clone())
     }
 
     /// Marks read as words; a known page by its name.
-    pub(super) fn read_words(&self, source: &str) -> Words {
+    fn read_words(&self, source: &str) -> Words {
         Words::read(source, |url| self.page_name(url).map(|n| n.to_string()))
     }
 
     /// A line as it is written in.
-    pub(super) fn take_line(&self, row: usize, cell: usize) -> Line {
+    fn take_line(&self, row: usize, cell: usize) -> Line {
         let Some(d) = self.doc() else {
             return Line::default();
         };
@@ -218,19 +219,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn paragraph(
-        &mut self,
-        row: usize,
-        at: usize,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn paragraph(&mut self, row: usize, at: usize, w: &mut Window, cx: &mut Context<Self>) {
         let cell = if at == usize::MAX { usize::MAX } else { 0 };
         self.write_in(row, cell, at..at, false, w, cx)
     }
 
     /// Puts the caret into a line, or marks a part of it.
-    pub(super) fn write_in(
+    fn write_in(
         &mut self,
         row: usize,
         cell: usize,
@@ -241,7 +236,7 @@ impl Shell {
     ) {
         let Some(d) = self.doc() else { return };
         let last = d.body.lines_len();
-        if row >= last {
+        if row >= last || !d.summary.editable {
             return;
         }
         // What has no words of its own is written beside.
@@ -276,6 +271,7 @@ impl Shell {
         d.linking = None;
         d.growing = false;
         d.group = None;
+        d.pressed = note::TypingTime::Untimed;
         d.list.scroll_to_reveal_item(row);
         let sub = cx.subscribe_in(&input, w, |s, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change) {
@@ -319,7 +315,7 @@ impl Shell {
             let input = input.read(cx);
             (input.value(), input.cursor())
         };
-        let Some(d) = self.places.books.doc.as_mut() else {
+        let Some(d) = self.note_mut().doc.as_mut() else {
             return;
         };
         if d.input.as_ref().is_none_or(|i| i.0 != *input) {
@@ -348,9 +344,13 @@ impl Shell {
         let typed = added.chars().next_back();
         let with = Words::formed(added, form);
         d.writing.words.replace(range.clone(), with);
+        #[cfg(target_os = "macos")]
+        if cx.is_test() {
+            d.pressed = note::TypingTime::Edit(cx.background_executor().now());
+        }
         if !d.store(true) {
             self.paragraph(row, range.start, w, cx);
-            return self.notice("This note is too long", cx);
+            return self.say("This note is too long", cx);
         }
         if !code && let Some(typed) = typed {
             self.settle_marks(typed, caret, w, cx)
@@ -359,10 +359,10 @@ impl Shell {
     }
 
     fn keep_writing(&mut self, cx: &mut Context<Self>) {
-        if self.places.books.error.is_none() {
+        if self.note().error.is_none() {
             self.save_note(cx)
         }
-        gpui::App::notify(cx, self.window_layer.entity_id());
+        self.wrote(cx);
     }
 
     /// Marks someone types turn into what they mean at once. Undo brings the
@@ -430,6 +430,11 @@ impl Shell {
                 }
             }
         } else if typed.is_whitespace() && line.words.settle_address(caret) {
+            #[cfg(windows)]
+            {
+                // Turning an address into a link belongs to the same key.
+                d.pressed = d.group.unwrap_or_default();
+            }
             d.store(true);
         }
     }
@@ -516,7 +521,7 @@ impl Shell {
             let (row, at) = (d.row, d.caret);
             self.paragraph(row, at, w, cx);
         }
-        self.notice("This note is too long", cx)
+        self.say("This note is too long", cx)
     }
 
     /// The next line one can write in, made where there is none.
@@ -600,16 +605,16 @@ impl Shell {
         self.keep_writing(cx)
     }
 
-    pub(super) fn caret(&self, cx: &gpui::App) -> usize {
+    fn caret(&self, cx: &gpui::App) -> usize {
         self.field().map_or(0, |f| f.read(cx).cursor())
     }
 
-    pub(super) fn marked(&self, cx: &gpui::App) -> std::ops::Range<usize> {
+    fn marked(&self, cx: &gpui::App) -> std::ops::Range<usize> {
         self.field().map_or(0..0, |f| f.read(cx).selected_range())
     }
 
     /// The first and last place of a selection over several lines.
-    pub(super) fn chosen(&self, cx: &gpui::App) -> Option<(Spot, Spot)> {
+    fn chosen(&self, cx: &gpui::App) -> Option<(Spot, Spot)> {
         let d = self.doc()?;
         let head = Spot {
             row: d.row,
@@ -620,13 +625,7 @@ impl Shell {
     }
 
     /// Marks from one place to another, over any number of lines.
-    pub(super) fn mark_words(
-        &mut self,
-        anchor: Spot,
-        head: Spot,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn mark_words(&mut self, anchor: Spot, head: Spot, w: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.doc() else { return };
         if anchor.row == head.row {
             let cell = d.writing.cell.unwrap_or(0);
@@ -827,12 +826,7 @@ impl Shell {
         Some((plain.join("\n"), form.join("\n")))
     }
 
-    pub(super) fn copy_marked(
-        &mut self,
-        cut: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn copy_marked(&mut self, cut: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((plain, form)) = self.copied(cx) else {
             return false;
         };
@@ -847,18 +841,13 @@ impl Shell {
     }
 
     /// Whatever is on the clipboard, where one writes.
-    pub(super) fn paste_here(
-        &mut self,
-        item: &gpui::ClipboardItem,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn paste_here(&mut self, item: &gpui::ClipboardItem, w: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = item.text().filter(|t| !t.is_empty()) else {
             return self.paste_picture(item, w, cx);
         };
         let text = clean(&text);
         if text.len() > MAX_NOTE_BYTES {
-            return self.notice("This note is too long", cx);
+            return self.say("This note is too long", cx);
         }
         if self.doc().is_some_and(|d| d.anchor.is_some()) {
             self.take_marked(w, cx);
@@ -883,7 +872,7 @@ impl Shell {
     }
 
     /// Lines of Markdown go in where the caret is.
-    pub(super) fn insert_source(
+    fn insert_source(
         &mut self,
         range: std::ops::Range<usize>,
         source: &str,
@@ -981,7 +970,7 @@ impl Shell {
     }
 
     /// Whether everything marked has this form.
-    pub(super) fn has_face(&self, face: Face, cx: &gpui::App) -> bool {
+    fn has_face(&self, face: Face, cx: &gpui::App) -> bool {
         if let Some((from, to)) = self.chosen(cx) {
             let mut any = false;
             for (row, part) in self.marked_parts(from, to) {
@@ -1000,11 +989,7 @@ impl Shell {
     }
 
     /// The marked part of each line that has words.
-    pub(super) fn marked_parts(
-        &self,
-        from: Spot,
-        to: Spot,
-    ) -> Vec<(usize, std::ops::Range<usize>)> {
+    fn marked_parts(&self, from: Spot, to: Spot) -> Vec<(usize, std::ops::Range<usize>)> {
         let Some(d) = self.doc() else { return vec![] };
         (from.row..=to.row.min(from.row + 4000))
             .filter(|&row| {
@@ -1019,7 +1004,7 @@ impl Shell {
             .collect()
     }
 
-    pub(super) fn toggle_face(&mut self, face: Face, w: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_face(&mut self, face: Face, w: &mut Window, cx: &mut Context<Self>) {
         let on = !self.has_face(face, cx);
         if let Some((from, to)) = self.chosen(cx) {
             let parts = self.marked_parts(from, to);
@@ -1093,7 +1078,7 @@ impl Shell {
     }
 
     /// The kind every marked line has, if it is one.
-    pub(super) fn kind_marked(&self, cx: &gpui::App) -> Option<Kind> {
+    fn kind_marked(&self, cx: &gpui::App) -> Option<Kind> {
         let plain = |kind| match kind {
             Kind::Number(_) => Kind::Number(1),
             Kind::Check(_) => Kind::Check(false),
@@ -1112,7 +1097,7 @@ impl Shell {
     }
 
     /// Makes the lines one is in a heading, a list or plain again.
-    pub(super) fn set_block(&mut self, mark: &str, w: &mut Window, cx: &mut Context<Self>) {
+    fn set_block(&mut self, mark: &str, w: &mut Window, cx: &mut Context<Self>) {
         let wanted = words::lead(mark).kind;
         let same = |kind: Kind| match (kind, wanted) {
             (Kind::Number(_), Kind::Number(_)) => true,
@@ -1154,7 +1139,7 @@ impl Shell {
     }
 
     /// Gives the marked words an address, or takes it away.
-    pub(super) fn link_words(
+    fn link_words(
         &mut self,
         range: std::ops::Range<usize>,
         to: Option<String>,
@@ -1188,7 +1173,7 @@ impl Shell {
     }
 
     /// Asks for the address the marked words lead to.
-    pub(super) fn ask_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn ask_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let mut range = self.marked(cx);
         let Some(d) = self.doc() else { return };
         if d.anchor.is_some() || d.in_code(d.row) {
@@ -1239,26 +1224,21 @@ impl Shell {
             format!("https://{to}")
         };
         if !whole.contains('.') && words::web(&whole) || !words::web(&whole) && whole != to {
-            self.notice("This isn’t an address", cx);
+            self.say("This isn’t an address", cx);
             return self.end_link(range, w, cx);
         }
         self.link_words(range, Some(whole), w, cx)
     }
 
     /// Back to the words, with nothing changed.
-    pub(super) fn end_link(
-        &mut self,
-        range: std::ops::Range<usize>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn end_link(&mut self, range: std::ops::Range<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.doc() else { return };
         let (row, cell) = (d.row, d.writing.cell.unwrap_or(0));
         self.write_in(row, cell, range, false, w, cx)
     }
 
     /// Ticks or unticks a line.
-    pub(super) fn tick_line(&mut self, row: usize, done: bool, cx: &mut Context<Self>) {
+    fn tick_line(&mut self, row: usize, done: bool, cx: &mut Context<Self>) {
         let Some(d) = self.doc_mut() else { return };
         let line = d.line(row);
         let lead = words::lead(&line);
@@ -1321,7 +1301,14 @@ impl Shell {
     }
 
     /// A key the field would keep to itself. False leaves it to the field.
-    pub(super) fn go(&mut self, go: Go, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn go(&mut self, go: Go, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Bound deletion actions run before key capture.
+        #[cfg(windows)]
+        if matches!(go, Go::Back | Go::Forward)
+            && let Some(d) = self.doc_mut()
+        {
+            d.pressed = note::TypingTime::key(cx);
+        }
         let caret = self.caret(cx);
         let marked = self.marked(cx);
         let Some(field) = self.field() else {
@@ -1588,12 +1575,7 @@ impl Shell {
     }
 
     /// Where in the words of a line the pointer is.
-    pub(super) fn pointed(
-        &self,
-        row: usize,
-        at: gpui::Point<gpui::Pixels>,
-        cx: &gpui::App,
-    ) -> usize {
+    fn pointed(&self, row: usize, at: gpui::Point<gpui::Pixels>, cx: &gpui::App) -> usize {
         let Some(d) = self.doc() else { return 0 };
         if d.row == row
             && let Some(field) = self.field()
@@ -1610,7 +1592,7 @@ impl Shell {
     }
 
     /// The pointer goes down on words that nobody writes in yet.
-    pub(super) fn press_words(
+    fn press_words(
         &mut self,
         row: usize,
         cell: usize,
@@ -1644,7 +1626,7 @@ impl Shell {
     }
 
     /// The pointer goes down on the line one writes in.
-    pub(super) fn press_line(
+    fn press_line(
         &mut self,
         row: usize,
         e: &gpui::MouseDownEvent,
@@ -1663,7 +1645,7 @@ impl Shell {
             let to = link.to.clone();
             w.prevent_default();
             cx.stop_propagation();
-            return self.reference(&to, w, cx);
+            return self.follow(&to, w, cx);
         }
         if e.modifiers.shift {
             if let Some(anchor) = d.anchor {
@@ -1679,7 +1661,7 @@ impl Shell {
     }
 
     /// The pointer goes on with its button down.
-    pub(super) fn drag_words(
+    fn drag_words(
         &mut self,
         row: usize,
         e: &gpui::MouseMoveEvent,
@@ -1721,6 +1703,8 @@ impl Shell {
     }
 }
 
+impl<T: Desk> Writes for T {}
+
 /// How this note knows its own words on the clipboard.
 const COPIED: &str = "zephium-note\n";
 
@@ -1743,7 +1727,7 @@ pub(super) fn remark(before: &str, mark: &str) -> String {
 
 impl Document {
     /// The list an item left goes on without it.
-    fn renumber_around(&mut self, row: usize) {
+    pub(super) fn renumber_around(&mut self, row: usize) {
         let first = (0..row).rev().take_while(|&r| {
             let line = self.line(r);
             listed(words::lead(&line).kind)

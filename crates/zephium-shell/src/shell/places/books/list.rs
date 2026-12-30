@@ -8,18 +8,31 @@ use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
     div, prelude::FluentBuilder as _, AnyElement, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 use zephium_core::tasks::Date;
 use zephium_ui::{
-    material::{Lit as _, Reach, Relief},
     parts::{
         place::{self, Compose, Empty, GroupHead},
-        Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _,
+        Button, ButtonKind, ButtonSize, Menu, MenuItem, Name, Typed as _,
     },
-    sign::{Glyph, Sign},
-    tokens::{radius, size, space, text, ActiveLook as _, Depth},
+    sign::Sign,
+    tokens::{radius, size, space, text, ActiveLook as _},
 };
+
+/// What a note is called, and what more is said of it.
+pub(crate) fn said<'a>(title: &'a str, preview: &'a str) -> (&'a str, &'a str) {
+    let plain = title.is_empty()
+        || title
+            .strip_prefix("Untitled")
+            .is_some_and(|rest| rest.chars().all(|c| c == ' ' || c.is_ascii_digit()));
+    match (plain, preview.is_empty()) {
+        (true, true) => ("New note", ""),
+        // A note with no title goes by its first words.
+        (true, false) => (preview, ""),
+        (false, _) => (title, preview),
+    }
+}
 
 fn icon(key: &'static str, sign: Sign, label: &'static str) -> Button {
     Button::icon(key, sign, label).kind(ButtonKind::Bare)
@@ -99,10 +112,12 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.leave_link(w, cx) {
+            cx.notify();
+            return true;
+        }
         let b = &mut self.places.books;
-        if let Some((_, range, _)) = b.doc.as_mut().and_then(|d| d.linking.take()) {
-            self.end_link(range, w, cx);
-        } else if b.folder.is_some() {
+        if b.folder.is_some() {
             b.end_folder(&mut self.places.hands.notes.line);
             self.focus_at(At::Notes, w, cx);
         } else if b.trash || b.mentions.is_some() || b.narrow && !b.lists() {
@@ -149,8 +164,8 @@ impl Shell {
     pub(super) fn note_list(
         &mut self,
         side: bool,
-        // How wide it stands alone, without a note beside it.
-        alone: Option<Pixels>,
+        // It stands without a note beside it.
+        alone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -252,21 +267,17 @@ impl Shell {
                 }))
                 .child(compose)
         });
-        if let Some(room) = alone
-            && self.nothing_written()
-            && b.listing.is_none()
-            && b.error.is_none()
-        {
-            // The middle has the papers where the card has the list.
-            let papers = (!side || !whole).then(|| self.blank_papers(room, cx));
+        if alone && self.nothing_written() && b.listing.is_none() && b.note.error.is_none() {
+            // The middle has the page where the card has the list.
+            let page = (!side || !whole).then(|| self.blank_page(space::s8(), cx));
             return div()
                 .flex()
                 .flex_col()
                 .h_full()
                 .min_w_0()
                 .child(head)
-                .children(field)
-                .children(papers.map(|el| div().flex_1().min_h_0().child(el)))
+                .gap(space::s12())
+                .children(page.map(|el| div().flex_1().min_h_0().child(el)))
                 .into_any_element();
         }
         let mut rows = div()
@@ -306,7 +317,8 @@ impl Shell {
                     .keys(keys)
                     .on_press(act(cx, move |s, w, cx| s.start_note(&find, w, cx))),
             );
-        } else if !whole_list && b.items.is_empty() && b.listing.is_none() && b.error.is_none() {
+        } else if !whole_list && b.items.is_empty() && b.listing.is_none() && b.note.error.is_none()
+        {
             let (name, about) = if b.trash {
                 (
                     "Nothing removed",
@@ -359,7 +371,7 @@ impl Shell {
             .focus
             .as_ref()
             .is_some_and(|f| f.is_focused(window));
-        let open = !side && b.doc.as_ref().is_some_and(|d| d.summary.id == note.id);
+        let open = !side && b.note.doc.as_ref().is_some_and(|d| d.summary.id == note.id);
         let cursor = keys && resource.is_some() && self.places.hands.notes.cursor == resource;
         let about = resource.is_some_and(|id| self.menu_subject(cx) == Some(Subject::Note(id)));
         let marked = open || cursor || about;
@@ -373,17 +385,7 @@ impl Shell {
             })
         });
         let folder = note.path.rsplit_once('/').map(|(dir, _)| dir.to_owned());
-        let plain = note.title.is_empty()
-            || note
-                .title
-                .strip_prefix("Untitled")
-                .is_some_and(|rest| rest.chars().all(|c| c == ' ' || c.is_ascii_digit()));
-        let (title, preview) = match (plain, note.preview.is_empty()) {
-            (true, true) => ("New note", ""),
-            // A note with no title goes by its first words.
-            (true, false) => (note.preview.as_str(), ""),
-            (false, _) => (note.title.as_str(), note.preview.as_str()),
-        };
+        let (title, preview) = said(&note.title, &note.preview);
         let title = SharedString::from(title.to_owned());
         let preview = SharedString::from(preview.to_owned());
         let small = |ink| div().step(text::small()).text_color(ink);
@@ -410,10 +412,9 @@ impl Shell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .one_line()
                             .step(text::label())
                             .text_color(look.ink.primary)
-                            .child(title),
+                            .child(Name::new(title)),
                     )
                     .children(day.map(|day| small(look.ink.tertiary).flex_none().child(day)))
                     .when(trashed, |el| {
@@ -441,7 +442,11 @@ impl Shell {
                             .one_line()
                             .child(dir)
                     }))
-                    .child(small(look.ink.tertiary).min_w_0().one_line().child(preview))
+                    .child(
+                        small(look.ink.tertiary)
+                            .min_w_0()
+                            .child(Name::new(preview.to_owned())),
+                    )
             }))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.places.hands.notes.cursor = resource;
@@ -486,6 +491,7 @@ impl Shell {
         let b = &self.places.books;
         let id = b.current_note();
         let folder = b
+            .note
             .doc
             .as_ref()
             .and_then(|d| d.summary.path.rsplit_once('/'))
@@ -529,89 +535,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// What went wrong with the open note, and the ways out.
-    pub(super) fn note_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
-        let b = &self.places.books;
-        let dirty = b.doc.as_ref().is_some_and(|d| d.dirty);
-        let button =
-            |key: &'static str, name: &'static str| Button::new(key, name).size(ButtonSize::Small);
-        let (words, ways): (SharedString, Vec<Button>) = if let Some(other) = &b.conflict {
-            let there = if other.summary.preview.is_empty() {
-                other.summary.title.clone()
-            } else {
-                other.summary.preview.clone()
-            };
-            (
-                format!("This note was also changed somewhere else, where it says “{there}”.")
-                    .into(),
-                vec![
-                    button("mine", "Keep mine").on_press(act(cx, |s, _, cx| {
-                        let b = &mut s.places.books;
-                        if let (Some(d), Some(other)) = (&mut b.doc, b.conflict.take()) {
-                            d.summary = other.summary;
-                            b.error = None;
-                            s.save_note(cx)
-                        }
-                    })),
-                    button("disk", "Take the other").on_press(act(cx, |s, _, cx| {
-                        let b = &mut s.places.books;
-                        if let Some(other) = b.conflict.take() {
-                            b.doc = Some(Document::new(other));
-                            b.error = None;
-                            cx.notify()
-                        }
-                    })),
-                    button("both", "Keep both").on_press(act(cx, |s, _, cx| {
-                        let b = &mut s.places.books;
-                        b.conflict = None;
-                        b.copy = true;
-                        b.error = None;
-                        s.save_note(cx)
-                    })),
-                ],
-            )
-        } else {
-            let retry = button("retry-notes", "Try again").on_press(act(cx, |s, w, cx| {
-                if s.places.books.doc.as_ref().is_some_and(|d| d.dirty) {
-                    s.save_note(cx)
-                } else {
-                    s.places.books.error = None;
-                    s.list_notes(false, w, cx)
-                }
-            }));
-            let copy = button("save-copy", "Save a copy").on_press(act(cx, |s, _, cx| {
-                s.places.books.copy = true;
-                s.save_note(cx);
-            }));
-            let mut ways = vec![retry];
-            if dirty && !b.copy {
-                ways.push(copy);
-            }
-            (b.error?.into(), ways)
-        };
-        Some(
-            div()
-                .flex_none()
-                .w_full()
-                .max_w(Self::note_width() + space::s12() * 2.)
-                .mx_auto()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::s8())
-                .my(space::s4())
-                .p(space::s12())
-                .bg(look.tone.raised)
-                .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-                .step(text::body())
-                .text_color(look.ink.primary)
-                .child(div().flex_grow(1.).max_w_full().child(words))
-                .child(div().flex().flex_wrap().gap(space::s8()).children(ways))
-                .into_any_element(),
-        )
-    }
-
     pub(in crate::shell) fn render_notes_menu(&self, cx: &Context<Self>) -> Option<Menu> {
         let trash = self.places.books.trash;
         let turn = self
@@ -650,7 +573,7 @@ impl Shell {
     ) -> Option<Menu> {
         let b = &self.places.books;
         let id = note.to_string();
-        let doc = b.doc.as_ref().map(|d| &d.summary);
+        let doc = b.note.doc.as_ref().map(|d| &d.summary);
         let summary = b
             .items
             .iter()
@@ -763,10 +686,11 @@ impl Shell {
         let remove = call("remove-note", "Remove", Sign::Delete, |s, id, w, cx| {
             let b = &s.places.books;
             let busy = b
+                .note
                 .doc
                 .as_ref()
                 .is_some_and(|d| d.summary.id == id && d.dirty)
-                || b.saving.is_some();
+                || b.note.saving.is_some();
             if busy {
                 return s.notice("It is still being saved. Try again in a moment.", cx);
             }
@@ -786,7 +710,7 @@ impl Shell {
         let Some(url) = self.card_url(card).filter(|url| p::valid_url(url)) else {
             return;
         };
-        let Some(d) = &mut self.places.books.doc else {
+        let Some(d) = &mut self.places.books.note.doc else {
             return;
         };
         if url.contains(['<', '>']) || url.contains(char::is_whitespace) {
@@ -813,10 +737,6 @@ impl Shell {
         self.save_note(cx);
     }
 
-    pub(super) fn note_width() -> Pixels {
-        text::reading().size * 38.
-    }
-
     /// The name of a new folder, asked where the list has its field.
     pub(super) fn folder_line(
         &mut self,
@@ -834,159 +754,9 @@ impl Shell {
         )
     }
 
-    /// Something that stands for a mentioned thing.
-    pub(super) fn piece_sign(kind: &str) -> Sign {
-        match kind {
-            "page" => Sign::Page,
-            "image" => Sign::Picture,
-            "note" => Sign::Note,
-            "task" => Sign::Task,
-            _ => Sign::Canvas,
-        }
-    }
-
-    /// A page that stands in a note on a line of its own, as it is now.
-    pub(super) fn page_in_note(
-        &self,
-        row: usize,
-        url: &str,
-        card: Option<p::CardId>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let look = cx.look();
-        let site: SharedString = crate::media::site_name(url).unwrap_or_default().into();
-        let host = crate::media::site(url);
-        let board = self.board.borrow();
-        let known = card.and_then(|id| Some((id, board.faces.get(&id)?)));
-        let title = known
-            .map(|(_, face)| face.title.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| site.clone());
-        let picture = card.and_then(|id| board.media.picture(id));
-        let watched = card.and_then(|id| board.watches.get(&id).cloned());
-        let icon = match card {
-            Some(id) => board.icon(id, host.as_deref()),
-            None => host.as_deref().and_then(|site| board.site_icon(site)),
-        };
-        drop(board);
-        let high = size::table_row() + space::s16();
-        let front: AnyElement = match picture {
-            Some(picture) => gpui::img(picture)
-                .w(high * 1.25)
-                .h(high)
-                .flex_none()
-                .object_fit(gpui::ObjectFit::Cover)
-                .into_any_element(),
-            None => div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(high)
-                .h(high)
-                .child(self.page_mark(icon.clone(), &site, size::icon_l(), cx))
-                .into_any_element(),
-        };
-        let target = match card {
-            Some(id) => format!("page:{id}"),
-            None => url.to_owned(),
-        };
-        div()
-            .id(("page-in-note", row))
-            .role(gpui::Role::Link)
-            .aria_label(format!("{title}, {site}"))
-            .tab_index(0)
-            .focus_visible(|el| el.shadow(look.focus_halo()))
-            .group("page-in-note")
-            .my(space::s4())
-            .relative()
-            .w_full()
-            .h(high)
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .bg(look.tone.raised)
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-            .cursor_pointer()
-            .child(front)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(space::s12())
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::label())
-                            .text_color(look.ink.primary)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::s6())
-                            .step(text::small())
-                            .text_color(look.ink.tertiary)
-                            .child(self.page_mark(icon, &site, size::ring_m(), cx))
-                            .child(div().min_w_0().one_line().child(site)),
-                    ),
-            )
-            .children(watched.map(|value| {
-                div()
-                    .flex_none()
-                    .max_w(size::menu_choices() / 2.)
-                    .pr(space::s12())
-                    .one_line()
-                    .step(text::label())
-                    .figures()
-                    .text_color(look.ink.primary)
-                    .child(value)
-            }))
-            .child(
-                div()
-                    // Over the words, which have the room until then.
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .px(space::s8())
-                    .bg(look.tone.raised)
-                    .invisible()
-                    .group_hover("page-in-note", |el| el.visible())
-                    .child(
-                        icon_small(("page-out", row), Sign::Close, "Take it out of the note")
-                            .on_press(act(cx, move |s, _, cx| {
-                                cx.stop_propagation();
-                                s.drop_line(row, cx)
-                            })),
-                    ),
-            )
-            .on_click(cx.listener(move |s, _, w, cx| s.reference(&target, w, cx)))
-            .into_any_element()
-    }
-
-    pub(super) fn drop_line(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(d) = &mut self.places.books.doc else {
-            return;
-        };
-        if row >= d.body.lines_len() {
-            return;
-        }
-        let from = d.body.line_start_offset(row);
-        let to = (d.body.line_end_offset(row) + 1).min(d.body.len());
-        d.input = None;
-        if d.change(from..to, "", false) {
-            self.save_note(cx);
-        }
-        cx.notify();
-    }
-
     pub(super) fn empty_note(&self, cx: &Context<Self>) -> AnyElement {
         let b = &self.places.books;
-        if b.opening.is_some() || b.listing.is_some() || b.error.is_some() {
+        if b.opening.is_some() || b.listing.is_some() || b.note.error.is_some() {
             return div().into_any_element();
         }
         Empty::new(
@@ -999,30 +769,4 @@ impl Shell {
         )
         .into_any_element()
     }
-
-    pub(super) fn popped(&self, depth: Depth, cx: &Context<Self>) -> gpui::Div {
-        let look = cx.look();
-        div()
-            .occlude()
-            .bg(look.tone.overlay)
-            .shadow(look.shadow(depth))
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-            .p(size::menu_pad())
-    }
-
-    pub(super) fn piece_glyph(kind: &str, cx: &Context<Self>) -> Glyph {
-        Glyph::new(Self::piece_sign(kind))
-            .size(size::icon_s())
-            .color(cx.look().ink.secondary)
-    }
-}
-
-fn icon_small(
-    key: impl Into<gpui::ElementId>,
-    sign: Sign,
-    name: impl Into<SharedString>,
-) -> Button {
-    Button::icon(key, sign, name)
-        .size(ButtonSize::Small)
-        .kind(ButtonKind::Bare)
 }

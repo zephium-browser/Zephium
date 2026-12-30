@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+mod added;
 pub mod answers;
 pub mod calculation;
 mod contract;
@@ -9,18 +10,23 @@ pub mod formula;
 pub mod hours;
 mod instant;
 pub use instant::{
-    answer_at, currency_query, instant, is_sum, money, neighbours, write_figures_as, InstantAnswer,
-    Quick, Rates,
+    answer_at, currency_query, instant, money, neighbours, write_figures_as, InstantAnswer, Quick,
+    Rates,
 };
 mod catalog;
+pub mod form;
+pub mod part;
 mod person;
 mod pictures;
 mod price;
 mod sites;
+mod told;
 pub use catalog::{sites_starting_with, SiteMatch};
-pub use sites::{known_site, matches_site};
+pub use sites::{known_site, matches_site, place_to_use, used_for};
+pub use told::{Passage, Told};
 mod sheet;
 mod source;
+mod spread;
 mod subject;
 mod watching;
 mod words;
@@ -28,13 +34,15 @@ pub use watching::*;
 pub use words::{asked, search_name};
 pub use zephium_map::Wall;
 
+pub use added::{Extra, Offers};
 pub use contract::*;
 pub use field::*;
-pub use person::Person;
+pub use person::{Home, Person};
 pub use pictures::*;
 pub use price::price;
 pub use sheet::*;
 pub use source::*;
+pub use spread::{Piece, Spread};
 pub use subject::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

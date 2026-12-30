@@ -11,9 +11,9 @@ ignore = [
     # The gtk-rs GTK3 "unmaintained" advisories (RUSTSEC-2024-0411..0420) were
     # withdrawn on 2026-08-14. The GTK3 stack is Linux-only and stays in the
     # graph until the planned GTK4 / WebKitGTK 6 port.
-    { id = "RUSTSEC-2024-0429", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unsound glib 0.18 VariantStrIter API is transitive through the Linux-only GTK3 stack and is not used directly; fixed only in glib 0.20, remove with GTK4 migration" },
-    { id = "RUSTSEC-2024-0370", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained proc-macro-error is transitive through Linux-only GTK3 glib-macros; no patched release exists" },
-    { id = "RUSTSEC-2026-0192", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained ttf-parser 0.25.1 via gpui-fast-wgpu → cosmic-text 0.19 → fontdb 0.23; Linux and web renderers only; Recheck when cosmic-text adopts fontdb 0.24 or newer." },
+    { id = "RUSTSEC-2024-0429", reason = "owner=security; expires=2027-01-14; expires-unix=1799884800; unsound glib 0.18 VariantStrIter API is transitive through the Linux-only GTK3 stack and is not used directly; fixed only in glib 0.20, remove with GTK4 migration" },
+    { id = "RUSTSEC-2024-0370", reason = "owner=security; expires=2027-01-14; expires-unix=1799884800; unmaintained proc-macro-error is transitive through Linux-only GTK3 glib-macros; no patched release exists" },
+    { id = "RUSTSEC-2026-0192", reason = "owner=security; expires=2027-01-14; expires-unix=1799884800; unmaintained ttf-parser 0.25.1 via gpui-fast-wgpu → cosmic-text 0.19 → fontdb 0.23; Linux and web renderers only; Recheck when cosmic-text adopts fontdb 0.24 or newer." },
 ]
 
 [licenses]

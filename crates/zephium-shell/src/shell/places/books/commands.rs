@@ -40,17 +40,11 @@ pub(super) fn shortcut(k: &gpui::Keystroke) -> Option<&'static str> {
         _ => None,
     }
 }
-impl Shell {
+pub(crate) trait Forms: Desk {
     /// Turns the line one writes in into another kind of line.
-    pub(super) fn apply_block(
-        &mut self,
-        mark: &str,
-        slash: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_block(&mut self, mark: &str, slash: bool, w: &mut Window, cx: &mut Context<Self>) {
         let at = self.caret(cx);
-        let Some(d) = &mut self.places.books.doc else {
+        let Some(d) = &mut self.note_mut().doc else {
             return;
         };
         let row = d.row;
@@ -106,7 +100,7 @@ impl Shell {
             };
             let next = row + usize::from(!own.is_empty());
             if !d.change(range, &format!("{first}{mark}"), false) {
-                return self.notice("This note is too long", cx);
+                return self.say("This note is too long", cx);
             }
             self.write_in(next, 0, 0..usize::MAX, false, w, cx);
             return self.save_note(cx);
@@ -115,7 +109,7 @@ impl Shell {
             d.store(false);
             d.renumber(row);
             self.paragraph(row, 0, w, cx);
-            if let Some(d) = &mut self.places.books.doc {
+            if let Some(d) = &mut self.note_mut().doc {
                 d.growing = mark.starts_with('#');
             }
             return self.save_note(cx);
@@ -123,9 +117,10 @@ impl Shell {
             return self.set_block(mark, w, cx);
         };
         if !d.change(range, &new, false) {
-            return self.notice("This note is too long", cx);
+            return self.say("This note is too long", cx);
         }
         self.paragraph(next, at, w, cx);
         self.save_note(cx);
     }
 }
+impl<T: Desk> Forms for T {}

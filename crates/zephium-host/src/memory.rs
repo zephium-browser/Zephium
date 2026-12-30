@@ -5,7 +5,11 @@
 use crate::{door::Product, owner::Owner};
 use std::{sync::Arc, time::Duration};
 use zephium_core::{bookmarks::*, notes::*, ports::store::Store, product::*};
-use zephium_find::{habits::Moment, pages::Reading, Habits, Named, Thing, What};
+use zephium_find::{
+    habits::{Given, Moment},
+    pages::Reading,
+    Habits, Named, Thing, What,
+};
 use zephium_product::Book;
 use zephium_store::{SqliteStore, VisitSpan};
 
@@ -35,9 +39,14 @@ pub enum MemoryAsk {
         key: String,
         name: String,
     },
-    /// They worked this out, and it came to that. Never sent from a private
-    /// window.
-    WorkedOut { words: String, value: String },
+    /// What they had elsewhere: their own words for things, and what was at
+    /// hand there, first things first.
+    Bring {
+        given: Vec<Given>,
+        at_hand: Vec<String>,
+    },
+    /// They worked this amount out. Never sent from a private window.
+    Exchanged(String),
     /// Their history is gone, and what they picked from it goes with it.
     Forget,
 }
@@ -57,6 +66,8 @@ pub struct Mind {
 pub struct Now {
     /// The pages they had last, the last one first.
     pub places: Vec<String>,
+    /// Everything that is open to be done, whenever it is.
+    pub tasks: Vec<TaskSummary>,
     /// Their own open tasks for today, the late ones first.
     pub due: Vec<TaskSummary>,
     /// Work that waits for their answer, or for a look at it.
@@ -115,7 +126,8 @@ fn room(room: &zephium_find::pages::Room, today: jiff::civil::Date) -> Option<Th
     Some(Thing::new(What::Workspace(room.id), name, 30.))
 }
 
-async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) {
+async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) -> Vec<TaskSummary> {
+    let mut tasks = Vec::new();
     let mut after = None;
     for _ in 0..THINGS / usize::from(MAX_NOTE_PAGE) {
         let query = NoteQuery {
@@ -144,20 +156,23 @@ async fn things(product: &Product, scope: Scope, into: &mut Vec<Thing>) {
             break;
         };
         let open = page.rows.into_iter().filter(|task| !task.state.closed());
-        into.extend(open.map(|task| {
+        for task in open {
             let due = task.due.map(|day| day.to_string()).unwrap_or_default();
-            let thing = Thing::new(What::Task(task.id), task.title, 12.);
-            thing.detail(due).within(task.workspace)
-        }));
+            let thing = Thing::new(What::Task(task.id), task.title.clone(), 12.);
+            into.push(thing.detail(due).within(task.workspace));
+            tasks.push(task);
+        }
         if !page.more {
             break;
         }
     }
+    tasks
 }
 
-async fn now(product: &Product, scope: Scope, places: Vec<String>) -> Now {
+async fn now(product: &Product, scope: Scope, places: Vec<String>, tasks: Vec<TaskSummary>) -> Now {
     let mut now = Now {
         places,
+        tasks,
         ..Now::default()
     };
     let today = jiff::Zoned::now().date().to_string();
@@ -268,8 +283,8 @@ impl Reads {
         let product = &self.product;
         let now = tokio::runtime::Handle::current().block_on(async {
             tokio::time::timeout(WAIT, async {
-                things(product, scope, &mut named).await;
-                now(product, scope, places).await
+                let tasks = things(product, scope, &mut named).await;
+                now(product, scope, places, tasks).await
             })
             .await
         });
@@ -332,12 +347,12 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
-            MemoryAsk::WorkedOut { words, value } if !private => {
-                known.worked_out(&words, &value);
+            MemoryAsk::Exchanged(words) if !private => {
+                known.exchanged(&words);
                 save = true;
                 old.clone()
             }
-            MemoryAsk::Picked { .. } | MemoryAsk::WorkedOut { .. } => old.clone(),
+            MemoryAsk::Picked { .. } | MemoryAsk::Exchanged(_) => old.clone(),
             MemoryAsk::Give { word, key, name } => {
                 if private || !known.give(&word, &key, &name) {
                     return Err("This word can’t be kept.");
@@ -345,8 +360,22 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
+            MemoryAsk::Bring { given, at_hand } => {
+                let mut next = known.clone();
+                if private
+                    || !given
+                        .iter()
+                        .all(|one| next.give(&one.word, &one.key, &one.name))
+                {
+                    return Err("These words can’t be kept.");
+                }
+                next.at_hand(&at_hand, Moment::now());
+                *known = next;
+                save = true;
+                old.clone()
+            }
             MemoryAsk::Forget => {
-                save = known.forget(is_page) | known.forget_figures();
+                save = known.forget(is_page) | known.forget_money();
                 old.clone()
             }
         };

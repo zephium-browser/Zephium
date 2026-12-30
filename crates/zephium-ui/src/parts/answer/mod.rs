@@ -320,7 +320,7 @@ fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scal
                     el.p(scale.of(space::s2()))
                         .tooltip(move |_, cx| super::Tooltip::new(name.clone()).view(cx))
                 })
-                .child(site_mark(origin.icon, &origin.site, 14., look, scale))
+                .child(site_mark(origin.icon, 14., look, scale))
                 .when(named, |el| {
                     el.child(words(origin.site.clone(), text::small(), 1, ink, scale))
                 });

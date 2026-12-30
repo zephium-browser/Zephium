@@ -38,12 +38,13 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.follow_tools();
+        self.follow_tools(cx);
         let now = cx.background_executor().now();
         // The sidebar and the canvas's own side are one movement.
         let mut moving = self.tools.kept.step(now);
         moving |= self.tools.out.step(now);
         moving |= self.tools.aside.step(now);
+        moving |= self.tools.step_width(now);
         for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
@@ -363,6 +364,11 @@ impl Shell {
                 self.render_offers(well, strong, window, cx)
             }
         });
+        #[cfg(test)]
+        let drawn_form = super::pictures::form::layer(cx);
+        #[cfg(not(test))]
+        let drawn_form: Option<AnyElement> = None;
+        let offers = offers.filter(|_| drawn_form.is_none());
         let content = place()
             .id("content")
             .when(self.speaks_to_session(), |el| {
@@ -474,6 +480,9 @@ impl Shell {
                         if !self.session_layer.read(cx).is_empty() {
                             layers = layers.child(self.session_layer.clone().cached(fill()));
                         }
+                        if !self.around.read(cx).is_empty() {
+                            layers = layers.child(self.around.clone().cached(fill()));
+                        }
                         el.child(layers)
                     })
                     .on_mouse_down(
@@ -487,6 +496,7 @@ impl Shell {
             .children(offers)
             .children(panel)
             .children(stopped)
+            .children(drawn_form)
             .child(head);
         // The tools of the canvas come with its first card, where the papers
         // have made room.
@@ -553,7 +563,9 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
+        self.capture_changes(cx);
         self.follow_layers(window, cx);
+        self.follow_bell(window, cx);
         self.tell_extensions();
         let access = self
             .access_sheet(window, cx)
@@ -676,6 +688,13 @@ impl Render for Shell {
                     cx.propagate()
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &gpui_component::input::SelectAll, _, cx| {
+                    if !this.choose_all(cx) {
+                        cx.propagate()
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
@@ -703,6 +722,7 @@ impl Render for Shell {
             }))
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
                 this.voice_modifiers(e.modifiers, cx);
+                this.hold_everywhere(&e.modifiers, cx);
                 if this.switcher.is_some() && !e.modifiers.control {
                     this.commit_switcher(window, cx);
                 }
@@ -725,8 +745,12 @@ impl Render for Shell {
 impl Shell {
     /// Takes the words along that are marked in an answer.
     fn copy_said(&mut self, cx: &mut Context<Self>) -> bool {
-        let beside = self.front.talk.as_ref().and_then(|t| t.marks.words());
-        let Some(words) = beside.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
+        let beside = self.dialogue.read(cx).marks.words();
+        let beside = beside.filter(|_| self.aside_out());
+        let sessions = self.session_layer.read(cx);
+        let session = sessions.whole.as_ref().and_then(|_| sessions.marks.words());
+        let marked = beside.or(session);
+        let Some(words) = marked.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
             return false;
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
@@ -776,6 +800,26 @@ impl Shell {
                 this.open_both(a, b, window, cx)
             });
             with.push(both.sign(Sign::Split));
+        }
+        // Everything that can go along goes, or it is not offered.
+        if many > 0 && selected.iter().all(|id| !self.given_card(*id).is_empty()) {
+            for (i, to) in self.working.installed.iter().take(3).enumerate() {
+                let (maker, who) = super::sessions::known(to);
+                let to = to.clone();
+                let press = self.on_shell(cx, move |s, w, cx| {
+                    let handed = super::sessions::Handed {
+                        to: to.clone(),
+                        words: String::new(),
+                        this: true,
+                    };
+                    s.give_over(handed, w, cx)
+                });
+                with.push(
+                    zephium_ui::parts::MenuItem::new(("give", i), format!("Give to {who}"))
+                        .lead(zephium_ui::maker::MakerMark::new(maker).size(size::icon_s()))
+                        .on_press(press),
+                );
+            }
         }
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {

@@ -91,9 +91,6 @@ impl Shell {
                         {
                             self.enters_always(site, cx)
                         }
-                        let reads = self.flow.stop.as_ref();
-                        self.connected.agent.let_read = matches!(i, I::AllowOnce(_))
-                            && reads.is_some_and(|s| s.kind == flow::Consequence::LetRead);
                         let ask = match i {
                             I::Stop(_) => RunAsk::Pause(key),
                             I::AllowOnce(_) => RunAsk::Allow(key, id),
@@ -595,6 +592,7 @@ impl Shell {
             if self.connected.agent.permission.is_none() {
                 self.stop_before(
                     Some(flow::StopView {
+                        cost: None,
                         always: None,
                         page: None,
                         why: None,
@@ -896,6 +894,7 @@ fn a_delayed_click_cannot_allow_the_next_question() -> anyhow::Result<()> {
                 page: None,
                 why: None,
                 target: None,
+                cost: None,
                 always: None,
                 kind: flow::Consequence::Send,
             };

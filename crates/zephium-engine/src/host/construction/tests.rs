@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn a_refused_first_address_reports_the_load_failure_before_retiring_the_view() {
+    let id = ItemId::generate();
+    let profile = zephium_core::ids::ProfileId::generate();
+    let mut gate = crate::RetirementGate::default();
+    let token = gate.reserve_item(id, profile).unwrap();
+    let permit = EventPermit::bound(&token);
+    let (send, receive) = std::sync::mpsc::channel();
+    let sink = super::super::Sink::new(Arc::new(move |event| send.send(event).unwrap()));
+    refuse_initial_navigation(&permit, &sink, id);
+    let events: Vec<_> = receive
+        .try_iter()
+        .filter_map(|event| gate.filter_event(event))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            EngineEvent::NativeNavigationRefused {
+                id,
+                embedded: false
+            },
+            EngineEvent::ViewCreationFailed { id },
+        ]
+    );
+    let replacement = gate.reserve_item(id, profile).unwrap();
+    refuse_initial_navigation(&permit, &sink, id);
+    assert!(receive.try_recv().is_err());
+    assert!(gate.allows_item_token(id, &replacement));
+}
+
+#[cfg(windows)]
+#[test]
+fn viewer_frames_cannot_offer_a_registered_app_even_on_a_press() {
+    let mail = "mailto:desk@example.com";
+    assert!(app_link_target(false, mail).is_some());
+    assert!(app_link_target(true, mail).is_none());
+    assert!(app_link_target(true, "file:///invalid/adjacent.txt").is_none());
+    assert!(app_link_target(true, "https://example.com/").is_none());
+}
+
 #[cfg(windows)]
 #[test]
 fn failed_first_controller_can_retry_once_before_quit_only() {

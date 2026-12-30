@@ -244,10 +244,10 @@ impl ProductService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::{reopen, setup};
-    fn step(doer: Doer, after: Vec<u8>) -> PlanStep {
+    pub(crate) fn step(doer: Doer, after: Vec<u8>) -> PlanStep {
         PlanStep {
             title: "Check the edit".into(),
             assignment: Assignment {

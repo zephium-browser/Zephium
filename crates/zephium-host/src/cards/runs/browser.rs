@@ -22,7 +22,14 @@ pub(super) struct Offer {
     passage: Option<PagePassage>,
     effect: Effect,
     preview: String,
+    cost: Option<String>,
     issued: Instant,
+}
+
+/// What a press that pays costs, in the words of the page.
+fn cost(effect: Effect, passages: &[PagePassage]) -> Option<String> {
+    let lines = || passages.iter().filter(|p| safe(&p.text)).map(|p| &*p.text);
+    (effect == Effect::Pay).then(|| w::total(lines()))?
 }
 
 // Values must come verbatim from the person, never from a model or page.
@@ -148,6 +155,72 @@ impl Host {
         Ok(())
     }
 
+    /// Any open page of theirs, or an address they were at: as it stands in
+    /// their window where one shows it, else as anyone sees it.
+    async fn look_into(
+        &self,
+        key: Key,
+        hands: &hands::Hands,
+        page: w::hands::Is,
+    ) -> Result<w::hands::Shown> {
+        use w::hands::Is;
+        use w::Host as _;
+        let (card, url, title) = match page {
+            Is::Front => {
+                let (card, room, url, title) = hands.front(key).await.ok_or(Error::Missing)?;
+                (Some((room, card)), url, title)
+            }
+            Is::Card(room, card) => {
+                let (url, title) = hands.address(key, card).await?;
+                (Some((room, card)), url, title)
+            }
+            Is::Page(url) => (None, url.clone(), url),
+            _ => return Err(Error::Invalid),
+        };
+        if !self.runs.allowed_site(&url) || super::super::sensitive_page(&url) {
+            return Err(Error::Invalid);
+        }
+        let live = card.and_then(|(room, card)| {
+            let there = self.runs.visible.window_scope()?;
+            let page = self.runs.visible.page(there, card, None)?;
+            let here = there.workspace == Some(room)
+                && page_reader::readable(page.item)
+                && page_reader::matches_document(page.item, page.epoch, &page_url(&url));
+            here.then_some(page)
+        });
+        let (text, facts) = match live {
+            Some(page) => {
+                let read = self.runs.observe(page).await?;
+                let words = read.passages.iter().map(|p| p.text.as_str());
+                let words = words.filter(|text| safe(text)).collect::<Vec<_>>();
+                (words.join("\n"), "as it is open now")
+            }
+            None => {
+                let found = self.read_result(key, None, url.clone()).await?;
+                if found.blocked() {
+                    return Err(Error::Invalid);
+                }
+                let words = found.passages.iter().map(|p| p.text.as_str());
+                (
+                    words.collect::<Vec<_>>().join("\n"),
+                    "as anyone sees it, not signed in",
+                )
+            }
+        };
+        Ok(w::hands::Shown {
+            others: true,
+            all: 1,
+            rows: vec![w::hands::Thing {
+                is: card.map(|(room, card)| Is::Card(room, card)),
+                title,
+                facts: facts.into(),
+                url: Some(url),
+                text: truncate(&text, hands::WHOLE).0,
+            }],
+            ..Default::default()
+        })
+    }
+
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
         if !self.runs.allowed_site(&url) || super::super::sensitive_page(&url) {
             return Err(Error::Invalid);
@@ -206,6 +279,9 @@ impl Host {
                 && !visible.holds(s.card)
                 && asked.is_some_and(|t| t.elapsed() > PATIENCE)
             {
+                if mode == ReadMode::Public && self.web.opens(&url) {
+                    return Err(Error::Missing);
+                }
                 // Its workspace is closed, or the window has no room for it.
                 waiting = Some(NeedsPage::say(s.card, &self.events)?);
             }
@@ -350,11 +426,13 @@ impl Host {
                 return;
             }
             let token = ResourceId::generate();
+            let cost = cost(effect, &read.passages);
             actions.push(Action {
                 target: origin.clone(),
                 token,
                 effect,
                 preview: preview.clone(),
+                cost: cost.clone(),
             });
             offers.push(Offer {
                 key,
@@ -367,6 +445,7 @@ impl Host {
                 passage: target.and_then(|id| read.passages.iter().find(|p| p.id == id).cloned()),
                 effect,
                 preview,
+                cost,
                 issued: Instant::now(),
             });
         };
@@ -505,6 +584,8 @@ impl Host {
             || consequence != effect
             || now.resolved != plan.resolved
             || plan.resolved.label != o.preview
+            // They said yes to this much.
+            || cost(effect, &fresh.passages) != o.cost
         {
             return Err(Error::Stale);
         }
@@ -673,7 +754,7 @@ impl Runs {
     fn access(&self, effect: Effect) -> crate::settings::rules::Access {
         use crate::settings::rules::Action as A;
         self.rules().action(match effect {
-            Effect::Local | Effect::Enter => A::Local,
+            Effect::Local | Effect::Enter | Effect::Here => A::Local,
             Effect::Pay => A::Pay,
             Effect::Delete => A::Delete,
             Effect::Publish => A::Publish,
@@ -688,6 +769,39 @@ impl w::Host for Host {
     }
     fn uses_skill(&self, name: &str) -> bool {
         self.runs.rules().skill(name)
+    }
+    fn at_work(&self, key: Key) -> Vec<(ResourceId, String)> {
+        self.runs.jobs.at_work.beside(key)
+    }
+    fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        self.runs.jobs.at_work.tell(key, run, words)
+    }
+    fn has_hands(&self) -> bool {
+        self.runs.hands.is_some()
+    }
+    async fn look_here(&self, key: Key, look: w::hands::Look) -> Result<Vec<w::hands::Shown>> {
+        self.runs.check(key)?;
+        let hands = self.runs.hands.clone().ok_or(Error::Unavailable)?;
+        let mut look = look;
+        let mut shown = vec![];
+        let pages = look.read.extract_if(.., |is| {
+            use w::hands::Is;
+            matches!(is, Is::Front | Is::Card(..) | Is::Page(_))
+        });
+        for page in pages.collect::<Vec<_>>() {
+            shown.push(self.look_into(key, &hands, page).await?);
+        }
+        shown.extend(hands.look(key, look).await?);
+        Ok(shown)
+    }
+    async fn do_here(
+        &self,
+        key: Key,
+        steps: Vec<w::hands::Step>,
+    ) -> Result<Vec<w::hands::Receipt>> {
+        self.runs.check(key)?;
+        let hands = self.runs.hands.clone().ok_or(Error::Unavailable)?;
+        hands.act(key, steps).await
     }
     fn enters(&self, site: &str) -> bool {
         matches!(self.runs.partition, Partition::Persistent(_)) && self.runs.rules().enters(site)
@@ -782,6 +896,16 @@ impl w::Host for Host {
         self.runs.check(key)?;
         Ok(found)
     }
+    fn opens(&self, url: &str) -> bool {
+        self.web.opens(&page_url(url))
+    }
+    async fn open_result(&self, key: Key, url: String) -> Result<w::Found> {
+        self.runs.check(key)?;
+        let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
+        let found = self.web.open(key, &address, &self.runs).await?;
+        self.runs.check(key)?;
+        Ok(found)
+    }
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
@@ -832,7 +956,17 @@ impl w::Host for Host {
                     let words = found.passages.iter().map(|p| p.text.as_str());
                     return reading(words.collect::<Vec<_>>().join("\n"));
                 }
-                let read = self.page(key, mode, s, url);
+                let read = async {
+                    match self.page(key, mode, s, url.clone()).await {
+                        // No window has room for it, and it needs none.
+                        Err(Error::Missing) if mode == ReadMode::Public && self.opens(&url) => {
+                            let found = self.open_result(key, url).await?;
+                            let words = found.passages.iter().map(|p| p.text.as_str());
+                            reading(words.collect::<Vec<_>>().join("\n"))
+                        }
+                        read => read,
+                    }
+                };
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
                     read = read => read,
@@ -854,6 +988,14 @@ impl w::Host for Host {
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
                         let request = agent_search(query, &self.deeper);
+                        if request.depth == zephium_search::Depth::Engine
+                            && !self.runs.outside
+                            && self.runs.product.assignment().is_none()
+                        {
+                            let visible = &self.runs.visible;
+                            visible.until_window(s.card, &self.events).await?;
+                            self.runs.check(key)?;
+                        }
                         let mut count = 0;
                         let mut update = |subject: &zephium_search::Subject| {
                             let hits = subject.hits().len();
@@ -1075,6 +1217,7 @@ mod tests {
             token: ResourceId::generate(),
             effect: Effect::Send,
             preview: "Send".into(),
+            cost: None,
         };
         let make = || {
             Mutex::new(vec![Offer {
@@ -1099,6 +1242,7 @@ mod tests {
                 },
                 effect: Effect::Send,
                 preview: action.preview.clone(),
+                cost: None,
                 issued: Instant::now(),
             }])
         };

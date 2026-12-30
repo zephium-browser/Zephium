@@ -243,6 +243,8 @@ pub(in crate::shell) struct Start {
     adding: bool,
     /// The browsers' own icons, or nothing where the system has none.
     icons: HashMap<Browser, Option<Arc<RenderImage>>>,
+    /// What they had in another launcher, once they want it.
+    pub(super) exported: Option<super::start_launcher::Exported>,
     pub(super) greeting: super::start_mark::Greeting,
     pub(super) field: super::start_field::Trial,
 }
@@ -272,6 +274,7 @@ impl Start {
             site: None,
             adding: false,
             icons: HashMap::new(),
+            exported: None,
             greeting: super::start_mark::Greeting::none(),
             field: Default::default(),
         }
@@ -288,7 +291,7 @@ enum ImportStatus {
     },
 }
 
-fn many(n: usize, one: &str, more: &str) -> String {
+pub(super) fn many(n: usize, one: &str, more: &str) -> String {
     let digits = n.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -683,10 +686,10 @@ impl Shell {
     }
 
     /// One place things come from.
-    fn source_row(
+    pub(super) fn source_row(
         &self,
         id: usize,
-        (name, icon): (&'static str, Option<Arc<RenderImage>>),
+        (name, icon, sign): (&'static str, Option<Arc<RenderImage>>, Sign),
         about: String,
         end: Vec<AnyElement>,
         under: Option<AnyElement>,
@@ -718,7 +721,7 @@ impl Shell {
                             .size(size::table_row())
                             .m(-space::s4())
                             .into_any_element(),
-                        // No app to ask: the sign of any browser.
+                        // No app to ask.
                         None => div()
                             .flex()
                             .flex_none()
@@ -728,7 +731,7 @@ impl Shell {
                             .rounded(radius::groove())
                             .bg(look.fill.quiet)
                             .child(
-                                Glyph::new(Sign::Page)
+                                Glyph::new(sign)
                                     .size(size::icon_l())
                                     .color(look.ink.secondary),
                             )
@@ -868,7 +871,7 @@ impl Shell {
         } else {
             "Zephium 1.0"
         };
-        Some(self.source_row(999, (title, mine), about, end, under, cx))
+        Some(self.source_row(999, (title, mine, Sign::Page), about, end, under, cx))
     }
 
     fn import_status(
@@ -1033,7 +1036,7 @@ impl Shell {
                 rows.push(
                     self.source_row(
                         n,
-                        (name, icon),
+                        (name, icon, Sign::Page),
                         "The system keeps its files closed until you allow Zephium to read them."
                             .into(),
                         vec![Button::new(("allow", n), "Open system settings")
@@ -1143,9 +1146,10 @@ impl Shell {
                     );
                 }
             }
-            rows.push(self.source_row(n, (name, icon), about, end, None, cx));
+            rows.push(self.source_row(n, (name, icon, Sign::Page), about, end, None, cx));
         }
         let none = rows.is_empty();
+        rows.extend(self.exported_row(cx));
         div()
             .flex()
             .flex_col()
@@ -1161,13 +1165,19 @@ impl Shell {
                 )
             })
             .child(
-                div().flex().justify_center().pt(space::s8()).child(
-                    Button::new("bring-file", "Choose a bookmarks file…")
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .sign(Sign::File)
-                        .on_press(act(cx, move |this, _, cx| this.bring_file(sheet, cx))),
-                ),
+                div()
+                    .flex()
+                    .justify_center()
+                    .gap(space::s8())
+                    .pt(space::s8())
+                    .child(
+                        Button::new("bring-file", "Choose a bookmarks file…")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .sign(Sign::File)
+                            .on_press(act(cx, move |this, _, cx| this.bring_file(sheet, cx))),
+                    )
+                    .children(self.exported_way(cx)),
             )
             .into_any_element()
     }
@@ -1465,9 +1475,11 @@ impl Shell {
         let (step, alone) = (start.step, start.alone);
         let previous = self.everyday.view.as_ref().map(|v| v.bringing.as_ref());
         let busy = matches!(previous, Some(MigrationState::Bringing { .. }))
-            || start.brought.values().any(Bringing::busy);
+            || start.brought.values().any(Bringing::busy)
+            || start.exported.as_ref().is_some_and(|e| e.is_coming());
         let some = matches!(previous, Some(MigrationState::Done(_)))
-            || start.brought.values().any(Bringing::saved);
+            || start.brought.values().any(Bringing::saved)
+            || start.exported.as_ref().is_some_and(|e| e.is_here());
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()

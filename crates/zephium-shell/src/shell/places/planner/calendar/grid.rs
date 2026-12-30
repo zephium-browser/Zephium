@@ -11,8 +11,8 @@ use gpui::{
 use zephium_ui::{
     material::{edge_layer, Edge, Reach, Relief},
     parts::{
-        inline, sidebar::Carry, Body, Button, ButtonSize, DialMark, Menu, MenuItem, Opens, Stand,
-        StandButton, Typed as _,
+        inline, sidebar::Carry, Body, Button, ButtonSize, DialMark, Menu, MenuItem, Name, Opens,
+        Stand, StandButton, Typed as _,
     },
     tokens::{line, opacity, radius, text, ActiveLook as _, Depth, Look},
 };
@@ -282,7 +282,7 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         let id = t.id;
-        let done = t.done != self.ticking(id);
+        let done = t.done != self.ticking(id, t.done);
         // Only its first line is sure to be seen under another.
         let two =
             !lies.under && area.height >= text::label().line + text::caption().line + space::s8();
@@ -333,7 +333,7 @@ impl Shell {
                         format!("Done: {}", t.title),
                         if done { Stand::Done } else { Stand::Todo },
                     )
-                    .fresh(self.ticking(id))
+                    .fresh(self.ticking(id, t.done))
                     .on_press(press),
                 )
         });
@@ -484,21 +484,22 @@ impl Shell {
             .child(if focus {
                 DialMark::new(60.).side(size::icon_s()).into_any_element()
             } else {
+                // On the line of the words, wherever those stand.
                 div()
                     .flex_none()
-                    .size(size::dot())
-                    .rounded_full()
-                    .bg(look.ink.tertiary)
+                    .h(text::small().line)
+                    .flex()
+                    .items_center()
+                    .child(div().size(size::dot()).rounded_full().bg(look.ink.tertiary))
                     .into_any_element()
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .one_line()
                     .step(text::small())
                     .text_color(look.ink.secondary)
-                    .child(title),
+                    .child(Name::new(title)),
             )
             .children(round.map(|m| {
                 div()
@@ -851,7 +852,7 @@ impl Shell {
     pub(super) fn hourless(&self, t: &p::Planned, chip: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let id = t.id;
-        let ticking = self.ticking(id);
+        let ticking = self.ticking(id, t.done);
         let cal = self.places.planner.calendar.as_ref();
         let chosen = cal.is_some_and(|c| c.selected == Some(id));
         let stand = if ticking { Stand::Done } else { Stand::Todo };
@@ -891,14 +892,13 @@ impl Shell {
                 div()
                     .flex_grow(1.)
                     .min_w_0()
-                    .one_line()
                     .step(if chip { text::small() } else { text::label() })
                     .text_color(if ticking {
                         look.ink.tertiary
                     } else {
                         look.ink.primary
                     })
-                    .child(t.title.clone()),
+                    .child(Name::new(t.title.clone())),
             )
             .when(late && !chip, |el| {
                 el.child(zephium_ui::parts::Dot(zephium_ui::parts::Tone::Bad))

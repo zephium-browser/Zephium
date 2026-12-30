@@ -419,7 +419,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         68 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 90,
         69 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 113,
         70 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 115,
-        71 | 72 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 117,
+        71..=73 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 117,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -3014,6 +3014,10 @@ pub static PROFILE: &[Migration] = &[
         version: 55,
         up: |tx| tx.execute_batch(include_str!("agent_desks_v55.sql")),
     },
+    Migration {
+        version: 56,
+        up: |tx| tx.execute_batch(include_str!("kept_v56.sql")),
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3106,11 +3110,20 @@ fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     ))
 }
 
-/// Upgrade the 1.x prefix inside the same transaction as the product conversion.
+/// Upgrade the 1.x prefix inside the same transaction as the product
+/// conversion. Later profile versions are the browser's own, not the product's.
 pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let mut current = validate_current(tx, PROFILE)?;
     if current == 0 {
-        return create_schema(tx, PROFILE);
+        return create_schema(tx, &PROFILE[..PROFILE_PREFIX]);
+    }
+    if current > PROFILE_PREFIX as i64 {
+        tx.execute_batch(
+            "DROP TRIGGER history_forgets_words; DROP TRIGGER bookmarks_forget_words;
+             DROP TRIGGER bookmarks_move_on; DROP TABLE page_words_fts; DROP TABLE page_words;
+             DROP INDEX idx_history_url; DROP TABLE visit_searches; DROP TABLE kept_pages;",
+        )?;
+        return validate_manifest(tx, PROFILE, PROFILE_PREFIX as i64);
     }
     if legacy_work_profile(tx, PROFILE, current)? {
         for migration in &PROFILE[21..24] {
@@ -3123,7 +3136,10 @@ pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         }
         current = 22;
     }
-    for migration in PROFILE.iter().filter(|m| m.version > current) {
+    for migration in PROFILE[..PROFILE_PREFIX]
+        .iter()
+        .filter(|m| m.version > current)
+    {
         (migration.up)(tx)?;
         tx.pragma_update(None, "user_version", migration.version)?;
     }
@@ -3244,6 +3260,76 @@ mod tests {
             );
         }
         assert!(!fresh.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_kept_and_visited_before_stays_and_the_product_goes_without() -> rusqlite::Result<()>
+    {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        apply(&mut db, &PROFILE[..PROFILE_PREFIX])?;
+        db.execute_batch(
+            "INSERT INTO bookmarks VALUES(1,NULL,0,'Trip',NULL,5);
+             INSERT INTO bookmarks VALUES(2,1,0,'Alfama','https://alfama.example/',6);
+             INSERT INTO history(url,title,visited_at) VALUES('https://alfama.example/','Alfama',7);
+             INSERT INTO history(url,title,visited_at) VALUES('https://tram.example/','Tram 28',8);",
+        )?;
+        apply(&mut db, PROFILE)?;
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+        assert_eq!(
+            count("SELECT count(*) FROM bookmarks WHERE title IN('Trip','Alfama')")?,
+            2
+        );
+        assert_eq!(count("SELECT count(*) FROM history")?, 2);
+        assert_eq!(
+            count("SELECT count(*) FROM history_fts WHERE history_fts MATCH 'tram'")?,
+            1
+        );
+        let tx = db.transaction()?;
+        product_prefix(&tx)?;
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM bookmarks", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn words_of_a_page_go_with_the_last_thing_that_holds_it() -> rusqlite::Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        apply(&mut db, PROFILE)?;
+        db.execute_batch(
+            "INSERT INTO bookmarks VALUES(1,NULL,0,'Kept','https://kept.example/',1);
+             INSERT INTO history(id,url,title,visited_at) VALUES(1,'https://kept.example/','',10),
+                (2,'https://seen.example/','',10),(3,'https://seen.example/','',20);
+             INSERT INTO visit_searches VALUES(3,'trams');
+             INSERT INTO page_words(url,seen,words) VALUES('https://kept.example/',11,'azulejo'),
+                ('https://seen.example/',21,'funicular');
+             INSERT INTO kept_pages(bookmark,why,offline,picture) VALUES(1,'for May',3,x'01');",
+        )?;
+        let words = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+            db.prepare("SELECT words FROM page_words ORDER BY id")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        };
+        // The first visit is not where the words came from.
+        db.execute("DELETE FROM history WHERE id=2", [])?;
+        assert_eq!(words(&db)?, ["azulejo", "funicular"]);
+        db.execute("DELETE FROM history", [])?;
+        assert_eq!(words(&db)?, ["azulejo"]);
+        assert!(!db.prepare("SELECT 1 FROM visit_searches")?.exists([])?);
+        db.execute("UPDATE bookmarks SET url='https://new.example/'", [])?;
+        assert!(words(&db)?.is_empty());
+        assert!(db
+            .prepare("SELECT 1 FROM kept_pages WHERE why='for May' AND offline IS NULL AND picture IS NULL")?
+            .exists([])?);
+        db.execute("DELETE FROM bookmarks", [])?;
+        assert!(!db.prepare("SELECT 1 FROM kept_pages")?.exists([])?);
+        assert!(!db
+            .prepare("SELECT 1 FROM page_words_fts WHERE page_words_fts MATCH 'azulejo'")?
+            .exists([])?);
         Ok(())
     }
 
@@ -3375,6 +3461,7 @@ mod tests {
         (53, 0xe136d3246937a006),
         (54, 0x8843829de89a0d02),
         (55, 0xdc8e02a00a6eb20d),
+        (56, 0x1e53232ae0f014c1),
     ];
 
     #[test]
@@ -5141,7 +5228,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(55));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(56));
     }
 
     #[test]
@@ -6094,7 +6181,8 @@ mod tests {
 
         let error = apply(&mut conn, PROFILE).unwrap_err().to_string();
         assert!(
-            error.contains("database schema object count exceeds limit"),
+            error.contains("database schema object count exceeds limit")
+                || error.contains("does not match the claimed migration version"),
             "{error}"
         );
     }

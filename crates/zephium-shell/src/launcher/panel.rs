@@ -2,21 +2,26 @@
 //! the person is done, so a launcher nobody looks at draws nothing and holds
 //! no drawing memory. What it knows of the computer outlives it.
 //!
-//! It has one size from the first frame to the last: nothing under the eye
-//! moves because something else was found.
+//! It has one size from the first frame to the last. What lies under its two
+//! pieces follows the lower edge of the second one.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use futures_util::future::BoxFuture;
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DisplayId, Pixels,
-    Subscription, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use zephium_system::Front;
+use zephium_ui::parts::inline::Rope;
+#[cfg(target_os = "macos")]
+use zephium_ui::parts::launcher::outlines;
+use zephium_ui::parts::launcher::{whole, with_air};
 use zephium_ui::tokens::{size as sizes, ActiveLook as _};
 
-use super::{Around, Asked, Computer, Launcher};
+use super::{Around, Asked, Computer, Launcher, To};
 use crate::material::Material;
 
 /// How far down the free part of the screen it begins.
@@ -101,22 +106,26 @@ impl Panel {
         if self.0.shown.borrow().is_some() {
             self.close(true, cx);
         } else {
-            self.open(false, cx);
+            self.open(To::Start, cx);
         }
     }
 
-    /// The same with what was copied. From something else it only turns to it.
-    pub fn toggle_copied(&self, cx: &mut App) {
+    /// Opens it right at this place. From another one it only turns to it,
+    /// and there the same key sends it away.
+    pub fn go(&self, to: To, cx: &mut App) {
+        if to == To::Start {
+            return self.toggle(cx);
+        }
         let shown = self.0.shown.borrow();
         let there = shown.as_ref().map(|s| (s.launcher.clone(), s.window));
         drop(shown);
         let Some((launcher, window)) = there else {
-            return self.open(true, cx);
+            return self.open(to, cx);
         };
         let turned = window.and_then(|window| {
             let turned = window.update(cx, |_, window, cx| {
                 launcher
-                    .update(cx, |launcher, cx| launcher.turn_to_copied(window, cx))
+                    .update(cx, |launcher, cx| launcher.go_to(&to, window, cx))
                     .ok()
             });
             turned.ok().flatten()
@@ -124,6 +133,46 @@ impl Panel {
         if turned != Some(true) {
             self.close(true, cx);
         }
+    }
+
+    /// Puts the person where they were, for something else they asked for.
+    pub fn put_away(&self, cx: &mut App) {
+        self.close(true, cx);
+    }
+
+    /// Opens an app, or brings it forward. Nothing when it isn't there.
+    pub fn open_app(&self, id: &str) -> Option<()> {
+        let installed = self.0.computer.installed.borrow();
+        crate::outside::open_app(installed.iter().find(|app| app.id == id)?);
+        Some(())
+    }
+
+    /// Whether this app is there, once the apps were read.
+    pub fn has_app(&self, id: &str) -> Option<bool> {
+        let installed = self.0.computer.installed.borrow();
+        (!installed.is_empty()).then(|| installed.iter().any(|app| app.id == id))
+    }
+
+    /// The same, after they were read again.
+    pub fn look_for_app(&self, id: &str, cx: &mut App) -> Task<Option<bool>> {
+        let read = self.0.computer.read_again(cx);
+        let (this, id) = (self.clone(), id.to_owned());
+        cx.spawn(async move |_| {
+            read.await;
+            this.has_app(&id)
+        })
+    }
+
+    /// Everything stops now. What was written here and isn't kept yet comes
+    /// back, each as a wait that ends in the words when they couldn't be kept.
+    pub fn finish(&self, cx: &mut App) -> Vec<BoxFuture<'static, Option<Rope>>> {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().map(|s| s.launcher.clone());
+        drop(shown);
+        if let Some(launcher) = launcher.filter(|_| !self.0.around.private()) {
+            let _ = launcher.update(cx, |launcher, cx| launcher.put_away(false, cx));
+        }
+        self.0.computer.owed()
     }
 
     /// The person's things were read again.
@@ -152,8 +201,22 @@ impl Panel {
                 }
                 _ => row.name.clone(),
             };
-            launcher.rows.iter().map(named).collect()
+            let all = launcher.rows.iter().chain(&launcher.late);
+            all.map(named).collect()
         })
+    }
+
+    /// The note that is open here, for the same run.
+    #[cfg(feature = "measure")]
+    pub fn note(&self, cx: &App) -> Option<String> {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().and_then(|s| s.launcher.upgrade())?;
+        launcher.read(cx).notes.note.body()
+    }
+
+    #[cfg(test)]
+    pub fn launcher(&self) -> Option<gpui::Entity<Launcher>> {
+        self.0.shown.borrow().as_ref()?.launcher.upgrade()
     }
 
     /// The window, while there is one.
@@ -161,7 +224,11 @@ impl Panel {
         self.0.shown.borrow().as_ref()?.window
     }
 
-    fn open(&self, copied: bool, cx: &mut App) {
+    fn open(&self, to: To, cx: &mut App) {
+        #[cfg(windows)]
+        if zephium_host::cards::ViewConstruction::current().stopping() {
+            return;
+        }
         self.private_clipboard(true, cx);
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
@@ -173,7 +240,7 @@ impl Panel {
         }
         let opening = cx.open_window(options, move |window, cx| {
             let state = &this.0;
-            let material = Material::install(window);
+            let material = clear(window);
             if let Some(material) = &material {
                 material.appearance(cx.look().is_dark());
             }
@@ -181,10 +248,9 @@ impl Panel {
             let launcher = cx.new(|cx| {
                 let mut launcher =
                     Launcher::new(state.around.clone(), state.computer.clone(), window, cx);
+                launcher.material = material.is_some();
                 launcher.come(window, cx);
-                if copied {
-                    launcher.turn_to_copied(window, cx);
-                }
+                launcher.go_to(&to, window, cx);
                 launcher
             });
             let asked = this.clone();
@@ -193,28 +259,49 @@ impl Panel {
                 move |_, asked_for: &Asked, cx| match *asked_for {
                     Asked::Back => asked.close(true, cx),
                     Asked::Away => asked.close(false, cx),
-                    Asked::Look(dark) => {
-                        let shown = asked.0.shown.borrow();
-                        let material = shown.as_ref().and_then(|s| s.material.as_ref());
-                        if let Some(material) = material {
-                            material.appearance(dark);
-                        }
+                    Asked::Look(dark) => asked.on_material(|material| material.appearance(dark)),
+                    #[cfg(target_os = "macos")]
+                    Asked::Stands(high) => {
+                        asked.on_material(|material| material.lay(&outlines(high)));
                     }
+                    #[cfg(not(target_os = "macos"))]
+                    Asked::Stands(_) => {}
                 },
             );
             let left = this.clone();
-            let root = cx.new(|cx| Root::new(launcher.clone(), window, cx));
+            let here = launcher.downgrade();
+            let ground = gpui::transparent_black();
+            let root = cx.new(|cx| Root::new(launcher.clone(), window, cx).bg(ground));
             // A press anywhere else is where the person goes on.
-            let was = std::cell::Cell::new(false);
+            // Windows can already have activated the popup before we subscribe.
+            let was = std::cell::Cell::new(cfg!(windows) && window.is_window_active());
             let leaves = root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     let active = window.is_window_active();
                     if was.replace(active) && !active {
                         let left = left.clone();
-                        cx.defer(move |cx| left.close(false, cx));
+                        let here = here.clone();
+                        cx.defer(move |cx| {
+                            if !cfg!(windows) || left.shows(&here) {
+                                left.close(false, cx);
+                            }
+                        });
                     }
                 })
             });
+            #[cfg(windows)]
+            {
+                // Alt+F4 and the system menu must put the note away before
+                // the native window releases its last reference to the editor.
+                let closing = this.clone();
+                let here = launcher.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    if closing.shows(&here) {
+                        let _ = closing.dismiss(cx);
+                    }
+                    true
+                });
+            }
             if let Some(shown) = state.shown.borrow_mut().as_mut() {
                 shown.launcher = launcher.downgrade();
                 shown.material = material;
@@ -240,6 +327,13 @@ impl Panel {
                     }
                     return None;
                 };
+                #[cfg(windows)]
+                if zephium_host::cards::ViewConstruction::current().stopping() {
+                    drop(shown);
+                    let _ = this.dismiss(cx);
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    return None;
+                }
                 let wanted = shown.as_mut().map(|s| s.window = Some(window.into()));
                 drop(shown);
                 let laid = window.update(cx, |_, window, _| match wanted {
@@ -259,16 +353,36 @@ impl Panel {
         .detach();
     }
 
+    fn on_material(&self, does: impl FnOnce(&Material)) {
+        let shown = self.0.shown.borrow();
+        if let Some(material) = shown.as_ref().and_then(|s| s.material.as_ref()) {
+            does(material);
+        }
+    }
+
+    fn shows(&self, launcher: &WeakEntity<Launcher>) -> bool {
+        self.0
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.launcher == *launcher)
+    }
+
+    fn dismiss(&self, cx: &mut App) -> Option<Shown> {
+        let shown = self.0.shown.take()?;
+        self.private_clipboard(false, cx);
+        if !self.0.around.private() {
+            let _ = shown.launcher.update(cx, |launcher, cx| launcher.leave(cx));
+        }
+        Some(shown)
+    }
+
     /// `back` puts the person where they were. Without it they already are
     /// somewhere else.
     fn close(&self, back: bool, cx: &mut App) {
-        let Some(shown) = self.0.shown.take() else {
+        let Some(shown) = self.dismiss(cx) else {
             return;
         };
-        self.private_clipboard(false, cx);
-        if !self.0.around.private() {
-            let _ = shown.launcher.update(cx, |launcher, _| launcher.leave());
-        }
         if back {
             shown.front.give_back();
         }
@@ -286,7 +400,7 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
         .into_iter()
         .find(|d| Some(d.id()) == screen)
         .or_else(|| cx.primary_display());
-    let whole = size(sizes::launcher(), sizes::launcher_high());
+    let whole = whole();
     let bounds = display.as_ref().map_or_else(
         || Bounds::centered(None, whole, cx),
         |display| place(display.visible_bounds(), whole),
@@ -306,19 +420,35 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
     }
 }
 
-/// In the middle, a little above it, and whole on a small screen.
+/// In the middle, a little above it, and whole on a small screen. The room
+/// for its shadow lies around that, and may go beyond the screen.
 fn place(area: Bounds<Pixels>, wanted: gpui::Size<Pixels>) -> Bounds<Pixels> {
     let edge = px(12.);
     let wide = wanted.width.min(area.size.width - edge * 2.);
     let high = wanted.height.min(area.size.height - edge * 2.);
     let down = (area.size.height * DOWN).min(area.size.height - high - edge);
+    let (sides, above, _) = sizes::launcher_air();
     Bounds::new(
         point(
-            area.origin.x + (area.size.width - wide) / 2.,
-            area.origin.y + down,
+            area.origin.x + (area.size.width - wide) / 2. - sides,
+            area.origin.y + down - above,
         ),
-        size(wide, high),
+        with_air(size(wide, high)),
     )
+}
+
+/// The window is clear, and only its two pieces lie on something.
+#[cfg(target_os = "macos")]
+fn clear(window: &mut Window) -> Option<Material> {
+    Material::under(window, &outlines(px(0.)))
+}
+
+/// Here a material always fills the whole window, so both pieces have a ground
+/// of their own.
+#[cfg(target_os = "windows")]
+fn clear(window: &mut Window) -> Option<Material> {
+    window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -343,23 +473,16 @@ fn float(window: &Window, unseen: bool) {
     };
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.setHidesOnDeactivate(false);
-    window.setHasShadow(true);
+    // Each of its pieces casts its own.
+    window.setHasShadow(false);
     if unseen {
         window.setAlphaValue(0.01);
         window.setIgnoresMouseEvents(true);
-        window.setHasShadow(false);
     }
 }
 
 #[cfg(target_os = "windows")]
-fn float(window: &Window, _: bool) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::Win32(handle) = handle.as_raw()
-    {
-        zephium_system::round(handle.hwnd.get());
-    }
-}
+fn float(_: &Window, _: bool) {}
 
 /// A window that is drawn and not on screen yet. It is put there while
 /// nothing of the app is held, so the system can ask for its first picture in
@@ -413,7 +536,7 @@ mod tests {
     /// It stays whole on the smallest screen and beside a tall dock.
     #[test]
     fn lies_on_the_screen() {
-        let wanted = size(px(768.), px(484.));
+        let (sides, above, below) = sizes::launcher_air();
         for (x, y, wide, high) in [
             (0., 25., 1512., 944.),
             (-1920., 0., 1920., 1080.),
@@ -421,9 +544,11 @@ mod tests {
             (100., 0., 1024., 500.),
         ] {
             let area = Bounds::new(point(px(x), px(y)), size(px(wide), px(high)));
-            let at = place(area, wanted);
-            assert!(area.contains(&at.origin), "{area:?} {at:?}");
-            assert!(area.contains(&at.bottom_right()), "{area:?} {at:?}");
+            let at = place(area, whole());
+            let from = at.origin + point(sides, above);
+            let to = at.bottom_right() - point(sides, below);
+            assert!(area.contains(&from), "{area:?} {at:?}");
+            assert!(area.contains(&to), "{area:?} {at:?}");
         }
     }
 }

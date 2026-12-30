@@ -43,6 +43,7 @@ pub(super) struct Services {
     #[cfg(test)]
     pub(super) show_sample: usize,
     pub(super) stopping: super::capture::Stops,
+    pub(super) shown: super::capture::Shown,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) pin: super::check::Target,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -425,7 +426,7 @@ impl Shell {
         playing == play || main.engine.media_action(item, action) == NativeDispatch::Scheduled
     }
 
-    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn media_buttons(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
         #[cfg(test)]
         if !self.services.sample.is_empty() {
             return Some(self.capture_button(self.services.sample.clone(), cx));
@@ -446,6 +447,13 @@ impl Shell {
             if p.devices().is_capturing()
                 && let Some(navigation) = p.capture_navigation()
             {
+                let key = (card, item, navigation, p.devices().stop_generation);
+                if cfg!(windows)
+                    && p.state_navigation() == Some(navigation)
+                    && !self.services.stopping.contains_key(&key)
+                {
+                    self.services.shown.insert(key, p.devices());
+                }
                 let (scope, app) = p.location();
                 let site = p.capture_site().unwrap_or("Page").to_owned();
                 let title = p.capture_title();

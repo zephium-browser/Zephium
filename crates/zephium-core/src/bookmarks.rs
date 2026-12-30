@@ -18,7 +18,44 @@ pub const MAX_SUBTREE: u32 = 10_000;
 /// Bookmarks one extension lookup or search names or returns.
 pub const MAX_ENTRIES: u32 = 1_000;
 
+/// The longest reason a page can be kept for.
+pub const MAX_WHY_BYTES: usize = 2048;
+/// The most one picture of a kept page takes.
+pub const MAX_KEPT_PICTURE_BYTES: usize = 128 * 1024;
+
+/// What is known of a kept page beside its name and address. Times are unix
+/// seconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptPage {
+    pub why: String,
+    /// When it was put aside to read.
+    pub later: Option<i64>,
+    /// When it was last asked whether it is still there.
+    pub checked: Option<i64>,
+    /// Since when it isn't.
+    pub offline: Option<i64>,
+    /// When its own picture was looked for.
+    pub looked: Option<i64>,
+    pub pictured: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptChange {
+    Why(String),
+    Later(Option<i64>),
+    Checked {
+        at: i64,
+        online: bool,
+    },
+    Picture {
+        at: i64,
+        picture: Option<Vec<u8>>,
+    },
+    /// All of it, for a page that comes back.
+    All(KeptPage, Option<Vec<u8>>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BookmarkNode {
     pub id: i64,
     pub parent: Option<i64>,
@@ -27,6 +64,14 @@ pub struct BookmarkNode {
     pub title: String,
     /// Direct children, for a folder.
     pub children: u32,
+    /// Links in it and in every folder below, for a folder.
+    pub pages: u32,
+    /// Unix seconds.
+    pub added_at: i64,
+    pub kept: KeptPage,
+    /// The words of the page that were looked for, where its name and address
+    /// don't have them.
+    pub found: Option<String>,
 }
 
 impl BookmarkNode {
@@ -134,6 +179,32 @@ pub enum BookmarkRequest {
         parent: Option<Option<i64>>,
         index: Option<u32>,
     },
+    Keep {
+        id: i64,
+        change: KeptChange,
+    },
+    /// What is known of `root` and each page in it, with pictures as far as
+    /// they stay small together.
+    Details {
+        root: i64,
+    },
+    /// The page's own picture, of whichever bookmark has one.
+    Picture {
+        url: String,
+    },
+    /// Pages put aside to read, the last one first.
+    Later,
+    /// Links as rows, newest first.
+    Newest {
+        limit: u32,
+    },
+    /// Links whose page is no longer there.
+    Offline,
+    /// Links that were not asked about since `before`, the longest ago first.
+    Unchecked {
+        before: i64,
+        limit: u32,
+    },
     /// Refused as `Invalid` for a folder that still holds anything unless
     /// `recursive`.
     Delete {
@@ -201,6 +272,8 @@ pub enum BookmarkReply {
         partial: bool,
     },
     Entries(Vec<BookmarkEntry>),
+    Details(Vec<(i64, KeptPage, Option<Vec<u8>>)>),
+    Picture(Option<Vec<u8>>),
     Done,
     Failed(BookmarkFailure),
 }
@@ -217,14 +290,17 @@ pub enum BookmarkFailure {
     Unavailable,
 }
 
+pub fn clean_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A title as stored: control characters removed, whitespace collapsed,
 /// bounded on a character boundary.
 pub fn clean_title(title: &str) -> String {
-    let collapsed = title
-        .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = clean_line(title);
     let mut end = collapsed.len().min(MAX_TITLE_BYTES);
     while !collapsed.is_char_boundary(end) {
         end -= 1;

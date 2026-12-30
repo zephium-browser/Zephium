@@ -7,16 +7,17 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
-use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::material::{round_off, Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Head};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Segment, Segmented, Typed as _};
+use zephium_ui::parts::{Button, ButtonSize, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, Depth, Look};
 
 use super::layer::{SessionIntent, SessionLayer};
-use super::model::File;
-use super::words::fading;
+use super::model::{self, File};
+use super::page::fading;
+use super::rows::Rows;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,11 @@ struct Read {
 pub(in crate::shell) struct Whole {
     pub card: CardId,
     pub stage: Stage,
-    talk: gpui::ScrollHandle,
+    pub(super) talk: Rows<model::Row>,
+    /// What the rows were made from.
+    told: Option<(CardId, u64, usize, [bool; 5])>,
+    /// The room the field stands over, below the last of it.
+    pub(super) foot: Pixels,
     show: ListState,
     rows: Rc<Vec<Row>>,
     read: HashMap<SharedString, Read>,
@@ -54,20 +59,18 @@ pub(in crate::shell) struct Whole {
     cursor: Option<usize>,
     /// The files whose lines are folded, or unfolded where they are long.
     turned: HashSet<SharedString>,
-    /// The newest words are kept in view, as long as one reads at the foot.
-    pub follows: bool,
-    /// The file to go to, once it is laid out.
     reach: Option<usize>,
     /// What was done between two things it said, shown one by one.
-    opened: HashSet<u64>,
-    /// So many of the last things that were said and done are shown.
-    most: usize,
+    pub(super) opened: HashSet<u64>,
+    /// It was opened to see all of what is asked, and nothing else was done
+    /// here since.
+    pub(super) brief: bool,
+    /// The person chose what stands beside the talk.
+    own: bool,
     /// Where a live page belongs, in the window.
     pub place: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
 }
 
-/// How many things are shown of a long talk, and how many more each time.
-const SOME: usize = 60;
 /// Longer files begin folded.
 const LONG: usize = 400;
 /// About as wide as one letter of a changed line.
@@ -80,18 +83,20 @@ impl Whole {
         Self {
             card,
             stage,
-            talk: gpui::ScrollHandle::new(),
-            show: ListState::new(0, ListAlignment::Top, zephium_ui::tokens::size::ask()),
+            talk: Rows::new(size::ask()),
+            told: None,
+            foot: px(0.),
+            show: ListState::new(0, ListAlignment::Top, size::ask()),
             rows: Rc::default(),
             read: HashMap::new(),
             across: 0.,
             held: std::cell::OnceCell::new(),
             cursor: None,
             turned: HashSet::new(),
-            follows: true,
             reach: None,
             opened: HashSet::new(),
-            most: SOME,
+            brief: false,
+            own: false,
             place: Rc::default(),
         }
     }
@@ -133,9 +138,20 @@ impl Whole {
         self.across = (self.across + by).clamp(0., most);
     }
 
+    /// What was made is seen before how it is written, also where it comes
+    /// later. Whoever reads the changes stays with them.
+    pub fn made(&mut self) {
+        let top = self.show.logical_scroll_top();
+        let reads = self.own || self.cursor.is_some() || top.item_ix > 0;
+        if !reads && self.stage == Stage::Changes {
+            self.stage = Stage::Page;
+        }
+    }
+
     pub fn unfold(&mut self, first: u64) {
+        self.brief = false;
         // What is under it moves down, and the eye stays where it is.
-        self.follows = false;
+        self.talk.stay();
         if !self.opened.remove(&first) {
             self.opened.insert(first);
         }
@@ -143,6 +159,7 @@ impl Whole {
 
     pub fn reach(&mut self, n: usize) {
         self.stage = Stage::Changes;
+        self.own = true;
         self.reach = Some(n);
     }
 
@@ -216,7 +233,6 @@ impl SessionLayer {
             return div().into_any_element();
         };
         let card = work.card;
-        let page = self.page(s, cx);
         let head = Head {
             whole: true,
             maker: work.maker,
@@ -227,12 +243,29 @@ impl SessionLayer {
             end: None,
             scale: s,
         };
-        let mut told = self.told(work, &page, &whole.opened, cx);
-        let hidden = told.len().saturating_sub(whole.most);
-        told.drain(..hidden);
-        let trouble = self.trouble(work, s, cx);
-        told.extend(self.after(work, cx).filter(|_| trouble.is_none()));
-        told.extend(self.next(work, s, cx));
+        let ends = !self.next(work, s, cx).is_empty() || self.after(work, cx).is_some();
+        let asks = work.request().is_some() || self.trouble(work, s, cx).is_some();
+        let stands = [
+            asks,
+            ends,
+            work.answered,
+            work.sending.is_some(),
+            work.brings,
+        ];
+        let told = Some((
+            card,
+            work.count + work.undone.len() as u64,
+            work.grown(),
+            stands,
+        ));
+        if whole.told != told {
+            whole.told = told;
+            let mut rows = work.rows();
+            rows.extend(asks.then_some(model::Row::Asks));
+            rows.extend(ends.then_some(model::Row::After));
+            rows.push(model::Row::Foot);
+            whole.talk.set(rows);
+        }
         let wide = talk(view.size.x);
         let files = work.files();
         let undone = !work.undone.is_empty();
@@ -241,26 +274,12 @@ impl SessionLayer {
         let serves = work.serves.is_some();
         self.works = works;
         whole.lay(&files);
-        if whole.follows {
-            whole.talk.scroll_to_bottom();
-        }
-        let foot = self.foot.max(size::control_m() * 3.) + space::s24();
-        let earlier = (hidden > 0).then(|| {
-            let layer = cx.weak_entity();
-            div().child(
-                Button::new("session-earlier", "Show what came before")
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(move |_, cx| {
-                        let _ = layer.update(cx, |this, cx| {
-                            if let Some(whole) = &mut this.whole {
-                                whole.most += SOME;
-                                whole.follows = false;
-                            }
-                            cx.notify();
-                        });
-                    }),
-            )
+        whole.foot = self.foot.max(size::control_m() * 3.) + space::s24();
+        self.marks.anew(false);
+        let layer = cx.weak_entity();
+        let rows = whole.talk.list(move |n, _, cx| {
+            let row = layer.update(cx, |this, cx| this.row(n, cx)).ok().flatten();
+            row.unwrap_or_else(|| div().into_any_element())
         });
         let said = div()
             .flex()
@@ -276,26 +295,7 @@ impl SessionLayer {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("session-talk")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&whole.talk)
-                            .on_scroll(cx.listener(|this, e, _, cx| this.read_on(e, cx)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::s16())
-                                    .pt(space::s8())
-                                    // The field stands over the last of it.
-                                    .pb(foot)
-                                    .children(earlier)
-                                    .children(told)
-                                    .children(trouble),
-                            ),
-                    )
+                    .child(div().id("session-talk").size_full().child(rows.size_full()))
                     .child(fading(space::s16(), &look, true)),
             );
         let bar = self.stages(whole, files.len(), served_by, serves, cx);
@@ -346,6 +346,19 @@ impl SessionLayer {
                     })
                     .overflow_hidden()
                     .child(inside)
+                    // A page rounds its own corners, and under it lies the
+                    // window.
+                    .children(open.then(|| {
+                        let (corner, well) = (radius::card(), look.tone.well);
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |at, _, window, _| round_off(at, corner, well, window),
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    }))
                     .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel)),
             );
         div()
@@ -361,15 +374,6 @@ impl SessionLayer {
             .child(said)
             .child(stage)
             .into_any_element()
-    }
-
-    /// Whoever goes up reads there in peace, and follows again at the foot.
-    fn read_on(&mut self, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        let up = e.delta.pixel_delta(text::body().line).y > px(0.);
-        let Some(whole) = &mut self.whole else { return };
-        let left = whole.talk.max_offset().y + whole.talk.offset().y;
-        whole.follows = !up && left < space::s24();
-        cx.notify();
     }
 
     fn stages(
@@ -399,6 +403,7 @@ impl SessionLayer {
             let _ = layer.update(cx, |this, cx| {
                 if let Some(whole) = &mut this.whole {
                     whole.stage = if n == 1 { Stage::Page } else { Stage::Changes };
+                    (whole.own, whole.brief) = (true, false);
                     cx.emit(SessionIntent::Staged);
                     cx.notify();
                 }
@@ -626,6 +631,7 @@ impl SessionLayer {
                         language: files.get(*i).map(File::language).unwrap_or_default(),
                         lines: line.into_iter().collect(),
                         across,
+                        few: false,
                         scale: Scale(1.),
                     };
                     let row = div()
@@ -724,6 +730,7 @@ impl SessionLayer {
 
     fn fold(&mut self, path: SharedString, cx: &mut Context<Self>) {
         let Some(whole) = &mut self.whole else { return };
+        whole.brief = false;
         if !whole.turned.remove(&path) {
             whole.turned.insert(path);
         }

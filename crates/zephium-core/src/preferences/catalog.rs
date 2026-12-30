@@ -152,7 +152,7 @@ catalog! {
         Sidebar "sidebar.mode" Choice(&["default", "compact", "hidden"]), PreferenceValue::Text("default".into()) => "Choose how much of the sidebar to show.";
         SidebarRows "sidebar.rows" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=512 && v.lines().all(|l|l.split_once(' ').is_some_and(|(id,flags)|id.parse::<u128>().is_ok() && flags.parse::<u8>().is_ok_and(|n|n<24))) => "Remember folded workspaces and their symbols.";
         Tools "toolbar.tools" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=8 && v.lines().all(|l|matches!(l,"history"|"bookmarks"|"downloads"|"extensions"|"passwords")) => "Remember what stays in the toolbar.";
-        Width "sidebar.width" Number, PreferenceValue::Number(240), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
+        Width "sidebar.width" Number, PreferenceValue::Number(280), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
     }
     "Voice" {
         VoiceLanguage "voice.language" Choice(super::LANGUAGES), PreferenceValue::Text("system".into()) => "Choose the language you speak.";
@@ -185,6 +185,7 @@ catalog! {
         Proxy "network.proxy" Choice(&["system", "http", "socks5"]), PreferenceValue::Text("system".into()) => "Use the system network settings or a proxy.";
         ProxyAddress "network.proxy-address" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::proxy::parse_address(v).is_some() => "Enter the proxy host and port.";
         Protection "privacy.smartscreen" Switch, PreferenceValue::Switch(true), available=cfg!(windows) => "Check risky pages and downloads on Windows.";
+        PageWords "history.page-words" Switch, PreferenceValue::Switch(true) => "Find pages in history and bookmarks by the words on them.";
         KeepPasswords "passwords.offer" Switch, PreferenceValue::Switch(true) => "Offer to save a password after you sign in to a site.";
         Updates "updates.auto-check" Switch, PreferenceValue::Switch(true) => "Check for new versions automatically.";
     }
@@ -200,7 +201,7 @@ catalog! {
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
-        Character "agent.character" Choice(&["pip", "pip-robin", "pip-tit", "pip-finch", "puff", "pebble", "kite"]), PreferenceValue::Text("pip".into()) => "Choose who does the work.";
+        Character "agent.character" Choice(&["puff", "pip", "pip-robin", "pip-tit", "pip-finch", "pebble", "kite"]), PreferenceValue::Text("puff".into()) => "Choose who does the work.";
         CharacterName "agent.name" Text, PreferenceValue::Text(String::new()), check=|v| v.chars().count() <= 24 && v.trim() == v && !v.chars().any(char::is_control) => "Give it a name of your own.";
         AgentRules "work.agent-rules" Text, PreferenceValue::Text(String::new()) => "Choose what the agent may use.";
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";

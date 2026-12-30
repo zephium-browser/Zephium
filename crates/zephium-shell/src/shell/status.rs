@@ -15,10 +15,6 @@ pub(super) enum RunLine {
         id: u64,
         asked: SharedString,
     },
-    Rests {
-        id: u64,
-        what: SharedString,
-    },
     Working {
         id: u64,
         what: SharedString,
@@ -27,6 +23,10 @@ pub(super) enum RunLine {
     Asking {
         what: SharedString,
         page: Option<CardId>,
+    },
+    /// What it has to know from them before it begins.
+    Question {
+        what: SharedString,
     },
     Stopping,
     Stopped {
@@ -53,10 +53,12 @@ impl RunLine {
         match self {
             Self::Starting { .. } => RunState::Starting,
             Self::Working { .. } | Self::Stopping => RunState::Working(Turning::Going),
-            Self::Asking { .. } | Self::NotSetUp { .. } => RunState::Waiting,
+            Self::Asking { .. } | Self::Question { .. } | Self::NotSetUp { .. } => {
+                RunState::Waiting
+            }
             Self::Stopped { .. } => RunState::Stopped,
             Self::Failed { .. } => RunState::Failed,
-            Self::Done { .. } | Self::Rests { .. } => RunState::Done,
+            Self::Done { .. } => RunState::Done,
         }
     }
 
@@ -73,8 +75,8 @@ impl RunLine {
         match self {
             Self::Starting { asked, .. } => asked.clone(),
             Self::Working { what, .. }
-            | Self::Rests { what, .. }
             | Self::Asking { what, .. }
+            | Self::Question { what, .. }
             | Self::Stopped { what, .. }
             | Self::Failed { what, .. }
             | Self::Done { what, .. } => what.clone(),
@@ -86,7 +88,7 @@ impl RunLine {
     /// Whether the line opens into the run. A page's question is answered on
     /// the page.
     pub(super) fn opens(&self) -> bool {
-        !matches!(self, Self::Asking { .. })
+        !matches!(self, Self::Asking { .. } | Self::Question { .. })
     }
 }
 
@@ -106,7 +108,7 @@ impl Shell {
     pub(super) fn run_line(&self) -> Option<RunLine> {
         let r = self.running.as_ref()?;
         let id = r.view.id;
-        let live = matches!(r.view.now, Now::Starting | Now::Working(_) | Now::Rests(_));
+        let live = matches!(r.view.now, Now::Starting | Now::Working(_));
         if live && let Some(stop) = &self.flow.stop {
             return Some(RunLine::Asking {
                 what: if stop.step.is_empty() {
@@ -135,15 +137,12 @@ impl Shell {
                     None => what.clone(),
                 },
             },
-            Now::Rests(what) => RunLine::Rests {
-                id,
-                what: what.clone(),
-            },
             Now::Stopping => RunLine::Stopping,
             Now::NeedsPage(card) => RunLine::Asking {
                 what: "Open the page to continue".into(),
                 page: Some(*card),
             },
+            Now::Asks(what) => RunLine::Question { what: what.clone() },
             Now::Stopped(what) => RunLine::Stopped {
                 id,
                 what: what.clone(),

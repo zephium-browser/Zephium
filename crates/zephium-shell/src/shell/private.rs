@@ -36,6 +36,11 @@ impl Shell {
                 "None of them runs here",
                 "This window is private. Your extensions are in your other windows.",
             ),
+            Panel::Passwords => (
+                "Passwords",
+                "Not in a private window",
+                "Your saved passwords are in your other windows.",
+            ),
             _ => (
                 "History",
                 "Nothing is kept here",

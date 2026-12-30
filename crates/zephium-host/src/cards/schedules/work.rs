@@ -167,6 +167,8 @@ impl Schedules {
                     workspace: true,
                     workflows: vec![],
                     before: brief.before,
+                    aside: false,
+                    after: None,
                 };
                 let base = brief.revision;
                 self.book
@@ -201,11 +203,14 @@ impl Schedules {
                 // gets nothing by which it could reach the workspace.
                 let outside = outside.ok_or(Refusal::NotSetUp)?;
                 let brief = self.brief(&job).await?;
+                let cards = brief.cards.iter().map(|(card, _)| *card).collect();
+                let mut words = outside.page_words(scope, cards).await;
                 let selected = brief.cards.into_iter();
                 let selected = selected.map(|(card, changed)| Selected {
                     card,
                     changed,
                     quote: None,
+                    words: words.remove(&card),
                 });
                 let given = Message {
                     words: brief.words,

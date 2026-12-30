@@ -408,6 +408,7 @@ impl AnswerLayer {
             trace,
             width,
             free: true,
+            led: false,
         };
         if days.is_empty() {
             return match costs {

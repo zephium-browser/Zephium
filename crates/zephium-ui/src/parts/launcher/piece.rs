@@ -1,20 +1,18 @@
 //! Something that was copied, as itself and as large as there is room: words
 //! as words and where they stood, a table as a table, a colour as its colour.
-//! Below it, once, where it is from.
 
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, AnyElement, App, Div, Font, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Pixels, RenderImage, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, StyledText, TextRun, Window,
+    ParentElement, Pixels, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, StyledText, TextRun,
 };
 
 use crate::look::text::mono;
 use crate::material::edge_layer;
 use crate::parts::card::pane_edge;
-use crate::parts::field::under::{corner, pad};
 use crate::parts::Typed;
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Step};
@@ -23,88 +21,64 @@ use crate::tokens::{radius, size, space, text, ActiveLook, Step};
 const COLUMNS: usize = 4;
 /// More than this is a text, however wide it is.
 const SHORT: usize = 400;
+/// And this fills the piece from its top to its foot.
+const LONG: usize = 1200;
 
 pub enum PieceLook {
     /// The words, and what stood on each side of them where they are from.
     Words([SharedString; 3]),
+    /// How a note goes on after its name.
+    Note(SharedString),
     Code(SharedString),
     Table(Vec<Vec<SharedString>>),
-    /// The colour, how it was written, and another way to write it.
-    Colour(Hsla, SharedString, SharedString),
+    Colour(Hsla),
     /// Its picture, once it was read, and how large it was.
     Picture(Option<Arc<RenderImage>>, [u32; 2]),
-    /// Its picture where there is one, or its mark, drawn
-    /// [`size::launcher_app`] large.
-    Link {
-        picture: Option<Arc<RenderImage>>,
-        mark: AnyElement,
-        name: SharedString,
-        address: SharedString,
-    },
-    /// Each with its mark, drawn [`size::control_s`] large, and how many more
-    /// there are.
-    Files(Vec<(AnyElement, SharedString)>, usize),
-    /// Nothing of it is shown. What is said about it, and what can be done.
-    Secret(SharedString, Vec<AnyElement>),
+    /// Each with its mark, drawn [`size::launcher_lead`] large.
+    Files(Vec<(AnyElement, SharedString)>),
+    /// Nothing of it is shown.
+    Secret,
 }
 
-/// Where it is from.
-pub struct Origin {
-    /// Drawn [`size::control_s`] large.
-    pub mark: AnyElement,
-    pub name: SharedString,
-    /// When, and how much it is.
-    pub facts: SharedString,
-    /// The way back there.
-    pub back: Option<AnyElement>,
-}
-
-#[derive(IntoElement)]
-pub struct Piece {
-    pub look: PieceLook,
-    pub origin: Origin,
-    /// A long text is read by scrolling in it.
-    pub scroll: ScrollHandle,
-}
+/// So many lines of what one reads lie on the plate, so none of them is cut.
+const LINES: f32 = 7.;
 
 fn inset() -> Pixels {
-    space::s16()
+    (size::launcher_face().1 - text::reading().line * LINES) / 2.
 }
 
-impl Piece {
-    /// How wide what is in it can be.
-    fn wide() -> Pixels {
-        size::launcher() - size::launcher_list() - pad() - inset() * 2.
-    }
+/// How wide what is in it can be.
+fn wide() -> Pixels {
+    size::launcher_face().0 - inset() * 2.
+}
 
-    /// How high the ground is that it lies on.
-    fn high() -> Pixels {
-        size::launcher_high() - size::launcher_line() - super::foot_high() - Self::origin_high()
-    }
+/// How many lines the words have when they are set like this.
+fn lines(words: &SharedString, step: Step, cx: &App) -> Option<usize> {
+    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    let run = run(step.font(), words.len(), gpui::black());
+    let shaped = system.shape_text(words.clone(), step.size, &[run], Some(wide()), None);
+    let lines = shaped.ok()?;
+    Some(lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
+}
 
-    fn origin_high() -> Pixels {
-        text::label().line + text::small().line + space::s12()
-    }
+fn file_height() -> Pixels {
+    size::launcher_lead() + space::s6()
+}
+
+fn high() -> Pixels {
+    size::launcher_face().1 - inset() * 2.
 }
 
 /// As large as it can be set: a word fills the ground, a sentence is easy to
 /// read, and more is a text.
 fn fit(words: &SharedString, cx: &App) -> Step {
     if words.chars().nth(SHORT).is_some() {
-        return text::body();
+        return text::reading();
     }
-    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
-    let lines = |step: Step| -> Option<usize> {
-        let run = run(step.font(), words.len(), gpui::black());
-        let wide = Some(Piece::wide());
-        let shaped = system.shape_text(words.clone(), step.size, &[run], wide, None);
-        let lines = shaped.ok()?;
-        Some(lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
-    };
-    [(text::large(), 3), (text::lead(), 9)]
+    [(text::large(), 3), (text::lead(), 6)]
         .into_iter()
-        .find(|(step, most)| lines(*step).is_some_and(|many| many <= *most))
-        .map_or(text::body(), |(step, _)| step)
+        .find(|(step, most)| lines(words, *step, cx).is_some_and(|many| many <= *most))
+        .map_or(text::reading(), |(step, _)| step)
 }
 
 /// Whether it is written from the right, as its first letter says.
@@ -141,11 +115,9 @@ fn code(words: &SharedString) -> Vec<SharedString> {
 fn code_step(lines: &[SharedString]) -> Step {
     const LETTER: f32 = 0.61;
     let long = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    [(text::lead(), 4), (text::body(), 14)]
+    [(text::lead(), 4), (text::body(), 9)]
         .into_iter()
-        .find(|(step, most)| {
-            lines.len() <= *most && step.size * LETTER * long as f32 <= Piece::wide()
-        })
+        .find(|(step, most)| lines.len() <= *most && step.size * LETTER * long as f32 <= wide())
         .map_or(text::small(), |(step, _)| step)
 }
 
@@ -158,7 +130,7 @@ fn framed(picture: Arc<RenderImage>, sides: [u32; 2], room: [Pixels; 2], cx: &Ap
         .min(room[1] / gpui::px(high / 2.))
         .min(1.);
     let (wide, high) = (gpui::px(wide / 2. * part), gpui::px(high / 2. * part));
-    let round = radius::inner(corner(), space::s6());
+    let round = radius::mark();
     div()
         .relative()
         .flex_none()
@@ -248,12 +220,8 @@ fn table(rows: Vec<Vec<SharedString>>, cx: &App) -> Div {
             .flex_none()
             .w_full()
             .gap(space::s12())
-            .py(space::s6())
-            .when(n > 0, |el| {
-                el.border_t_1()
-                    .border_color(look.ink.primary.opacity(look.picture_line))
-            })
-            .step(text::body())
+            .step(text::reading())
+            .text_size(text::body().size)
             .figures()
             .text_color(if n == 0 {
                 look.ink.secondary
@@ -275,52 +243,59 @@ fn table(rows: Vec<Vec<SharedString>>, cx: &App) -> Div {
         .children(rows.into_iter().enumerate().map(row))
 }
 
-fn named(name: SharedString, about: SharedString, cx: &App) -> Div {
-    let look = cx.look();
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .max_w_full()
-        .gap(space::s4())
-        .text_center()
-        .child(
-            div()
-                .max_w_full()
-                .step(text::title())
-                .figures()
-                .text_color(look.ink.primary)
-                .lines(2)
-                .child(name),
-        )
-        .when(!about.is_empty(), |el| {
-            el.child(
-                div()
-                    .max_w_full()
-                    .step(text::body())
-                    .figures()
-                    .text_color(look.ink.secondary)
-                    .one_line()
-                    .child(about),
-            )
-        })
-}
+impl PieceLook {
+    /// How tall the plate is that holds all of it, for what is read.
+    pub(super) fn height(&self, cx: &App) -> Option<Pixels> {
+        let set = |words: &SharedString, step: Option<Step>| {
+            if words.chars().nth(LONG).is_some() {
+                return size::launcher_piece();
+            }
+            let step = step.unwrap_or_else(|| fit(words, cx));
+            step.line * lines(words, step, cx).unwrap_or(1) as f32
+        };
+        let own = match self {
+            Self::Words(parts) => set(&parts.concat().into(), None),
+            Self::Note(words) => set(words, Some(text::reading())),
+            Self::Code(words) => {
+                let lines = code(words);
+                code_step(&lines).line * lines.len() as f32
+            }
+            Self::Table(rows) => text::reading().line * rows.len() as f32,
+            Self::Files(files) => file_height() * files.len() as f32,
+            Self::Secret => text::reading().line,
+            Self::Colour(_) | Self::Picture(..) => return None,
+        };
+        Some(own + inset() * 2.)
+    }
 
-impl RenderOnce for Piece {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    /// It is a picture of nearly the form of the plate, which it fills then.
+    pub(super) fn covers(&self) -> bool {
+        let Self::Picture(Some(_), sides) = self else {
+            return false;
+        };
+        let [wide, high] = sides.map(|side| side.max(1) as f32);
+        (1.2..2.2).contains(&(wide / high)) && wide >= 320.
+    }
+
+    pub(super) fn shown(self, scroll: &ScrollHandle, cx: &App) -> AnyElement {
         let look = cx.look();
-        let high = Self::high() - inset() * 2.;
         // What is read begins at the top, what is looked at lies in the middle.
         let reads = matches!(
-            self.look,
-            PieceLook::Words(_) | PieceLook::Code(_) | PieceLook::Table(_) | PieceLook::Files(..)
+            self,
+            Self::Words(_)
+                | Self::Note(..)
+                | Self::Code(_)
+                | Self::Table(_)
+                | Self::Files(..)
+                | Self::Secret
         );
-        let filled = match &self.look {
-            PieceLook::Colour(colour, ..) => Some(*colour),
-            _ => None,
-        };
-        let shown = match self.look {
+        let shown = match self {
             PieceLook::Words(parts) => words(parts, cx),
+            PieceLook::Note(words) => div()
+                .w_full()
+                .step(text::reading())
+                .text_color(look.ink.name)
+                .child(words),
             PieceLook::Code(words) => {
                 let lines = code(&words);
                 let step = code_step(&lines);
@@ -357,166 +332,57 @@ impl RenderOnce for Piece {
                     }))
             }
             PieceLook::Table(rows) => table(rows, cx),
-            PieceLook::Colour(colour, written, other) => {
-                // It is the ground itself, and its name is read on it.
-                let ink = if colour.l > 0.6 || colour.a < 0.5 {
-                    gpui::black()
-                } else {
-                    gpui::white()
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space::s2())
-                    .text_color(ink)
-                    .child(div().step(text::display()).figures().child(written))
-                    .child(div().step(text::body()).figures().opacity(0.7).child(other))
+            // It is the ground itself.
+            PieceLook::Colour(_) => div(),
+            PieceLook::Picture(picture, sides) => {
+                div().children(picture.map(|picture| framed(picture, sides, [wide(), high()], cx)))
             }
-            PieceLook::Picture(picture, sides) => div()
-                .children(picture.map(|picture| framed(picture, sides, [Self::wide(), high], cx))),
-            PieceLook::Link {
-                picture,
-                mark,
-                name,
-                address,
-            } => {
-                let below = text::title().line * 2. + text::body().line + space::s16() * 2.;
-                let shown = match picture {
-                    Some(picture) => {
-                        let sides = picture.size(0);
-                        let sides = [sides.width.0 as u32 * 2, sides.height.0 as u32 * 2];
-                        framed(picture, sides, [Self::wide(), high - below], cx).into_any_element()
-                    }
-                    None => mark,
-                };
+            PieceLook::Files(files) => {
                 div()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .max_w_full()
-                    .gap(space::s16())
-                    .child(shown)
-                    .child(named(name, address, cx))
-            }
-            PieceLook::Files(files, more) => div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .gap(space::s8())
-                .children(files.into_iter().map(|(mark, name)| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::s8())
-                        .step(text::label())
-                        .text_color(look.ink.primary)
-                        .child(mark)
-                        .child(div().min_w_0().one_line().child(name))
-                }))
-                .when(more > 0, |el| {
-                    el.child(
+                    .w_full()
+                    .children(files.into_iter().map(|(mark, name)| {
                         div()
-                            .step(text::body())
-                            .figures()
-                            .text_color(look.ink.tertiary)
-                            .child(format!("and {more} more")),
-                    )
-                }),
-            PieceLook::Secret(about, does) => div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::s16())
-                .child(
-                    Glyph::new(Sign::Key)
-                        .size(size::control_s())
-                        .color(look.ink.secondary),
-                )
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_center()
-                        .step(text::body())
-                        .text_color(look.ink.secondary)
-                        .child(about),
-                )
-                .child(div().flex().gap(space::s4()).children(does)),
-        };
-        let ground = div()
-            .id("piece")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .rounded(corner())
-            .bg(filled.unwrap_or(look.fill.quiet))
-            .when(filled.is_some(), |el| {
-                el.child(edge_layer(corner(), pane_edge(&look)))
-            })
-            .child(
-                div()
-                    .id("piece-room")
-                    .size_full()
-                    .p(inset())
-                    .flex()
-                    .flex_col()
-                    .when(reads, |el| {
-                        el.overflow_y_scroll().track_scroll(&self.scroll)
-                    })
-                    .when(!reads, |el| {
-                        el.items_center().justify_center().overflow_hidden()
-                    })
-                    .child(shown.flex_none()),
-            );
-        let origin = self.origin;
-        let foot = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
-            .h(Self::origin_high())
-            .px(space::s4())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(size::control_s())
-                    .child(origin.mark),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(space::s8())
+                            .h(file_height())
                             .step(text::label())
                             .text_color(look.ink.primary)
-                            .one_line()
-                            .child(origin.name),
-                    )
-                    .child(
-                        div()
-                            .step(text::small())
-                            .figures()
-                            .text_color(look.ink.tertiary)
-                            .one_line()
-                            .child(origin.facts),
-                    ),
-            )
-            .children(origin.back.map(|back| div().flex_none().child(back)));
+                            .child(mark)
+                            .child(div().min_w_0().one_line().child(name))
+                    }))
+            }
+            PieceLook::Secret => div()
+                .flex()
+                .items_center()
+                .gap(space::s8())
+                .step(text::reading())
+                .text_color(look.ink.secondary)
+                .child(
+                    Glyph::new(Sign::Key)
+                        .size(size::icon_m())
+                        .color(look.ink.secondary),
+                )
+                .child("This looks like a password"),
+        };
         div()
+            .id("piece-room")
+            .absolute()
+            .left_0()
+            .top(inset())
+            .bottom(inset())
+            .w_full()
+            .px(inset())
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(ground)
-            .child(foot)
+            .when(reads, |el| el.overflow_y_scroll().track_scroll(scroll))
+            .when(!reads, |el| {
+                el.items_center().justify_center().overflow_hidden()
+            })
+            .child(shown.flex_none())
+            .into_any_element()
     }
 }

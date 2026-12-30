@@ -1,16 +1,18 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+pub mod adding;
 mod announce;
 pub mod answer;
 mod ask;
+pub mod beside;
 mod button;
 pub mod card;
 mod choice;
 mod coming;
 pub mod companion;
+pub mod composer;
 mod dial;
-mod download;
 pub mod field;
 mod find;
 mod flyout;
@@ -32,7 +34,6 @@ mod row;
 mod scene;
 pub mod session;
 mod setting;
-mod sheets;
 pub mod sidebar;
 mod slide;
 mod slip;
@@ -48,12 +49,11 @@ pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use coming::coming;
 pub use dial::{Dial, DialMark};
-pub use download::DownloadRow;
 pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
-    site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
+    seen, site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
     RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
@@ -65,10 +65,9 @@ use release::Release;
 pub use row::{Fold, Indicators, ListRow, TabRow};
 pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
-pub use sheets::{Sheet, Sheets};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
-pub use tell::TellRow;
+pub use tell::{Reply, TellRow};
 pub use text_field::{SearchField, TextField};
 pub use todo::{Stand, StandButton, StandMark, Weight};
 

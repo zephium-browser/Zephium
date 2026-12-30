@@ -475,10 +475,12 @@ function results(engine, tileLimit) {
       select(link, "[itemprop=publisher],[data-attrid=source],.VuuXrf,.notranslate span")) || select(card, layout.site));
     const site = siteNode && !omit(siteNode) ? words(siteNode, 100, null, hiddenText) : "";
     // Beside its title a video or a post names who made it, where and when.
+    // Among videos only that stands on a line of its own, under what is said.
+    const maker = !page && select(card, ".gqF9jc");
     let beside = "";
     for (let i = 0; !page && !beside && i < 2; i++) {
       let named = false;
-      lines(parts(i ? card : link, 2048), (text) => {
+      lines(parts(maker || (i ? card : link), 2048), (text) => {
         const own = !named && apply(cut, text, [0, 300]) === title;
         if (own) named = true;
         else if (text !== clock && apply(test, /[\p{L}\p{N}]/u, [text]) && beside.length + text.length < 300) beside += (beside && " · ") + text;
@@ -528,7 +530,7 @@ function results(engine, tileLimit) {
       out += '<a href="' + escape(href) + '"><img src="' + escape(picture) + '" alt=""></a>';
     return out;
   }
-  const hits = images || videos ? null : apply(all, doc, [layout.hits]);
+  const hits = images || (videos && engine !== "google") ? null : apply(all, doc, [layout.hits]);
   const mixed = engine === "google" && hits;
   // What a row is, and the widest box that holds no other row.
   function row(hit) {
@@ -581,7 +583,7 @@ function results(engine, tileLimit) {
   };
   room.page = share(room.page, 20);
   room.story = share(room.story, 8);
-  room.video = share(room.video, 6);
+  room.video = share(room.video, videos ? 20 : 6);
   room.post = share(room.post, 8);
   let html = "<main>",
     kept = 0;
@@ -796,6 +798,13 @@ function results(engine, tileLimit) {
     try { answers = answerSnapshot(find, listed, sized, thumb, siteMark); } catch {}
   }
   if (answers) pending = 0;
+  if (images) {
+    let wall = "";
+    try { wall = wallSnapshot(engine, find, lately, omit); } catch {}
+    if (wall) return "0" + html + "</main>" + wall;
+    if (apply(ready, doc, []) !== "complete") pending++;
+  }
+  if (videos && engine === "google" && !kept && apply(ready, doc, []) !== "complete") pending++;
   if (engine === "google" && !images && !videos) {
     const state = apply(ready, doc, []);
     // Pictures and prices come after their rows, and so do the hours of the
@@ -806,7 +815,9 @@ function results(engine, tileLimit) {
       // tell that they are places.
       const named = ":has(.ZhosBf):has(.oYQBg)";
       // Airlines come one after another, and their marks after them.
-      const early = state !== "complete" && (apply(test, /"airline":/, [answers]) ||
+      // What a company sells comes last of all.
+      const house = apply(test, /"id":"kc:\/(?:organization|business)/, [answers]) && !apply(test, /"kind":"goods"/, [answers]);
+      const early = state !== "complete" && (house || apply(test, /"airline":/, [answers]) ||
         find('#search a.ngTNl[href^="/goto?"]' + named) && !find("#search [role=button]" + named));
       if (state === "loading" || undrawn || early || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;

@@ -1,20 +1,31 @@
-//! The launcher: one line and one list over any app. What the words lead to
-//! is worked out in `zephium-find`, what the computer has comes from
+//! The launcher: one line over any app, and what its words lead to below it.
+//! What that is, is worked out in `zephium-find`, what the computer has comes from
 //! `zephium-system`, and what is Zephium's own is done by its owners, or by a
 //! window where only a window can.
 
+mod beside;
 mod copied;
+mod deeds;
 mod draw;
 mod find;
 mod first;
+pub(crate) mod folders;
+mod foot;
 mod front;
+mod give;
 mod hands;
 mod icons;
 mod key;
+mod leaf;
+mod meaning;
+mod notes;
 mod panel;
 #[cfg(test)]
 mod pictures;
 mod piece;
+mod press;
+mod talk;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod under;
@@ -26,43 +37,68 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use futures_util::future::BoxFuture;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, RenderImage, ScrollHandle, SharedString,
     Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use zephium_core::notes::NoteSummary;
+use zephium_core::product::{CardId, ProfileId, ResourceId, Task as Todo, TaskChange};
 use zephium_find::doing::Doing;
 use zephium_find::everywhere::APP;
 use zephium_find::words::Reader;
-use zephium_find::{habits::Moment, Found, Named, Sources, Thing, What};
+use zephium_find::{habits::Moment, Files, Found, Named, Sources, Thing, What};
 use zephium_host::memory::Mind;
+use zephium_host::product::Book;
 use zephium_host::spot::Spot;
 use zephium_search::Quick;
 use zephium_system::Apps;
 use zephium_ui::parts::{Announcer, ButtonKind, Lead};
 
+use crate::shell::places::books::Written;
 use commands::{Change, Here};
 
 pub use crate::shell::over::{
-    commands, due as due_today, reader, task as task_of, today, waiting, wear,
+    commands, due as due_today, reader, task as task_of, today, told as told_of, waiting, wear,
+    work as work_of,
 };
-pub(crate) use key::{again, bind, stands};
-pub use key::{install, Stands};
+pub use folders::remember;
+pub(crate) use folders::Stand;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use key::check_unregistered;
+pub(crate) use key::{
+    again, all as all_keys, give, hear, key_of, left, look_after, may_give, seen_to_work,
+    shown_with, stands, take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
+};
+#[cfg(windows)]
+pub use key::{enabled, saving, when_disabled};
+pub use key::{found as key_found, install, Stands};
 #[cfg(test)]
-pub(crate) use key::{pretend, show};
+pub(crate) use key::{lent, opens_with, pretend, show};
 pub use panel::Panel;
 #[cfg(test)]
 pub(crate) use pictures::made_clips;
 pub(crate) use piece::{said_days, said_size};
+pub use press::{thing, To};
 #[cfg(test)]
 pub(crate) use tests::made_panel;
 
+pub use crate::shell::creature::leads;
+pub use crate::shell::places::books::{Kept, Unsaved};
+pub use tasks::summary;
+
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
-/// The most that is offered before anything is typed.
-const LIKELY: usize = 5;
-/// How many files are remembered between two letters.
-const FILES: usize = 40;
+/// And for how long while it stays open.
+const TOLD: std::time::Duration = std::time::Duration::from_millis(2400);
+/// Apps offered before anything is typed.
+const LIKELY: usize = zephium_ui::parts::launcher::Apps::MANY;
+/// Habits that are looked through for them.
+const HABITS: usize = 64;
+/// How many files are remembered between two letters. On Windows each is a
+/// question of its own.
+const FILES: usize = if cfg!(windows) { 160 } else { 1000 };
 
 /// What the launcher has around it: the person's own things, and what does
 /// with them as it is asked.
@@ -74,6 +110,31 @@ pub trait Around {
     /// Reads the person's things again. What was known serves until then.
     fn refresh(&self, cx: &App);
     fn reader(&self) -> Option<Rc<Reader>>;
+    /// Whose things these are.
+    fn whose(&self) -> Option<ProfileId>;
+    /// Asks the notes for something, or to keep what was written.
+    fn book(&self, call: Book) -> Kept;
+    /// Keeps what was written last, when nobody is there to see to it.
+    fn keep_note(&self, left: Unsaved) -> BoxFuture<'static, Option<NoteSummary>>;
+    fn add_task(&self, task: Todo, cx: &mut App) -> Task<bool>;
+    fn change_task(&self, task: ResourceId, change: TaskChange, cx: &mut App) -> Task<bool>;
+    /// What agents do for the person, and what they are done with.
+    fn works(&self, cx: &App) -> Vec<Work>;
+    /// Asks an agent, and answers with the run it became. Nothing where only
+    /// a window can.
+    fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>>;
+    /// Its answer was read here to the end, so no window has to show it.
+    fn read(&self, run: ResourceId, cx: &mut App);
+    /// How far that run is. Nothing for one that isn't known here.
+    fn told(&self, run: ResourceId, cx: &App) -> Option<Told>;
+    /// No window is open that would show what an agent waits for.
+    fn alone(&self) -> bool {
+        false
+    }
+    /// Calls whenever something may have changed in what agents do.
+    fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription>;
+    /// A page on a workspace, as it is known.
+    fn page(&self, card: CardId, cx: &App) -> Option<Found>;
     /// The name of a workspace that is there.
     fn room(&self, id: zephium_core::product::WorkspaceId) -> Option<String>;
     /// How what a command can change stands now.
@@ -81,11 +142,13 @@ pub trait Around {
     /// Changes it, and answers whether that was done. Nothing when it takes
     /// the person to a window.
     fn change(&self, change: Change, cx: &mut App) -> Option<Task<bool>>;
-    /// A page as it was seen last.
+    /// The top of a page, by which one knows it.
     fn picture(&self, page: &Found, cx: &App) -> Option<Arc<RenderImage>>;
     /// Looks for a kept picture of this page. The answer is `true` when
-    /// [`Self::picture`] has one from now on.
+    /// [`Self::picture`] may have one from now on.
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool>;
+    /// It is closed: nothing that is only looked at is held any longer.
+    fn left(&self);
     /// Where the person was in Zephium, the last place first.
     fn places(&self, cx: &App) -> Vec<Found>;
     fn site_icon(&self, site: &str, cx: &App) -> Option<Arc<RenderImage>>;
@@ -96,11 +159,13 @@ pub trait Around {
     fn due(&self, cx: &App) -> Vec<Found>;
     /// An amount in another currency, by today's rates.
     fn exchanged(&self, words: &str, cx: &mut App) -> Option<Task<Option<Quick>>>;
-    /// Phrases the person's own search engine goes on with.
+    /// Phrases the person's own search engine goes on with. The words go there
+    /// for it, so it is only asked while a search is what they lead to.
     fn phrases(&self, words: &str, cx: &mut App) -> Option<Task<Vec<String>>>;
     fn learn(&self, typed: &str, key: String);
-    /// This came to that. The next time it is there to go on from.
-    fn worked_out(&self, words: String, value: String);
+    /// They worked this amount out here. Its currencies are offered the next
+    /// time.
+    fn was_exchanged(&self, words: String);
     /// A short word of the person's own for this thing; an empty one takes it
     /// away.
     fn give(&self, word: String, key: String, name: String);
@@ -120,6 +185,37 @@ pub struct Question {
     pub answers: Vec<(SharedString, ButtonKind)>,
 }
 
+/// Something an agent does or did for the person.
+#[derive(Clone)]
+pub struct Work {
+    pub run: ResourceId,
+    pub title: SharedString,
+    /// What it does, or what came of it.
+    pub line: SharedString,
+    pub lead: Lead,
+    pub going: bool,
+}
+
+impl PartialEq for Work {
+    fn eq(&self, other: &Self) -> bool {
+        let of = |work: &Self| (work.run, work.going);
+        of(self) == of(other) && self.title == other.title && self.line == other.line
+    }
+}
+
+/// What an agent answered, as far as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    pub words: String,
+    /// What it does now, waits for or failed at.
+    pub line: SharedString,
+    pub going: bool,
+    /// It goes on once the person did something that a window shows.
+    pub waits: bool,
+    /// The pages it read for it.
+    pub pages: Vec<Found>,
+}
+
 /// What Zephium does for the launcher.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deed {
@@ -137,8 +233,6 @@ pub enum Deed {
     /// Something else than opening it.
     With(Box<Found>, Doing),
     Settings(commands::Group),
-    /// The keys of a command, where they are changed.
-    Keys(&'static str),
     /// One of the answers to a question, by its words.
     Answer(SharedString, SharedString),
     See(SharedString),
@@ -184,13 +278,22 @@ pub struct Computer {
     named: RefCell<Arc<Named>>,
     /// The icons of what is offered first, so it opens with them.
     icons: RefCell<icons::Kept>,
+    /// The note they wrote in last, and words that aren't kept yet.
+    left: RefCell<Option<notes::Left>>,
+    owed: RefCell<Vec<notes::Owed>>,
     /// The apps that run, the one in front first.
     running: fn() -> Vec<String>,
     look: Look,
+    /// What the computer's own dictionary says of a word, if it has one.
+    meaning: Option<fn(&str) -> Option<String>>,
+    /// What is in a file, so large. Asked away from the interface.
+    document: fn(&std::path::Path, u32) -> Option<image::RgbaImage>,
+    /// Where the person's own files are.
+    home: Option<std::path::PathBuf>,
 }
 
 /// Looks for files. Asked away from the interface.
-pub type Look = Arc<dyn Fn(&str) -> Vec<zephium_system::File> + Send + Sync>;
+pub type Look = Arc<dyn Fn(&str) -> zephium_system::files::Read + Send + Sync>;
 
 impl Computer {
     pub fn new(apps: Apps, running: fn() -> Vec<String>, look: Look) -> Self {
@@ -205,8 +308,13 @@ impl Computer {
             installed: RefCell::default(),
             named: RefCell::default(),
             icons: RefCell::default(),
+            left: RefCell::default(),
+            owed: RefCell::default(),
             running,
             look,
+            meaning: None,
+            document: zephium_host::documents::picture,
+            home: std::env::home_dir(),
         }
     }
 
@@ -256,7 +364,10 @@ impl Default for Computer {
     fn default() -> Self {
         let look = |words: &str| zephium_system::files::find(words, None, FILES);
         let apps = (!cfg!(windows)).then(Apps::default);
-        Self::with_apps(apps, zephium_system::running, Arc::new(look))
+        Self {
+            meaning: zephium_system::MEANING,
+            ..Self::with_apps(apps, zephium_system::running, Arc::new(look))
+        }
     }
 }
 
@@ -266,13 +377,13 @@ enum At {
     Nowhere,
     /// An answer to what waits.
     Answer(usize),
-    /// What was just copied, and then what is likely done with it.
-    Just(usize),
-    /// One of what is likely wanted now.
-    Likely(usize),
-    /// A task that is due.
-    Due(usize),
+    /// A way to begin, before anything is known.
+    Begin(usize),
     Place(usize),
+    /// One of the apps that are likely wanted now.
+    Likely(usize),
+    /// Something that goes on, waits or comes.
+    Next(usize),
     Row(usize),
 }
 
@@ -291,6 +402,8 @@ pub enum Asked {
     Away,
     /// It is light now, or dark.
     Look(bool),
+    /// The piece below the line is so high from this frame on.
+    Stands(gpui::Pixels),
 }
 impl EventEmitter<Asked> for Launcher {}
 
@@ -302,12 +415,12 @@ pub struct Launcher {
     /// The words before the last letter, while the list goes on from them.
     before: String,
     rows: Vec<Found>,
-    /// Phrases that came for these words, below everything else.
-    phrases: Vec<Found>,
-    /// What stands under very little, before the phrases, and the thing it can
-    /// be done with.
+    /// Below the rows: other figures, then the ways the words can go from
+    /// here, then what else was found.
     under: Vec<Found>,
-    under_of: Option<Found>,
+    /// What came only after the list was there: files, and how the person's
+    /// engine goes on. Nothing moves for it.
+    late: Vec<Found>,
     /// Where the web is searched for the words, if it isn't a row.
     web: Option<String>,
     at: At,
@@ -316,6 +429,8 @@ pub struct Launcher {
     likely: Vec<Found>,
     places: Vec<Found>,
     waits: Vec<Question>,
+    /// The one of them that is asked first.
+    wait: usize,
     /// Since when the question is on screen.
     asked: Instant,
     due: Vec<Found>,
@@ -326,24 +441,53 @@ pub struct Launcher {
     /// What the list is about, when it is about one thing.
     with: Option<with::With>,
     copied: copied::Copied,
+    notes: notes::Notes,
+    tasks: tasks::Tasks,
+    /// An agent's answer is read.
+    talk: Option<talk::Talk>,
+    /// Something gets a key: the next one that is pressed.
+    gives: Option<give::Gives>,
+    works: Vec<Work>,
+    /// What goes on, waits or comes, before anything is typed.
+    next: Vec<first::Next>,
+    /// The person's things were changed here and not read again since.
+    stale: bool,
+    /// Nothing may move.
+    still: bool,
+    /// The key for shortcuts is held, and each thing shows its own.
+    held: bool,
+    holds: Option<Task<()>>,
+    /// What is seen beside the rows.
+    seen: beside::Seen,
+    /// The lower edge of the piece.
+    foot: foot::Foot,
+    /// The system lays its material under both pieces.
+    material: bool,
+    /// A word that is looked up in the computer's own dictionary.
+    meaning: Option<meaning::Meaning>,
     /// The person is asked whether Zephium may paste for them.
     pastes: Option<copied::Pastes>,
     /// The part of history that was just cleared, by its command.
     cleared: Option<&'static str>,
-    files: Named,
+    files: Files,
     folders: HashSet<String>,
     looking: Option<Task<()>>,
     /// The words files are being looked for with, and the ones to go on with.
     looks_for: Option<(String, Option<String>)>,
     coming: Option<Task<()>>,
-    /// Runs until the words rest. The chosen page is shown only then, so that
-    /// nobody sees it come and go while they type.
+    /// Files that come in after the phrases, and how long they wait for them.
+    after: Option<Vec<Found>>,
+    waiting: Option<Task<()>>,
+    /// Runs until the words rest. Pictures and phrases are asked for only then,
+    /// so that nobody sees them come and go while they type.
     rests: Option<Task<()>>,
     /// Looks how something stands that was just asked for.
     settles: Option<Task<()>>,
     /// Something on its way, and what is said about it.
     doing: Option<Task<()>>,
     said: Option<(bool, SharedString)>,
+    /// Until what was done needs no more words.
+    saying: Option<Task<()>>,
     /// What is in front, as it is said to who listens to the screen.
     front: SharedString,
     announcer: Announcer,
@@ -366,6 +510,9 @@ impl Launcher {
         let icons = icons::Icons::new(computer.icons.take());
         let (here, this) = (window.window_handle(), cx.weak_entity());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if cfg!(windows) && event.input_preference == gpui::InputPreference::CharacterInput {
+                return;
+            }
             if window.window_handle() == here
                 && this
                     .update(cx, |this, cx| this.key(&event.keystroke, window, cx))
@@ -374,7 +521,19 @@ impl Launcher {
                 cx.stop_propagation();
             }
         });
-        let subs = vec![cx.subscribe_in(&input, window, Self::input_event), keys];
+        let mut subs = vec![cx.subscribe_in(&input, window, Self::input_event), keys];
+        let this = cx.weak_entity();
+        let news = move |cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.heard(cx));
+            let needs = this.read_with(cx, |this, _| this.needs_window());
+            if needs.unwrap_or_default() {
+                let _ = here.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.show_what_waits(window, cx))
+                });
+            }
+        };
+        subs.extend(around.hear(Box::new(news), cx));
+        subs.push(cx.observe_global_in::<Written>(window, Self::note_written));
         Self {
             here: around.here(cx),
             around,
@@ -382,9 +541,8 @@ impl Launcher {
             typed: String::new(),
             before: String::new(),
             rows: Vec::new(),
-            phrases: Vec::new(),
             under: Vec::new(),
-            under_of: None,
+            late: Vec::new(),
             web: None,
             at: At::Nowhere,
             by_keys: true,
@@ -392,6 +550,7 @@ impl Launcher {
             likely: Vec::new(),
             places: Vec::new(),
             waits: Vec::new(),
+            wait: 0,
             asked: cx.background_executor().now(),
             due: Vec::new(),
             computer,
@@ -399,17 +558,34 @@ impl Launcher {
             commands: Arc::default(),
             with: None,
             copied: copied::Copied::default(),
+            notes: notes::Notes::default(),
+            tasks: tasks::Tasks::default(),
+            talk: None,
+            gives: None,
+            works: Vec::new(),
+            next: Vec::new(),
+            held: false,
+            holds: None,
+            seen: beside::Seen::default(),
+            foot: foot::Foot::default(),
+            material: true,
+            meaning: None,
+            stale: false,
+            still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
             pastes: None,
             cleared: None,
-            files: Named::default(),
+            files: Files::default(),
             folders: HashSet::new(),
             looking: None,
             looks_for: None,
             coming: None,
+            after: None,
+            waiting: None,
             doing: None,
             rests: None,
             settles: None,
             said: None,
+            saying: None,
             front: SharedString::default(),
             announcer: Announcer::default(),
             icons,
@@ -425,21 +601,27 @@ impl Launcher {
         self.write("", window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.running = (self.computer.running)();
-        self.files = Named::default();
+        self.files = Files::default();
         self.around.refresh(cx);
         self.look_around(cx);
         self.read_copied(cx);
         self.offer(cx);
         self.read_apps(cx);
+        self.go_on_writing(window, cx);
         cx.notify();
     }
 
-    /// It is closed: only the first icons are kept for the next time.
-    fn leave(&mut self) {
-        self.keep_figure();
+    /// It is closed: the first icons are kept for the next time, and the note
+    /// that was written in.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.keep_money();
+        self.answer_was_read(cx);
+        self.gives = None;
+        self.put_away(self.notes.is_wide(), cx);
         let first: Vec<_> = self.likely.iter().map(|one| one.what.clone()).collect();
         let kept = self.icons_of(&first);
         self.computer.icons.replace(kept);
+        self.around.left();
     }
 
     /// How what can be changed stands.
@@ -466,6 +648,40 @@ impl Launcher {
         }
     }
 
+    /// What led here, for something else that takes the list. One level never
+    /// lies on another.
+    fn up_from_here(&mut self, cx: &mut Context<Self>) -> Was {
+        self.gives = None;
+        let mut was = self.with.take().and_then(with::With::led);
+        let talked = self.end_talk();
+        self.put_away(false, cx);
+        for led in [
+            talked,
+            self.copied.end(),
+            self.notes.end(),
+            self.tasks.end(),
+        ] {
+            was = led.or(was);
+        }
+        self.stop_looking();
+        was.unwrap_or_else(|| self.was())
+    }
+
+    /// The list is about the notes, the tasks or what was copied.
+    fn is_turned(&self) -> bool {
+        self.copied.level.is_some()
+            || self.notes.is_open()
+            || self.tasks.is_open()
+            || self.talk.is_some()
+    }
+
+    /// Reads what the person has, where it was changed here.
+    fn know_again(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.stale) {
+            self.around.refresh(cx);
+        }
+    }
+
     /// The words, the rows and the place among them are what they were.
     fn be_again(&mut self, was: Was, window: &mut Window, cx: &mut Context<Self>) {
         self.write(&was.typed, window, cx);
@@ -481,11 +697,17 @@ impl Launcher {
     /// The list for the words as they are.
     fn answer(&mut self, cx: &mut Context<Self>) {
         if self.with.is_some() {
-            self.choices();
+            self.choices(cx);
         } else if self.copied.level.is_some() {
             self.pieces();
+        } else if self.notes.is_open() {
+            self.find_notes(cx);
+        } else if self.tasks.is_open() {
+            self.find_tasks();
+        } else if self.talk.is_some() {
+            // The words are the next question.
         } else if self.typed.trim().is_empty() {
-            self.files = Named::default();
+            self.files = Files::default();
             self.offer(cx);
         } else {
             self.find(cx);
@@ -496,7 +718,10 @@ impl Launcher {
     /// The person's things were read again. What is on screen stays as it is
     /// under their finger; the next letter finds the new ones.
     pub fn news(&mut self, cx: &mut Context<Self>) {
-        if !self.knew && self.with.is_none() && self.copied.level.is_none() {
+        self.tasks_came(cx);
+        if self.notes.is_open() {
+            self.notes_came(cx);
+        } else if !self.knew && self.with.is_none() && !self.is_turned() {
             self.answer(cx);
         }
     }
@@ -519,59 +744,70 @@ impl Launcher {
     fn offer(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         self.under.clear();
-        self.under_of = None;
-        self.phrases.clear();
+        self.late.clear();
         self.before.clear();
         self.web = None;
+        self.meaning = None;
+        self.rests = None;
         self.stop_looking();
+        self.wait = 0;
         self.waits = self.around.waits(cx);
         self.asked = cx.background_executor().now();
         self.due = self.around.due(cx);
         self.places = self.around.places(cx);
-        self.places
-            .truncate(zephium_ui::parts::field::under::Glances::MANY);
-        let shown: HashSet<_> = self.places.iter().filter_map(|p| p.key.clone()).collect();
-        // The app they came from is where they are already.
-        let front = self.running.first().map(|id| format!("app:{id}"));
-        let new = |key: &Option<String>| {
-            *key != front && key.as_ref().is_none_or(|key| !shown.contains(key))
-        };
-        let many = self.free_rows().saturating_sub(self.dues_shown());
-        let many = many.min(LIKELY);
-        let mut likely = self.sources(|s| s.likely(many + shown.len() + 1));
-        likely.retain(|one| new(&one.key));
-        if likely.len() < many {
-            // Until habits are known: what runs, then what was used last.
-            let there: HashSet<_> = likely.iter().filter_map(|t| t.key.clone()).collect();
-            let installed = self.computer.installed.borrow().clone();
-            let named = self.computer.named.borrow().clone();
-            let mut used: Vec<_> = installed
-                .iter()
-                .filter(|app| app.used.is_some() && !self.running.contains(&app.id))
-                .collect();
-            used.sort_by_key(|app| app.used);
-            let ids = self.running.iter().skip(1);
-            let more = ids
-                .chain(used.into_iter().map(|app| &app.id))
-                .filter_map(|id| {
-                    let key = format!("app:{id}");
-                    let thing = named.at(&key).filter(|_| !there.contains(&key))?;
-                    Some(Found::from(thing))
-                });
-            likely.extend(more.take(many));
-        }
-        likely.truncate(many);
-        self.likely = likely;
+        self.places.truncate(first::PLACES);
+        self.seen = beside::Seen::default();
+        self.icons.seen_anew();
+        self.see_next(cx);
+        self.likely = self.likely_apps();
         self.knew = !self.likely.is_empty();
-        // Never on an answer: a yes is only given by who went to it.
-        self.at = if !self.likely.is_empty() {
-            At::Likely(0)
-        } else if !self.places.is_empty() {
-            At::Place(0)
+        // Nobody chose anything yet, and least of all an answer: a yes is only
+        // given by who went to it.
+        self.at = if self.is_first_day() {
+            At::Begin(0)
         } else {
             At::Nowhere
         };
         self.by_keys = true;
+    }
+
+    /// The apps of this hour, and until habits are known what runs, what was
+    /// used last, and then all there are.
+    fn likely_apps(&self) -> Vec<Found> {
+        if !self.waits.is_empty() {
+            return Vec::new();
+        }
+        // The app they came from is where they are already.
+        let front = self.running.first().map(|id| format!("app:{id}"));
+        let is_app = |key: &Option<String>| {
+            key.as_ref().is_some_and(|key| key.starts_with("app:")) && *key != front
+        };
+        let mut likely = if self.around.private() {
+            Vec::new()
+        } else {
+            self.sources(|s| s.likely(HABITS))
+        };
+        likely.retain(|one| is_app(&one.key));
+        likely.truncate(LIKELY);
+        let installed = self.computer.installed.borrow().clone();
+        let named = self.computer.named.borrow().clone();
+        let mut used: Vec<_> = installed
+            .iter()
+            .filter(|app| !self.running.contains(&app.id))
+            .collect();
+        used.sort_by_key(|app| app.used.unwrap_or(u32::MAX));
+        let ids = self.running.iter().skip(1);
+        for id in ids.chain(used.into_iter().map(|app| &app.id)) {
+            if likely.len() == LIKELY {
+                break;
+            }
+            let key = format!("app:{id}");
+            let there = likely.iter().any(|one| one.key.as_ref() == Some(&key));
+            if let Some(thing) = named.at(&key).filter(|_| !there) {
+                likely.push(Found::from(thing));
+            }
+        }
+        likely
     }
 
     fn sources<R>(&self, ask: impl FnOnce(&Sources) -> R) -> R {
@@ -580,7 +816,7 @@ impl Launcher {
         let apps = self.computer.named.borrow().clone();
         ask(&Sources {
             memory: Some(&mind.pages),
-            named: &[&apps, &self.commands, &mind.named, &self.files],
+            named: &[&apps, &self.commands, &mind.named, &self.files.named],
             habits: Some(&mind.habits),
             now: Moment::now(),
             here: None,
@@ -604,6 +840,9 @@ impl Launcher {
             return;
         }
         self.typed = typed;
+        self.foot.stays();
+        self.tasks.day = None;
+        self.typed_over_note(cx);
         // What was said is read, and it doesn't close while someone writes.
         if self.said.take().is_some() {
             self.doing = None;
@@ -617,7 +856,7 @@ impl Launcher {
         self.rows
             .get(i)
             .or_else(|| self.under.get(i.checked_sub(own)?))
-            .or_else(|| self.phrases.get(i.checked_sub(under)?))
+            .or_else(|| self.late.get(i.checked_sub(under)?))
     }
 
     /// Nothing is left of it but what was said, and it goes in a moment.
@@ -627,22 +866,18 @@ impl Launcher {
             && self.said.as_ref().is_some_and(|said| said.0)
     }
 
-    fn dues_shown(&self) -> usize {
-        self.due.len().min(if self.free_rows() > 4 { 2 } else { 1 })
-    }
-
     fn many(&self) -> usize {
-        self.rows.len() + self.under.len() + self.phrases.len()
+        self.rows.len() + self.under.len() + self.late.len()
     }
 
     /// What the keys are on, if it is something found.
     fn chosen(&self) -> Option<&Found> {
         match self.at {
             At::Row(i) => self.row(i),
+            At::Next(i) => self.next_thing(i),
             At::Likely(i) => self.likely.get(i),
             At::Place(i) => self.places.get(i),
-            At::Due(i) => self.due.get(i),
-            At::Answer(_) | At::Just(_) | At::Nowhere => None,
+            At::Answer(_) | At::Begin(_) | At::Nowhere => None,
         }
     }
 
@@ -661,19 +896,15 @@ impl Launcher {
 
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         match found.what {
-            What::Do(doing) => {
-                if let Some(of) = self.under_of.clone() {
-                    self.about(of, window, cx);
-                }
-                return self.does(doing, window, cx);
-            }
-            What::Again(words) => {
-                self.keep_figure();
-                self.write(&words, window, cx);
-                self.answer(cx);
-                return;
-            }
+            What::Do(doing) => return self.does(doing, window, cx),
             What::Copied(id) => return self.paste(id, false, window, cx),
+            What::Files => return self.about(found, window, cx),
+            What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
+            What::Run(_) => return self.open_talk(&found, window, cx),
+            What::NewNote(words) => return self.begin_note(&words, window, cx),
+            What::NewTask(_) if self.tasks.is_open() => return self.add_written(window, cx),
+            What::NewTask(words) => return self.keep_task(&words, window, cx),
+            What::Ask(words) => return self.ask_here(words, window, cx),
             _ => {}
         }
         // A search says that nothing these words led to was meant.
@@ -682,7 +913,7 @@ impl Launcher {
             _ => found.key.clone(),
         };
         if let Some(key) = key {
-            self.around.learn(self.typed.trim(), key);
+            self.around.learn(self.led_by(), key);
         }
         match found.what {
             // The app is asked first: on Windows only the program in front
@@ -690,13 +921,13 @@ impl Launcher {
             What::App(id) => {
                 let installed = self.computer.installed.borrow();
                 if let Some(app) = installed.iter().find(|a| a.id == id) {
-                    zephium_system::open_app(app);
+                    crate::outside::open_app(app);
                     cx.emit(Asked::Away);
                     return;
                 }
             }
             What::File(path) => {
-                zephium_system::open_file(&path);
+                crate::outside::open_file(&path);
                 cx.emit(Asked::Away);
                 return;
             }
@@ -707,7 +938,7 @@ impl Launcher {
             }
             What::Command(id) => return self.turn(id, None, window, cx),
             What::Turn(id, want) => return self.turn(id, Some(want), window, cx),
-            What::NewTask(words) => return self.deed(Deed::Task(words), window, cx),
+            What::Note(id) => return self.open_note(id, window, cx),
             what => return self.deed(Deed::Go(what), window, cx),
         }
         self.close(cx);
@@ -726,15 +957,58 @@ impl Launcher {
         let (done, failed) = said(&deed);
         // The words went into it; what else was typed was only to find it.
         let kept_words = matches!(deed, Deed::Note(_) | Deed::Task(_));
+        // Among notes or tasks one goes on with the next.
+        let goes_on = self.notes.is_open() || self.tasks.is_open();
         // Answering what waits takes nobody anywhere.
         let stays = matches!(deed, Deed::Answer(..));
         let Some(kept) = self.around.act(deed, cx) else {
             cx.emit(if stays { Asked::Back } else { Asked::Away });
             return;
         };
+        self.finish(kept, (done, failed), kept_words, goes_on, window, cx);
+    }
+
+    /// Adds these words as a task, on the day that was chosen for it.
+    fn keep_task(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let day = self.tasks.day.filter(|_| !self.around.private());
+        let Some(task) = day.and_then(|_| self.new_task(words)) else {
+            return self.deed(Deed::Task(words.to_owned()), window, cx);
+        };
+        if self.doing.is_none() {
+            let said = said(&Deed::Task(String::new()));
+            let kept = self.around.add_task(task, cx);
+            self.finish(kept, said, true, false, window, cx);
+        }
+    }
+
+    /// Waits for it, and says what came of it.
+    fn finish(
+        &mut self,
+        kept: Task<bool>,
+        (done, failed): (SharedString, &'static str),
+        kept_words: bool,
+        goes_on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.doing = Some(cx.spawn_in(window, async move |this, cx| {
             let kept = kept.await;
             let there = this.update_in(cx, |this, window, cx| {
+                if goes_on {
+                    this.doing = None;
+                    this.stale = true;
+                    if kept {
+                        this.go_back(window, cx);
+                    }
+                    if kept {
+                        this.tell(done.to_string(), cx);
+                    } else {
+                        this.said = Some((false, failed.into()));
+                    }
+                    this.know_again(cx);
+                    cx.notify();
+                    return true;
+                }
                 this.said = Some((kept, if kept { done } else { failed.into() }));
                 if kept && kept_words {
                     // The list stays as it was for this last moment.
@@ -742,8 +1016,9 @@ impl Launcher {
                     this.at = At::Nowhere;
                 }
                 cx.notify();
+                false
             });
-            if there.is_err() {
+            if there.unwrap_or(true) {
                 return;
             }
             cx.background_executor().timer(SAID).await;
@@ -830,7 +1105,7 @@ fn named(apps: &Apps) -> Named {
 /// "Tomorrow" within a sentence; days and months keep their first letter.
 fn in_words(day: &str) -> String {
     match day {
-        "Today" | "Tomorrow" => day.to_lowercase(),
+        "Now" | "Today" | "Tomorrow" | "Yesterday" => day.to_lowercase(),
         _ => day.to_owned(),
     }
 }

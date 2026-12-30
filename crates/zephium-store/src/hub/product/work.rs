@@ -387,7 +387,7 @@ impl Edit<'_> {
                 })?;
                 (row.task, owner, title, cards)
             }
-            Drive::Announce(client, line) => {
+            Drive::Announce(client, line, begun) => {
                 require(bounded(&line, 512) && !line.chars().any(char::is_control))?;
                 limit(
                     db.query_row(
@@ -396,9 +396,22 @@ impl Edit<'_> {
                         |r| r.get::<_, usize>(0),
                     )? < 64,
                 )?;
-                self.start_run(Owner::Agent, line.clone(), vec![])?;
-                let Some(Change::Task(run)) = self.changes.first() else {
-                    return Err(DbError::InvalidQuery);
+                let run = match begun {
+                    Some(run) => {
+                        found(db.execute(
+                            "UPDATE runs SET title=?3,changed=?4 WHERE id=?1 AND context->>'$.workspace'=?2 AND state='running' AND workflow IS NULL",
+                            params![run.to_string(), w.to_string(), line, self.next],
+                        )? == 1)?;
+                        self.changes.push(Change::Task(run));
+                        run
+                    }
+                    None => {
+                        self.start_run(Owner::Agent, line.clone(), vec![], false)?;
+                        let Some(Change::Task(run)) = self.changes.first() else {
+                            return Err(DbError::InvalidQuery);
+                        };
+                        *run
+                    }
                 };
                 db.execute(
                     "INSERT INTO remote_work VALUES(?1,?2,?3+300000,?4,?3)",
@@ -415,7 +428,18 @@ impl Edit<'_> {
                         params![self.now, id.to_string(), w.to_string(), client.to_string()],
                         item,
                     )?;
-                (id, Owner::Agent, row.title, vec![])
+                // What the task is about goes along, as far as it is here.
+                let mut cards = planner::detail(db, self.scope.space, id)?.context.cards;
+                let mut here = db.prepare_cached(
+                    "SELECT 1 FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
+                )?;
+                let mut there = vec![];
+                for card in cards.drain(..) {
+                    if here.exists(params![w.to_string(), card.to_string()])? {
+                        there.push(card);
+                    }
+                }
+                (id, Owner::Agent, row.title, there)
             }
             Drive::Say {
                 client,
@@ -486,7 +510,7 @@ impl Edit<'_> {
         };
         limit(room(db)?)?;
         let (task, owner, title, cards) = start;
-        self.start_run(owner, title, cards)?;
+        self.start_run(owner, title, cards, false)?;
         let run = self
             .changes
             .iter()
@@ -504,6 +528,12 @@ impl Edit<'_> {
 }
 
 impl Edit<'_> {
+    /// Somebody else finished it, and their work is still there.
+    pub(super) fn made_for(&self, task: ResourceId) -> Result<bool> {
+        let sql = "SELECT 1 FROM assignments WHERE task=?1 AND run IS NOT NULL AND state='done'";
+        contains(self.db, sql, task)
+    }
+
     pub(super) fn check_assignment(&self, t: &Task) -> Result<()> {
         let db = self.db;
         let key = t.id.to_string();
@@ -529,12 +559,18 @@ impl Edit<'_> {
                 && t.repeat.is_none()
                 && t.context.watch.is_none(),
         )?;
-        let next = state_of(t.state);
+        let mut next = state_of(t.state);
+        let again = state == Done && next == NeedsYou && run.is_some();
+        if again {
+            next = Review;
+        }
         if state == next || (next == NeedsYou && matches!(state, Review | Failed)) {
             return Ok(());
         }
         require(!matches!(state, Working | NeedsYou) || run.is_none())?;
-        require(matches!(next, Done | Cancelled | Planned) || t.context.owner == Owner::Person)?;
+        require(
+            again || matches!(next, Done | Cancelled | Planned) || t.context.owner == Owner::Person,
+        )?;
         if let Some(run) = run {
             require(
                 next != Planned
@@ -591,12 +627,16 @@ impl ProductEdit<'_> {
                 .execute("DELETE FROM stop_requests", [])
                 .map_err(error)?;
         }
+        // Neither has one that asked something and waits for the answer.
         // A saved conversation waiting to start has no interrupted process.
         // Its fifth field is the conversation, absent on older records.
         let sql = if startup {
             "SELECT w.id,w.space_id,r.id,r.workflow IS NOT NULL OR EXISTS(SELECT 1 FROM remote_work WHERE run=r.id) OR a.client IS NOT NULL OR EXISTS(SELECT 1 FROM outside_runs WHERE id=r.id)
             FROM runs r JOIN live_workspaces w ON w.id=r.context->>'$.workspace' LEFT JOIN assignments a ON a.run=r.id
-            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions))
+            WHERE (r.state IN ('running','needs_you') AND r.id NOT IN (SELECT run FROM outside_questions)
+                   AND NOT (r.state='needs_you' AND EXISTS(SELECT 1 FROM run_checkpoints k
+                       WHERE k.run=r.id AND json_type(CAST(k.body AS TEXT),'$.asks')='object'
+                       AND json_type(CAST(k.body AS TEXT),'$.asks.said') IS NULL)))
                OR (r.state='waiting' AND (r.workflow IS NOT NULL OR EXISTS(
                    SELECT 1 FROM outside_runs WHERE id=r.id
                    AND json_type(body,'$[4].waiting') IS NOT 'object'

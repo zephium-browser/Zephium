@@ -12,6 +12,7 @@ impl Shell {
             Part::new("", self.start_rows(window, cx)),
             Part::new("Pages", self.page_rows(window, cx)),
             Part::new("Downloads", self.saving_rows(cx)),
+            Part::new("Launcher", self.launcher_rows(cx)),
             Part::new("Memory and battery", self.rest_rows(window, cx)),
             Part::new("Language", self.language_rows(cx)),
             Part::new("Import and export", self.data_rows(cx)),

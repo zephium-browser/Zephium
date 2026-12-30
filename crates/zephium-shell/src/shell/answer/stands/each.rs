@@ -184,7 +184,7 @@ impl AnswerLayer {
                 place
                     .filter(|place| !matches!(place, Place::Empty))
                     .map(|_| {
-                        let said = self.value(thing, (table, at, i), (step, ink, rows), on, cx);
+                        let said = self.value(thing, (table, at, i), (step, ink), on, cx);
                         div().min_h(s.at(kept)).child(said).into_any_element()
                     })
             };

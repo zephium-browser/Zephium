@@ -79,6 +79,12 @@ pub(super) fn show(path: &str) -> bool {
     let Some(window) = of(&id).into_iter().next() else {
         return false;
     };
+    bring(window);
+    true
+}
+
+/// Puts this window in front of the others.
+pub(super) fn bring(window: HWND) {
     // SAFETY: a handle whose window has gone is refused.
     unsafe {
         if IsIconic(window).as_bool() {
@@ -87,7 +93,6 @@ pub(super) fn show(path: &str) -> bool {
         // Refused, Windows flashes its button; a second copy would be worse.
         let _ = SetForegroundWindow(window);
     }
-    true
 }
 
 pub fn hide(id: &str) {

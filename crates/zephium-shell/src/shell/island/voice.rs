@@ -34,19 +34,28 @@ impl Shell {
         match voice {
             Voice::Live(line, muted) => base
                 .child(div().min_w_0().flex_1().child(line))
-                .child(
-                    Button::new("live-mute", if muted { "Resume" } else { "Mute" })
-                        .size(ButtonSize::Small)
-                        .on_press(self.on_shell(cx, move |s, _, _| s.mute_live(!muted))),
-                )
+                .when(self.live_open(), |el| {
+                    el.child(
+                        Button::new("live-mute", if muted { "Resume" } else { "Mute" })
+                            .size(ButtonSize::Small)
+                            .on_press(self.on_shell(cx, move |s, _, _| s.mute_live(!muted))),
+                    )
+                })
                 .child(close),
-            Voice::Disconnected(why) => base
+            Voice::Disconnected(why, setting, again) => base
                 .child(label(why))
-                .child(
-                    Button::new("live-retry", "Try again")
+                .child(if setting.is_empty() {
+                    Button::new("live-retry", again)
                         .size(ButtonSize::Small)
-                        .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
-                )
+                        .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx)))
+                } else {
+                    Button::new("live-settings", "Settings")
+                        .size(ButtonSize::Small)
+                        .on_press(self.on_shell(cx, move |s, _, cx| {
+                            s.cancel_voice(cx);
+                            cx.open_url(setting)
+                        }))
+                })
                 .child(close),
             Voice::Listening(line) => base
                 .child(div().min_w_0().flex_1().child(line))
@@ -147,6 +156,7 @@ pub(in crate::shell) fn help(issue: Fault) -> (&'static str, &'static str) {
         Fault::NoMicrophone => ("Connect a microphone or choose one in Sound.", input),
         #[cfg(not(windows))]
         Fault::NoMicrophone => ("Choose an available microphone in Sound.", input),
+        Fault::NotStarted => ("The microphone didn’t start.", ""),
         #[cfg(windows)]
         Fault::MicrophoneBusy => ("Close the other app using the microphone.", ""),
         #[cfg(windows)]

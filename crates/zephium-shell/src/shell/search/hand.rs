@@ -104,11 +104,14 @@ impl SearchLayer {
     }
 
     fn carried_picture(&self, spot: Spot) -> Option<(Still, f32)> {
-        let Spot::Shot(i) = spot else {
-            return None;
+        let still = match spot {
+            Spot::Shot(i) => {
+                let shot = self.sheet()?.shots.get(*self.laid.band.get(i)?)?;
+                self.picture(Some(&shot.picture))
+            }
+            Spot::Piece(i) => self.still_of_piece(self.piece(i)?),
+            _ => return None,
         };
-        let shot = self.sheet()?.shots.get(*self.laid.band.get(i)?)?;
-        let still = self.picture(Some(&shot.picture));
         let Still::Ready { image, .. } = &still else {
             return None;
         };
@@ -188,7 +191,7 @@ impl SearchLayer {
     /// lie over what it says, or over what is next to it.
     pub(super) fn has_hold(&self, spot: Spot, rect: Rect) -> bool {
         let is_large = match spot {
-            Spot::Page(_) | Spot::Shot(_) => true,
+            Spot::Page(_) | Spot::Shot(_) | Spot::Piece(_) => true,
             Spot::Side(g, _) => self
                 .laid
                 .sides
@@ -301,6 +304,7 @@ impl SearchLayer {
         let film = match spot {
             Spot::Side(g, _) => (self.laid.sides.get(g))
                 .is_some_and(|(kind, _)| *kind == super::place::Beside::Clips),
+            Spot::Piece(i) => self.piece(i).is_some_and(|piece| piece.clip.is_some()),
             _ => false,
         };
         let place = if film {

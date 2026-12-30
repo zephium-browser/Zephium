@@ -25,6 +25,7 @@ mod resize;
 mod searches;
 mod services;
 mod sessions;
+mod speaks;
 mod stand;
 mod start;
 mod talk;
@@ -871,13 +872,21 @@ impl<H: Capture> Check<'_, H> {
     }
     async fn browse(&mut self, press_only: bool) -> Result<()> {
         if !press_only {
-            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            self.update(|s, w, cx| s.type_in_field("netflix", w, cx))?;
             self.picture("site-name", None).await?;
             let home = self.update(|s, _, _| {
                 matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
-                    Some(field::Pick::Go(url)) if url == "https://www.amazon.com/")
+                    Some(field::Pick::Go(url) | field::Pick::Site(url)) if url == "https://www.netflix.com/")
             })?;
             ensure!(record("site home selected", home));
+            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            let name = self.update(|s, _, _| {
+                matches!(
+                    s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Search { .. })
+                )
+            })?;
+            record("name searched", name);
             self.update(|s, w, cx| s.type_in_field("coastal walk !videos", w, cx))?;
             self.picture("video-shortcut", None).await?;
             let shortcut = self.update(|s, _, _| {
@@ -1163,6 +1172,14 @@ impl<H: Capture> Check<'_, H> {
 }
 
 async fn live<H: Capture>(check: &mut Check<'_, H>) {
+    if let Ok(stage) = std::env::var("ZEPHIUM_CHECK_TALKS") {
+        let said = check.speaks(&stage).await;
+        if let Err(e) = &said {
+            println!("SEEN {e:#}");
+        }
+        record(&format!("conversation {stage}"), said.is_ok());
+        return;
+    }
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
         for (i, words) in asked.lines().enumerate() {
@@ -1331,7 +1348,9 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // Only the real questions, for work on the agent itself.
-    if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
+    let made =
+        std::env::var("ZEPHIUM_CHECK_TALKS").is_ok_and(|s| ["made", "back", "on"].contains(&&*s));
+    if (made || std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some())
         && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()
     {
         live(&mut check).await;

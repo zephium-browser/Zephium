@@ -66,6 +66,8 @@ pub enum Change {
     Copied,
     /// Throws all of that away.
     ClearCopied,
+    /// A command of the windows has no keys of its own any more.
+    NoKeys(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +96,8 @@ enum Does {
     Computer(fn() -> bool),
     Copied,
     ClearCopied,
+    /// A place of the launcher.
+    NewTask,
 }
 
 struct Own {
@@ -241,6 +245,13 @@ const OWN: &[Own] = &[
         Sign::Delete,
         Does::ClearCopied,
         &["delete what i copied", "forget what i copied"],
+    ),
+    own(
+        "task.new",
+        "New task",
+        Sign::Task,
+        Does::NewTask,
+        &["add a task", "new to do", "create task"],
     ),
     own(
         "agent",
@@ -465,21 +476,21 @@ const OWN: &[Own] = &[
         "computer.lock",
         "Lock the screen",
         Sign::Lock,
-        Does::Computer(zephium_system::lock),
+        Does::Computer(crate::outside::lock),
         &["lock computer", "lock mac", "lock"],
     ),
     own(
         "computer.sleep",
         "Put the computer to sleep",
         Sign::Moon,
-        Does::Computer(zephium_system::sleep),
+        Does::Computer(crate::outside::sleep),
         &["sleep", "suspend", "standby"],
     ),
     own(
         "computer.dark",
         "Turn the display off",
         Sign::Monitor,
-        Does::Computer(zephium_system::display_off),
+        Does::Computer(crate::outside::display_off),
         &["screen off", "sleep display", "display off"],
     ),
 ];
@@ -631,9 +642,9 @@ const SAID: &[Said] = &[
     ),
     (
         "tool.ai",
-        "Ask the agent",
+        "",
         Sign::Agent,
-        &["assistant", "chat", "ai"],
+        &["agent", "assistant", "chat", "ai"],
     ),
     (
         "tool.history",
@@ -657,7 +668,7 @@ const SAID: &[Said] = &[
 ];
 
 /// Only with a page in front do these mean anything.
-fn needs_page(id: &str) -> bool {
+pub fn needs_page(id: &str) -> bool {
     [
         "page.",
         "find.",
@@ -749,14 +760,21 @@ pub fn commands(here: &Here) -> Named {
         let Some(known) = KNOWN.iter().find(|k| k.id == *id) else {
             continue;
         };
-        let detail = if !needs_page(id) {
+        let detail = if matches!(*id, "tool.notes" | "tool.tasks" | "tool.time") {
+            // The computer has something of that name too.
+            "Yours, in Zephium".to_owned()
+        } else if !needs_page(id) {
             String::new()
         } else if let Some(page) = &page {
             page.clone()
         } else {
             continue;
         };
-        let name = if name.is_empty() { known.name } else { name };
+        let name = match (*id, name.is_empty()) {
+            ("tool.ai", _) => crate::shell::creature::ask(),
+            (_, true) => known.name.into(),
+            _ => (*name).into(),
+        };
         let thing = Thing::new(What::Command(known.id), name, 20.).detail(detail);
         all.push(also.iter().fold(thing, |thing, name| thing.also(name)));
     }
@@ -805,6 +823,7 @@ pub fn stand(id: &str, here: &Here) -> Stand {
         | Does::Settings(_)
         | Does::Computer(_)
         | Does::Copied
+        | Does::NewTask
         | Does::ClearCopied => Stand::None,
     }
 }
@@ -879,6 +898,7 @@ pub fn change(id: &str, want: Option<bool>, here: &Here) -> Option<Change> {
         }
         Does::Value(_) | Does::ClearCopied => return None,
         Does::Copied => Change::Copied,
+        Does::NewTask => Change::Window(own.id),
         Does::Map => word(P::Map, "on", "off"),
         Does::Sidebar => word(P::Sidebar, "default", "hidden"),
         Does::Block => Change::Site(SiteAsk::Blocking(turned)),
@@ -904,15 +924,36 @@ pub fn change(id: &str, want: Option<bool>, here: &Here) -> Option<Change> {
     })
 }
 
+/// The id of a command that is there, as it is kept with a key.
+pub fn known(id: &str) -> Option<&'static str> {
+    let own = find(id).map(|own| own.id);
+    let own = own.or_else(|| KNOWN.iter().find(|k| k.id == id).map(|k| k.id));
+    own.or_else(|| {
+        let mut panes = zephium_system::panes().iter();
+        panes.find(|pane| pane.id == id).map(|pane| pane.id)
+    })
+}
+
+/// Whether it can be done with one press from anywhere. The others are only
+/// seen in the launcher, take a choice or throw something away.
+pub fn at_once(id: &str) -> bool {
+    use Does::{Block, Clear, ClearCopied, Map, Switch, Value};
+    let does = find(id).map(|own| own.does);
+    !matches!(
+        does,
+        Some(Switch(_) | Value(_) | Map | Clear(_) | ClearCopied | Block)
+    )
+}
+
 /// Whether it has keys of its own.
-pub fn has_keys(id: &str) -> bool {
+fn has_keys(id: &str) -> bool {
     KNOWN.iter().any(|k| k.id == id)
 }
 
 /// What Return does with one that only is done.
 pub fn verb(id: &str) -> &'static str {
     match find(id).map(|own| own.does) {
-        Some(Does::Settings(_) | Does::Copied) => "Open",
+        Some(Does::Settings(_) | Does::Copied | Does::NewTask) => "Open",
         Some(Does::Clear(_)) => "Clear",
         Some(Does::ClearCopied) => "Clear…",
         Some(Does::Focus) => "Start",

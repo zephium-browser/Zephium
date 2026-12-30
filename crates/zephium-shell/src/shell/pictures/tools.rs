@@ -46,7 +46,7 @@ pub(super) fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
         .collect()
 }
 
-fn seed(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn seed(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| {
         let today = s.today();
         let day = |n: i32| today.add_days(n);
@@ -57,6 +57,11 @@ fn seed(shots: &mut Shots) -> anyhow::Result<()> {
         ]
         .map(|(title, notes)| TaskProject {
             id: ResourceId::generate(),
+            ink: match title {
+                "Home" => 6,
+                "New headphones" => 8,
+                _ => 1,
+            },
             title: title.into(),
             notes: notes.into(),
             headings: if notes.is_empty() {
@@ -170,7 +175,7 @@ fn seed(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// The first page fills the middle.
-fn page(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn page(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         s.quiet(cx);
         let page = s
@@ -184,7 +189,7 @@ fn page(shots: &mut Shots) -> anyhow::Result<()> {
     shots.rest()
 }
 
-fn open(shots: &mut Shots, title: &str) -> anyhow::Result<()> {
+pub(super) fn open(shots: &mut Shots, title: &str) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         if let Some(id) = s.task_named(title) {
             s.open_pin(id, w, cx);
@@ -218,7 +223,6 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         ("08-project", TaskMenu::Project),
         ("09-priority", TaskMenu::Priority),
         ("10-more", TaskMenu::Task),
-        ("10-add", TaskMenu::Add),
     ] {
         shots.bench.update(|s, w, cx| {
             if let Some(id) = s.task_named("Choose the headphones") {
@@ -304,6 +308,193 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("21-agents-work")?;
     Ok(())
+}
+
+/// Everything a task goes through in the card.
+pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+    shots.take("01-empty")?;
+    seed(shots)?;
+    shots.take("02-list")?;
+    shots.bench.update(|s, w, cx| s.write_a_task(w, cx))?;
+    types(shots, "Send the invoice to Maya tomorrow at 3, high")?;
+    shots.take("03-writes")?;
+    let part = |shots: &mut Shots, id: &'static str| {
+        shots.bench.update(|s, w, cx| s.press_part(id, w, cx))
+    };
+    part(shots, "day")?;
+    shots.film("04-unfolds", 8)?;
+    shots.take("05-day")?;
+    part(shots, "list")?;
+    shots.take("06-lists")?;
+    part(shots, "priority")?;
+    shots.take("07-priority")?;
+    press(shots, keys("enter", 1))?;
+    shots.film("08-adds", 10)?;
+    shots.take("09-added")?;
+    press(shots, keys("down", 3))?;
+    shots.take("10-cursor")?;
+    press(shots, keys("x", 1))?;
+    press(shots, keys("shift-down", 2))?;
+    shots.take("11-several")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    press(shots, keys("e", 1))?;
+    shots.film("12-ticks", 14)?;
+    open(shots, "Choose the headphones")?;
+    shots.film("13-opens", 8)?;
+    shots.take("14-open")?;
+    press(shots, keys("down", 1))?;
+    shots.take("15-next")?;
+    press(shots, keys("d", 1))?;
+    shots.take("16-day-menu")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.take("17-back")
+}
+
+/// Presses at a place, or lets go there.
+fn hand(shots: &mut Shots, at: gpui::Point<gpui::Pixels>, down: bool) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let button = gpui::MouseButton::Left;
+            let event = if down {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            };
+            w.dispatch_event(event, cx);
+        })?;
+    Ok(())
+}
+
+/// Carries what is held to a place.
+fn carry(shots: &mut Shots, to: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let moved = gpui::MouseMoveEvent {
+                position: to,
+                pressed_button: Some(gpui::MouseButton::Left),
+                ..Default::default()
+            };
+            w.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        })?;
+    Ok(())
+}
+
+/// All tasks in the middle: the list, one of them open, and the board.
+pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    seed(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.take("01-list")?;
+    let open = |shots: &mut Shots, name: &'static str| {
+        shots.bench.update(|s, w, cx| {
+            if let Some(id) = s.task_named(name) {
+                s.unfold(id, false, w, cx)
+            }
+        })
+    };
+    open(shots, "Choose the headphones")?;
+    shots.film("02-opens", 8)?;
+    shots.take("03-open")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.film("04-closes", 8)?;
+    let middle = |shots: &mut Shots, name: &str| {
+        let seat = shots.bench.read(|s| s.task_seat(name));
+        seat.map(|b| b.center())
+            .ok_or_else(|| anyhow::anyhow!("no place for {name}"))
+    };
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(shots, to)?;
+    shots.film("05-carried", 6)?;
+    shots.take("06-carried")?;
+    hand(shots, to, false)?;
+    shots.film("07-lands", 6)?;
+    shots.take("08-landed")?;
+    shots.bench.update(|s, _, cx| {
+        let dir = std::path::PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+        let file = std::fs::read(dir.join("teenage.png")).ok();
+        let image = file.and_then(|bytes| crate::media::decode(&bytes, 512));
+        let pages = s.cards().iter();
+        let mut pages = pages.filter(|c| matches!(c.kind, CardKind::Page(_)));
+        if let Some((page, image)) = pages.nth(1).map(|c| c.id).zip(image) {
+            s.board.borrow_mut().media.pretend_seen(page, image);
+        }
+        s.tasks_on_board(cx)
+    })?;
+    shots.take("09-board")?;
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+    )?;
+    shots.film("10-carried", 8)?;
+    shots.take("11-carried")?;
+    hand(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+        false,
+    )?;
+    shots.film("12-lands", 8)?;
+    shots.take("13-landed")?;
+    // Onto a day of the week.
+    let from = middle(shots, "Call Leon about the proofs")?;
+    let day = middle(shots, "Choose the headphones")?;
+    let high = middle(shots, "Send the print estimate to Ada")?.y;
+    let day = gpui::point(day.x, high - zephium_ui::tokens::space::s32() * 3.6);
+    let step = zephium_ui::tokens::space::s8();
+    hand(shots, from, true)?;
+    carry(shots, from + gpui::point(step, step))?;
+    shots.rest()?;
+    carry(shots, day)?;
+    shots.film("15-day", 5)?;
+    shots.take("16-day")?;
+    hand(shots, day, false)?;
+    shots.film("17-day-takes", 6)?;
+    shots.take("18-day-took")?;
+    open(shots, "Prepare the winter catalogue")?;
+    shots.take("14-board-open")
 }
 
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
@@ -531,8 +722,6 @@ PAGE
 Try a second proof on *warm white* paper, and look at <https://www.apple.com/iphone/> for the captions.";
 
 fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
-    use zephium_core::notes::NoteCall;
-    use zephium_host::product::Book;
     let notes = [
         "# Paper sizes\nCut four test sheets before Friday. The A2 ones go to the framer.",
         "# Gallery visit with the whole family and everyone who said that they would come along\nThe west wall catches the last light, so the big print goes there and not by the door.",
@@ -542,7 +731,14 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
         "# Lisbon in January\nFly on the 9th, back on the 14th. Alfama is steep with a suitcase.",
         EXHIBITION,
     ];
-    let count = notes.len();
+    keep_notes(shots, &notes)
+}
+
+/// Writes these notes, and waits until the list has them.
+pub(super) fn keep_notes(shots: &mut Shots, notes: &[&str]) -> anyhow::Result<()> {
+    use zephium_core::notes::NoteCall;
+    use zephium_host::product::Book;
+    let count = shots.bench.read(|s| s.notes_listed()) + notes.len();
     shots.bench.update(|s, _, _| {
         let page = s
             .cards()
@@ -561,7 +757,7 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
     for _ in 0..20 {
         shots.rest()?;
         let there = shots.bench.read(|s| s.notes_listed());
-        if there == count {
+        if there >= count {
             return Ok(());
         }
         shots.bench.update(|s, w, cx| s.list_notes_again(w, cx))?;
@@ -636,7 +832,7 @@ pub(super) fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui
     (0..times).filter_map(move |_| gpui::Keystroke::parse(key).ok())
 }
 
-fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
+pub(super) fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
     let keys = lines.chars().map(|c| match c {
         '\n' => gpui::Keystroke {
             key: "enter".into(),
@@ -711,13 +907,22 @@ pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.show_bell(cx))?;
+    shots.take("00-nothing")?;
+    happens(shots)?;
+    shots.take("01-panel")?;
+    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
+    shots.film("02-watching", 4)?;
+    shots.take("03-watching")
+}
+
+/// Something of every kind the bell tells.
+pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::shell::downloads::{Downloading, Got};
     use crate::shell::places::{Outcome, Suggestion, TaskRow, TaskState as At, TasksView};
     use zephium_core::product::{Due, Reminders};
-    field::pages(shots)?;
-    page(shots)?;
-    shots.bench.update(|s, _, cx| s.bring(Panel::Needs, cx))?;
-    shots.take("00-nothing")?;
     shots.bench.update(|s, w, cx| {
         let row = |title: &str, state, detail: &str| TaskRow {
             detail: detail.to_owned().into(),
@@ -812,17 +1017,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
         let watches = watches(s);
         s.pretend_rows(watches, cx);
         w.refresh();
-    })?;
-    shots.take("01-card")?;
-    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
-    shots.film("02-watching", 4)?;
-    shots.bench.update(|s, _, cx| s.fold_watches(true, cx))?;
-    shots.take("03-watching")?;
-    shots.bench.update(|s, _, cx| {
-        s.fold_watches(false, cx);
-        s.split_panel(Panel::Needs, cx);
-    })?;
-    shots.take("04-whole")
+    })
 }
 
 fn watches(

@@ -20,6 +20,8 @@ pub enum Still {
     #[default]
     None,
     Coming,
+    /// It is drawn somewhere else just now, on its way to here or from here.
+    Away,
     Ready {
         image: Arc<RenderImage>,
         /// The tone around a thing photographed alone. It is shown whole on it.
@@ -96,7 +98,14 @@ fn edge(image: &RenderImage, w: usize, h: usize, wide: bool) -> Option<(gpui::Rg
 }
 
 /// Fills its place. What is lost of a whole page is what stands far down on it.
-fn cover(image: Arc<RenderImage>, corner: Pixels, small: Pixels, page: bool) -> impl IntoElement {
+fn cover(
+    image: Arc<RenderImage>,
+    corner: Pixels,
+    small: Pixels,
+    page: bool,
+    fills: bool,
+    most: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |place, _, window, _| {
@@ -108,11 +117,11 @@ fn cover(image: Arc<RenderImage>, corner: Pixels, small: Pixels, page: bool) -> 
             let x = f32::from(place.size.width) / w;
             let y = f32::from(place.size.height) / h;
             let loss = 1. - x.min(y) / x.max(y);
-            let mut fit = !page && loss > LOSS;
+            let mut fit = !page && loss > most;
             let ground = fit.then(|| edge(&image, w as usize, h as usize, x < y));
             if let Some((tone, even)) = ground.flatten() {
                 let is_small = place.size.width.max(place.size.height) <= small;
-                fit = even || !is_small || loss > SMALL_LOSS;
+                fit = even || !fills && (!is_small || loss > SMALL_LOSS);
                 if fit {
                     let tone = Hsla::from(tone);
                     let tone = if even { tone } else { tone.opacity(HINT) };
@@ -147,9 +156,18 @@ pub struct Pane {
     pub scale: Scale,
 }
 
-impl RenderOnce for Pane {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+impl Pane {
+    /// It fills its place, whatever it loses, unless its ground does.
+    pub fn filled(self) -> Filled {
+        Filled(self, LOSS)
+    }
+
+    /// The same, but what stands on an even ground loses nothing of itself.
+    pub fn whole(self) -> Filled {
+        Filled(self, 0.02)
+    }
+
+    fn drawn(self, fills: bool, most: f32, look: &crate::tokens::Look) -> gpui::Div {
         let corner = self.scale.of(self.corner);
         let place = div()
             .relative()
@@ -158,7 +176,7 @@ impl RenderOnce for Pane {
             .rounded(corner)
             .overflow_hidden();
         match self.still {
-            Still::None => place,
+            Still::None | Still::Away => place,
             Still::Coming => place.bg(look.ink.primary.opacity(0.035)),
             Still::Ready {
                 image,
@@ -175,7 +193,8 @@ impl RenderOnce for Pane {
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     None => {
-                        cover(image, corner, self.scale.of(px(SMALL)), false).into_any_element()
+                        let small = self.scale.of(px(SMALL));
+                        cover(image, corner, small, false, fills, most).into_any_element()
                     }
                 };
                 place
@@ -189,9 +208,25 @@ impl RenderOnce for Pane {
                             .bg(ground.unwrap_or(gpui::transparent_black()))
                             .child(shown),
                     )
-                    .child(edge_layer(corner, pane_edge(&look)))
+                    .child(edge_layer(corner, pane_edge(look)))
             }
         }
+    }
+}
+
+impl RenderOnce for Pane {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.drawn(false, LOSS, &cx.look())
+    }
+}
+
+/// A photo in a place of another shape.
+#[derive(IntoElement)]
+pub struct Filled(Pane, f32);
+
+impl RenderOnce for Filled {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0.drawn(true, self.1, &cx.look())
     }
 }
 
@@ -208,7 +243,7 @@ impl RenderOnce for Top {
         div()
             .relative()
             .size_full()
-            .child(cover(self.image, self.corner, px(0.), true))
+            .child(cover(self.image, self.corner, px(0.), true, false, LOSS))
             .child(edge_layer(self.corner, pane_edge(&look)))
     }
 }

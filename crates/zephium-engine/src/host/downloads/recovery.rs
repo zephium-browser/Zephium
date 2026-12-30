@@ -701,6 +701,7 @@ mod tests {
             }),
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         }

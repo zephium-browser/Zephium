@@ -2198,6 +2198,67 @@ async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
 }
 
 #[tokio::test]
+async fn a_session_thrown_away_keeps_its_visits_and_a_private_window_none() {
+    use crate::history::{Find, Found, HistoryAsk, HistoryPage};
+    let (_temp, regular, mut ordinary, w) = open().await;
+    let (dir, _private) = ProfileDirectory::throwaway().unwrap();
+    let private = regular.private(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&private).await.unwrap();
+    let find = async |profile: &Profile, words: &str| -> std::sync::Arc<HistoryPage> {
+        let find = Find {
+            words: words.into(),
+            ..Default::default()
+        };
+        let asked = profile.history.ask(HistoryAsk::Find(find)).unwrap();
+        asked.await.unwrap().unwrap();
+        profile.history.feed().borrow().value.clone()
+    };
+    let words = "Harbour ferry timetable";
+    for (profile, link) in [(&regular, &mut ordinary), (&private, &mut link)] {
+        let card = done(link, page()).await.card.unwrap();
+        let scope = link.current().canvas.scope;
+        let url = "https://example.org/ferry";
+        let history = &profile.history;
+        let visit = history.record(scope, card, url.into(), Found::Otherwise);
+        let visit = visit.unwrap();
+        let named = history.title(visit.clone(), "Ferries".into()).unwrap();
+        let read = history.words(visit, url.into(), words.into()).unwrap();
+        let kept = !profile.private;
+        assert_eq!(named.await.unwrap().is_ok(), kept);
+        assert_eq!(read.await.unwrap().is_ok(), kept);
+        assert_eq!(find(profile, "").await.visits.len(), usize::from(kept));
+        assert_eq!(
+            find(profile, "timetable").await.visits.len(),
+            usize::from(kept)
+        );
+    }
+    let store = private.fixture_store();
+    let row = |id| {
+        let span = zephium_store::VisitSpan {
+            query: String::new(),
+            start: i64::MIN,
+            end: i64::MAX,
+            before: None,
+            limit: 10,
+        };
+        store.visits_by_time(id, span).map(|v| v.len())
+    };
+    assert_eq!(row(private.id()).unwrap(), 0);
+    // It doesn’t even know the other one.
+    assert!(row(regular.id()).is_err());
+    assert_eq!(find(&regular, "").await.visits.len(), 1);
+    for ask in [
+        HistoryAsk::Days(vec![1, 2]),
+        HistoryAsk::More,
+        HistoryAsk::Close,
+    ] {
+        assert!(private.history.ask(ask).unwrap().await.unwrap().is_ok());
+    }
+    assert!(writer.finish().await && private.close().await);
+    assert!(w.finish().await && regular.close().await);
+}
+
+#[tokio::test]
 async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     use crate::bookmarks::BookmarkAsk;
     let (_temp, profile, mut link, writer) = open().await;

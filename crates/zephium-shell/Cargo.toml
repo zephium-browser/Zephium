@@ -22,7 +22,7 @@ check-app = [
     "zephium-page-surface/check-app",
     "zephium-host/watch-check", "zephium-host/migration-check",
     "zephium-search/check-pages",
-    "gpui/test-support", "gpui_platform/test-support", "dep:block2",
+    "gpui/test-support", "gpui_platform/test-support",
     "zephium-host/notice-check",
 ]
 
@@ -62,7 +62,7 @@ anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-block2 = { version = "0.6", optional = true }
+block2 = "0.6"
 mach2 = { version = "0.8.1", optional = true }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
@@ -73,6 +73,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebV
 wry.workspace = true
 gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"] }
 windows-version = "0.1"
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation", "Win32_System_Registry", "Win32_System_DataExchange",
+    "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 serde_json.workspace = true

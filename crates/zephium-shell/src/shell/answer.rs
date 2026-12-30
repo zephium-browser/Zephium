@@ -22,6 +22,7 @@ use super::Shell;
 use crate::model::{CanvasBounds, CardId};
 
 mod after;
+pub(super) use after::in_words;
 mod hands;
 mod layer;
 mod parts;
@@ -37,11 +38,13 @@ mod written;
 
 pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
+pub(in crate::shell) use parts::{ground, photograph};
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
 pub(in crate::shell) use stands::stands_as;
 pub use world::{Listing, Twofold};
+pub(in crate::shell) use written::{told_parts, Stretch};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
 pub type Cite = u16;
@@ -361,7 +364,7 @@ pub enum AnswerIntent {
     OpenSource(CardId),
     /// The finished answer came before the person.
     Seen,
-    /// What they said to what it asked while it works.
+    /// What they said to what it asked, or what it is to go by instead.
     Said(String),
     /// Show everything a search found.
     Search(CardId),
@@ -438,22 +441,13 @@ impl Hit {
     }
 }
 
-#[derive(Clone)]
-pub struct Early {
-    pub words: SharedString,
-    pub url: String,
-    pub title: SharedString,
-}
-
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
     pub hits: Vec<Hit>,
-    /// What a page says outright, while it is still made sure of.
-    pub early: Option<Early>,
-    /// Which way it leans so far, and why.
-    pub leans: Option<SharedString>,
-    /// What it asks them while it goes on.
-    pub asks: Option<SharedString>,
+    /// What it asks them before it begins.
+    pub asks: Option<zephium_host::cards::runs::Asks>,
+    /// What they said to that.
+    pub given: Option<SharedString>,
     /// What is looked for, each in a search of its own.
     pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.

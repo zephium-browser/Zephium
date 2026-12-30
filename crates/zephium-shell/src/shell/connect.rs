@@ -19,6 +19,15 @@ mod workflows;
 pub(super) struct Connected {
     pub(super) watch: super::watch::Watches,
     pub(super) agent: agent::Agent,
+    /// What the canvas had at hand while the chat has the agent.
+    behind: Option<agent::Behind>,
+    /// The canvas is followed now while the chat has the agent. What it asks
+    /// waits until it has the agent itself.
+    aback: bool,
+    /// Asked before the one before it had begun. They come right after it.
+    later: std::collections::VecDeque<agent::Later>,
+    /// What was at work for the chat when it was last heard of.
+    talks: std::collections::HashSet<p::ResourceId>,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
     together: kept::Together,
@@ -76,12 +85,16 @@ impl Shell {
             layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
         });
         let owner = &self.store.state.downloads.value;
-        if owner.loaded {
+        let loaded = owner.loaded;
+        // A background transfer can update the feed before its first page.
+        // That page only emits rows whose revision changed since the update.
+        if loaded || (cfg!(windows) && !owner.rows.is_empty()) {
             self.set_downloads(
                 owner.rows.iter().map(|d| Self::download_row(d)).collect(),
                 cx,
             )
-        } else {
+        }
+        if !loaded {
             self.download_call(
                 String::new(),
                 DownloadCall::List {
@@ -99,6 +112,9 @@ impl Shell {
         self.cancel_voice(cx);
         self.quiet(cx);
         self.connected.agent = Default::default();
+        self.connected.behind = None;
+        self.connected.later.clear();
+        self.connected.talks.clear();
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
         self.connected.watch = Default::default();
@@ -124,8 +140,13 @@ impl Shell {
     }
     pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_agent(window, cx);
+        self.tell_visits(cx);
         self.follow_road(cx);
         self.project_workflow(window, cx);
+        self.find_sight(cx);
+        if self.aside_out() {
+            self.tell_dialogue(cx);
+        }
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_sessions(cx);
@@ -136,6 +157,7 @@ impl Shell {
         self.follow_road(cx);
         self.restore_map(cx);
         self.project_workflow(window, cx);
+        self.find_sight(cx);
         if let Some(id) = self.connected.open_task
             && {
                 let p = &self.store;
@@ -190,6 +212,8 @@ impl Shell {
             D::Cancelling => Got::Stopping,
             D::Finalizing => Got::Finishing,
             D::Paused => Got::Paused,
+            D::PausedRestart if d.can_restart => Got::PausedRestart,
+            D::PausedRestart => Got::NeedsLink,
             D::Held => Got::Held,
             D::Completed => Got::Done,
             D::Cancelled => Got::Stopped,
@@ -259,6 +283,10 @@ impl Shell {
                 if self.connected.replies.contains_key(id.as_ref()) {
                     return;
                 }
+                let taking_pause = self
+                    .downloads
+                    .iter()
+                    .any(|row| row.id == *id && row.got == downloads::Got::PausedRestart);
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 self.downloads(
                     DownloadCall::Restart { id: id.to_string() },
@@ -274,16 +302,29 @@ impl Shell {
                         let reply = rx.await;
                         let _ = weak.update_in(cx, |s, w, cx| {
                             s.connected.replies.remove(&key);
+                            // Taking the address removes the old pause. Its removal
+                            // may reach the list before this reply.
                             if s.store.scope().0 != scope
-                                || !s.downloads.iter().any(|r| r.id.as_ref() == key)
+                                || (!taking_pause
+                                    && !s.downloads.iter().any(|r| r.id.as_ref() == key))
                             {
                                 return;
                             }
-                            if let Ok(DownloadResponse::Restart(url)) = reply {
-                                s.open_from_place(url.0, String::new(), w, cx)
-                            } else {
-                                s.show_panel(Some(places::Panel::Downloads), cx);
-                                s.prompt_address(true, w, cx)
+                            match reply {
+                                Ok(DownloadResponse::Restart(url)) => {
+                                    s.open_from_place(url.into_string(), String::new(), w, cx)
+                                }
+                                Ok(DownloadResponse::Error {
+                                    error: zephium_core::downloads::DownloadError::Source,
+                                }) => {
+                                    let words = "This link can’t be used again. Paste a new one.";
+                                    s.notice(words, cx);
+                                    s.ask_new_link(w, cx)
+                                }
+                                Ok(DownloadResponse::Error { error }) => {
+                                    s.notice(zephium_host::downloads::message(error), cx)
+                                }
+                                _ => s.notice("Couldn’t start the download again.", cx),
                             }
                         });
                     }),

@@ -36,20 +36,16 @@ impl Doer {
         }
     }
     /// Who made it, where that is known.
-    fn maker(&self) -> Option<Maker> {
+    pub(super) fn maker(&self) -> Option<Maker> {
         let Self::Agent(name) = self else {
             return None;
         };
-        let name = name.to_lowercase();
-        let known = [
-            ("claude", Maker::Anthropic),
-            ("codex", Maker::OpenAi),
-            ("gemini", Maker::Google),
-        ];
-        let found = known.into_iter().find(|(word, _)| name.contains(word));
-        found.map(|(_, maker)| maker)
+        (name != UNKNOWN).then(|| super::sessions::maker_of(name))
     }
 }
+
+/// Somebody whose name was never told.
+const UNKNOWN: &str = "Another agent";
 
 /// Where a piece of work stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +73,7 @@ impl At {
             WorkState::Failed => Self::Failed,
         }
     }
-    fn run(self) -> RunState {
+    pub(super) fn run(self) -> RunState {
         match self {
             Self::Planned => RunState::Starting,
             Self::Working => RunState::Working(Turning::Going),
@@ -161,7 +157,7 @@ pub(super) struct Work {
     pub drafts: std::collections::HashMap<ResourceId, Vec<p::PlanStep>>,
     /// The coding agents on this machine, once somebody asked.
     pub coders: Option<Vec<Coder>>,
-    read: Option<gpui::Task<()>>,
+    pub(super) read: Option<gpui::Task<()>>,
     #[cfg(test)]
     pub pretend: Option<Pretend>,
     /// How often a check opened the words beside the name.
@@ -342,9 +338,9 @@ impl Shell {
         };
         match doer {
             p::Doer::Person | p::Doer::Zephium => Doer::Zephium,
-            p::Doer::Coding { agent, .. } => Doer::Agent(
-                Coder::named(agent).map_or_else(|| "Another agent".into(), |c| c.name.into()),
-            ),
+            p::Doer::Coding { agent, .. } => {
+                Doer::Agent(Coder::named(agent).map_or_else(|| UNKNOWN.into(), |c| c.name.into()))
+            }
             p::Doer::Workflow(flow) => {
                 let known = self.store.state.attention.workflows.get(flow);
                 Doer::Workflow(known.map_or_else(|| "A workflow".into(), |w| w.name.clone().into()))
@@ -360,7 +356,7 @@ impl Shell {
                     _ => None,
                 };
                 let name = named.or_else(known);
-                Doer::Agent(name.unwrap_or_else(|| "Another agent".into()))
+                Doer::Agent(name.unwrap_or_else(|| UNKNOWN.into()))
             }
         }
     }
@@ -434,7 +430,7 @@ impl Shell {
                     return;
                 };
                 s.work.spans = page.rows;
-                s.set_program_questions(asked);
+                s.set_program_questions(asked, cx);
                 if let Ok(p::WorkView::Plan(page, _)) = given {
                     s.work.given = page.rows;
                     s.make_room(cx);

@@ -11,8 +11,10 @@ use zephium_core::tasks::TaskStep;
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{
-        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunState, StandButton,
-        StandMark, Typed as _, Weight,
+        adding::{Fact, Field},
+        beside::{dot, thumb},
+        inline, Button, ButtonKind, ButtonSize, Check, Checked, RunState, StandButton, StandMark,
+        Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -83,18 +85,24 @@ impl Shell {
         {
             self.send_plan(editor.base, Edit::Update(editor.task), None, cx);
         }
-        let plan = &mut self.places.planner;
-        if let Some(id) = self
-            .places
-            .hands
-            .tasks
-            .cursor
-            .filter(|_| plan.editor.is_none() && plan.opened_at == At::Tasks)
-        {
-            plan.turns += 1;
-            plan.folded = Some((id, plan.high.get(), plan.turns));
-        }
         cx.notify();
+        true
+    }
+
+    /// Keeps what was written in the open task, which stays until another one
+    /// takes its place.
+    fn settle_opened(&mut self, cx: &mut Context<Self>) -> bool {
+        self.end_step(cx);
+        self.places.planner.giving = None;
+        if self.read_editor(true, cx).is_none() {
+            return false;
+        }
+        if let Some(e) = &mut self.places.planner.editor
+            && std::mem::take(&mut e.dirty)
+        {
+            let (base, task) = (e.base, e.task.clone());
+            self.send_plan(base, Edit::Update(task), None, cx);
+        }
         true
     }
 
@@ -237,9 +245,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.fold_task(cx);
-        if self.places.planner.editor.is_some() {
-            return;
+        let stays = self.places.planner.opened(at).is_some();
+        if !(stays && self.settle_opened(cx)) {
+            self.fold_task(cx);
+            if self.places.planner.editor.is_some() {
+                return;
+            }
         }
         self.places.planner.opened_at = at;
         let scope = self.store.scope().0;
@@ -330,7 +341,6 @@ impl Shell {
         let id = task.id;
         let plan = &mut self.places.planner;
         plan.high.take();
-        plan.folded = None;
         plan.turns += 1;
         let turn = plan.turns;
         if !steps {
@@ -451,7 +461,22 @@ impl Shell {
             .relative()
             .w_full()
             .flex_none()
-            .child(self.opened_card(e, two_lines, window, cx))
+            .child({
+                let close = Button::icon("fold-task", Sign::Close, "Close")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .help_keys("Esc")
+                    .on_press(act(cx, |s, w, cx| {
+                        s.fold_task(cx);
+                        s.focus_opened(w, cx);
+                    }));
+                div().p(space::s8()).child(self.opened_task(
+                    e,
+                    Some(close.into_any_element()),
+                    window,
+                    cx,
+                ))
+            })
             .child({
                 let high = high.clone();
                 gpui::canvas(move |b, _, _| high.set(b.size.height), |_, _, _, _| ())
@@ -461,14 +486,17 @@ impl Shell {
         let card = div()
             .id("opened-task")
             .w_full()
-            .bg(look.tone.raised)
-            // In a list a wide shadow would be cut by its edge.
-            .shadow(look.shadow(if self.places.planner.lies_over() {
-                Depth::Overlay
-            } else {
-                Depth::Control
-            }))
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+            // In a list it is the row itself, grown. Only what lies over
+            // something else is a piece of its own.
+            .map(|el| {
+                if self.places.planner.lies_over() {
+                    el.bg(look.tone.raised)
+                        .shadow(look.shadow(Depth::Overlay))
+                        .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+                } else {
+                    el.bg(look.fill.quiet).rounded(radius::groove())
+                }
+            })
             // Not before the press ends: what is pressed would move away.
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 let menu = s.menu_subject(cx).is_some();
@@ -507,25 +535,20 @@ impl Shell {
             .into_any_element()
     }
 
-    fn opened_card(
+    /// All of one task: what it is called and says, its steps, the pages it
+    /// belongs to, and what is known of it.
+    pub(super) fn opened_task(
         &self,
         e: &Editor,
-        two_lines: bool,
+        end: Option<AnyElement>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
         let id = e.task.id;
         let done = e.task.state.closed();
-        let ticking = self.ticking(id);
-        let step = if two_lines {
-            text::label()
-        } else {
-            zephium_ui::tokens::Step {
-                weight: text::label().weight,
-                ..text::reading()
-            }
-        };
+        let ticking = self.ticking(id, done);
+        let step = text::title();
         // The whole name shows until it is written in.
         let written = gpui::Focusable::focus_handle(e.title.read(cx), cx).is_focused(window);
         let name = if written {
@@ -535,7 +558,11 @@ impl Shell {
                 .id("opened-name")
                 .cursor_text()
                 .step(step)
-                .text_color(look.ink.primary)
+                .text_color(if done {
+                    look.ink.tertiary
+                } else {
+                    look.ink.primary
+                })
                 .child(e.title.read(cx).value())
                 .on_click(cx.listener(|s, _, w, cx| s.write_title(w, cx)))
                 .into_any_element()
@@ -545,9 +572,11 @@ impl Shell {
         let head = div()
             .flex()
             .items_start()
-            .gap(space::s12())
+            .gap(space::s8() + space::s2())
+            .px(space::s8())
+            .pt(space::s6())
             .child(
-                div().h(size::control_s()).flex().items_center().child(
+                div().h(step.line).flex().items_center().child(
                     StandButton::new(
                         "opened-done",
                         format!("Done: {}", e.task.title),
@@ -557,47 +586,158 @@ impl Shell {
                     .on_press(act(cx, move |s, _, cx| s.tick_task(id, done, cx))),
                 ),
             )
-            .child(div().flex_1().min_w_0().py(space::s2()).child(name))
-            .child(
-                Button::icon("fold-task", Sign::Up, "Close")
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .help_keys("Esc")
-                    .on_press(act(cx, |s, w, cx| {
-                        s.fold_task(cx);
-                        s.focus_opened(w, cx);
-                    })),
-            );
-        let body = div()
-            .flex()
-            .flex_col()
-            .pl(size::mark() + space::s12())
-            .gap(space::s8())
-            .child(inline::note(&e.text, "Notes", move |url, _, cx| {
-                let _ = weak.update(cx, |s, _| s.open_page(url, p::Origin::Field));
-            }))
-            .child(self.render_steps(e, cx))
-            .children(self.render_about(e, cx));
+            .child(div().flex_1().min_w_0().child(name))
+            .children(end);
+        let mut about: Vec<_> = self.render_pages(e, cx).into_iter().collect();
+        about.extend(self.render_about(e, cx));
         div()
             .w_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(
+                div()
+                    .px(space::s8())
+                    .pt(space::s6())
+                    .pb(space::s8())
+                    .text_color(look.ink.secondary)
+                    .child(inline::note(&e.text, "Notes", move |url, _, cx| {
+                        let _ = weak.update(cx, |s, _| s.open_page(url, p::Origin::Field));
+                    })),
+            )
+            .child(div().px(space::s8()).child(self.render_steps(e, cx)))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(space::s8())
-                    .px(space::s8())
-                    .pt(space::s6())
-                    .pb(space::s8())
-                    .child(head)
-                    .child(body)
-                    .child(
-                        div()
-                            .pl(size::mark() + space::s12())
-                            .pt(space::s4())
-                            .child(self.render_facts(e, cx)),
-                    ),
+                    .pt(space::s12())
+                    .when(!about.is_empty(), |el| el.pb(space::s12()))
+                    .children(about),
             )
+            .child(self.render_facts(e, cx))
             .into_any_element()
+    }
+
+    /// The pages and the workspace it belongs to, as they were left.
+    fn render_pages(&self, e: &Editor, cx: &Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let context = &e.task.context;
+        let first = context.cards.first().copied();
+        let workspace = context.workspace?;
+        let name = self.name_of_workspace(workspace);
+        let here = self.workspace() == Some(workspace);
+        let mut cards = context.cards.clone();
+        if let Some(Some(kept)) = self.store.previews.get(&workspace) {
+            let pages = kept
+                .cards
+                .iter()
+                .filter(|c| matches!(c.kind, p::CardKind::Page(_)));
+            cards.extend(pages.map(|c| c.id));
+        }
+        let mut seen = std::collections::HashSet::new();
+        cards.retain(|card| seen.insert(*card));
+        // One page says its name, more of them what they are together.
+        let title = match (&name, first) {
+            (_, Some(card)) if cards.len() == 1 => self.page_words(card).0,
+            (Some(name), _) => name.clone().into(),
+            (None, Some(card)) => self.page_words(card).0,
+            (None, None) => return None,
+        };
+        let left = self.store.state.places.visits.get(&workspace).copied();
+        let left = left.or_else(|| {
+            let mut rows = self.store.state.places.active.iter();
+            rows.find(|row| row.id == workspace)?.opened_ms
+        });
+        let left = left.filter(|_| !here).and_then(|ms| {
+            let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+            let day = at.to_zoned(jiff::tz::TimeZone::system()).date();
+            let day: Date = day.to_string().parse().ok()?;
+            Some(words::say_day(day, self.today()).to_lowercase())
+        });
+        let mut said = Vec::new();
+        if cards.len() == 1 {
+            said.extend(name.filter(|name| **name != *title));
+        } else {
+            said.push(format!("{} pages", cards.len()));
+        }
+        said.extend(left.map(|day| format!("left {day}")));
+        let pictures: Vec<_> = {
+            let board = self.board.borrow();
+            let shown = cards.iter().take(3);
+            shown
+                .map(|card| (*card, board.media.clear_picture(*card)))
+                .collect()
+        };
+        let gap = space::s6();
+        let wide = self.places.planner.wide.min(size::menu_wide() * 1.6);
+        let each = (wide - space::s8() * 2. - gap * 2.) / 3.;
+        // Marks alone say no more than the line under them.
+        let any = pictures.iter().any(|(_, picture)| picture.is_some());
+        let row = any.then(|| {
+            div()
+                .flex()
+                .gap(gap)
+                .children(pictures.into_iter().map(|(card, picture)| {
+                    let mark = self.mark_of(card, size::icon_m(), cx);
+                    let round = radius::badge();
+                    thumb(picture, mark, (each, each * 0.66), round, &look)
+                }))
+        });
+        let press = act(cx, move |s, w, cx| {
+            s.fold_task(cx);
+            match first {
+                Some(card) => s.task_card(workspace, card, w, cx),
+                None => s.enter_workspace(workspace, w, cx),
+            }
+        });
+        let mark = first.filter(|_| !any);
+        let mark = mark.map(|card| self.mark_of(card, size::icon_m(), cx));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .p(space::s8())
+                .bg(look.raised.tile)
+                .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+                .children(row)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::s8())
+                        .children(mark)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .one_line()
+                                        .step(text::label())
+                                        .text_color(look.ink.primary)
+                                        .child(title),
+                                )
+                                .when(!said.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .one_line()
+                                            .step(text::small())
+                                            .figures()
+                                            .text_color(look.ink.tertiary)
+                                            .child(said.join(", ")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new("task-continue", if here { "Show" } else { "Continue" })
+                                .size(ButtonSize::Small)
+                                .on_press(press),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_steps(&self, e: &Editor, cx: &Context<Self>) -> AnyElement {
@@ -742,7 +882,7 @@ impl Shell {
         }
     }
 
-    /// The pages it came from, and the work an agent does on it.
+    /// The work somebody else does on it.
     fn render_about(&self, e: &Editor, cx: &Context<Self>) -> Vec<AnyElement> {
         let look = cx.look();
         let mut about = Vec::new();
@@ -785,22 +925,6 @@ impl Shell {
                         .child(detail),
                 )
         };
-        let workspace = e.task.context.workspace;
-        for card in e.task.context.cards.iter().copied().take(4) {
-            let (title, site, icon) = self.page_words(card);
-            let Some(workspace) = workspace else { continue };
-            about.push(
-                plate(format!("about-{card}").into())
-                    .aria_label(format!("{title}, {site}"))
-                    .child(self.page_mark(icon, &site, size::icon_m(), cx))
-                    .child(words(title, site))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.fold_task(cx);
-                        s.task_card(workspace, card, w, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
         let row = self
             .places
             .planner
@@ -832,128 +956,139 @@ impl Shell {
         about
     }
 
-    /// What is known of it, each to press and change. The rest has one place
-    /// to be added from.
+    /// What is known of it, a line for each to press and change. Under them
+    /// what could be said about it as well.
     fn render_facts(&self, e: &Editor, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let today = self.today();
         let t = &e.task;
         let id = t.id;
-        let mut facts = div().flex().flex_wrap().items_center().gap(space::s4());
-        // Where it stands comes from the chip itself, not the pointer.
+        let on = |menu: TaskMenu| self.menu_subject(cx) == Some(Subject::Task(menu));
+        // Where it stands comes from the line itself, not the pointer.
         let open = |menu: TaskMenu| act_at(cx, move |s, _, w, cx| s.task_menu(menu, w, cx));
-        let chip = |menu: TaskMenu, words: String| {
-            Chip::new(menu.key(), words)
-                .flat()
-                .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                .on_open(open(menu))
+        let mut lines: Vec<AnyElement> = Vec::new();
+        let mut could: Vec<AnyElement> = Vec::new();
+        let glyph = |sign: Sign| {
+            let glyph = Glyph::new(sign).size(size::icon_s());
+            glyph.color(look.ink.secondary).into_any_element()
         };
-        let bare = |menu: TaskMenu, sign, name: &'static str| {
-            Button::icon(menu.key(), sign, name)
-                .kind(ButtonKind::Bare)
-                .size(ButtonSize::Small)
-                .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                .on_open(open(menu))
+        let mut line = |menu: TaskMenu, name: &'static str, lead: AnyElement, said: String| {
+            let quiet = said.is_empty();
+            let said = match menu {
+                TaskMenu::Day(_) if quiet => "No day".into(),
+                TaskMenu::Project(_) if quiet => "Inbox".into(),
+                _ => said,
+            };
+            let fact = Fact::new(menu.key(), name, said, open(menu))
+                .lead(lead)
+                .quiet(quiet)
+                .on(on(menu));
+            let fact = self.spot(menu.key(), fact.into_any_element());
+            lines.push(fact.into_any_element());
         };
-        let state = StandMark::new(draw::stand(t.state, false));
-        let menu = TaskMenu::State(id);
-        let mut parts = vec![(
-            menu,
-            Some(
-                chip(menu, draw::say_state(t.state).into())
-                    .picture(state.size(size::icon_s() - space::s2())),
-            ),
-        )];
-        parts.push((
-            TaskMenu::Who(id),
-            self.who_chip(id, cx).map(|chip| {
-                let menu = TaskMenu::Who(id);
-                chip.on(self.menu_subject(cx) == Some(Subject::Task(menu)))
-                    .on_open(open(menu))
-            }),
-        ));
-        let when = match (t.due, &t.due_time) {
-            (Some(day), Some(time)) => Some(format!("{} {time}", words::say_day(day, today))),
-            (Some(day), None) => Some(words::say_day(day, today)),
-            (None, _) if t.plan.someday => Some("Someday".into()),
-            (None, _) => None,
-        };
-        let when = when.map(|when| match &t.repeat {
-            Some(repeat) => format!("{when}, {}", words::say_repeat(repeat).to_lowercase()),
-            None => when,
-        });
-        let menu = TaskMenu::Day(id);
-        parts.push((menu, when.map(|w| chip(menu, w).sign(Sign::Calendar))));
-        let menu = TaskMenu::Deadline(id);
-        let by = t
-            .deadline
-            .map(|d| format!("By {}", words::say_day(d, today)));
-        parts.push((menu, by.map(|by| chip(menu, by).sign(Sign::Bell))));
-        let menu = TaskMenu::Length(id);
-        let takes = t.plan.duration.map(menus::say_minutes);
-        parts.push((menu, takes.map(|m| chip(menu, m).sign(Sign::Clock))));
-        let menu = TaskMenu::Project(id);
-        let mut projects = self.places.planner.projects.iter();
-        let project = projects.find(|p| Some(p.id) == t.project);
-        let project = project.map(|p| chip(menu, p.title.clone()).sign(Sign::Folder));
-        parts.push((menu, project));
-        let menu = TaskMenu::Priority(id);
-        let level = menus::level(t.plan.priority);
-        let priority = (level > 0).then(|| {
-            chip(menu, menus::say_priority(t.plan.priority).into()).picture(Weight::new(level))
-        });
-        parts.push((menu, priority));
-        let menu = TaskMenu::Labels(id);
-        let labels = t.plan.labels.iter().map(|l| format!("#{l}"));
-        let labels = labels.collect::<Vec<_>>().join(" ");
-        parts.push((menu, (!labels.is_empty()).then(|| chip(menu, labels))));
-        let known = |(menu, chip): &(TaskMenu, Option<Chip>)| {
-            chip.is_some() || matches!(menu, TaskMenu::Who(_))
-        };
-        let whole = parts.iter().all(known);
-        for (menu, chip) in parts {
-            match chip {
-                Some(chip) => facts = facts.child(self.spot(menu.key(), chip.into_any_element())),
-                None => {
-                    // Its menu opens from where it is added.
-                    let mut spots = self.places.planner.spots.borrow_mut();
-                    spots.remove(menu.key());
-                }
+        // Given away it is being done, whoever does it.
+        let stands = match t.state {
+            p::TaskState::Inbox | p::TaskState::Ready if self.work.is_away(id) => {
+                p::TaskState::Running
             }
+            state => state,
+        };
+        let mark = StandMark::new(draw::stand(stands, false)).size(size::icon_s());
+        let said = draw::say_state(stands).into();
+        line(TaskMenu::State(id), "Status", mark.into_any_element(), said);
+        let when = match (t.due, &t.due_time) {
+            (Some(day), Some(time)) => format!("{}, {time}", words::say_day(day, today)),
+            (Some(day), None) => words::say_day(day, today),
+            (None, _) if t.plan.someday => "Someday".into(),
+            (None, _) => String::new(),
+        };
+        line(TaskMenu::Day(id), "Day", glyph(Sign::Calendar), when);
+        let mut missing = Vec::new();
+        let by = t.deadline.map(|d| words::say_day(d, today));
+        match by {
+            Some(by) => line(TaskMenu::Deadline(id), "Deadline", glyph(Sign::Warning), by),
+            None => missing.push((TaskMenu::Deadline(id), "Deadline", Sign::Warning)),
         }
-        if !whole {
-            let menu = TaskMenu::Add(id);
-            let add = bare(menu, Sign::Add, "Add a day, a project and more");
-            facts = facts.child(self.spot(menu.key(), add.into_any_element()));
+        match &t.repeat {
+            Some(repeat) => {
+                let said = words::say_repeat(repeat);
+                line(TaskMenu::Repeat(id), "Repeat", glyph(Sign::Reload), said)
+            }
+            None => missing.push((TaskMenu::Repeat(id), "Repeat", Sign::Reload)),
         }
-        let menu = TaskMenu::Task(id);
+        match t.plan.duration {
+            Some(m) => {
+                let said = menus::say_minutes(m);
+                line(TaskMenu::Length(id), "Length", glyph(Sign::Clock), said)
+            }
+            None => missing.push((TaskMenu::Length(id), "Length", Sign::Clock)),
+        }
+        // It rings at its hour by itself.
+        if t.due_time.is_some() {
+            let said = menus::say_remind(reminds(t).unwrap_or(0));
+            line(TaskMenu::Remind(id), "Remind", glyph(Sign::Bell), said);
+        }
+        let (name, lead) = match self.places.planner.list_named(t.project) {
+            Some((name, ink)) => (name.to_string(), dot(ink).into_any_element()),
+            None => (String::new(), glyph(Sign::Inbox)),
+        };
+        line(TaskMenu::Project(id), "List", lead, name);
+        let level = menus::level(t.plan.priority);
+        if level > 0 {
+            let said = menus::say_priority(t.plan.priority).into();
+            let lead = Weight::new(level).into_any_element();
+            line(TaskMenu::Priority(id), "Priority", lead, said);
+        } else {
+            missing.insert(0, (TaskMenu::Priority(id), "Priority", Sign::Bars));
+        }
+        if t.plan.labels.is_empty() {
+            missing.push((TaskMenu::Labels(id), "Label", Sign::Bookmark));
+        } else {
+            let labels: Vec<_> = t.plan.labels.iter().map(|l| format!("#{l}")).collect();
+            let lead = glyph(Sign::Bookmark);
+            line(TaskMenu::Labels(id), "Labels", lead, labels.join(" "));
+        }
         let row = self.places.planner.rows().iter().find(|r| r.id == id);
-        facts
-            .child(div().flex_1())
-            .when(
-                row.is_some_and(|r| r.run.is_none())
-                    && t.state == p::TaskState::Ready
-                    && t.repeat.is_none()
-                    && self.work.item(id).is_none()
-                    && self.others_help(),
-                |el| {
-                    let who = TaskMenu::Who(id);
-                    let give = Button::new("give", "Give it to…")
-                        .size(ButtonSize::Small)
-                        .kind(ButtonKind::Bare)
-                        .sign(Sign::Person)
-                        .on_open(open(who));
-                    el.child(self.spot(who.key(), give.into_any_element()))
-                },
+        if row.is_some_and(|r| r.run.is_none())
+            && t.state == p::TaskState::Ready
+            && t.repeat.is_none()
+            && self.work.item(id).is_none()
+            && self.others_help()
+        {
+            missing.push((TaskMenu::Who(id), "Give to an agent", Sign::Agent));
+        }
+        for (menu, name, sign) in missing {
+            let field = Field::new(menu.key(), sign, name, name)
+                .on(on(menu))
+                .on_open(open(menu));
+            could.push(
+                self.spot(menu.key(), field.into_any_element())
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .children(lines)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::s2())
+                    .pt(space::s8())
+                    .children(could),
             )
-            .child(self.spot(
-                menu.key(),
-                bare(menu, Sign::More, "More").into_any_element(),
-            ))
-            .text_color(look.ink.secondary)
             .on_mouse_down(MouseButton::Left, |_, _, _| {})
             .into_any_element()
     }
+}
+
+/// How long before its hour it rings.
+pub(super) fn reminds(t: &p::Task) -> Option<u16> {
+    t.plan.reminders.iter().find_map(|r| match r {
+        zephium_core::tasks::Reminder::BeforeDue { minutes } => Some(*minutes),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

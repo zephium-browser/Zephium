@@ -173,7 +173,7 @@ impl Shell {
             (first + gap(), wide - ends.1)
         };
         // Never so short that the site can't be read.
-        let width = whole.min((to - from).max(size::field_closed() / 2.));
+        let width = whole.min((to - from).max(size::field_narrow() / 2.));
         let side = if way < 0. {
             let left = (first - width) / 2.;
             left.max(from)

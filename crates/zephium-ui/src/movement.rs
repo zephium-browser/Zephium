@@ -3,12 +3,89 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{px, Pixels};
+use gpui::{
+    px, AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Window,
+};
 
 use crate::tokens::{glint, motion};
 
 /// How often the look file is checked for a new save.
 pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// Keep drawing a departing surface, including its controls, without taking
+/// the pointer. Deferred children start their own prepaint and need this
+/// inside the deferred draw too.
+pub fn pointer_when(active: bool, child: impl IntoElement) -> AnyElement {
+    let child = child.into_any_element();
+    if active {
+        child
+    } else {
+        Leaving(child).into_any_element()
+    }
+}
+
+struct Leaving(AnyElement);
+
+/// Deferred popups and controls tracking a drag outside their bounds need
+/// to know whether the enclosing surface still takes the pointer.
+pub(crate) fn takes_pointer(window: &Window) -> bool {
+    !window.content_mask().bounds.is_empty()
+}
+
+impl Element for Leaving {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        window.with_content_mask(Some(ContentMask::default()), |window| {
+            (self.0.request_layout(window, cx), ())
+        })
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // GPUI clips every hitbox to the mask at registration, including
+        // occlusion, hover, scroll and cursor targets. Paint uses its own mask.
+        window.with_content_mask(Some(ContentMask::default()), |window| {
+            self.0.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
 
 /// A critically damped spring: quick to leave, never past its target.
 #[derive(Clone, Copy, Debug)]

@@ -174,7 +174,7 @@ impl Shell {
     ) {
         let show: Run = Rc::new(|this: &mut Shell, _, cx| {
             this.unsay(cx);
-            this.show_panel(Some(Panel::Bookmarks), cx);
+            this.bring(Panel::Bookmarks, cx);
         });
         self.say(Sign::Bookmark, words, Some(("Show", show)), cx);
     }

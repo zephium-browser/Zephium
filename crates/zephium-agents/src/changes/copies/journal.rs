@@ -350,6 +350,24 @@ impl Shelf {
         clear_archive(&archive)
     }
 
+    /// What was brought in from a copy that is gone can still be taken back,
+    /// under another name, while a new copy stands where the old one was.
+    pub fn set_aside(&self, key: &str, to: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let named =
+            |key: &str| Ok::<_, Error>((self.dir(key)?, self.0.join(format!("undo-{key}"))));
+        let ((_, from), (copy, to)) = (named(key)?, named(to)?);
+        if !from.try_exists()? {
+            return Ok(false);
+        }
+        if copy.try_exists()? || to.try_exists()? {
+            return Err(Error::Invalid);
+        }
+        disk::publish(&from, &to)?;
+        disk::sync_dir(&self.0)?;
+        Ok(true)
+    }
+
     pub fn recover(&self) -> Result<Vec<String>> {
         let _lock = self.lock()?;
         let mut trouble = vec![];

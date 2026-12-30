@@ -104,6 +104,8 @@ pub struct Clips {
     private_panel: Cell<bool>,
     last: Cell<Option<(u64, Instant)>>,
     watches: RefCell<Option<Task<()>>>,
+    #[cfg(windows)]
+    changes: RefCell<Option<async_channel::Receiver<()>>>,
     /// There may be pictures whose words nobody has read.
     unread: Cell<bool>,
     reads: RefCell<Option<Task<()>>>,
@@ -148,6 +150,8 @@ impl Clips {
             private_panel: Cell::new(false),
             last: Cell::new(None),
             watches: RefCell::new(None),
+            #[cfg(windows)]
+            changes: RefCell::default(),
             unread: Cell::new(true),
             reads: RefCell::new(None),
             counted: Rc::default(),
@@ -226,6 +230,13 @@ impl Clips {
         self.last.set(None);
     }
 
+    /// With no workspace there is no page selection to sample. Sleep until
+    /// Windows reports a change. Resume picture indexing with the workspace.
+    #[cfg(windows)]
+    pub fn windowless(&self, changes: Option<async_channel::Receiver<()>>) {
+        self.changes.replace(changes);
+    }
+
     /// Looks at the count as long as it is on, and only at the count.
     fn watch(self: &Rc<Self>, cx: &mut App) {
         if self.stand() != Stand::On {
@@ -244,6 +255,19 @@ impl Clips {
             }) else {
                 return;
             };
+            #[cfg(windows)]
+            let changes = this
+                .upgrade()
+                .and_then(|this| this.changes.borrow().clone());
+            #[cfg(windows)]
+            if let Some(changes) = changes {
+                if changes.recv().await.is_err() {
+                    return;
+                }
+            } else {
+                cx.background_executor().timer(wait).await;
+            }
+            #[cfg(not(windows))]
             cx.background_executor().timer(wait).await;
             let Some(this) = this.upgrade() else { return };
             if this.stand() != Stand::On {
@@ -480,6 +504,12 @@ impl Clips {
             leave_out(history);
             done
         })
+    }
+
+    /// Texts that are kept to be pasted again and again, each with its name
+    /// and the short word for it. It says how many there are now.
+    pub fn bring(&self, all: Vec<(String, String, String)>, cx: &App) -> Task<Option<usize>> {
+        self.ask(cx, move |history| history.bring(all))
     }
 
     /// Words Zephium itself was asked to copy.

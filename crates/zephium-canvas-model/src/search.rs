@@ -4,9 +4,11 @@
 //! Coordinates begin at the column's top left corner.
 
 mod fit;
+pub mod form;
 mod pair;
 mod steps;
 mod stills;
+pub mod wall;
 
 use crate::{Point, Rect};
 pub use fit::{fit, Fit};
@@ -61,7 +63,7 @@ pub const BESIDE: f32 = 40.;
 /// and only their lines end earlier.
 pub const SLIM: f32 = 400.;
 /// Around the search that is open.
-const AROUND: f32 = 32.;
+pub const AROUND: f32 = 32.;
 
 /// How wide the parts of a search are. All searches share it, so each lies
 /// exactly under the last, and all stand whole at their natural size.
@@ -757,6 +759,17 @@ pub enum Spot {
     /// What a page says of one of them: which row, and which of the two.
     Held(usize, usize),
     Foot(usize),
+    /// The picture of the thing itself, which is its own page seen before it
+    /// is opened.
+    Own,
+    /// All there is of one branch.
+    Grow(usize),
+    /// One of all there are, once a branch has grown.
+    Piece(usize),
+    /// Somebody who is in it.
+    Cast(usize),
+    /// What is asked next.
+    Turn(usize),
     /// An earlier search.
     Past(usize),
 }

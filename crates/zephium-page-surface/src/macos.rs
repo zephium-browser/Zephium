@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::oneshot;
-pub use veil::Veil;
+pub use veil::{Hung, Piece, Veil};
 use zephium_engine::Still;
 
 /// The longest a page has to show its new layout before it is seen anyway.

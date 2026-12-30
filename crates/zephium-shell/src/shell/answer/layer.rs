@@ -110,6 +110,8 @@ pub struct AnswerLayer {
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
     /// Where they answer what it asks while it works.
     pub(super) reply: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// What of that the answer went by they put something else in place of.
+    pub(super) changed: Option<String>,
     /// The place in it that is written in.
     pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
@@ -133,6 +135,15 @@ pub(super) struct Sight {
 }
 
 impl Sight {
+    /// Of something that lies on no canvas.
+    pub fn still(width: f32, scale: Scale, look: Look) -> Self {
+        Self {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale,
+            look,
+        }
+    }
     pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
@@ -185,26 +196,32 @@ impl Sight {
 }
 
 impl AnswerLayer {
+    /// The words of an answer that is only told, with the pages they rest on.
+    #[cfg(test)]
+    pub(in crate::shell) fn margin_words(
+        &self,
+        doc: &AnswerView,
+        words: &[zephium_host::cards::runs::Span],
+        cx: &gpui::App,
+    ) -> Vec<zephium_ui::parts::answer::Run> {
+        self.runs(doc, words, &Sight::still(0., Scale(1.), cx.look()))
+    }
+
     pub(in crate::shell) fn margin(
         &mut self,
         doc: &AnswerView,
         width: f32,
         trace: Trace,
-        marks: Vec<Vec<AnyElement>>,
+        (marks, led): (Vec<Vec<AnyElement>>, bool),
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         use zephium_ui::{
             parts::Typed as _,
             tokens::{space, text},
         };
-        let sight = Sight {
-            camera: Camera::default(),
-            view: Rect::new(0., 0., width, width),
-            scale: Scale(1.),
-            look: cx.look(),
-        };
+        let sight = Sight::still(width, Scale(1.), cx.look());
         if let Some(layout) = &doc.stands {
-            return vec![self.column(doc, layout, width, (&sight, &trace), cx)];
+            return vec![self.column(doc, layout, (width, led), (&sight, &trace), cx)];
         }
         if doc.written() {
             return vec![self.paper_of(doc, width, (&sight, &trace), (false, false), cx)];
@@ -252,6 +269,21 @@ impl AnswerLayer {
                 Some(section.into_any_element())
             })
             .collect()
+    }
+
+    /// One stretch of a written answer, where it stands among others as a row
+    /// of a conversation.
+    pub(in crate::shell) fn margin_part(
+        &mut self,
+        doc: &AnswerView,
+        part: (super::Stretch, Option<usize>, Option<&Block>),
+        width: f32,
+        trace: &Trace,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let sight = Sight::still(width, Scale(1.), cx.look());
+        self.free = false;
+        self.stretch(doc, part, width, (&sight, trace), false, cx)
     }
 
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
@@ -320,6 +352,7 @@ impl AnswerLayer {
             seen: false,
             further: None,
             reply: None,
+            changed: None,
             writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -357,9 +390,8 @@ impl AnswerLayer {
             self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
-                early: None,
-                leans: None,
                 asks: None,
+                given: None,
                 threads: vec![],
                 pages: vec![],
                 shows: None,

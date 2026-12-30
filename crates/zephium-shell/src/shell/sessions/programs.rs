@@ -3,10 +3,8 @@
 
 use zephium_core::product::ResourceId;
 use zephium_host::cards::outside::{PersonalAnswer, TaskQuestion};
-use zephium_ui::parts::answer::Scale;
 use zephium_ui::parts::inline::{self, InputEvent, InputState};
-use zephium_ui::parts::session::{Answered, Asked};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Reply};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::asks::{Pick, Question};
@@ -22,6 +20,17 @@ pub(in crate::shell) struct Programs {
     sending: Option<(ResourceId, Task<()>)>,
 }
 
+/// An answer longer than this has a line to itself.
+const SHORT: usize = 30;
+
+/// A question as it stands wherever it is asked.
+pub(in crate::shell) struct Asks {
+    pub words: SharedString,
+    pub answers: Vec<AnyElement>,
+    /// The line to answer in, once it is wanted.
+    pub own: Option<AnyElement>,
+}
+
 impl Shell {
     /// What is asked about this task, or by this run.
     pub(in crate::shell) fn asked_by_program(&self, id: ResourceId) -> Option<&TaskQuestion> {
@@ -35,55 +44,79 @@ impl Shell {
         known.map_or_else(|| "The program".into(), |(_, name)| name)
     }
 
-    pub(in crate::shell) fn set_program_questions(&mut self, asked: Vec<TaskQuestion>) {
+    pub(in crate::shell) fn set_program_questions(
+        &mut self,
+        asked: Vec<TaskQuestion>,
+        cx: &mut Context<Self>,
+    ) {
         let programs = &mut self.working.programs;
         let open = |id: &ResourceId| asked.iter().any(|q| q.id == *id && !q.answered);
         if programs.own.as_ref().is_some_and(|(id, ..)| !open(id)) {
             programs.own = None;
         }
         programs.asked = asked;
+        self.tell_visits(cx);
     }
 
-    /// The question and what it can be answered with.
-    pub(in crate::shell) fn program_card(
+    /// The words of an answer are being written now.
+    pub(in crate::shell) fn writes_answer(&self, question: ResourceId) -> bool {
+        let own = self.working.programs.own.as_ref();
+        own.is_some_and(|(id, ..)| *id == question)
+    }
+
+    /// The question and what it can be answered with. It has no ground of its
+    /// own: it stands in a row, or in the task it is about.
+    pub(in crate::shell) fn program_asks(
         &self,
         id: ResourceId,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<Asks> {
         let asked = self.asked_by_program(id).filter(|q| !q.answered)?;
         let (run, question) = (asked.run, asked.id);
         let shown = Question::from(asked);
         let sends = self.working.programs.sending.is_some();
+        let long = |(name, _): &(SharedString, SharedString)| name.chars().count() > SHORT;
+        let long = shown.choices.iter().any(long);
         let choices = shown.choices.iter().enumerate();
-        let answers = choices.map(|(n, (name, note))| Answered {
-            name: name.clone(),
-            note: note.clone(),
-            // None is better than another, as far as anybody here knows.
-            main: false,
-            key: None,
-            press: (!sends).then(|| {
+        let mut answers: Vec<_> = choices
+            .map(|(n, (name, _))| {
                 let press = self.on_shell(cx, move |s, _, cx| {
                     s.answer_program(run, question, Pick::Choice(n), cx)
                 });
-                std::rc::Rc::new(press) as zephium_ui::parts::Handler
-            }),
-        });
-        let card = Asked {
-            title: shown.words.clone(),
-            exact: SharedString::default(),
-            more: 0,
-            change: false,
-            place: SharedString::default(),
-            facts: SharedString::default(),
-            who: SharedString::default(),
-            claims: SharedString::default(),
-            listed: false,
-            tall: None,
-            answers: answers.collect(),
-            own: Some(self.own_words(run, question, sends, cx)),
-            scale: Scale(1.),
-        };
-        Some(card.into_any_element())
+                let id = SharedString::from(format!("answer-{question}-{n}"));
+                if long {
+                    let reply = Reply::new(id, name.clone()).disabled(sends);
+                    return reply.on_press(press).into_any_element();
+                }
+                Button::new(id, name.clone())
+                    .size(ButtonSize::Small)
+                    .disabled(sends)
+                    .on_press(press)
+                    .into_any_element()
+            })
+            .collect();
+        let own = self.own_words(run, question, sends, cx);
+        if own.is_none() {
+            let write = self.on_shell(cx, move |s, w, cx| s.write_answer(run, question, w, cx));
+            let id = SharedString::from(format!("answer-{question}-own"));
+            // One answer among the others, so it stands as they do.
+            let name = "Something else";
+            answers.push(if long {
+                let reply = Reply::new(id, name).disabled(sends);
+                reply.on_press(write).into_any_element()
+            } else {
+                Button::new(id, name)
+                    .size(ButtonSize::Small)
+                    .disabled(sends)
+                    .on_press(write)
+                    .into_any_element()
+            });
+        }
+        Some(Asks {
+            words: shown.words,
+            answers,
+            own,
+        })
     }
 
     fn own_words(
@@ -92,26 +125,13 @@ impl Shell {
         question: ResourceId,
         sends: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let look = cx.look();
         let own = self.working.programs.own.as_ref();
-        let Some((_, input, _)) = own.filter(|(id, ..)| *id == question) else {
-            let write = self.on_shell(cx, move |s, w, cx| s.write_answer(run, question, w, cx));
-            return div()
-                .flex()
-                .child(
-                    Button::new("own-answer", "Answer in your own words")
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .disabled(sends)
-                        .on_press(write),
-                )
-                .ml(-space::s6())
-                .into_any_element();
-        };
+        let (_, input, _) = own.filter(|(id, ..)| *id == question)?;
         let typed = !input.read(cx).value().trim().is_empty();
         let send = self.on_shell(cx, move |s, _, cx| s.send_written(run, question, cx));
-        div()
+        let own = div()
             .flex()
             .items_center()
             .gap(space::s8())
@@ -133,11 +153,11 @@ impl Shell {
                     .size(ButtonSize::Small)
                     .disabled(!typed || sends)
                     .on_press(send),
-            )
-            .into_any_element()
+            );
+        Some(own.into_any_element())
     }
 
-    fn write_answer(
+    pub(in crate::shell) fn write_answer(
         &mut self,
         run: ResourceId,
         question: ResourceId,
@@ -198,8 +218,14 @@ impl Shell {
                             q.answered = true;
                         }
                     }
-                    Err(why) => s.notice(why.message(), cx),
+                    Err(why) => {
+                        if let Some(card) = s.working.card_of(run) {
+                            s.visit_answered(card, false, cx);
+                        }
+                        s.notice(why.message(), cx);
+                    }
                 }
+                s.tell_visits(cx);
                 cx.notify();
             });
         });

@@ -404,8 +404,11 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         for (id, view) in &self.views {
             if stage.has_view(*id) || tabs.contains(id) {
-                view.download_surface_intent
-                    .store(region.is_some() && tabs.contains(id), Ordering::Release);
+                let shown = region.is_some() && tabs.contains(id);
+                let was_shown = view.download_surface_intent.swap(shown, Ordering::AcqRel);
+                if shown && !was_shown && view.tracks.allowed() {
+                    super::panels::resume(&view.tracks);
+                }
             }
         }
         for id in &tabs {
@@ -730,6 +733,9 @@ impl EngineHost {
                 use wry::WebViewExtWindows;
                 let main = win32_parent(&self.parent);
                 for id in stage.attached_items() {
+                    if let Some(view) = self.views.get(&id) {
+                        view.tracks.leave();
+                    }
                     stage.remove_view(id);
                     if let (Some(view), Some(main)) = (self.views.get(&id), main) {
                         let _ = view.set_visible(false);

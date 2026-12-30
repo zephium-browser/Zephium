@@ -1,11 +1,13 @@
 //! How an answer comes. What was asked stands first, where the answer will be
-//! said. Under it the search branches out: a line for each thing that is
-//! looked for, the pages on it as they are read, and under each what is taken
-//! from it. Once the answer stands, the pages go to its foot.
+//! said. What it has to know from them comes next, and waits. Else the search
+//! branches out under it: a line for each thing that is looked for, the pages
+//! on it as they are read, and under each what is taken from it. Once the
+//! answer stands, the pages go to its foot.
 
 use gpui::Focusable as _;
 use gpui_component::input::{Input, InputEvent};
-use zephium_ui::parts::answer::Scale;
+use zephium_host::cards::runs::Asks;
+use zephium_ui::parts::answer::{Act, Scale};
 use zephium_ui::parts::card;
 use zephium_ui::parts::found::{cables, say, Cable, PageSeen, Still, Taken, Whose};
 use zephium_ui::tokens::{line, radius, size};
@@ -16,12 +18,10 @@ use crate::shell::creature;
 
 /// A question longer than this is set smaller.
 const LONG: usize = 140;
-/// The trunk goes down from the middle of who reads, and what hangs on it
-/// stands this far in.
+/// Where the trunk goes down, and how far in what hangs on it stands.
 const TRUNK: f32 = 12.;
 const IN: f32 = 32.;
-/// How far down the trunk parts, and the middle of the first name under that.
-const PARTS: f32 = 14.;
+/// How far down the middle of a name stands.
 const NAMED: f32 = 24.;
 /// Under a page, and after what was taken from it.
 const UNDER: f32 = 8.;
@@ -32,6 +32,7 @@ const FIRST_LINES: usize = 3;
 const LINES: usize = 2;
 /// How wide the line is in which they answer.
 const REPLY: f32 = 420.;
+const OWN_WORDS: &str = "Or say it in your own words";
 
 /// What is looked for in one place: its name, its pages, and how many more
 /// there are.
@@ -303,7 +304,9 @@ impl AnswerLayer {
     ) -> AnyElement {
         let (s, look) = (sight.scale, sight.look);
         self.settled = look.reduce_motion;
-        let asked = zephium_host::cards::runs::regional(&super::super::after::first_line(&q.words));
+        let asked = super::super::after::first_line(&q.words);
+        let asked = zephium_host::cards::runs::regional(&asked);
+        let asked = super::super::parts::capital(&asked);
         let step = if width >= BOTH && asked.chars().count() <= LONG {
             text::display()
         } else {
@@ -311,100 +314,94 @@ impl AnswerLayer {
         };
         let asked = look::words(asked, step, 4, look.ink.primary, s);
         let asked = self.coming("asked", asked, sight);
-        let early = q.early.as_ref().filter(|_| !q.done && q.leans.is_none());
-        let early = early.map(|early| self.early(early, q, sight, cx));
-        let leans = q.leans.clone().filter(|_| !q.done);
-        let early = early.or_else(|| {
-            // It is said, and not yet a headline.
-            let said = look::words(leans.clone()?, text::lead(), 3, look.ink.primary, s);
-            Some(self.opening(("leans", &leans?), said))
+        let given = q.given.clone().filter(|_| !q.done);
+        let given = given.map(|given| {
+            let said = look::words(given, text::lead(), 3, look.ink.secondary, s);
+            self.opening("given", said)
         });
+        // Once they said it, that stands under the question.
         let asks = q.asks.clone().filter(|_| !q.done);
-        let asks = asks.map(|asks| self.asks_first(asks, sight, cx));
-        let state = self.state(q, sight).map(IntoElement::into_any_element);
-        let ended = state.is_some();
-        let now = state.or_else(|| {
-            let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
-            let step = self.step_now()?;
-            let line = text::lead();
-            let step = look::words(step, line, 1, look.ink.secondary, s);
-            let high = f32::from(line.line.max(size::control_s()));
-            // It makes room together with the pages under it.
-            Some(self.glide(key("now"), width, high, doing(mark, step, s), sight))
-        });
-        let rooted = now.is_some() && !ended;
-        let reads = self.reads_of(q, width, rooted, sight, cx);
-        let over = if rooted { space::s4() } else { space::s16() };
+        let given = given.filter(|_| asks.is_none());
+        let asks = asks.map(|asks| self.asks_first(&asks, sight, cx));
+        let state = self.state(q, sight);
+        let reads = self.reads_of(q, width, sight, cx);
+        let under = |el: AnyElement, room| div().pt(s.of(room)).child(el);
         div()
             .w(s.at(width))
             .flex()
             .flex_col()
             .child(asked)
-            .children(early.map(|early| div().pt(s.of(space::s12())).child(early)))
-            .children(asks.map(|asks| div().pt(s.of(space::s12())).child(asks)))
-            .children(now.map(|now| div().pt(s.of(space::s12())).child(now)))
-            .children(reads.map(|reads| div().pt(s.of(over)).child(reads)))
+            .children(given.map(|given| under(given.into_any_element(), space::s8())))
+            .children(asks.map(|asks| under(asks.into_any_element(), space::s16())))
+            .children(state.map(|state| under(state.into_any_element(), space::s12())))
+            .children(reads.map(|reads| under(reads, space::s16())))
             .into_any_element()
     }
 
-    /// What a page says outright, with the page it stands on, while others
-    /// are read to be sure of it.
-    fn early(
-        &mut self,
-        early: &Early,
-        q: &QuestionCard,
-        sight: &Sight,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// What only they know. Until they press an answer or say it in their own
+    /// words, nothing goes on.
+    fn asks_first(&mut self, asks: &Asks, sight: &Sight, cx: &mut Context<Self>) -> Div {
         let (s, look) = (sight.scale, sight.look);
-        let site = crate::media::site(&early.url).unwrap_or_default();
-        let icon = q.hits.iter().find(|h| h.url == early.url);
-        let icon = icon.and_then(|hit| hit.icon.clone());
-        let go = self.lead_to(early.url.clone(), cx);
-        let from = div()
-            .id("early-from")
-            .role(gpui::Role::Link)
-            .aria_label(format!("Open {}", early.title))
-            .flex()
-            .items_center()
-            .gap(s.of(space::s6()))
-            .cursor_pointer()
-            .child(look::site_mark(icon, &site, 16., &look, s))
-            .child(look::words(site, text::small(), 1, look.ink.tertiary, s))
-            .tab_index(0)
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                go(window, cx);
-            });
-        let said = look::words(early.words.clone(), text::heading(), 2, look.ink.primary, s);
+        let mark = creature::small(creature::State::Asks, s.of(size::control_s()));
+        let ink = match asks.waits() {
+            true => look.ink.primary,
+            false => look.ink.secondary,
+        };
+        let says = look::words(asks.question.clone(), text::lead(), 3, ink, s);
+        let answers = asks.answers.iter().filter(|_| asks.waits());
+        let answers = answers.enumerate().map(|(n, answer)| {
+            let words = answer.clone();
+            let press = self.act(cx, move |_, cx| cx.emit(AnswerIntent::Said(words.clone())));
+            Act::new(answer.clone(), press).draw(("their-answer", n), &look, s)
+        });
+        let answers: Vec<_> = answers.collect();
+        let field = (asks.waits()).then(|| self.line_for(OWN_WORDS, sight, cx));
+        let said = asks.said.clone();
+        let said = said.map(|said| look::words(said, text::lead(), 3, look.ink.primary, s));
+        let answers = asks.waits().then(|| {
+            let line = div().flex().flex_wrap().gap(s.of(space::s8()));
+            line.children(answers)
+        });
         let both = div()
             .flex()
-            .flex_col()
             .items_start()
-            .gap(s.of(space::s6()))
-            .child(said)
-            .child(from);
-        self.opening(("early", &early.words), both)
+            .gap(s.at(IN - TRUNK * 2.))
+            .child(mark)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(s.of(space::s12()))
+                    .child(says)
+                    .children(said)
+                    .children(answers)
+                    .children(field),
+            );
+        self.opening(("asks", &asks.question), both)
     }
 
-    /// What only they know, asked while the work goes on, and the line they
-    /// say it in.
-    fn asks_first(&mut self, asks: SharedString, sight: &Sight, cx: &mut Context<Self>) -> Div {
+    /// The line they say something to it in.
+    pub(super) fn line_for(
+        &mut self,
+        says: &'static str,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let (s, look) = (sight.scale, sight.look);
         let step = text::reading();
-        let mark = creature::small(creature::State::Asks, s.of(size::control_s()));
-        let says = look::words(asks.clone(), text::lead(), 3, look.ink.primary, s);
         let line = match &self.reply {
             Some((state, _)) => gpui::Styled::h(Input::new(state), s.of(step.line))
                 .appearance(false)
                 .px_0()
                 .py_0()
                 .text_size(s.step(step).size)
-                .aria_label(asks.clone())
+                .aria_label(says)
                 .into_any_element(),
-            None => look::words("Your answer", step, 1, look.ink.tertiary, s).into_any_element(),
+            None => look::words(says, step, 1, look.ink.tertiary, s).into_any_element(),
         };
-        let field = div()
+        div()
             .id("reply")
             .w(s.at(REPLY))
             .max_w_full()
@@ -417,38 +414,61 @@ impl AnswerLayer {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.focus_reply(window, cx);
+                this.focus_reply(None, window, cx);
             }))
-            .child(line);
-        let both = div()
-            .flex()
-            .items_start()
-            .gap(s.at(IN - TRUNK * 2.))
-            .child(mark)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(s.of(space::s8()))
-                    .child(says)
-                    .child(field),
-            );
-        self.opening(("asks", &asks), both)
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && this.doc.is_some() {
+                    cx.stop_propagation();
+                    this.reply = None;
+                    cx.notify();
+                }
+            }))
+            .child(line)
     }
 
-    fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets them put something else in place of what it took for granted.
+    pub(super) fn go_by_another(
+        &mut self,
+        from: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply = None;
+        self.changed = Some(from.clone());
+        self.focus_reply(Some(from), window, cx);
+    }
+
+    /// Puts the keyboard into it. `from` is what stands there to be changed,
+    /// where it is not empty.
+    pub(super) fn focus_reply(
+        &mut self,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was = from.clone();
         let (state, _) = self.reply.get_or_insert_with(|| {
-            let state = cx.new(|cx| InputState::new(window, cx).placeholder("Your answer"));
-            let sub = cx.subscribe_in(&state, window, |_, state, e, window, cx| {
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(OWN_WORDS)
+                    .default_value(from.unwrap_or_default())
+            });
+            let sub = cx.subscribe_in(&state, window, move |this, state, e, _, cx| {
                 if !matches!(e, InputEvent::PressEnter { .. }) {
                     return cx.notify();
                 }
                 let words = state.read(cx).value().trim().to_owned();
-                if !words.is_empty() && words.len() <= zephium_host::cards::runs::MOST_WORDS {
-                    state.update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.emit(AnswerIntent::Said(words));
+                if words.is_empty() || words.len() > zephium_host::cards::runs::MOST_WORDS {
+                    return;
+                }
+                this.reply = None;
+                match &was {
+                    Some(was) if *was == words => cx.notify(),
+                    Some(was) => {
+                        let words = format!("Not “{was}”, but “{words}”.");
+                        cx.emit(AnswerIntent::Said(words));
+                    }
+                    None => cx.emit(AnswerIntent::Said(words)),
                 }
             });
             (state, sub)
@@ -457,23 +477,22 @@ impl AnswerLayer {
         cx.notify();
     }
 
+    /// They answered, and it is not asked again.
+    pub(in crate::shell) fn answered_with(&mut self, words: SharedString, cx: &mut Context<Self>) {
+        self.reply = None;
+        let asks = self.question.as_mut().and_then(|q| q.asks.as_mut());
+        if let Some(asks) = asks.filter(|asks| asks.waits()) {
+            asks.said = Some(words.into());
+        }
+        cx.notify();
+    }
+
     /// The same while the answer is being said over it.
     pub(super) fn still_reads(&mut self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (s, look) = (on.sight.scale, on.sight.look);
-        let now = on.doc.next.clone().map(|step| {
-            let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
-            let step = look::words(step, text::lead(), 1, look.ink.secondary, s);
-            doing(mark, step, s)
-        });
         let q = self.question.take();
-        let reads = (q.as_ref()).and_then(|q| self.reads_of(q, on.width, true, on.sight, cx));
+        let reads = (q.as_ref()).and_then(|q| self.reads_of(q, on.width, on.sight, cx));
         self.question = q;
-        let both = div()
-            .flex()
-            .flex_col()
-            .children(now)
-            .children(reads.map(|reads| div().pt(s.of(space::s4())).child(reads)));
-        Some(both.into_any_element())
+        reads
     }
 
     /// The search as it branches out, in a place of its own that moves as one.
@@ -481,12 +500,11 @@ impl AnswerLayer {
         &mut self,
         q: &QuestionCard,
         width: f32,
-        rooted: bool,
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.reads.open.clear();
-        let (el, high) = self.branches(q, width, rooted, None, sight, cx)?;
+        let (el, high) = self.branches(q, width, None, sight, cx)?;
         (self.reads.on, self.reads.left) = (true, None);
         Some(self.glide(key("reads"), width, high, el, sight))
     }
@@ -510,7 +528,7 @@ impl AnswerLayer {
         let at = self.spots.borrow().of(key("reads"))?;
         let from = self.paper()?.origin;
         let q = self.question.take()?;
-        let gone = self.branches(&q, width, false, Some(1. - part), sight, cx);
+        let gone = self.branches(&q, width, Some(1. - part), sight, cx);
         self.question = Some(q);
         let (el, high) = gone?;
         let s = sight.scale;
@@ -529,7 +547,6 @@ impl AnswerLayer {
         &mut self,
         q: &QuestionCard,
         width: f32,
-        rooted: bool,
         goes: Option<f32>,
         sight: &Sight,
         cx: &mut Context<Self>,
@@ -552,15 +569,8 @@ impl AnswerLayer {
             let trunk = x + TRUNK;
             let mut y = 0.;
             let mut from = Vec::new();
-            if rooted {
-                from.extend([Point::new(TRUNK, 0.), Point::new(TRUNK, PARTS)]);
-                from.push(Point::new(trunk, PARTS));
-                y = PARTS;
-            }
             for group in lane {
-                if group.name.is_empty() {
-                    y += if rooted { NEAR } else { 0. };
-                } else {
+                if !group.name.is_empty() {
                     let mid = y + NAMED - NEAR + 9.;
                     let at = Point::new(trunk, mid);
                     let part = self.came(("branch", &group.name));
@@ -829,27 +839,6 @@ impl AnswerLayer {
             .then(|| self.paper())
             .flatten()
     }
-
-    /// What the run does right now, in words.
-    pub(in super::super) fn step_now(&self) -> Option<SharedString> {
-        Some(match self.now.as_ref().map(|n| &n.1)? {
-            Now::Working(step) => step.clone(),
-            Now::Starting => "Getting started".into(),
-            Now::Stopping => "Stopping".into(),
-            Now::NeedsPage(_) => "Waiting for a page to open".into(),
-            _ => return None,
-        })
-    }
-}
-
-/// Who is at work and what it does, over the lines that go down from it.
-fn doing(who: impl IntoElement, step: impl IntoElement, s: Scale) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(s.at(IN - TRUNK * 2.))
-        .child(who)
-        .child(step)
 }
 
 fn place(at: Rect, s: Scale) -> Div {
@@ -935,9 +924,8 @@ mod tests {
             shows: hits[2].card,
             threads: vec!["One".into(), "Two".into()],
             hits,
-            leans: None,
-            early: None,
             asks: None,
+            given: None,
             pages: vec![],
             at: Point::new(0., 0.),
             words: "".into(),

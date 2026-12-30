@@ -309,3 +309,41 @@ fn cost_of_a_letter() {
         );
     }
 }
+
+/// Our own place stands with the program of its name, whoever is opened more
+/// comes first, and a file comes after both.
+#[test]
+fn a_program_and_our_place_of_one_name_stand_together() {
+    let mut person = Person::new();
+    let id = ResourceId::generate;
+    person.named.0.extend([
+        Thing::new(What::Command("notes"), "Notes", 20.).also("my notes"),
+        Thing::new(What::Command("time"), "Time", 20.).also("calendar"),
+        Thing::new(What::App("calendar".into()), "Calendar", 84.),
+        Thing::new(What::Note(id()), "Notes from the harbour", 14.),
+        Thing::new(What::File("/x/notes".into()), "notes", 20.),
+        Thing::new(What::File("/x/calendar.csv".into()), "calendar.csv", 20.),
+    ]);
+    let whats = |person: &Person, words| {
+        let rows = person.list(words).rows;
+        rows.into_iter().map(|row| row.what).collect::<Vec<_>>()
+    };
+    let (program, ours) = (What::App("notes".into()), What::Command("notes"));
+    for words in ["not", "note", "notes"] {
+        let rows = whats(&person, words);
+        let at = rows.iter().position(|row| *row == program).unwrap();
+        assert!(at == 0 || words != "notes");
+        assert_eq!(rows.get(at + 1), Some(&ours), "{words}");
+        let note = rows.iter().position(|row| matches!(row, What::Note(_)));
+        let file = rows.iter().position(|row| matches!(row, What::File(_)));
+        assert!(note < file, "{words}");
+    }
+    let rows = whats(&person, "calendar");
+    let both = [What::App("calendar".into()), What::Command("time")];
+    assert_eq!(rows[..2], both);
+    for _ in 0..2 {
+        person.habits.learn("no", "do:notes", NOW);
+    }
+    person.habits.learn("notes", "app:notes", NOW);
+    assert_eq!(whats(&person, "notes")[..2], [ours, program]);
+}

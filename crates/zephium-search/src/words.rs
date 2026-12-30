@@ -159,25 +159,62 @@ pub fn asked(query: &str, mode: Mode) -> (String, Option<f32>) {
     }
 }
 
-/// `words` the way titles write them: "macbook air m5" is "MacBook Air M5".
-pub fn spelled<'a>(words: &str, titles: impl Iterator<Item = &'a str>) -> String {
-    let mut seen: HashMap<String, HashMap<&str, usize>> = HashMap::new();
-    for title in titles {
+/// `words` the way pages write them: "macbook air m5" is "MacBook Air M5". A
+/// headline in English writes every word large, so a plain large letter only
+/// counts where sentences have it too, or where none has the word at all and
+/// `words` are a name, not a wish like "headphones for flights".
+pub fn spelled<'a>(
+    words: &str,
+    titles: impl Iterator<Item = &'a str>,
+    told: impl Iterator<Item = &'a str>,
+) -> String {
+    type Seen<'a> = HashMap<String, HashMap<&'a str, usize>>;
+    let (mut in_titles, mut in_text): (Seen, Seen) = Default::default();
+    let mut read = |text: &'a str, is_title: bool| {
+        let small = |w: &&str| w.len() >= 4 && w.starts_with(char::is_lowercase);
+        let as_heading = is_title && text.split(' ').filter(small).count() < 2;
         let mut counted = std::collections::HashSet::new();
-        for word in title.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+        let mut begins = true;
+        for word in text.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+            let from = word.as_ptr() as usize - text.as_ptr() as usize;
+            let (before, after) = (&text[..from], &text[from + word.len()..]);
+            let first = std::mem::replace(&mut begins, after.starts_with(['.', ':', '?']));
+            // A part of an address is always small.
+            let goes_on = |c: char| c.is_alphanumeric() || c == '/';
+            if before.ends_with('/')
+                || after
+                    .strip_prefix(['.', '/'])
+                    .is_some_and(|a| a.starts_with(goes_on))
+            {
+                continue;
+            }
             let word = word.trim_matches('-');
             let key = word.to_lowercase();
             if word.is_empty() || !counted.insert(key.clone()) {
+                begins |= word.is_empty() && first;
                 continue;
             }
-            let as_is = seen.entry(key).or_default();
-            *as_is.entry(word).or_default() += 1;
+            let is_own = word.chars().skip(1).any(char::is_uppercase);
+            let seen = match is_own || !(first || as_heading) {
+                true => &mut in_text,
+                false => &mut in_titles,
+            };
+            *seen.entry(key).or_default().entry(word).or_default() += 1;
         }
-    }
+    };
+    titles.for_each(|title| read(title, true));
+    told.for_each(|text| read(text, false));
+    let is_wish = |word: &str| ["for", "how", "best", "with", "without"].contains(&word);
+    let is_name = !words.split(' ').any(is_wish);
     let one = |word: &str| {
-        let forms = seen.get(&word.to_lowercase())?;
-        let best = forms.iter().max_by_key(|(w, n)| (**n, **w))?;
-        Some((*best.0).to_owned())
+        let key = word.to_lowercase();
+        let titled = || in_titles.get(&key).filter(|_| is_name);
+        let forms = in_text.get(&key).or_else(titled)?;
+        let (best, count) = forms.iter().max_by_key(|(w, n)| (**n, **w))?;
+        // One passage may be made of headings.
+        let is_own = best.chars().skip(1).any(char::is_uppercase);
+        let is_small = !best.starts_with(char::is_uppercase);
+        (is_name || is_own || is_small || *count > 1).then(|| (*best).to_owned())
     };
     let words = words.split(' ').map(|w| one(w).unwrap_or(w.to_owned()));
     words.collect::<Vec<_>>().join(" ")
@@ -188,7 +225,7 @@ pub fn host(url: &Url) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
-/// The name of a site without its ending: "raycast" of "www.raycast.com".
+/// The name of a site without its ending: "figma" of "www.figma.com".
 pub fn label(url: &Url) -> &str {
     let host = host(url);
     let mut parts = host.rsplit('.');
@@ -254,4 +291,31 @@ pub fn junk(title: &str) -> bool {
         || title.starts_with("www.")
         || title.starts_with("http")
         || title.starts_with(|c: char| !c.is_alphanumeric() && !"\"'“‘$€£¿¡(".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_headline_takes_its_letters_from_sentences() {
+        let titles = [
+            "The Best Headphones for Flights in 2026",
+            "Apple MacBook Air M5 Review: The Best Laptop",
+            "Where to Eat Sushi in Kraków",
+        ];
+        let told = [
+            "Our favourite headphones for long flights are light. Headphones that fold take less room.",
+            "We tried every place for sushi in Kraków.",
+            "1. Wave Pro 2: Best Wired One For Long Haul Trips",
+        ];
+        let write = |words| super::spelled(words, titles.into_iter(), told.into_iter());
+        assert_eq!(
+            write("best headphones for flights"),
+            "best headphones for flights"
+        );
+        assert_eq!(write("sushi kraków"), "sushi Kraków");
+        assert_eq!(write("best laptop review"), "best laptop review");
+        assert_eq!(write("headphones for trips"), "headphones for trips");
+        // Nobody wrote these in a sentence, or everybody writes them so.
+        assert_eq!(write("macbook air review"), "MacBook Air Review");
+    }
 }

@@ -72,6 +72,7 @@ impl Shell {
         let corner = self.tools.corner;
         Layout {
             window: gpui::size(gpui::px(w), gpui::px(h)),
+            card: self.tools.width(),
             corner: (corner > gpui::px(0.)).then_some(corner),
             out: self.tools.out.part(),
             kept: self.tools.kept.part(),
@@ -95,6 +96,7 @@ impl Shell {
         Layout {
             kept: self.tools.kept.goal(),
             agent: self.aside_goal(),
+            card: self.tools.settled_width(),
             ..self.layout()
         }
         .well()
@@ -109,6 +111,60 @@ impl Shell {
             let by = zephium_canvas::model::Point::new(by, 0.);
             self.stay_at_rest(|this, cx| this.canvas.update(cx, |c, _| c.bear(by)), cx);
         }
+    }
+
+    /// Where the view is or is going, and what of the canvas is seen there
+    /// from one side to the other.
+    pub(super) fn seen_across(&self, cx: &gpui::App) -> (Camera, Vec<Rect>) {
+        let (now, area) = (self.canvas.read(cx).heading(), self.area());
+        let mut all = self.lies(cx);
+        // What came before it may be out of sight.
+        all.extend(self.answer_bounds(cx));
+        all.retain(|world| camera::sees_across(now, *world, area));
+        (now, all)
+    }
+
+    /// The agent takes a part of the canvas. What was in sight stays in sight,
+    /// and the view goes back once there is room again and nobody moved it.
+    pub(super) fn give_way(
+        &mut self,
+        open: bool,
+        (from, sight): (Camera, Vec<Rect>),
+        cx: &mut Context<Self>,
+    ) {
+        let gave = self.gave_way.take();
+        // What it came to rest at finds its new place by itself.
+        if self.place != Place::Canvas || self.is_at_rest(cx) {
+            return;
+        }
+        let to = if open {
+            let canvas = self.canvas.read(cx);
+            let mut now = canvas.heading();
+            if !canvas.travelling() {
+                // It is taken along a frame at a time while the side slides.
+                let rest = f32::from(self.settled_well().size.width - self.held.width) / 2.;
+                now = Camera::new(now.center + Point::new(rest / now.zoom(), 0.), now.zoom());
+            }
+            let to = camera::make_room(now, &sight, self.area());
+            if super::rest::same(now, to) {
+                return;
+            }
+            self.gave_way = Some((to, from));
+            to
+        } else {
+            match gave.filter(|(to, _)| super::rest::same(*to, from)) {
+                Some((_, back)) => back,
+                None => return,
+            }
+        };
+        let there = self.before_sides(to);
+        self.canvas.update(cx, |c, cx| {
+            c.glide(to, cx);
+            // One that is there at once goes along with the side.
+            if !c.travelling() {
+                c.set_camera(there, cx);
+            }
+        });
     }
 
     /// The same while the side slides. A window that changes its size keeps
@@ -423,6 +479,47 @@ impl Shell {
             .filter(|_| self.cards().is_empty() && !covered);
         let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
+        self.unsure = true;
+    }
+
+    /// Where everything lies that the canvas shows.
+    fn lies(&self, cx: &gpui::App) -> Vec<Rect> {
+        let search = self.search.read(cx);
+        (self.cards().iter())
+            .filter(|c| self.laid(c))
+            .map(|c| self.surroundings(c.id).map_or(c.bounds.rect(), |s| s.1))
+            .chain(self.answer_layer.read(cx).span(cx))
+            .chain(self.connected.workflow.rect)
+            .chain(search.bounds())
+            .chain(search.open_bounds())
+            .chain(self.day_rect())
+            .collect()
+    }
+
+    /// Goes to what is nearest once where the view was left turns out to be
+    /// empty. Answers come after the cards, so it waits for them. One that goes
+    /// on from another is put elsewhere after a restart, and is what they saw.
+    pub(super) fn find_sight(&mut self, cx: &mut Context<Self>) {
+        if !self.unsure || self.place != Place::Canvas {
+            return;
+        }
+        if self.canvas.read(cx).touched() {
+            self.unsure = false;
+            return;
+        }
+        if self.looks_for_answer() {
+            return;
+        }
+        self.unsure = false;
+        let all = self.lies(cx);
+        let now = self.canvas.read(cx).camera();
+        let Some(to) = camera::found(now, &all, self.area()) else {
+            return;
+        };
+        if self.answer_bounds(cx).is_some() {
+            return self.come_to(Asked::Answer, Some(Duration::ZERO), cx);
+        }
+        self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
     }
 
     /// A workspace comes in from where it stands in the list, seen from the
@@ -591,31 +688,30 @@ impl Shell {
         });
     }
 
-    /// Whether the open page can be seen from the view it was opened from.
-    pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
-        self.card(id).is_some_and(|card| {
-            matches!(card.kind, crate::model::CardKind::Page(_))
-                && self
-                    .canvas
-                    .read(cx)
-                    .home()
-                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
-        })
-    }
-
-    /// Leaves the open card for a view that shows it among its neighbours,
-    /// or beside the day when it is the first one there.
-    pub(super) fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let area = self.area();
-        let alone = self.cards().len() == 1;
-        let target = self.surroundings(id).and_then(|(card, near)| {
-            let before = self.canvas.read(cx).home()?;
-            let beside = self.beside_day(card).filter(|_| alone);
-            Some(beside.unwrap_or_else(|| camera::landing(before, card, near, area)))
-        });
-        self.canvas.update(cx, |c, cx| match target {
-            Some(to) => c.back_to(to, cx),
-            None => c.back(cx),
-        });
+    /// Whoever leaves the open card comes back to what they saw before it.
+    /// Where nothing is there any more, this is the view of the last thing
+    /// that is somewhere.
+    pub(super) fn view_without(&self, open: CardId, cx: &gpui::App) -> Option<Camera> {
+        let (home, area) = (self.canvas.read(cx).home()?, self.area());
+        let gone = self.remove_after.filter(|id| *id == open);
+        let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
+        let laid = cards().filter(|card| self.laid(card));
+        let mut there = (laid.map(|card| card.bounds.rect()))
+            .chain(self.answer_layer.read(cx).span(cx))
+            .chain(self.connected.workflow.rect)
+            .chain(self.search.read(cx).taken())
+            .chain(self.day_rect());
+        if there.any(|world| camera::sees(home, world, area)) {
+            return None;
+        }
+        let last = cards().max_by_key(|card| card.changed);
+        let of_card = last
+            .filter(|card| self.laid(card))
+            .and_then(|card| self.surroundings(card.id))
+            .map(|(card, near)| camera::landing(home, card, near, area));
+        of_card
+            .or_else(|| self.stands(Asked::Search, cx))
+            .or_else(|| self.stands(Asked::Answer, cx))
+            .or_else(|| self.day_view())
     }
 }

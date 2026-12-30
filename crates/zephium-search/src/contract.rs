@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Extra, Result};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zephium_core::{navigation, product::bounded};
@@ -70,6 +70,8 @@ pub enum Depth {
     #[default]
     Engine,
     Deeper,
+    /// The engine, and beside it one thing of the service's.
+    With(Extra),
 }
 
 impl Request {

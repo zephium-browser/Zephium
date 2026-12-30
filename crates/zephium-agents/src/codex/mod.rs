@@ -290,7 +290,13 @@ pub(crate) fn body(v: &V) -> ItemBody {
                             from: cap(from, 4096),
                         }),
                     };
-                    file(dest.unwrap_or(from), kind, field(&f["diff"], TEXT))
+                    let diff = field(&f["diff"], TEXT);
+                    let diff = match kind {
+                        FileChangeKind::Add => whole('+', &diff),
+                        FileChangeKind::Delete => whole('-', &diff),
+                        _ => diff,
+                    };
+                    file(dest.unwrap_or(from), kind, diff)
                 })
                 .collect(),
         },
@@ -561,6 +567,24 @@ fn decision(v: &V) -> Option<RequestOption> {
         _ => return None,
     })
 }
+/// A file that came or went as a change of all its lines. It is told as its
+/// words alone, and some of these may look like lines of a change.
+fn whole(sign: char, words: &str) -> String {
+    let lines = words.lines().count();
+    let mut out = match sign {
+        '+' => format!("@@ -0,0 +1,{lines} @@\n"),
+        _ => format!("@@ -1,{lines} +0,0 @@\n"),
+    };
+    if words.starts_with(out.trim_end()) {
+        return words.to_owned();
+    }
+    for line in words.lines() {
+        out.push(sign);
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
 fn scope_path(path: &str) -> bool {
     !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
 }
@@ -622,6 +646,30 @@ pub(crate) fn scope_edit(request: &mut Request, d: &Driver, history: &crate::his
             .retain(|o| matches!(o.kind, OptionKind::Deny | OptionKind::Cancel));
     }
 }
+/// Whether a question is about its command and nothing else: no way out to the
+/// network, no more rights, and nothing that is not known here.
+fn alone(p: &V) -> bool {
+    let known = [
+        "availableDecisions",
+        "command",
+        "commandActions",
+        "cwd",
+        "itemId",
+        "proposedExecpolicyAmendment",
+        "reason",
+        "startedAtMs",
+        "threadId",
+        "turnId",
+    ];
+    p.as_object().is_some_and(|all| {
+        all.iter().all(|(key, value)| match key.as_str() {
+            "kind" => value == "command",
+            // Elsewhere than on this computer the folder is another one.
+            "environmentId" => value.is_null() || value == "local",
+            key => value.is_null() || known.contains(&key),
+        })
+    })
+}
 async fn request(
     d: &mut Driver,
     link: &mut Link,
@@ -657,6 +705,7 @@ async fn request(
                     command: field(&p["command"], TEXT),
                     cwd: field(&p["cwd"], 4096),
                     reason,
+                    alone: alone(p),
                 },
                 opts,
             )
@@ -762,6 +811,52 @@ pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_is_new_or_gone_changes_in_all_its_lines() {
+        let words = "<style>\n  a { top: 0 }\n- one\n+++ two\n--- three\n\n</style>\n";
+        let told = |kind: &str| {
+            let change = json!({"path": "a.html", "kind": {"type": kind}, "diff": words});
+            match body(&json!({"type": "fileChange", "changes": [change]})) {
+                ItemBody::FileChange { files } => files[0].clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (came, went) = (told("add"), told("delete"));
+        assert_eq!((came.added, came.removed), (7, 0));
+        assert_eq!((went.added, went.removed), (0, 7));
+        let lines = came.diff.lines().skip(1);
+        assert!(lines.eq(words.lines().map(|l| format!("+{l}"))));
+    }
+
+    #[test]
+    fn a_question_that_carries_more_than_its_command_is_not_alone() {
+        let asks = |more: V| {
+            let mut p = json!({
+                "threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1,
+                "command": "ls", "cwd": "/a", "commandActions": [], "reason": "To look",
+                "approvalId": null, "environmentId": null, "networkApprovalContext": null,
+                "proposedExecpolicyAmendment": ["ls"], "proposedNetworkPolicyAmendments": null,
+            });
+            for (key, value) in more.as_object().unwrap() {
+                p[key] = value.clone();
+            }
+            alone(&p)
+        };
+        assert!(asks(json!({})));
+        assert!(asks(json!({"kind": "command", "environmentId": "local"})));
+        for more in [
+            json!({"kind": "stdin"}),
+            json!({"approvalId": "a"}),
+            json!({"environmentId": "far"}),
+            json!({"networkApprovalContext": {"host": "a.example", "protocol": "https"}}),
+            json!({"proposedNetworkPolicyAmendments": []}),
+            json!({"additionalPermissions": {"fileSystem": {"read": ["/"]}}}),
+            json!({"whatComesLater": false}),
+        ] {
+            assert!(!asks(more.clone()), "{more}");
+        }
+    }
 
     #[test]
     fn what_goes_along_is_not_shown_as_said() {

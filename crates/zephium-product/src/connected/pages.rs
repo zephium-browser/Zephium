@@ -100,12 +100,20 @@ fn shown(text: &str, name: &str, find: Option<&str>, from: Option<u32>) -> Told<
     })
 }
 
-fn written(found: &workspace::Found) -> String {
+/// A page's words as one text.
+pub fn written(found: &workspace::Found) -> String {
     let mut text = String::new();
     if let Some(day) = &found.dated {
         text.push_str(&format!("Dated {day}\n"));
     }
-    for p in &found.passages {
+    text.push_str(&written_out(found.passages.iter().cloned()));
+    text
+}
+
+/// The words of a page one under the other, as far as they are fit to be read.
+pub fn written_out(passages: impl Iterator<Item = workspace::Passage>) -> String {
+    let mut text = String::new();
+    for p in passages {
         if !safe(&p.text, 65_536) {
             continue;
         }
@@ -409,7 +417,7 @@ impl WorkspaceControl {
                     card.id,
                     Effect::Enter,
                     format!("https://{site}/"),
-                    site.clone(),
+                    (site.clone(), None),
                 )
                 .await?;
             if !yes {
@@ -509,7 +517,7 @@ impl WorkspaceControl {
                         authority::Decision::Allowed => false,
                         authority::Decision::NeedsYou(effect) => {
                             let target = action.target.clone();
-                            let preview = line(&action.preview, 512);
+                            let preview = (line(&action.preview, 512), action.cost.clone());
                             if !self
                                 .ask(
                                     at.execution.name(),

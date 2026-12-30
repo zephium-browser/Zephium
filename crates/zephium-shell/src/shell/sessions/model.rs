@@ -1,19 +1,17 @@
 //! One piece of work of a coding agent, kept as it is told.
 
-use std::rc::Rc;
-
 use gpui::SharedString;
 use zephium_host::cards::outside::asks as commands;
 use zephium_host::cards::outside::protocol::{
     self as agent, FileChangeKind, Item, ItemBody, ItemStatus, SessionEvent, State, TurnId,
 };
-use zephium_host::cards::outside::{read_begun, read_words, Feed};
-use zephium_host::cards::runs::Section;
+use zephium_host::cards::outside::Feed;
 use zephium_ui::maker::Maker;
-use zephium_ui::parts::session::{Changed, Counts};
+use zephium_ui::parts::session::{Changed, Counts, DiffKind, DiffLine};
 use zephium_ui::parts::{RunState, Turning};
 
 use super::asks::Asking;
+use super::pace::{Manner, Seen, Telling};
 use super::*;
 
 /// The agents a person knows by name.
@@ -28,10 +26,37 @@ pub(in crate::shell) fn known(provider: &agent::Provider) -> (Maker, SharedStrin
     }
 }
 
+/// The mark of a program by the name it gave: that of who makes it where it is
+/// known, and else its first letter.
+pub(in crate::shell) fn maker_of(name: &str) -> Maker {
+    let low = name.to_lowercase();
+    let is = |all: &[&str]| all.iter().any(|w| low.contains(w));
+    match () {
+        _ if is(&["claude"]) => Maker::Anthropic,
+        _ if is(&["codex", "chatgpt", "openai"]) => Maker::OpenAi,
+        _ if is(&["gemini"]) => Maker::Google,
+        _ => {
+            let letter = name.chars().find(|c| c.is_alphanumeric());
+            letter.map_or(Maker::Own, |c| {
+                Maker::Letter(c.to_uppercase().next().unwrap_or(c))
+            })
+        }
+    }
+}
+
 pub(super) fn capital(name: &str) -> SharedString {
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect::<String>().into()
+}
+
+/// A page that shows itself to the person alone.
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) struct Unread {
+    pub page: CardId,
+    pub title: SharedString,
+    /// They let it be read, and it is.
+    pub reads: bool,
 }
 
 pub(in crate::shell) struct Work {
@@ -72,21 +97,55 @@ pub(in crate::shell) struct Work {
     pub undone: Vec<TurnId>,
     /// Its folder has a set-up of its own for this program. It stays off.
     pub brings: bool,
+    pub copy: Copy,
+    /// So many pages it was given are being read right now.
+    pub reads: usize,
+    /// Pages of which only the name could be given.
+    pub unread: Vec<Unread>,
     /// What was said before this one went on.
     pub older: Vec<Item>,
     /// Where it serves a page, and the card that page is on.
     pub serves: Option<u16>,
     pub page: Option<CardId>,
+    /// That page lies at its right, and takes the place of what it did there.
+    pub beside: bool,
+    /// It works in its own window and came in by itself.
+    pub visitor: bool,
     pub began: Option<Instant>,
     pub used: Option<(u64, u64)>,
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
-    /// What was read of each message, by how much of it there was.
-    read: HashMap<agent::ItemId, (usize, bool, Rc<Vec<Section>>)>,
-    /// How much of the message it writes now is on the screen, in bytes.
-    shown: Option<(agent::ItemId, f32, Instant)>,
+    /// What was read of each message, and how much of it is on the screen.
+    said: HashMap<agent::ItemId, Telling>,
     /// Counts up with everything that is told.
     pub count: u64,
+}
+
+/// Where the changes of one stand that works in a copy of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum Copy {
+    /// It works in the folder itself.
+    #[default]
+    None,
+    Making,
+    /// What it changed is only in the copy.
+    Apart,
+    Joining,
+    /// It is in the folder.
+    In,
+    /// Why it did not get there.
+    Held(SharedString),
+}
+
+/// What it found when it looked over its own changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Checked {
+    /// Nothing that everybody knows as a check ran since the last change.
+    Not,
+    Passed(&'static str),
+    Failed(&'static str),
+    /// How it ended was not told.
+    Ran(&'static str),
 }
 
 /// A file as the whole piece of work changed it.
@@ -108,6 +167,59 @@ impl File {
         let folder = &self.path[..self.path.len() - name];
         folder.trim_end_matches(['/', '\\']).to_owned().into()
     }
+    /// It is looked at and not read.
+    pub fn shows(&self) -> bool {
+        let end = self.language().to_lowercase();
+        matches!(end.as_str(), "html" | "htm" | "svg" | "css")
+    }
+    /// It says how something works, and is not a test of it nor made from it.
+    fn matters(&self) -> bool {
+        let path = self.path.to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        !["test", "spec", "fixture", "snap"]
+            .iter()
+            .any(|t| path.contains(t))
+            && ![".lock", ".md", ".txt", ".min.js", ".map"]
+                .iter()
+                .any(|e| name.ends_with(e))
+            && !matches!(
+                name,
+                "package-lock.json" | "pnpm-lock.yaml" | "package.json"
+            )
+    }
+    /// The stretch of it that says most of what is different, in at most so
+    /// many lines.
+    fn stretch(&self, most: usize) -> Vec<DiffLine> {
+        let changed = |l: &DiffLine| matches!(l.kind, DiffKind::Added | DiffKind::Removed);
+        let lines = super::diff::read(&self.diff);
+        let mut best: &[DiffLine] = &[];
+        for part in lines.split(|l| l.kind == DiffKind::Gap) {
+            let runs = part.split(|l| !changed(l)).filter(|r| !r.is_empty());
+            for run in runs {
+                // What was put in the place of something says the most.
+                let worth = |r: &[DiffLine]| {
+                    let both = [DiffKind::Added, DiffKind::Removed];
+                    let both = both.iter().all(|k| r.iter().any(|l| l.kind == *k));
+                    (both, r.len())
+                };
+                if worth(run) > worth(best) {
+                    best = run;
+                }
+            }
+        }
+        let mut best: Vec<_> = best.iter().take(most).cloned().collect();
+        // How deep it lies in the file says nothing on its own.
+        let deep = |l: &DiffLine| l.words.len() - l.words.trim_start_matches(' ').len();
+        let written = best.iter().filter(|l| !l.words.trim().is_empty());
+        let deep = written.map(deep).min().unwrap_or_default();
+        for line in &mut best {
+            line.words = line.words.get(deep..).unwrap_or_default().to_owned().into();
+            for mark in &mut line.marked {
+                *mark = mark.start.saturating_sub(deep)..mark.end.saturating_sub(deep);
+            }
+        }
+        best
+    }
     pub fn language(&self) -> SharedString {
         let name = self.name();
         let end = name.rsplit_once('.').map(|(_, end)| end.to_owned());
@@ -121,6 +233,18 @@ pub(in crate::shell) fn said(item: &Item) -> String {
     let command = match &item.body {
         ItemBody::Command { command, .. } => command,
         ItemBody::Tool { name, .. } if name == "AskUserQuestion" => return "Asked you".into(),
+        ItemBody::Tool {
+            server: Some(server),
+            name,
+            input,
+            ..
+        } if server == super::visits::HERE => {
+            return match (name.as_str(), item.status == ItemStatus::Running) {
+                ("webfetch", true) => format!("Reading {input}"),
+                ("webfetch", false) => format!("Read {input}"),
+                _ => name.clone(),
+            }
+        }
         _ => return words,
     };
     if item.status != ItemStatus::Declined && looks(command) {
@@ -226,6 +350,50 @@ fn errand(name: &str) -> Option<[&'static str; 3]> {
     })
 }
 
+/// How a look over what was made came out: well, not well, or untold.
+type Check = [&'static str; 3];
+const TESTED: Check = [
+    "The tests passed",
+    "The tests did not pass",
+    "It ran the tests",
+];
+const BUILT: Check = ["It builds", "It could not be built", "It was built"];
+const LOOKED_OVER: Check = [
+    "The check found nothing",
+    "The check found something",
+    "It checked the code",
+];
+
+/// One command that everybody knows as a look over what was made.
+fn check(command: &str) -> Option<&'static Check> {
+    Some(match errand(&plain_name(command)?)?[0] {
+        "Running the tests" => &TESTED,
+        "Building it" => &BUILT,
+        _ => &LOOKED_OVER,
+    })
+}
+
+/// Whether how a line of commands ended is how its check did. In a pipe, or
+/// where something comes after it, only the last of them tells.
+fn tells(command: &str) -> bool {
+    let command = commands::inner(command).unwrap_or_else(|| command.to_owned());
+    let mut quote = None;
+    let bare: String = command
+        .chars()
+        .filter(|c| {
+            match (quote, c) {
+                (Some(q), c) if q == *c => quote = None,
+                (None, '\'' | '"') => quote = Some(*c),
+                (None, _) => return true,
+                _ => {}
+            }
+            false
+        })
+        .collect();
+    let bare = bare.trim_end_matches([';', '\n', ' ']);
+    !bare.contains(['|', ';', '\n']) && !bare.ends_with('&')
+}
+
 /// The first words of a command, for as long as they are plain ones. A
 /// value, an address or a setting may be private. Where it does several
 /// things, that is said as well.
@@ -265,7 +433,7 @@ fn saying(markdown: &str) -> Option<String> {
     let paragraphs = markdown.rsplit("\n\n").map(str::trim);
     let plain = |p: &&str| p.starts_with(char::is_alphabetic);
     let said = paragraphs.filter(plain).find_map(|p| {
-        let line = &unlinked(p.lines().next()?);
+        let line = &agent::unlinked(p.lines().next()?);
         let ends = line
             .match_indices(['.', '!', '?', ':'])
             .map(|(at, _)| at + 1);
@@ -276,32 +444,33 @@ fn saying(markdown: &str) -> Option<String> {
     Some(said.chars().take(96).collect())
 }
 
-/// A link says its words and not where it leads.
-fn unlinked(line: &str) -> String {
-    let (mut out, mut rest) = (String::new(), line);
-    while let Some((before, words, after)) = rest.split_once('[').and_then(|(before, on)| {
-        let (words, on) = on.split_once("](")?;
-        Some((before, words, on.split_once(')')?.1))
-    }) {
-        out.extend([before, words]);
-        rest = after;
-    }
-    out + rest
+/// A row of the talk, by the place of what it shows among all that was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Row {
+    /// Its folder has a set-up of its own.
+    Brings,
+    Asked(usize),
+    /// One part of what it said.
+    Said(usize, usize),
+    /// What was done between two things that were said, from the first to
+    /// the last.
+    Did(usize, usize),
+    Plan(usize),
+    Notice(usize),
+    /// What was changed in the turn above was taken back.
+    Undone(usize),
+    /// Said to it, and it has not heard yet.
+    Sending,
+    /// What it asks, or what went wrong.
+    Asks,
+    /// What can be done with it, and what waits for it.
+    After,
+    /// The room the field stands over.
+    Foot,
 }
 
-/// A stretch of a turn, in its order.
-pub(in crate::shell) enum Stretch<'a> {
-    Words(&'a Item),
-    /// What was done between two things that were said.
-    Did(Vec<&'a Item>),
-    Plan(&'a [agent::PlanEntry]),
-    Notice(&'a str),
-}
-
-pub(in crate::shell) struct Turn<'a> {
-    pub id: Option<&'a TurnId>,
-    pub asked: Option<(&'a str, &'a [agent::AttachmentRef])>,
-    pub parts: Vec<Stretch<'a>>,
+fn is_said(item: &Item) -> bool {
+    matches!(item.body, ItemBody::Agent { .. })
 }
 
 const FULL: &str = "Full access";
@@ -365,15 +534,19 @@ impl Work {
             undoes: false,
             undone: vec![],
             brings: false,
+            copy: Copy::None,
+            reads: 0,
+            unread: vec![],
             sending: None,
             older: vec![],
             serves: None,
             page: None,
+            beside: false,
+            visitor: false,
             began: None,
             used: None,
             since: HashMap::new(),
-            read: HashMap::new(),
-            shown: None,
+            said: HashMap::new(),
             count: 0,
         }
     }
@@ -400,11 +573,8 @@ impl Work {
         }
         self.queued.truncate(feed.queued);
         // What was said before anybody looked is simply there.
-        let last = self
-            .items
-            .iter()
-            .rfind(|i| matches!(i.body, ItemBody::Agent { .. }));
-        self.shown = last.map(|i| (i.id.clone(), f32::MAX, Instant::now()));
+        self.said.clear();
+        self.write_on(Instant::now(), Manner::Now);
         if let Some(usage) = &feed.usage {
             self.take(usage);
         }
@@ -422,6 +592,7 @@ impl Work {
     pub fn rest(&mut self, items: Vec<Item>) {
         if !items.is_empty() || self.items.is_empty() {
             self.items = self.with_older(items);
+            self.said.clear();
         }
         self.asking = None;
         self.since.clear();
@@ -510,7 +681,17 @@ impl Work {
                 }
                 let known = self.items.iter().rposition(|i| i.id == item.id);
                 match known {
-                    Some(n) if self.items[n].rev <= item.rev => self.items[n] = item.clone(),
+                    Some(n) if self.items[n].rev <= item.rev => {
+                        // Told once more in full, it may say something else.
+                        if let (ItemBody::Agent { markdown: was }, ItemBody::Agent { markdown }) =
+                            (&self.items[n].body, &item.body)
+                            && !markdown.starts_with(was.as_str())
+                            && let Some(said) = self.said.get_mut(&item.id)
+                        {
+                            said.anew();
+                        }
+                        self.items[n] = item.clone();
+                    }
                     Some(_) => {}
                     None => self.items.push(item.clone()),
                 }
@@ -642,7 +823,7 @@ impl Work {
         // The answers it names may stand below its question.
         let mut lines = markdown.trim().lines().rev().map(str::trim);
         let last = lines.find(|l| !l.is_empty() && !l.starts_with("- "))?;
-        let line = unlinked(last);
+        let line = agent::unlinked(last);
         let line = line.strip_suffix('?')?;
         let begins = [". ", "! ", "? ", ": "]
             .iter()
@@ -703,6 +884,9 @@ impl Work {
         use agent::Failure as F;
         let who = &self.who;
         let did = |i: &agent::Item| !matches!(i.body, ItemBody::User { .. });
+        if self.visitor {
+            return "It stopped before this was done".into();
+        }
         match failure {
             F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
             F::UsageLimit {
@@ -745,9 +929,17 @@ impl Work {
     /// is spoken to.
     pub fn about(&self, spoken: bool) -> SharedString {
         match (self.model.is_empty() || spoken, self.folder.is_empty()) {
-            (true, _) => self.folder.clone(),
+            (true, _) => self.place(),
             (_, true) => self.model.clone(),
-            _ => format!("{}  ·  {}", self.folder, self.model).into(),
+            _ => format!("{}  ·  {}", self.place(), self.model).into(),
+        }
+    }
+
+    /// The folder it works for, and that it does so apart from it.
+    fn place(&self) -> SharedString {
+        match self.copy {
+            Copy::None => self.folder.clone(),
+            _ => format!("{}, in its own copy", self.folder).into(),
         }
     }
 
@@ -764,64 +956,6 @@ impl Work {
         last.map(|i| &i.turn)
     }
 
-    /// The turns, each with what was asked and what came of it in its order.
-    pub fn turns(&self) -> Vec<Turn<'_>> {
-        let mut turns: Vec<(&TurnId, Turn)> = Vec::new();
-        for item in &self.items {
-            if turns.last().is_none_or(|(id, _)| **id != item.turn) {
-                turns.push((
-                    &item.turn,
-                    Turn {
-                        id: Some(&item.turn),
-                        asked: None,
-                        parts: vec![],
-                    },
-                ));
-            }
-            let Some((_, turn)) = turns.last_mut() else {
-                continue;
-            };
-            match &item.body {
-                ItemBody::User {
-                    text, attachments, ..
-                } if turn.asked.is_none() && turn.parts.is_empty() => {
-                    turn.asked = Some((text, attachments));
-                }
-                // Said while it worked. It stands where it was said.
-                ItemBody::User { .. } | ItemBody::Agent { .. } => {
-                    turn.parts.push(Stretch::Words(item));
-                }
-                ItemBody::Plan { entries } => {
-                    let last = turn
-                        .parts
-                        .iter_mut()
-                        .rfind(|p| matches!(p, Stretch::Plan(_)));
-                    match last {
-                        Some(plan) => *plan = Stretch::Plan(entries),
-                        None => turn.parts.push(Stretch::Plan(entries)),
-                    }
-                }
-                ItemBody::Notice { text, .. } => turn.parts.push(Stretch::Notice(text)),
-                ItemBody::Reasoning { .. } => {}
-                _ if self.is_asked(item) => {}
-                _ => match turn.parts.last_mut() {
-                    Some(Stretch::Did(items)) => items.push(item),
-                    _ => turn.parts.push(Stretch::Did(vec![item])),
-                },
-            }
-        }
-        let sending = self.sending.iter().map(|words| Turn {
-            id: None,
-            asked: Some((words, &[])),
-            parts: vec![],
-        });
-        turns
-            .into_iter()
-            .map(|(_, turn)| turn)
-            .chain(sending)
-            .collect()
-    }
-
     /// What was last asked of it.
     pub fn asked(&self) -> Option<(&str, &[agent::AttachmentRef])> {
         if let Some(words) = &self.sending {
@@ -833,6 +967,25 @@ impl Work {
             } => Some((text.as_str(), attachments.as_slice())),
             _ => None,
         })
+    }
+
+    /// Nothing but what it was given to begin with was said to it yet.
+    pub fn first_turn(&self) -> bool {
+        let user = |i: &&Item| matches!(i.body, ItemBody::User { .. });
+        self.items.iter().filter(user).count() < 2
+    }
+
+    /// What came of it in one sentence, once it changed something.
+    pub fn came(&self) -> Option<SharedString> {
+        let over = !self.works() && self.request().is_none() && self.failure().is_none();
+        let ended = matches!(self.ended, None | Some(agent::TurnOutcome::Completed));
+        if !over || !ended || (self.files().is_empty() && !self.visitor) {
+            return None;
+        }
+        let ItemBody::Agent { markdown } = &self.said()?.body else {
+            return None;
+        };
+        agent::first_words(markdown).map(Into::into)
     }
 
     /// What it said last in this turn.
@@ -850,71 +1003,103 @@ impl Work {
                 .is_some_and(|r| r.item.as_ref() == Some(&item.id))
     }
 
-    /// Words come in lumps and are shown as if they were written: a few more
-    /// with every frame, faster the more there are. True while some are left.
-    pub fn write_on(&mut self, now: Instant, at_once: bool) -> bool {
-        /// Bytes in a second at least, and how soon the rest is there.
-        const LEAST: f32 = 80.;
-        const SOON: f32 = 0.35;
-        let last = self.items.iter().rev().find_map(|i| match &i.body {
-            ItemBody::Agent { markdown } => Some((i, markdown.len())),
-            _ => None,
-        });
-        let Some((item, all)) = last.map(|(i, all)| (i, all as f32)) else {
+    /// Brings the words it writes onto the screen, a few more with every
+    /// frame. True while some are left.
+    pub fn write_on(&mut self, now: Instant, manner: Manner) -> bool {
+        let words = |i: &&Item| matches!(i.body, ItemBody::Agent { .. });
+        let Some(item) = self.items.iter().rev().find(words) else {
             return false;
         };
-        let live = item.status == ItemStatus::Running;
-        let (shown, since) = match &self.shown {
-            Some((id, shown, since)) if *id == item.id => (*shown, *since),
-            // One that was over before it was seen is simply there.
-            _ if !live => (all, now),
-            _ => (0., now),
+        let ItemBody::Agent { markdown } = &item.body else {
+            return false;
         };
-        let on = now.saturating_duration_since(since).as_secs_f32().min(0.1);
-        let shown = match at_once {
-            true => all,
-            false => (shown + on * LEAST.max((all - shown) / SOON)).min(all),
+        let over = item.status != ItemStatus::Running;
+        // One that was over before it was seen is simply there.
+        let manner = match self.said.contains_key(&item.id) || !over {
+            true => manner,
+            false => Manner::Now,
         };
-        self.shown = Some((item.id.clone(), shown, now));
-        shown < all
+        let said = self.said.entry(item.id.clone()).or_default();
+        said.take(markdown, over);
+        said.step(now, over, manner)
     }
 
-    /// Where the words end that are on the screen, never within one.
-    fn written(&self, id: &agent::ItemId, words: &str) -> usize {
-        let Some((_, shown, _)) = self.shown.as_ref().filter(|s| s.0 == *id) else {
-            return words.len();
-        };
-        let mut end = *shown as usize;
-        if end >= words.len() {
-            return words.len();
+    /// Reads the messages that nobody has read yet. They stand there in full.
+    fn read(&mut self) {
+        let last = self.items.iter().rposition(is_said);
+        for (n, item) in self.items.iter().enumerate() {
+            let ItemBody::Agent { markdown } = &item.body else {
+                continue;
+            };
+            if Some(n) == last && self.said.contains_key(&item.id) {
+                continue;
+            }
+            let said = self.said.entry(item.id.clone()).or_default();
+            said.take(markdown, true);
+            said.step(Instant::now(), true, Manner::Now);
         }
-        while !words.is_char_boundary(end) {
-            end -= 1;
-        }
-        words[..end].rfind(char::is_whitespace).unwrap_or(0)
     }
 
-    /// Its words in sections. A message that grew is read again, the others
-    /// are kept as they were read.
-    pub fn sections(&mut self, id: &agent::ItemId) -> Rc<Vec<Section>> {
-        let item = self.items.iter().rfind(|i| i.id == *id);
-        let Some(ItemBody::Agent { markdown }) = item.map(|i| &i.body) else {
-            return Rc::default();
-        };
-        let end = self.written(id, markdown);
-        let begun = end < markdown.len() || item.is_some_and(|i| i.status == ItemStatus::Running);
-        match self.read.get(id) {
-            Some((long, was, read)) if (*long, *was) == (end, begun) => read.clone(),
-            _ => {
-                let words = &markdown[..end];
-                let read = Rc::new(match begun {
-                    true => read_begun(words),
-                    false => read_words(words),
-                });
-                self.read.insert(id.clone(), (end, begun, read.clone()));
-                read
+    /// What of its words is on the screen.
+    pub fn seen(&self, id: &agent::ItemId) -> Option<Seen<'_>> {
+        self.said.get(id).map(Telling::seen)
+    }
+
+    /// So many parts of what it writes now are on the screen.
+    pub fn grown(&self) -> usize {
+        let last = self.items.iter().rev().find(|i| is_said(i));
+        let said = last.and_then(|i| self.said.get(&i.id));
+        said.map_or(0, Telling::long)
+    }
+
+    /// Everything it was asked, said and did, row by row in its order.
+    pub fn rows(&mut self) -> Vec<Row> {
+        self.read();
+        let mut rows = vec![];
+        rows.extend(self.brings.then_some(Row::Brings));
+        let mut turn: Option<&TurnId> = None;
+        let mut plan = None;
+        let undone = |turn: Option<&TurnId>| turn.is_some_and(|t| self.undone.contains(t));
+        for (n, item) in self.items.iter().enumerate() {
+            let begins = turn != Some(&item.turn);
+            if begins {
+                rows.extend(undone(turn).then_some(Row::Undone(n)));
+                (turn, plan) = (Some(&item.turn), None);
+            }
+            match &item.body {
+                ItemBody::User { .. } => rows.push(Row::Asked(n)),
+                ItemBody::Agent { .. } if self.asked_as(item) => {}
+                ItemBody::Agent { .. } => {
+                    let long = self.said.get(&item.id).map_or(0, Telling::long);
+                    rows.extend((0..long).map(|part| Row::Said(n, part)));
+                }
+                // A plan stands once in a turn, as it is now.
+                ItemBody::Plan { .. } => match plan {
+                    Some(at) => rows[at] = Row::Plan(n),
+                    None => {
+                        plan = Some(rows.len());
+                        rows.push(Row::Plan(n));
+                    }
+                },
+                ItemBody::Notice { .. } => rows.push(Row::Notice(n)),
+                ItemBody::Reasoning { .. } => {}
+                _ if self.is_asked(item) => {}
+                _ => match rows.last_mut() {
+                    Some(Row::Did(_, last)) if !begins => *last = n,
+                    _ => rows.push(Row::Did(n, n)),
+                },
             }
         }
+        rows.extend(undone(turn).then_some(Row::Undone(self.items.len())));
+        rows.extend(self.sending.is_some().then_some(Row::Sending));
+        rows
+    }
+
+    /// What was done from the `first` to the `last` thing.
+    pub fn stretch(&self, first: usize, last: usize) -> Vec<&Item> {
+        let all = self.items.get(first..=last).unwrap_or_default().iter();
+        all.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
+            .collect()
     }
 
     fn in_project<'a>(&self, path: &'a str) -> &'a str {
@@ -942,6 +1127,50 @@ impl Work {
     pub(super) fn is_asked(&self, item: &Item) -> bool {
         let asked = self.request().filter(|_| !self.answered);
         asked.is_some_and(|r| r.item.as_ref() == Some(&item.id))
+    }
+
+    /// What it found when it last looked over what it changed.
+    pub(super) fn checked(&self) -> Checked {
+        let since = |i: &&Item| !matches!(i.body, ItemBody::FileChange { .. });
+        let mut known: Vec<&Check> = vec![];
+        let mut found = Checked::Not;
+        for item in self.items.iter().rev().take_while(since) {
+            let ItemBody::Command {
+                command, exit_code, ..
+            } = &item.body
+            else {
+                continue;
+            };
+            let Some(check) = check(command).filter(|c| !known.contains(c)) else {
+                continue;
+            };
+            let failed = item.status == ItemStatus::Failed || exit_code.is_some_and(|n| n != 0);
+            let over = item.status == ItemStatus::Done;
+            if failed {
+                return Checked::Failed(check[1]);
+            }
+            if over {
+                known.push(check);
+                // The tests say more than that it can be built.
+                if found == Checked::Not || check == &TESTED {
+                    found = match tells(command) {
+                        true => Checked::Passed(check[0]),
+                        false => Checked::Ran(check[2]),
+                    };
+                }
+            }
+        }
+        found
+    }
+
+    /// The lines that say most of what it changed, and which file they are of.
+    pub(super) fn gist(&self, files: &[File], most: usize) -> Option<(usize, Vec<DiffLine>)> {
+        let size = |f: &File| f.counts.added + f.counts.removed;
+        let matters = files.iter().enumerate();
+        let matters = matters.filter(|(_, f)| f.matters() && f.how == Changed::Different);
+        let (at, file) = matters.max_by_key(|(_, f)| size(f))?;
+        let lines = file.stretch(most);
+        (!lines.is_empty()).then_some((at, lines))
     }
 
     /// The files it changed in all of its turns, each once, the newest last.
@@ -1047,6 +1276,63 @@ mod tests {
             Some("Running the tests")
         );
         assert_eq!(errand("npm test and more"), None);
+    }
+
+    #[test]
+    fn what_was_checked_is_told_only_where_it_is_known() {
+        use ItemStatus::{Done, Failed};
+        let edit = ItemBody::FileChange { files: vec![] };
+        let run = |command: &str| ItemBody::Command {
+            command: command.into(),
+            cwd: String::new(),
+            exit_code: None,
+            duration_ms: None,
+            output_tail: String::new(),
+        };
+        let found = |all: Vec<(ItemBody, ItemStatus)>| {
+            let mut work = Work::new(CardId::from(1), &agent::Provider::Codex, "a", "b");
+            work.items = all
+                .into_iter()
+                .enumerate()
+                .map(|(n, (body, status))| Item {
+                    id: agent::ItemId(n.to_string()),
+                    turn: TurnId("1".into()),
+                    seq: n as u64,
+                    rev: 0,
+                    status,
+                    body,
+                })
+                .collect();
+            work.checked()
+        };
+        let passed = Checked::Passed("The tests passed");
+        let bad = Checked::Failed("The tests did not pass");
+        let before = (run("npm test"), Done);
+        assert_eq!(
+            found(vec![before.clone(), (edit.clone(), Done)]),
+            Checked::Not
+        );
+        assert_eq!(found(vec![(edit.clone(), Done), before.clone()]), passed);
+        // The one before the last run does not count any more.
+        assert_eq!(
+            found(vec![(run("npm test"), Failed), before.clone()]),
+            passed
+        );
+        assert_eq!(found(vec![before.clone(), (run("npm test"), Failed)]), bad);
+        assert_eq!(
+            found(vec![
+                (run("npm test"), Failed),
+                (run("npm run build"), Done)
+            ]),
+            bad
+        );
+        assert_eq!(found(vec![before, (run("npm run build"), Done)]), passed);
+        // Whoever counts the lines at the end always does well.
+        assert_eq!(
+            found(vec![(run("npm test 2>&1 | tail -20"), Done)]),
+            Checked::Ran("It ran the tests")
+        );
+        assert_eq!(found(vec![(run("cat a.test.js"), Done)]), Checked::Not);
     }
 
     #[test]

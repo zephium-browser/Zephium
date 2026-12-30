@@ -4,6 +4,7 @@ mod apps;
 mod board;
 mod find;
 mod icon;
+mod keys;
 mod picture;
 mod power;
 mod running;
@@ -14,9 +15,6 @@ use std::path::PathBuf;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL, LOCALE_STHOUSAND};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
 };
@@ -31,8 +29,16 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, IsWindow, SetForegroundWindow, SW_SHOWNORMAL,
+    GetCursorPos, GetForegroundWindow, GetMessageTime, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, SW_SHOWNORMAL,
 };
+
+/// Queue time of the last message retrieved on this thread, in wrapping milliseconds.
+/// Read during key dispatch, before translation posts a separate character message.
+pub fn message_time() -> u32 {
+    // SAFETY: this reads the calling thread's message state and takes no pointers.
+    unsafe { GetMessageTime() as u32 }
+}
 
 pub use apps::read;
 pub use board::{
@@ -41,6 +47,7 @@ pub use board::{
 };
 pub use find::find;
 pub use icon::{icon, icon_of_kind};
+pub use keys::{holding, is_kept, named_here, pressed, sign, writes, Ear};
 pub use picture::{convert, shrink};
 pub use power::{display_off, lock, on_mains, sleep};
 pub use running::{hide, quit, running};
@@ -84,6 +91,10 @@ fn take(text: PWSTR) -> Option<String> {
         CoTaskMemFree(Some(text.0.cast()));
         copy
     }
+}
+
+pub fn home() -> Option<PathBuf> {
+    known(&windows::Win32::UI::Shell::FOLDERID_Profile)
 }
 
 fn known(folder: &GUID) -> Option<PathBuf> {
@@ -233,22 +244,47 @@ impl Front {
     }
 }
 
+/// The window a person was in, to bring it forward again later. There is
+/// none while they are in this program.
+pub struct Before {
+    window: usize,
+    id: String,
+}
+
+impl Before {
+    pub fn now() -> Option<Self> {
+        // SAFETY: only asks.
+        let window = unsafe { GetForegroundWindow() };
+        let mut program = 0;
+        // SAFETY: only asks, and writes one number.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut program)) };
+        if program == std::process::id() {
+            return None;
+        }
+        Some(Self {
+            window: window.0 as usize,
+            id: running::app_of(window)?,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether it is still there to go back to.
+    pub fn go_back(&self) -> bool {
+        let window = HWND(self.window as *mut _);
+        // SAFETY: only asks.
+        let there = unsafe { IsWindow(Some(window)) }.as_bool()
+            && running::app_of(window).as_deref() == Some(&self.id);
+        if there {
+            running::bring(window);
+        }
+        there
+    }
+}
+
 /// Its installer puts it where only a signed one is taken from.
 pub fn signed() -> bool {
     true
-}
-
-/// Gives a window of this program the round corners of the system.
-pub fn round(window: isize) {
-    let corner = DWMWCP_ROUND;
-    // SAFETY: the value lives through the call and has the size it says; an
-    // older Windows refuses it.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            HWND(window as *mut _),
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const _,
-            size_of_val(&corner) as u32,
-        );
-    }
 }

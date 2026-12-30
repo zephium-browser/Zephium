@@ -289,6 +289,10 @@ impl ManagedBlocker {
     /// Stop rebuildable compilation before the rest of the profile drains.
     pub fn stop_preparation(&self) {
         self.compiler.stop_preparation();
+        // A quit is not a crash. A list it leaves unfinished is compiled again.
+        if let Some(marker) = &self.compile_marker {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 
     /// Starts a cache-backed compiler without a provisioned update repository.
@@ -2155,14 +2159,9 @@ impl BlockerCompiler for ManagedBlocker {
                 })
                 .ok()
         });
+        // Once more, now that no upkeep can be writing the marker.
+        self.stop_preparation();
         let compiler_outcome = self.compiler.shutdown_until(deadline);
-        // A list still compiling or under WebKit's check did not crash the
-        // browser if the compiler stopped; one that never let it stop did.
-        if compiler_outcome == BlockerShutdownOutcome::Clean
-            && let Some(marker) = &self.compile_marker
-        {
-            let _ = std::fs::remove_file(marker);
-        }
         let updater_outcome = match updater_thread {
             Some(thread) => join_until(thread, deadline).flatten(),
             None => updater_slot.and_then(|slot| {
@@ -2477,7 +2476,7 @@ mod tests {
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -2533,8 +2532,83 @@ mod tests {
         completion.finish(ContentRuleValidationOutcome::Valid);
     }
 
+    fn private_cache_root() -> tempfile::TempDir {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        set_windows_root_security(root.path());
+        root
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn set_windows_root_security(path: &std::path::Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::{
+            AddAccessAllowedAceEx, GetTokenInformation, InitializeAcl,
+            InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl,
+            SetSecurityDescriptorOwner, TokenUser, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE,
+            DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
+            TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut token = HANDLE::default();
+        // SAFETY: The token is owned once. The aligned buffers backing the user
+        // SID, ACL and descriptor remain live through SetFileSecurityW.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).unwrap();
+            let token = OwnedHandle::from_raw_handle(token.0);
+            let mut user = [0usize; 128];
+            let mut bytes = 0;
+            GetTokenInformation(
+                HANDLE(token.as_raw_handle()),
+                TokenUser,
+                Some(user.as_mut_ptr().cast()),
+                std::mem::size_of_val(&user) as u32,
+                &raw mut bytes,
+            )
+            .unwrap();
+            let user_sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut acl = [0usize; 128];
+            let acl_ptr = acl.as_mut_ptr().cast::<ACL>();
+            InitializeAcl(acl_ptr, std::mem::size_of_val(&acl) as u32, ACL_REVISION).unwrap();
+            AddAccessAllowedAceEx(
+                acl_ptr,
+                ACL_REVISION,
+                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                FILE_ALL_ACCESS.0,
+                user_sid,
+            )
+            .unwrap();
+            let mut descriptor = SECURITY_DESCRIPTOR::default();
+            let descriptor = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast());
+            InitializeSecurityDescriptor(descriptor, 1).unwrap();
+            SetSecurityDescriptorOwner(descriptor, Some(user_sid), false).unwrap();
+            SetSecurityDescriptorDacl(descriptor, true, Some(acl_ptr), false).unwrap();
+            let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            assert!(SetFileSecurityW(
+                PCWSTR(path.as_ptr()),
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            )
+            .as_bool());
+        }
+    }
+
     fn cache() -> (tempfile::TempDir, CompiledArtifactCacheConfig) {
-        let root = tempfile::tempdir().unwrap();
+        let root = private_cache_root();
         let config = CompiledArtifactCacheConfig::new(root.path().join("compiled")).unwrap();
         (root, config)
     }
@@ -3653,7 +3727,7 @@ mod tests {
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -3734,7 +3808,7 @@ mod tests {
     #[cfg(feature = "official-https")]
     #[test]
     fn a_clean_shutdown_does_not_mark_a_compiling_list_as_crashed() {
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;
@@ -3761,13 +3835,72 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    #[cfg(feature = "official-https")]
+    #[test]
+    fn a_quit_that_leaves_a_list_compiling_does_not_mark_it_as_crashed() {
+        let root = private_cache_root();
+        let mut current = identity(1, 1);
+        current.created_unix = now_unix();
+        current.expires_unix = now_unix() + 86400;
+        let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        // The system's compiler, which cannot be told to stop.
+        let cache = CompiledArtifactCacheConfig::new(root.path().join("compiled"))
+            .unwrap()
+            .compiling_elsewhere(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = held.lock().unwrap().recv();
+                false
+            }));
+        let mut service = ManagedBlocker::with_release_seed(
+            ReleaseCatalogSeed {
+                identity: current,
+                catalog: PolicyCatalog::authenticated(
+                    [1; 32],
+                    StaticPolicyCatalog::new(vec![zephium_blocker::PolicySource::new(
+                        zephium_blocker::SourceId::new("test").unwrap(),
+                        zephium_blocker::SourceFormat::Standard,
+                        Arc::from("||ads.example.invalid^"),
+                    )])
+                    .unwrap(),
+                ),
+            },
+            cache,
+        )
+        .unwrap();
+        let marker = root.path().join(COMPILE_MARKER);
+        Arc::get_mut(&mut service).unwrap().compile_marker = Some(marker.clone());
+        let (done, compiled) = std::sync::mpsc::sync_channel(1);
+        assert_eq!(
+            service.compile(
+                zephium_core::ids::ProfileId::from(1),
+                zephium_core::blocker::ContentPolicyGeneration::new(1).unwrap(),
+                zephium_core::blocker::BlockerConfig { enabled: true },
+                Box::new(move |_| done.send(()).unwrap()),
+            ),
+            BlockerDispatch::Scheduled
+        );
+        entered.recv_timeout(CANDIDATE_COMPILED).unwrap();
+        std::fs::write(&marker, hex_digest(&[2; 32])).unwrap();
+        assert_eq!(
+            service.shutdown_until(Instant::now() + Duration::from_millis(100)),
+            BlockerShutdownOutcome::Unclean
+        );
+        assert!(!marker.exists());
+        drop(release);
+        compiled.recv_timeout(CANDIDATE_COMPILED).unwrap();
+        // The worker drops the compiler as it ends, before `root` goes.
+        assert!(entered.recv_timeout(CANDIDATE_COMPILED).is_err());
+    }
+
     #[test]
     fn native_preflight_owns_candidate_completion_and_queue_refusal_is_bounded() {
         use zephium_blocker::{PolicySource, SourceFormat, SourceId};
         use zephium_core::ports::engine::{
             ContentRuleValidationCompletion, ContentRuleValidationOutcome,
         };
-        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let root = private_cache_root();
         let mut current = identity(1, 1);
         current.created_unix = now_unix();
         current.expires_unix = now_unix() + 86400;

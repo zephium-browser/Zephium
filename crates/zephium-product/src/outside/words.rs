@@ -2,6 +2,8 @@
 //! answer is made of. Its words are shown and never followed: pictures and raw
 //! markup in them stay words.
 
+use std::sync::Arc;
+
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::workspace::{spoken, Row, Section, Span, Style, Words};
@@ -24,6 +26,74 @@ struct Reader {
     head: Option<Vec<String>>,
     rows: Vec<Row>,
     cells: Vec<Words>,
+}
+
+/// One message, read while it comes in. A paragraph that another one follows
+/// can no longer change, so only what is after it is read again.
+#[derive(Default)]
+pub struct Reading {
+    parts: Vec<Arc<Section>>,
+    /// So many of the parts stand for good, and so far into the words.
+    stands: usize,
+    at: usize,
+    /// How long the words were, and whether they were all there.
+    until: Option<(usize, bool)>,
+}
+
+impl Reading {
+    /// The words went on. They begin as they did, or `Reading` begins anew.
+    pub fn read(&mut self, words: &str, whole: bool) -> &[Arc<Section>] {
+        if self.until == Some((words.len(), whole)) {
+            return &self.parts;
+        }
+        if !words.is_char_boundary(self.at) || self.parts.len() >= SECTIONS {
+            *self = Self::default();
+        }
+        let rest = &words[self.at..];
+        // A line that is not all there may still belong to what is above it.
+        let lines = rest.rfind('\n').map_or(0, |n| n + 1);
+        let settled = last_block(&rest[..lines]);
+        self.parts.truncate(self.stands);
+        if settled > 0 {
+            let parts = read(&rest[..settled]).into_iter().map(Arc::new);
+            self.parts.extend(parts);
+            (self.stands, self.at) = (self.parts.len(), self.at + settled);
+        }
+        let open = &words[self.at..];
+        let open = if whole { read(open) } else { read_begun(open) };
+        self.parts.extend(open.into_iter().map(Arc::new));
+        self.parts.truncate(SECTIONS);
+        self.until = Some((words.len(), whole));
+        &self.parts
+    }
+
+    pub fn parts(&self) -> &[Arc<Section>] {
+        &self.parts
+    }
+}
+
+/// Where the last block of these words begins. Everything above it is over.
+fn last_block(words: &str) -> usize {
+    let (mut deep, mut last) = (0_usize, 0);
+    for (event, place) in Parser::new_ext(words, options()).into_offset_iter() {
+        match event {
+            Event::Start(_) => {
+                if deep == 0 {
+                    last = place.start;
+                }
+                deep += 1;
+            }
+            Event::End(_) => deep = deep.saturating_sub(1),
+            _ if deep == 0 => last = place.start,
+            _ => {}
+        }
+    }
+    // The line it begins on belongs to it from its first letter.
+    words[..last].rfind('\n').map_or(0, |n| n + 1)
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH
 }
 
 /// Reads a message that is still written. What has only begun, as the first
@@ -72,9 +142,8 @@ fn begun(markdown: &str) -> String {
 
 /// Reads one message. It may end in the middle.
 pub fn read(markdown: &str) -> Vec<Section> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut reader = Reader::default();
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(markdown, options()) {
         reader.take(event);
         if reader.out.len() >= SECTIONS {
             break;
@@ -302,6 +371,22 @@ mod tests {
         );
         let code = "```sh\na | b `c` **";
         assert!(format!("{:?}", read_begun(code)).contains("a | b `c` **"));
+    }
+
+    #[test]
+    fn a_message_read_as_it_comes_is_the_one_read_at_once() {
+        let whole = "It is **done**, see [the page](https://example.org/a).\n\n1. Form\n   - keeps seats\n\n2. Mail\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nTitle\n---\n\n> said\n\n- one\n\n  ```rust\n  fn a() {}\n\n  ```\n- two\n\n```sh\nls\n\n# no title\n```\n***\nThe end – really.\n";
+        for by in [1, 7, 40] {
+            let mut reading = Reading::default();
+            let ends = (0..=whole.len()).filter(|n| whole.is_char_boundary(*n));
+            for end in ends.step_by(by) {
+                let so_far = &whole[..end];
+                let read = format!("{:?}", reading.read(so_far, false));
+                assert_eq!(read, format!("{:?}", read_begun(so_far)), "{so_far}");
+            }
+            let read = format!("{:?}", reading.read(whole, true));
+            assert_eq!(read, format!("{:?}", super::read(whole)));
+        }
     }
 
     #[test]

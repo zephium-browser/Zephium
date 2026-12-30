@@ -10,7 +10,7 @@ pub(super) const STATES: [(p::TaskState, &str); 4] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Group {
+pub(crate) enum Group {
     Doing,
     Waiting,
     Overdue,
@@ -36,7 +36,7 @@ pub(super) enum Line {
 }
 
 /// The day a task is about: when it is planned, or when it has to be done.
-pub(super) fn day(t: &p::TaskSummary) -> Option<Date> {
+pub(crate) fn day(t: &p::TaskSummary) -> Option<Date> {
     t.due.into_iter().chain(t.deadline).min()
 }
 
@@ -58,13 +58,13 @@ pub(super) fn column_for(t: &p::TaskSummary) -> usize {
 }
 
 impl Group {
-    fn of(t: &p::TaskSummary, list: List, today: Date) -> Option<Self> {
+    pub(super) fn of(t: &p::TaskSummary, list: List, today: Date) -> Option<Self> {
         let column = column_for(t);
         Some(match list {
             _ if column == 3 && !matches!(list, List::Done | List::Trash) => Self::Done,
             List::Today => match day(t) {
-                _ if column == 1 || t.state == p::TaskState::NeedsYou => Self::Doing,
                 Some(d) if d < today => Self::Overdue,
+                Some(d) if today.add_days(1) == Some(d) => Self::Day(d),
                 Some(d) if d > today => Self::Later,
                 _ => Self::Day(today),
             },
@@ -72,11 +72,22 @@ impl Group {
             List::All => [Self::Open, Self::Doing, Self::Waiting][column].clone(),
             List::Project(_) => Self::Heading(t.heading.clone()),
             List::Anytime if t.someday => Self::Someday,
-            List::Anytime | List::Someday | List::Done | List::Trash => return None,
+            _ => return None,
         })
     }
 
-    fn rank(&self, projects: Option<&p::TaskProject>) -> (u8, i32) {
+    /// Among all there are, whatever list they are in.
+    pub(crate) fn by_day(t: &p::TaskSummary, today: Date) -> Self {
+        match day(t) {
+            _ if works(t) || t.state == p::TaskState::NeedsYou => Self::Doing,
+            Some(d) if d < today => Self::Overdue,
+            Some(d) => Self::Day(d),
+            None if t.someday => Self::Someday,
+            None => Self::Open,
+        }
+    }
+
+    pub(crate) fn rank(&self, projects: Option<&p::TaskProject>) -> (u8, i32) {
         match self {
             Self::Doing => (0, 0),
             Self::Waiting => (1, 0),
@@ -105,9 +116,9 @@ impl Group {
         !matches!(self, Self::Day(_) | Self::Heading(None))
     }
 
-    pub(super) fn name(&self, today: Date) -> String {
+    pub(crate) fn name(&self, today: Date) -> String {
         match self {
-            Self::Doing => "Now".into(),
+            Self::Doing => "Doing".into(),
             Self::Waiting => "Waiting".into(),
             Self::Overdue => "Overdue".into(),
             Self::Day(d) if *d == today => "Today".into(),
@@ -146,23 +157,10 @@ impl Group {
 /// Whether the board has it: what the list keeps folded for another day stays
 /// away there too.
 pub(super) fn on_board(plan: &Planner, t: &p::TaskSummary, today: Date) -> bool {
-    Group::of(t, plan.list, today) != Some(Group::Later) || plan.turned.contains(&Group::Later)
-}
-
-impl Planner {
-    /// Whether the days after it are to be seen under the list: the day has
-    /// room, and what comes later isn't unfolded in it.
-    pub(super) fn days_ahead(&self, today: Date) -> bool {
-        let here = |t: &&p::TaskSummary| {
-            let group = Group::of(t, self.list, today);
-            !matches!(group, Some(Group::Later | Group::Done))
-        };
-        self.list == List::Today
-            && !self.board
-            && self.offset == 0
-            && self.filter.is_empty()
-            && !self.turned.contains(&Group::Later)
-            && self.rows().iter().filter(here).count() <= super::ahead::SHORT
+    match Group::of(t, plan.list, today) {
+        Some(Group::Later) => plan.turned.contains(&Group::Later),
+        Some(Group::Day(d)) => plan.list != List::Today || d <= today,
+        _ => true,
     }
 }
 
@@ -178,7 +176,6 @@ pub(super) fn sort(
 
 pub(super) fn lay(plan: &Planner, today: Date) -> Vec<Line> {
     let rows = plan.rows();
-    let ahead = plan.days_ahead(today);
     let mut lines = Vec::with_capacity(rows.len() + 8);
     let mut at = 0;
     while let Some(first) = rows.get(at) {
@@ -190,10 +187,6 @@ pub(super) fn lay(plan: &Planner, today: Date) -> Vec<Line> {
         let open = group
             .as_ref()
             .is_none_or(|g| g.starts_open() != plan.turned.contains(g));
-        if ahead && group == Some(Group::Later) {
-            at += count;
-            continue;
-        }
         // Under the name of the day its own tasks need no other name.
         let said = plan.list == List::Today && lines.is_empty();
         let named = |g: &Group| match g {
@@ -249,6 +242,7 @@ mod tests {
             task(4, Some(-2), Ready),
             task(5, None, Running),
             task(6, Some(0), Cancelled),
+            task(8, Some(1), Ready),
         ];
         rows.push(p::TaskSummary {
             run: Some((9.into(), Running)),
@@ -275,14 +269,19 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(say(&plan), "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Done 2: .");
-        // Unfolded once, what comes later stands in the list again.
+        assert_eq!(
+            say(&plan),
+            "Overdue 1: 4 Today 3: 3 5 7 Tomorrow 1: 8 Later 1: Done 2: ."
+        );
         plan.turned = vec![Group::Later];
         assert_eq!(
             say(&plan),
-            "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Later 1: 2 Done 2: ."
+            "Overdue 1: 4 Today 3: 3 5 7 Tomorrow 1: 8 Later 1: 2 Done 2: ."
         );
         plan.turned = vec![Group::Done, Group::Overdue];
-        assert_eq!(say(&plan), "Now 2: 5 7 Overdue 1: Today 1: 3 Done 2: 1 6 .");
+        assert_eq!(
+            say(&plan),
+            "Overdue 1: Today 3: 3 5 7 Tomorrow 1: 8 Later 1: Done 2: 1 6 ."
+        );
     }
 }

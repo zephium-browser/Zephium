@@ -2,15 +2,21 @@
 //! so none of this needs a window of Zephium, and none is opened for it.
 
 use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
-use zephium_core::notes::{NoteCall, NoteResponse};
+use zephium_core::notes::{NoteCall, NoteResponse, NoteSummary};
 use zephium_core::product::{
-    Intent, PlannerEdit, Query, ResourceId, Scope, SpaceId, Task, TaskChange, View, WorkspaceId,
+    Error, Intent, PlannerEdit, Query, ResourceId, Scope, SpaceId, Task, TaskChange, View,
+    WorkspaceId,
 };
-use zephium_product::{Book, CanvasEdit};
+use zephium_product::{Book as Notes, CanvasEdit};
 
+use crate::cards::runs::{Book, Key, Request, RunAsk, RunsView, MOST_WORDS};
 use crate::cards::Profile;
 use crate::door::Product;
+
+type Result<T> = std::result::Result<T, Error>;
 
 /// Nothing written in one line is longer.
 const WORDS: usize = 4096;
@@ -21,6 +27,9 @@ const PICTURE: u32 = 480;
 pub struct Over {
     id: zephium_core::product::ProfileId,
     product: Product,
+    runs: Arc<Book>,
+    /// Where the network is reached. Whoever calls may be anywhere.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Profile {
@@ -29,6 +38,8 @@ impl Profile {
         (!self.private).then(|| Over {
             id: self.id(),
             product: self.product().clone(),
+            runs: self.runs.clone(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
         })
     }
 }
@@ -48,6 +59,65 @@ impl Over {
         }
     }
 
+    /// Asks the agent. The run is the profile's: it goes on in this place
+    /// whether a window shows it or not. Nothing where it couldn't begin.
+    pub async fn ask(&self, scope: Scope, words: String) -> Option<Key> {
+        if words.len() > MOST_WORDS {
+            return None;
+        }
+        let base = self.product.snapshot(scope).await.ok()?.revision;
+        let start = RunAsk::Start(Request {
+            words,
+            typed: true,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+            aside: false,
+            after: None,
+        });
+        let begins = self.runs.clone().apply(scope, Some(base), start);
+        let begins = self.runtime.as_ref()?.spawn(begins);
+        begins.await.ok()?.ok()?
+    }
+
+    /// How far every run of the profile is, and word of each change.
+    pub fn runs(&self) -> tokio::sync::watch::Receiver<Arc<RunsView>> {
+        self.runs.views.subscribe()
+    }
+
+    /// Asks for a note, or to keep one.
+    pub fn book(
+        &self,
+        scope: Scope,
+        call: Notes,
+    ) -> impl Future<Output = Result<NoteResponse>> + Send + 'static + use<> {
+        self.product.book(scope, call)
+    }
+
+    /// Whether this note is there and not thrown away. Nothing when that
+    /// can't be read now.
+    pub async fn has_note(&self, scope: Scope, note: ResourceId) -> Option<bool> {
+        let id = note.to_string();
+        match self.book(scope, Notes::Call(NoteCall::Get { id })).await {
+            Ok(NoteResponse::Record { record }) => Some(!record.summary.trashed),
+            Err(Error::Missing) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Keeps what was written last, when nobody is there to see to it.
+    pub async fn finish_note(
+        &self,
+        scope: Scope,
+        previous: impl Future<Output = Option<NoteSummary>>,
+        dirty: bool,
+        body: impl Fn() -> String + Send + Clone + 'static,
+    ) -> Option<NoteSummary> {
+        finish_note(|call| self.book(scope, call), previous, dirty, body).await
+    }
+
     pub fn note(
         &self,
         scope: Scope,
@@ -56,7 +126,7 @@ impl Over {
         // A note is found by its first heading.
         let kept = self.product.book(
             scope,
-            Book::Call(NoteCall::Create {
+            Notes::Call(NoteCall::Create {
                 request_id: ResourceId::generate().to_string(),
                 markdown: format!("# {}\n", line(words)),
             }),
@@ -72,7 +142,7 @@ impl Over {
             markdown: format!("# {}\n", line(words)),
         };
         let Ok(NoteResponse::Applied { summary, .. }) =
-            self.product.book(scope, Book::Call(create)).await
+            self.product.book(scope, Notes::Call(create)).await
         else {
             return false;
         };
@@ -96,7 +166,7 @@ impl Over {
         let id = note.to_string();
         let get = NoteCall::Get { id: id.clone() };
         let Ok(NoteResponse::Record { mut record }) =
-            self.product.book(scope, Book::Call(get)).await
+            self.product.book(scope, Notes::Call(get)).await
         else {
             return false;
         };
@@ -129,7 +199,7 @@ impl Over {
                 markdown,
                 settle: false,
             };
-            match self.product.book(scope, Book::Call(write)).await {
+            match self.product.book(scope, Notes::Call(write)).await {
                 Ok(NoteResponse::Applied { .. }) => return true,
                 Ok(NoteResponse::Conflict { current }) => record = current,
                 _ => return false,
@@ -140,6 +210,12 @@ impl Over {
 
     pub async fn task(&self, scope: Scope, task: Task) -> bool {
         self.edit(scope, CanvasEdit::Intent(Intent::SaveTask(Box::new(task))))
+            .await
+    }
+
+    /// What came of this run was read.
+    pub async fn read(&self, scope: Scope, run: ResourceId) -> bool {
+        self.edit(scope, CanvasEdit::Intent(Intent::Reviewed(run)))
             .await
     }
 
@@ -184,6 +260,55 @@ impl Over {
     }
 }
 
+/// Typing that overtook the write before it. Only that write's receipt can
+/// authorize replacing its file; what is in conflict is kept as a copy.
+pub(crate) async fn finish_note<A, B>(
+    book: impl Fn(Notes) -> A,
+    previous: impl Future<Output = Option<NoteSummary>>,
+    dirty: bool,
+    body: B,
+) -> Option<NoteSummary>
+where
+    A: Future<Output = Result<NoteResponse>>,
+    B: Fn() -> String + Send + Clone + 'static,
+{
+    let mut base = previous.await;
+    if base.is_some() && !dirty {
+        return base;
+    }
+    let request_id = ResourceId::generate().to_string();
+    for attempt in 0..4 {
+        let prior = base.clone();
+        let request_id = request_id.clone();
+        let text = body.clone();
+        let call = Notes::Draft(Box::new(move || {
+            let markdown = text();
+            match prior {
+                Some(summary) => NoteCall::Write {
+                    request_id,
+                    id: summary.id,
+                    base_revision: summary.revision,
+                    markdown,
+                    settle: true,
+                },
+                None => NoteCall::Create {
+                    request_id,
+                    markdown,
+                },
+            }
+        }));
+        match book(call).await {
+            Ok(NoteResponse::Applied { summary, .. }) => return Some(summary),
+            Err(Error::Capacity) if attempt < 3 => {
+                tokio::time::sleep(Duration::from_millis(50 << attempt)).await
+            }
+            _ if base.is_some() => base = None,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Words from one line stay one line.
 fn line(words: &str) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -226,7 +351,7 @@ mod tests {
             assert!(over.add_to_note(scope, id, words.into()).await);
         }
         let get = NoteCall::Get { id: id.to_string() };
-        let Ok(NoteResponse::Record { record }) = over.product.book(scope, Book::Call(get)).await
+        let Ok(NoteResponse::Record { record }) = over.product.book(scope, Notes::Call(get)).await
         else {
             panic!("no note");
         };

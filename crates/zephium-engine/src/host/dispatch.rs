@@ -616,6 +616,19 @@ pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
 }
 
+/// Read admission synchronously. A queued library update may still describe
+/// the instant before the person accepted the destination.
+#[cfg(windows)]
+pub(crate) fn running_downloads() -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+    HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        match host.as_ref()?.downloads.as_ref() {
+            Some(downloads) => downloads.running(),
+            None => Some(Vec::new()),
+        }
+    })
+}
+
 /// Snapshot only Rust-owned evidence. Never queue behind a native call or
 /// query a controller during close. Missing evidence leaves only the stop.
 #[cfg(windows)]
@@ -1863,6 +1876,7 @@ pub(crate) fn shutdown(
                     let (process_exit_proven, process_exit_clean) = crate::platform::imp::wait_for_browser_process_shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
+                            process_provenance_valid,
                             || waiting(ShutdownMilestone::Handles),
                         );
                     waiting(ShutdownMilestone::Exited {
@@ -2097,6 +2111,46 @@ mod tests {
         )
         .unwrap();
         root
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn settings_before_the_first_page_cannot_choose_its_storage() {
+        use super::super::profiles::bind_profile_persistence_class;
+        use zephium_core::ports::engine::Partition::{Ephemeral, Persistent};
+
+        let _root = install_empty_host_for_release_test();
+        assert!(try_with(|host| {
+            let private = ProfileId::generate();
+            host.prepare_profile(Ephemeral(private));
+            host.site_permission_snapshot(private, Box::new(|rows| assert!(rows.is_none())));
+            let a = ProfileId::generate();
+            let b = ProfileId::generate();
+            let c = ProfileId::generate();
+            let d = ProfileId::generate();
+            for (source, target, wrong) in [
+                (Ephemeral(a), Ephemeral(b), Persistent(b)),
+                (Ephemeral(b), Ephemeral(a), Persistent(a)),
+                (Persistent(c), Persistent(d), Ephemeral(d)),
+                (Persistent(d), Persistent(c), Ephemeral(c)),
+            ] {
+                host.prepare_profile(source);
+                let id = target.profile();
+                // Settings may arrive before preparation or after it.
+                host.site_permission_snapshot(id, Box::new(|rows| assert!(rows.is_none())));
+                host.prepare_profile(target);
+                host.site_permission_snapshot(id, Box::new(|rows| assert!(rows.is_none())));
+                let classes = &mut host.profile_persistence_classes;
+                assert!(!bind_profile_persistence_class(classes, wrong));
+                assert!(bind_profile_persistence_class(classes, target));
+                assert!(!bind_profile_persistence_class(
+                    classes,
+                    Persistent(private)
+                ));
+                assert!(bind_profile_persistence_class(classes, Ephemeral(private)));
+            }
+        }));
+        make_unavailable_for_test();
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -50,6 +50,7 @@ const RETURNING: Duration = Duration::from_secs(2);
 
 struct Page {
     pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
+    pdf_press: pdf::Press,
     hwnd: HWND,
     portal: WindowCompositionSurface,
     window: gpui::AsyncWindowContext,
@@ -243,6 +244,22 @@ fn may_resume(hwnd: HWND, foreground: HWND, focus: HWND) -> bool {
     foreground == hwnd && (focus == hwnd || focus.0.is_null())
 }
 
+// GotFocus is mirrored on a later turn. SetFocus may already have handed
+// the keyboard to a shell editor while LostFocus is still in the queue.
+fn may_mirror_entry(owner: HWND, foreground: HWND, focus: HWND) -> bool {
+    foreground == owner && !focus.0.is_null() && focus != owner
+}
+
+#[test]
+fn delayed_page_entry_cannot_reclaim_the_composer() {
+    let owner = HWND(1usize as _);
+    let child = HWND(2usize as _);
+    assert!(may_mirror_entry(owner, owner, child));
+    assert!(!may_mirror_entry(owner, owner, owner));
+    assert!(!may_mirror_entry(owner, owner, HWND::default()));
+    assert!(!may_mirror_entry(owner, child, child));
+}
+
 #[test]
 fn reparenting_can_leave_focus_empty_but_must_not_steal_it() {
     let owner = HWND(1usize as _);
@@ -361,6 +378,7 @@ impl Page {
         let exited = FocusChangedEventHandler::create(Box::new(move |_, _| {
             if let Some(page) = weak.upgrade() {
                 page.keyboard.set(false);
+                page.pdf_press.clear();
                 // Reparenting can complete the old focus loss after the new
                 // window asked for the keyboard, without a WM_SETFOCUS.
                 if unsafe { GetForegroundWindow() == page.hwnd && GetFocus().0.is_null() } {
@@ -404,11 +422,15 @@ impl Page {
         self.focus_update
             .replace(Some(self.window.spawn(async move |cx| {
                 let Some(page) = weak.upgrade() else { return };
-                if page.live().is_none()
-                    || !page.keyboard.get()
-                    || FindFocus::held(page.hwnd)
-                    || unsafe { GetForegroundWindow() } != page.hwnd
-                {
+                if page.live().is_none() || !page.keyboard.get() || FindFocus::held(page.hwnd) {
+                    return;
+                }
+                let foreground = unsafe { GetForegroundWindow() };
+                if exit.is_none() {
+                    if !may_mirror_entry(page.hwnd, foreground, unsafe { GetFocus() }) {
+                        return;
+                    }
+                } else if foreground != page.hwnd {
                     return;
                 }
                 let returned = page
@@ -540,6 +562,7 @@ impl Page {
     fn visibility(&self, resume: bool) -> Result<()> {
         let visible = self.shown.get() && self.presented.get();
         if !visible {
+            self.pdf_press.clear();
             self.generation.set(self.generation.get().wrapping_add(1));
             self.focus_update.take();
             if self.keyboard.replace(false) && unsafe { GetForegroundWindow() } == self.hwnd {
@@ -686,6 +709,7 @@ impl Host {
             focus_update: RefCell::default(),
             presented: Cell::new(false),
             pdf: Default::default(),
+            pdf_press: Default::default(),
             keyboard: Cell::new(false),
             returning: Cell::new(None),
             generation: Cell::new(0),
@@ -844,6 +868,9 @@ impl Host {
         }
     }
     pub fn blur(&self, _: &mut Window) {
+        if let Some(page) = &self.page {
+            page.focus_update.take();
+        }
         unsafe {
             // SetFocus would also activate this window. A background page
             // leaving its old window must not undo the switch to its new one.
@@ -1248,7 +1275,7 @@ impl Page {
                 click_count: 1,
             }),
         ] {
-            ensure!(page.route(&event, focus)?);
+            ensure!(page.route(&event, focus, None)?);
         }
         Ok(())
     }

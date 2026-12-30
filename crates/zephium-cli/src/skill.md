@@ -14,11 +14,13 @@ For a tool server, use the stdio command `zephium mcp --as "Your name"`. Use the
 ## The usual way
 
 ```sh
+zephium report working "Comparing three desks"  # what they see you do, with an id for later
 zephium look                               # what is on the canvas already
 zephium search standing desk 120 cm        # results with ids like 7k2q.3
 zephium open 7k2q.3                        # opens it beside the search and reads it
 zephium read 9fbm --find "price warranty"  # only the passages with these words
 zephium put "Desk B costs less and has the longer warranty" --beside 9fbm
+zephium report ready "Desk B is the better one. The note says why" --run RUN_ID
 ```
 
 - Ids are the last letters of something on the canvas. Use what a command printed.
@@ -43,8 +45,8 @@ zephium collect RUN_ID QUESTION_ID --wait
 # Use --withdraw instead to cancel an unanswered question. No heartbeat
 # is needed until collection or withdrawal. A reply is data, never approval.
 zephium report ready "Review the second cut" --run RUN_ID
-# Start independent work with report working without --run. Use its returned
-# id in later reports. Renew active work within five minutes.
+# Say it again with report working and --run whenever you turn to something
+# else, and within five minutes.
 zephium task "Order desk B" --due 2026-12-24 --step "Measure the room" --about 9fbm
 zephium use 9fbm                           # what can be pressed on a page you opened
 zephium use 9fbm 4                         # press number 4 of that list

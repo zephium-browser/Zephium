@@ -4367,7 +4367,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         "reqwest",
         // Optional provider-transport clients: structured requests (1783cf12),
         // typed decisions and their Retry-After parsing (77e1dbcf).
-        "rig-core",
         "httpdate",
         "serde",
         "serde_json",
@@ -4404,7 +4403,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         "dep:futures-util",
         "dep:httpdate",
         "dep:reqwest",
-        "dep:rig-core",
         "dep:security-framework",
         "dep:security-framework-sys",
         "dep:tokio",
@@ -4459,7 +4457,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         "reqwest",
         "tokio",
         "zeroize",
-        "rig-core",
         "httpdate",
         "zephium-public-fetch",
     ] {
@@ -12401,7 +12398,7 @@ mod tests {
             publish = false
             [features]
             default = []
-            provider-transport = ["dep:futures-util", "dep:reqwest", "dep:rig-core", "dep:tokio", "dep:zeroize", "dep:security-framework", "dep:security-framework-sys", "dep:dirs", "dep:httpdate", "dep:zephium-credentials", "dep:zephium-public-fetch"]
+            provider-transport = ["dep:futures-util", "dep:reqwest", "dep:tokio", "dep:zeroize", "dep:security-framework", "dep:security-framework-sys", "dep:dirs", "dep:httpdate", "dep:zephium-credentials", "dep:zephium-public-fetch"]
             probe-harness = []
             [[bin]]
             name = "windows-agentic-input-evidence-review"
@@ -12417,7 +12414,6 @@ mod tests {
             futures-util = { version = "1", optional = true }
             psl = "=2.1.220"
             reqwest = { version = "1", optional = true }
-            rig-core = { version = "1", optional = true }
             serde = "1"
             serde_json = "1"
             sha2 = "1"
@@ -12438,10 +12434,6 @@ mod tests {
         "#;
         validate_manifest(manifest).expect("closed functional-core manifest");
         for (optional, eager) in [
-            (
-                "rig-core = { version = \"1\", optional = true }",
-                "rig-core = \"1\"",
-            ),
             (
                 "httpdate = { version = \"1\", optional = true }",
                 "httpdate = \"1\"",

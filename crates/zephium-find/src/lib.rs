@@ -6,6 +6,7 @@
 pub mod copied;
 pub mod doing;
 pub mod everywhere;
+pub mod files;
 pub mod fit;
 pub mod habits;
 pub mod list;
@@ -15,6 +16,7 @@ pub mod steady;
 pub mod words;
 
 pub use everywhere::{everywhere, List};
+pub use files::Files;
 pub use habits::Habits;
 pub use list::{Found, Sources, What};
 pub use named::{Named, Thing};

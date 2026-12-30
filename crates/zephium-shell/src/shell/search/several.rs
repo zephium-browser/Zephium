@@ -306,6 +306,10 @@ impl SearchLayer {
                 super::place::Beside::Offers => {
                     source.note = regional(&sheet.offers.get(i)?.price);
                 }
+                super::place::Beside::Added(_) => {
+                    let page = &sheet.brought.get(i)?.page;
+                    return Some(Source::of(page, source.url, self.found_at()));
+                }
                 kind => {
                     let page = kind.pages(sheet)?.get(i)?;
                     return Some(Source::of(page, source.url, self.found_at()));

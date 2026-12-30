@@ -9,6 +9,8 @@
 //! `zephium_ui::parts::found`.
 
 mod draw;
+mod form;
+mod gallery;
 mod hand;
 mod ink;
 mod keys;
@@ -19,8 +21,10 @@ pub(super) mod reads;
 mod rows;
 mod several;
 mod steps;
+mod told;
 mod weather;
 
+pub(super) use gallery::Spread;
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
 pub(super) use pair::{Compare, Paired, Unlike};
@@ -284,6 +288,7 @@ pub struct SearchLayer {
     /// Retained across workspace changes, scoped to this window.
     presented: std::collections::VecDeque<CardId>,
     reads: reads::Reads,
+    leads: told::Leads,
     laid: place::Laid,
     /// The canvas it stands on, clear of everything over it.
     pub(super) room: Point,
@@ -296,6 +301,12 @@ pub struct SearchLayer {
     opened: HashMap<CardId, Vec<Opened>>,
     /// The one that was looked at last lies beside the list.
     front: Option<CardId>,
+    /// What the cards of the canvas show.
+    pub(super) board: Option<std::rc::Rc<std::cell::RefCell<super::board::Board>>>,
+    /// How it was seen last, for its way back.
+    pub(super) page_seen: Option<super::board::face::Seen>,
+    /// The same of one that has just come.
+    pub(super) page_comes: Option<super::board::face::Seen>,
     /// What else lies on the canvas, for the column to go around.
     taken: Vec<Rect>,
     /// Those that are held against each other, as they stand from the left.
@@ -308,6 +319,7 @@ pub struct SearchLayer {
     picked: Vec<several::Picked>,
     /// The notes about them.
     notes: HashMap<CardId, Note>,
+    walls: gallery::Walls,
 }
 
 /// What stands for a result here, and for its card on the canvas.
@@ -338,6 +350,7 @@ impl SearchLayer {
             earlier: false,
             presented: Default::default(),
             reads: Default::default(),
+            leads: Default::default(),
             laid: Default::default(),
             room: Point::default(),
             breadth: Breadth::default(),
@@ -347,12 +360,16 @@ impl SearchLayer {
             icons: Default::default(),
             opened: HashMap::new(),
             front: None,
+            board: None,
+            page_seen: None,
+            page_comes: None,
             taken: Vec::new(),
             pairs: Vec::new(),
             tied: Vec::new(),
             next_to: None,
             picked: Vec::new(),
             notes: HashMap::new(),
+            walls: Default::default(),
         }
     }
 
@@ -441,7 +458,9 @@ impl SearchLayer {
         self.picked.clear();
         self.slow = None;
         let marks = self.marks_of_now();
+        self.drop_walls(cx);
         self.leave_other(cx);
+        self.leads.stop();
         self.reads.leave(self.card(), cx);
         self.reads.clear(&marks, cx);
         let Some(Now { mut row, run, .. }) = self.now.take() else {
@@ -579,6 +598,7 @@ impl SearchLayer {
     /// Whether pictures are still on their way.
     pub fn reading(&self) -> bool {
         self.reads.reading()
+            || self.leads.is_coming()
             || self.laid.moving()
             || self
                 .now
@@ -696,11 +716,13 @@ impl SearchLayer {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.drop_walls(cx);
         self.reads.leave(self.card(), cx);
         self.clear(cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.drop_walls(cx);
         self.reads.clear(&[], cx);
         for mark in self.trail.drain(..).flat_map(|row| row.marks) {
             cx.drop_image(mark, None);
@@ -795,6 +817,7 @@ impl SearchLayer {
             return;
         }
         if open {
+            self.drop_walls(cx);
             self.reads.clear(&[], cx);
             self.now = None;
             self.slow = None;
@@ -811,6 +834,7 @@ impl SearchLayer {
     /// Puts a page of the open search beside its list, in front of others.
     pub(super) fn put_beside(&mut self, page: CardId, cx: &mut Context<Self>) {
         self.front = Some(page);
+        self.walls.under();
         self.lay(cx);
     }
 

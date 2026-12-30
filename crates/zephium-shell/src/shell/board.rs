@@ -1,6 +1,6 @@
 //! How cards look on the canvas, and which pages are live on it.
 
-mod face;
+pub(super) mod face;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -160,7 +160,10 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
+    /// What lies in the line of a folded search and is drawn there.
+    pub tucked: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
+    pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
     /// Pages a run has open and has found nothing on yet.
     pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
@@ -263,7 +266,9 @@ impl Board {
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            tucked: HashSet::new(),
             devices: Default::default(),
+            interruptions: Default::default(),
             unread: HashSet::new(),
             crashed: HashSet::new(),
             stopped: Vec::new(),
@@ -645,7 +650,9 @@ impl Cards for Painter {
             // A page never sets its words smaller than it can read them, so
             // made very small it would fall apart. It is laid out as wide as
             // it needs and drawn smaller as a whole.
-            if entered.is_none() && scale < WHOLE && board.seated.iter().any(|(on, _)| *on == id) {
+            let seated = || board.seated.iter().any(|(on, _)| *on == id);
+            let followed = scale < READABLE && board.in_use != Some(id);
+            if entered.is_none() && (followed || scale < WHOLE && seated()) {
                 let wide = px(board.width_of(id));
                 laid = Some(size(wide, wide * high));
                 scale = 1.;
@@ -804,7 +811,8 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        let Some(face) = board.faces.get(&id).filter(|_| !board.waits) else {
+        let drawn = !board.waits && !board.tucked.contains(&id);
+        let Some(face) = board.faces.get(&id).filter(|_| drawn) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
@@ -832,8 +840,9 @@ impl Cards for Painter {
 
     fn over(&self, frame: &CardFrame, cx: &mut App) -> Option<AnyElement> {
         let board = self.board.borrow();
-        let face = board.faces.get(&CardId::from(frame.id))?;
-        if board.waits {
+        let id = CardId::from(frame.id);
+        let face = board.faces.get(&id)?;
+        if board.waits || board.tucked.contains(&id) {
             return None;
         }
         face::over(frame, face, &board, cx)

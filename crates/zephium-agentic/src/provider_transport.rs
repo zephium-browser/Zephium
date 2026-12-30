@@ -25,8 +25,8 @@ pub mod lead;
 pub mod model_client;
 /// Public search through the chosen model's own provider search.
 pub mod model_search;
+mod openai_body;
 pub mod planning;
-mod rig;
 /// Bounded non-reasoning provider-native public search.
 pub mod search;
 /// Bounded semantic artifacts from admitted dependency context.

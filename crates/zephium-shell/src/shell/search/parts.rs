@@ -5,7 +5,7 @@ use super::place::{Below, Beside};
 use super::*;
 use url::Url;
 use zephium_host::cards::runs::regional;
-use zephium_search::{answers::Meet, Clip, Jump, Page};
+use zephium_search::{answers::Meet, Brought, Clip, Jump, Page};
 use zephium_ui::parts::found::{
     ClipCard, ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Party, Scale, Shelf,
     Short, Still, Told, Versus, VersusRow, Way, Whose,
@@ -13,7 +13,7 @@ use zephium_ui::parts::found::{
 use zephium_ui::sign::Sign;
 
 /// The least width of a mark that stands beside a name.
-const OWN: i32 = 56;
+pub(super) const OWN: i32 = 56;
 
 impl SearchLayer {
     pub(super) fn wall(&self) -> Option<&'static str> {
@@ -137,7 +137,8 @@ impl SearchLayer {
             note: figure.note.clone().into(),
             whose: Whose {
                 name: figure.note.clone().into(),
-                icon: figure.of.as_ref().and_then(|url| self.site_icon(url, None)),
+                icon: (figure.of.as_ref().and_then(|url| self.site_icon(url, None)))
+                    .or_else(|| self.named_icon(&figure.note)),
             },
             shelf: Shelf::default(),
             scale,
@@ -399,6 +400,7 @@ impl SearchLayer {
             Below::More(n) => (format!("{n} more"), Some(Sign::Down)),
             Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
             Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
+            Below::Rest => (String::new(), Some(Sign::More)),
             Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
             Below::Compare => {
                 let with = self.partner(self.card()).and_then(|with| {
@@ -516,8 +518,6 @@ impl SearchLayer {
         shelf: Shelf,
         scale: Scale,
     ) -> ClipCard {
-        let icon = self.site_icon(&clip.url, clip.icon.as_ref());
-        let known = (clip.site == "YouTube").then(|| self.icons.bundled("youtube.com"));
         ClipCard {
             title: clip.title.clone().into(),
             by: [Some(&clip.by), clip.when.as_ref()]
@@ -527,7 +527,7 @@ impl SearchLayer {
                 .collect(),
             length: clip.length.clone().unwrap_or_default().into(),
             picture,
-            icon: icon.or_else(|| known.flatten()),
+            icon: self.place_icon(&clip.site, &clip.url, clip.icon.as_ref()),
             site: clip.site.clone().into(),
             wide: 0.,
             shelf,
@@ -549,6 +549,22 @@ impl SearchLayer {
         }
     }
 
+    pub(super) fn added_row(it: &Brought, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
+        let priced = it.page.price.is_some();
+        let fact = |(i, fact): (usize, &String)| match i {
+            0 if priced => regional(fact).into(),
+            _ => fact.clone().into(),
+        };
+        ClipRow {
+            title: it.page.title.clone().into(),
+            by: it.facts.iter().enumerate().map(fact).collect(),
+            picture,
+            wide: 0.,
+            shelf,
+            scale,
+        }
+    }
+
     pub(super) fn short(
         sheet: &Sheet,
         kind: Beside,
@@ -562,7 +578,12 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => return None,
+            Beside::Added(_)
+            | Beside::Wares
+            | Beside::Clips
+            | Beside::Voices
+            | Beside::About
+            | Beside::Near => return None,
         };
         Some(Short {
             words: words.into(),

@@ -220,10 +220,12 @@ impl Shell {
             lies: false,
         });
         let words = format!("# {}", self.own_name().unwrap_or_default());
+        let fresh = crate::shell::note::is_blank(&words);
         self.then(
             Ask::DropText(words, crate::model::Bounds::from_rect(rect)),
-            |this, done, window, cx| {
+            move |this, done, window, cx| {
                 let card = done.and_then(|done| done.card);
+                this.fresh_note = card.filter(|_| fresh);
                 let Some(id) = card.or_else(|| this.cards().first().map(|card| card.id)) else {
                     this.paper_lies(cx);
                     return cx.notify();

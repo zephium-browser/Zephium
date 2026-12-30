@@ -1,3 +1,4 @@
+use super::visit::{overlap, WORDS};
 use super::*;
 use crate::tests::setup;
 use catalog::Name;
@@ -113,6 +114,7 @@ impl Web for Screen {
             token: ResourceId::generate(),
             effect: Effect::Irreversible,
             preview: TRAP.into(),
+            cost: None,
         };
         Ok(Reading {
             detail: None,
@@ -520,6 +522,36 @@ async fn the_person_speaks_to_it_and_one_stop_holds() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     assert!(next.call(Name::Look, json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn what_a_program_writes_stands_among_the_notes_at_once() {
+    use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse};
+    let f = Fixture::new().await;
+    let program = f.program("Helper", f.grant(true), None).await;
+    call(
+        &program,
+        Name::Put,
+        json!({"text":"# Lamps\n\nThe second."}),
+    )
+    .await;
+    let query = NoteQuery {
+        search: String::new(),
+        trashed: false,
+        after: None,
+        limit: 10,
+    };
+    let list = Book::Call(NoteCall::List { query });
+    let list = f.product.book(f.scope, list).await.unwrap();
+    let NoteResponse::Page { items, .. } = list else {
+        panic!("{list:?}")
+    };
+    assert_eq!(items[0].title, "Lamps");
+    let get = NoteCall::Get {
+        id: items[0].id.clone(),
+    };
+    let note = f.product.book(f.scope, Book::Call(get)).await.unwrap();
+    assert!(matches!(note, NoteResponse::Record { record } if record.markdown.contains("second")));
 }
 
 #[tokio::test]
@@ -1496,7 +1528,11 @@ async fn only_the_owner_collects_a_personal_answer_once() {
         .1
         .contains("> Yes"));
     assert!(owner.call(Name::Collect, poll).await.is_err());
-    assert!(f.screen.asks.lock().unwrap().is_none());
+    // What the person answered goes to the one who asked and stands nowhere.
+    let session = f.control.visits.live()[0].session;
+    assert_eq!(session.run, id);
+    let (_, steps) = f.product.session_results(session).await.unwrap();
+    assert!(steps.iter().all(|s| !s.contains("Yes")), "{steps:?}");
     let next = call(
         &owner,
         Name::Report,
@@ -1518,4 +1554,90 @@ async fn only_the_owner_collects_a_personal_answer_once() {
     assert_eq!(got.text.as_deref(), Some(words));
     assert!(got.said.iter().all(|s| !s.contains(words)));
     assert_eq!(got.items[0].kind, "personal_words");
+}
+
+#[tokio::test]
+async fn what_a_program_says_it_does_is_one_piece_of_work() {
+    let f = Fixture::new().await;
+    f.page("https://news.example/a", "The news").await;
+    let program = f.program("Helper", f.grant(true), None).await;
+    let run = named(
+        &call(
+            &program,
+            Name::Report,
+            json!({"state":"working","line":"Comparing the lamps"}),
+        )
+        .await,
+        "run",
+    );
+    let id = ResourceId::parse(&run).unwrap();
+    call(
+        &program,
+        Name::Open,
+        json!({"what":"https://shop1.example/lamp"}),
+    )
+    .await;
+    // The page it opens belongs to the work it told of.
+    let live = f.control.visits.live();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].session.run, id);
+    let canvas = f.product.snapshot(f.scope).await.unwrap().canvas.unwrap();
+    let works = |c: &&Card| matches!(c.kind, CardKind::AgentSession(_));
+    assert_eq!(canvas.cards.iter().filter(works).count(), 1);
+    let work = canvas.cards.iter().find(works).unwrap();
+    assert_eq!(work.title, "Comparing the lamps");
+    let page = canvas.cards.iter().find(|c| c.title.contains("shop1"));
+    assert!(page.unwrap().bounds.x >= work.bounds.x + WORDS);
+    let others = canvas.cards.iter().filter(|c| c.id != work.id);
+    for (a, b) in others
+        .clone()
+        .flat_map(|a| others.clone().map(move |b| (a, b)))
+    {
+        assert!(a.id == b.id || !overlap(&a.bounds, &b.bounds));
+    }
+    // It ends when the program says so, with what it said last.
+    call(
+        &program,
+        Name::Report,
+        json!({"state":"ready","run":run,"line":"The second lamp is brighter."}),
+    )
+    .await;
+    assert!(f.control.visits.live().is_empty());
+    // It stays in the workspace's list as the work of any other agent does.
+    let canvas = f.product.snapshot(f.scope).await.unwrap().canvas.unwrap();
+    assert!(canvas.outline.contains(&work.id));
+    let session = outside::Session {
+        scope: f.scope,
+        run: id,
+        card: work.id,
+    };
+    let (_, steps) = f.product.session_results(session).await.unwrap();
+    assert_eq!(steps.last().unwrap(), "The second lamp is brighter.");
+}
+
+#[tokio::test]
+async fn work_begun_without_a_word_is_the_one_it_tells_of_later() {
+    let f = Fixture::new().await;
+    f.page("https://news.example/a", "The news").await;
+    let program = f.program("Helper", f.grant(true), None).await;
+    call(
+        &program,
+        Name::Open,
+        json!({"what":"https://shop1.example/lamp"}),
+    )
+    .await;
+    let before = f.control.visits.live()[0].session;
+    let run = named(
+        &call(
+            &program,
+            Name::Report,
+            json!({"state":"working","line":"Comparing the lamps"}),
+        )
+        .await,
+        "run",
+    );
+    assert_eq!(run, before.run.to_string());
+    let canvas = f.product.snapshot(f.scope).await.unwrap().canvas.unwrap();
+    let works = |c: &&Card| matches!(c.kind, CardKind::AgentSession(_));
+    assert_eq!(canvas.cards.iter().filter(works).count(), 1);
 }

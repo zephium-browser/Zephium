@@ -1,5 +1,5 @@
-//! The field as it is drawn: one line, what it opens into, and what the words
-//! lead to, all on one sheet.
+//! The field as it is drawn: the line, the piece that comes out beneath it,
+//! and the card with what the words lead to.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,26 +8,28 @@ use gpui::{
 };
 use zephium_ui::movement::{self, Opening};
 use zephium_ui::parts::field::models::Models;
+use zephium_ui::parts::field::piece::{note, Piece, Return};
 use zephium_ui::parts::field::sites::initial;
-use zephium_ui::parts::field::under::{pad, under, Glances, Hit, Hits};
-use zephium_ui::parts::field::{
-    body, controls, controls_height, Field, Hang, Rest, Under, Writing,
-};
+use zephium_ui::parts::field::under::{pad, place, under, Glances, Hit, Hits};
+use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Writing};
 use zephium_ui::parts::{
     coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Segment, Segmented, Typed as _,
 };
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
 
 use super::{card_sign, Pick, Row, Target};
 use crate::model::CardKind;
+use crate::shell::actions::TurnField;
 use crate::shell::island::Voice;
 use crate::shell::search::Mode;
-use crate::shell::{view, Place, Shell};
+use crate::shell::{creature, view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
-const PRIVATE_HINT: &str = "Search or open";
+/// Where nobody is asked here: in a private window, and beside the open chat.
+const OPEN_HINT: &str = "Search or open";
 const ASK_HINT: &str = "Ask or hand over anything";
+const OFFLINE: &str = "The last search couldn’t connect. Check your connection.";
 const GOES_ON: &str = "Your search goes on once you answer";
 
 /// The most rows it shows at once.
@@ -52,12 +54,12 @@ pub(in crate::shell) struct Drawn {
     pub covers: Bounds<Pixels>,
 }
 
-/// What is under the line on its way: how much of it is seen, and how high
-/// the sheet is for it.
+/// The card under the field on its way: how much of it is seen, and where it
+/// lies.
 struct Below {
     content: AnyElement,
     shown: f32,
-    high: Pixels,
+    at: Bounds<Pixels>,
 }
 
 impl Shell {
@@ -82,14 +84,19 @@ impl Shell {
     fn shows(&self, cx: &gpui::App) -> Shows {
         if !self.field.open || self.field.folded {
             Shows::Nothing
-        } else if self.field.models.open {
+        } else if self.field.models.open && !self.field.models.beside {
             Shows::Models
         } else if matches!(
             self.field.rows.first().map(|r| &r.pick),
             Some(Pick::Copy(_))
         ) {
             Shows::Answer
-        } else if self.field.rows.is_empty() && !self.glancing(cx) {
+        } else if self.agent_first()
+            && matches!(self.field.rows.as_slice(), [row] if matches!(row.pick, Pick::Agent(_)))
+        {
+            // The line says it already, and the key beside it asks.
+            Shows::Nothing
+        } else if self.field.rows.is_empty() && !self.glancing(cx) && self.to_know(cx).is_none() {
             Shows::Nothing
         } else {
             Shows::Found
@@ -121,32 +128,19 @@ impl Shell {
             self.field.anew();
         }
 
-        // The line alone, or the line and the one row that says who is asked.
         let whole = opens || open > 0.;
-        let row = self.field.target == Target::New;
-        let tall = size::field_bar() + controls_height() * f32::from(row);
-        self.field
-            .tall
-            .aim(f32::from(tall), motion::open(), reduce || open == 0.);
-        moving |= self.field.tall.step(now);
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
-
         let hang = Hang {
             well: self.seen(),
             whole: well,
             open,
-            tall: gpui::px(self.field.tall.value()),
-            below: gpui::px(0.),
+            piece: Some(self.piece_wide()),
             beside,
             corners: self.cut_corners(),
             over,
         };
-        let mut parts: Vec<AnyElement> = Vec::new();
-        if whole && row {
-            let wide = Hang { open: 1., ..hang }.bounds().size.width;
-            parts.push(self.controls(wide, cx).into_any_element());
-        }
+        let settled = Hang { open: 1., ..hang };
         let typed = !self.field.text(cx).is_empty();
         let writing = Writing {
             input: self.field.input.clone(),
@@ -168,13 +162,18 @@ impl Shell {
             (None, end) => end,
         };
         let mut field = Field::new(hang, rest, writing)
-            .children(parts)
+            .closing(!opens && open > 0.)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
-        if whole {
+        if whole || typed {
             field = field.lead(self.writing_lead(cx));
-            if let Some((mark, token, _)) = self.site_token(cx) {
-                field = field.lead(mark).token(token);
-            }
+        }
+        if whole {
+            let wide = settled
+                .piece()
+                .map_or(Pixels::ZERO, |piece| piece.size.width);
+            field = field
+                .piece(self.field_piece(wide, cx).draw())
+                .key(self.return_key(cx));
             if let Some((mark, token)) = self.against_token(cx) {
                 field = field.lead(mark).token(token);
             }
@@ -184,28 +183,20 @@ impl Shell {
             field = field.end(end);
         }
 
-        // What is under it has its width from its first frame, so nothing in
-        // it is laid out anew while the field grows.
-        let settled = Hang {
-            open: 1.,
-            tall,
-            ..hang
-        };
         let (below, below_moves) = self.under_line(settled, open, now, cx);
         moving |= below_moves;
-        let hang = Hang {
-            below: below.as_ref().map_or(gpui::px(0.), |b| b.high * b.shown),
-            ..hang
-        };
-        let under = below.map(|b| under(&hang, &settled, b.shown, b.content, window, cx));
+        let under = below.map(|b| {
+            let sheet = under(b.at, b.shown, b.content, window, cx);
+            movement::pointer_when(self.field.under.heads_open(), sheet)
+        });
         if moving {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds();
-        let on = self.lies_on(hang.sheet(), window, cx);
+        let covers = if opens { hang.sheet() } else { hang.bounds() };
+        let on = self.lies_on(&hang, window, cx);
         #[cfg(feature = "measure")]
-        super::super::measure::field(covers, cx);
+        super::super::measure::field(hang.bounds(), cx);
         Drawn {
             outline: div()
                 .absolute()
@@ -213,7 +204,8 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .child(body(hang, on))
-                .children(light.map(|(part, strong)| coming(hang, part, strong)))
+                // The piece comes out where the light is.
+                .children(light.map(|(part, strong)| coming(hang, part, strong * (1. - open))))
                 .into_any_element(),
             field: div()
                 .absolute()
@@ -222,6 +214,9 @@ impl Shell {
                 .size_0()
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
+                .on_action(
+                    cx.listener(|this, _: &TurnField, window, cx| this.field_tab(window, cx)),
+                )
                 .children(under)
                 .child(field)
                 .into_any_element(),
@@ -231,12 +226,8 @@ impl Shell {
 
     /// Whether a live page lies under the field, and what covers it.
     #[cfg(target_os = "macos")]
-    fn lies_on(
-        &mut self,
-        at: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Under {
+    fn lies_on(&mut self, hang: &Hang, window: &mut Window, cx: &mut Context<Self>) -> Under {
+        let at = hang.sheet();
         // A card carried along under it is there before the next frame.
         let near = if self.place == Place::Canvas {
             space::s24()
@@ -246,33 +237,43 @@ impl Shell {
         if !self.pages.borrow().lies_under(at.dilate(near)) {
             return Under::Own;
         }
-        Under::Page(self.veil(window, cx))
+        Under::Page(self.veil(hang, window, cx))
     }
 
-    /// The window's own material over the page.
+    /// The window's own material over the page, in the field's own outline.
     #[cfg(target_os = "macos")]
-    fn veil(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use zephium_page_surface::{Round, Veil};
-        use zephium_ui::tokens::radius;
+    fn veil(
+        &mut self,
+        hang: &Hang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use zephium_page_surface::Veil;
         if cx.look().sidebar_cover != 0. {
             return None;
         }
-        let radius = f32::from(radius::window()).into();
-        let veil = self
-            .field
-            .veil
-            .get_or_insert_with(|| Veil::new(radius, Round::Foot, window, cx));
+        let veil = self.field.veil.get_or_insert_with(|| Veil::new(window, cx));
         let dark = cx.look().is_dark();
-        veil.as_ref().map(|veil| veil.element(dark))
+        let line = hang.bounds();
+        let piece = hang.piece().map(|piece| zephium_page_surface::Piece {
+            wide: piece.size.width.into(),
+            high: piece.size.height.into(),
+            round: f32::from(radius::window()).into(),
+            turn: f32::from(radius::field_turn()).into(),
+        });
+        let shape = zephium_page_surface::Hung {
+            wide: line.size.width.into(),
+            high: line.size.height.into(),
+            shoulder: f32::from(radius::well()).into(),
+            round: f32::from(radius::window()).into(),
+            piece,
+        };
+        veil.as_ref().map(|veil| veil.element(&shape, dark))
     }
 
     #[cfg(windows)]
-    fn lies_on(
-        &mut self,
-        at: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Under {
+    fn lies_on(&mut self, hang: &Hang, window: &mut Window, cx: &mut Context<Self>) -> Under {
+        let (at, piece) = (hang.bounds(), hang.piece());
         // The base and native pages are separate visuals. An opening in just
         // the base would show the document instead of the window's acrylic.
         let caption = self.cut_corners().1.map(|left| {
@@ -290,7 +291,7 @@ impl Shell {
             Pixels::ZERO
         };
         let under = |bounds: Bounds<Pixels>| self.pages.borrow().lies_under(bounds.dilate(near));
-        let needed = under(at) || caption.is_some_and(under);
+        let needed = under(hang.sheet()) || caption.is_some_and(under);
         if !needed || cx.look().sidebar_cover != 0. {
             if let Some(frame) = &self.field.frame
                 && frame.hide().is_err()
@@ -304,7 +305,7 @@ impl Shell {
         }
         if let Some(frame) = &self.field.frame
             && frame
-                .cut_frame(window, at, caption, radius::window())
+                .cut_frame(window, at, piece, caption, radius::window())
                 .is_ok()
         {
             return Under::Own;
@@ -323,7 +324,10 @@ impl Shell {
                 .into_any_element()
         };
         if self.agent_first() {
-            return sign(Sign::Agent);
+            return creature::small(self.face_state(), size::icon_l()).into_any_element();
+        }
+        if let Some(site) = self.field_site() {
+            return self.site_of(&site).draw(size::icon_m(), &look);
         }
         match self.field.rows.first() {
             Some(Row {
@@ -338,8 +342,7 @@ impl Shell {
         }
     }
 
-    /// What is under the line of the field at rest in `hang`, and whether it
-    /// moves.
+    /// The card under the field at rest in `hang`, and whether it moves.
     fn under_line(
         &mut self,
         hang: Hang,
@@ -373,9 +376,9 @@ impl Shell {
         if self.field.shows == Shows::Nothing {
             return (None, moving);
         }
-        let place = hang.bounds();
-        let room = hang.well.bottom() - place.bottom() - space::s32();
-        let (content, high) = self.under_parts(self.field.shows, place.size.width, room, cx);
+        let at = place(&hang, Pixels::ZERO);
+        let room = hang.well.bottom() - at.top() - space::s32();
+        let (content, high) = self.under_parts(self.field.shows, at.size.width, room, cx);
         // On its way out it keeps the size it had.
         if shows != Shows::Nothing {
             self.field
@@ -383,7 +386,7 @@ impl Shell {
                 .aim(f32::from(high), motion::lead(), reduce || !came);
             moving |= self.field.under_tall.step(now);
         }
-        // It has its whole height at once and comes into sight as the sheet
+        // It has its whole height at once and comes into sight as the card
         // grows.
         let whole = gpui::px(self.field.under_tall.target());
         let high = gpui::px(self.field.under_tall.value());
@@ -396,7 +399,7 @@ impl Shell {
         let below = Below {
             content,
             shown,
-            high,
+            at: place(&hang, high),
         };
         (Some(below), moving)
     }
@@ -409,7 +412,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (AnyElement, Pixels) {
         let around = pad() * 2.;
-        let look = cx.look();
         if shows == Shows::Models {
             let high = if self.without_models(cx).is_some() {
                 Models::height_without()
@@ -429,20 +431,8 @@ impl Shell {
         }
         let mut high = around;
         let mut parts: Vec<AnyElement> = Vec::new();
-        if self.field.target == Target::New && !self.agent_first() && self.search.read(cx).offline()
-        {
-            let note = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s8())
-                .h(size::control_l())
-                .px(space::s8())
-                .step(text::small())
-                .text_color(look.ink.secondary)
-                .child(Glyph::new(Sign::Offline).size(size::icon_s()))
-                .child("The last search couldn’t connect. Check your connection.");
-            parts.push(note.into_any_element());
+        if let Some((sign, words)) = self.to_know(cx) {
+            parts.push(note(sign, words, cx).into_any_element());
             high += size::control_l();
         }
         if self.glancing(cx) && high + Glances::height() <= room {
@@ -464,6 +454,17 @@ impl Shell {
         }
         let card = div().flex().flex_col().size_full().p(pad()).children(parts);
         (card.into_any_element(), high)
+    }
+
+    /// The one thing to know before Return.
+    fn to_know(&self, cx: &gpui::App) -> Option<(Sign, SharedString)> {
+        if let Some(short) = self.short_of() {
+            return Some((Sign::Wrong, short));
+        }
+        let offline = self.field.target == Target::New
+            && !self.agent_first()
+            && self.search.read(cx).offline();
+        offline.then_some((Sign::Offline, OFFLINE.into()))
     }
 
     /// A press on the line at rest.
@@ -565,69 +566,86 @@ impl Shell {
             "what else?".into()
         } else if writes && self.agent_first() {
             ASK_HINT.into()
-        } else if self.store.link.private {
-            PRIVATE_HINT.into()
+        } else if self.store.link.private || self.aside_out() {
+            OPEN_HINT.into()
         } else {
             HINT.into()
         }
     }
 
-    /// Who is asked on the left; on the right where a search goes, or who
-    /// answers and by what means; and sending the words.
-    fn controls(&self, wide: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let asks = self.agent_first();
-        let typed = !self.field.text(cx).trim().is_empty();
-        let mut left = Vec::new();
-        // In a private window there is no agent to turn to.
-        if !self.store.link.private {
-            let shell = cx.weak_entity();
-            let who = Segmented::new(
-                "ask-who",
-                "Who answers",
-                vec![
-                    Segment::new("Search").sign(Sign::Search),
-                    Segment::new("Agent").sign(Sign::Agent),
-                ],
-                usize::from(asks),
-            )
-            .on_change(move |choice, window, cx| {
-                let _ = shell.update(cx, |this, cx| this.turn_agent(choice == 1, window, cx));
-            });
-            left.push(who.into_any_element());
-        }
-        let mut right = Vec::new();
-        if asks {
-            right.extend(self.attached_marks(cx));
-            right.push(self.model_button(cx));
-            let hears = matches!(
-                self.island.voice,
-                Some(Voice::Listening(_) | Voice::Finishing)
-            );
-            right.push(
-                Button::icon(
-                    "dictate",
-                    Sign::Speak,
-                    if hears { "Stop dictating" } else { "Dictate" },
-                )
-                .on(hears)
-                .on_press(self.on_shell(cx, |this, window, cx| {
-                    this.field.focus(window, cx);
-                    this.toggle_voice(window, cx);
-                }))
-                .into_any_element(),
-            );
+    /// How wide the piece is: where there is nobody to turn to and nothing to
+    /// add, only as wide as the one thing on it.
+    fn piece_wide(&self) -> Pixels {
+        if self.store.link.private {
+            size::field_alone()
         } else {
-            // As many as there is room for beside the switch and the arrow.
-            let taken = size::menu_wide() + size::control_m() * 2.;
-            let many = ((wide - taken) / size::control_m()).floor().max(0.) as usize;
-            right.push(self.site_strip(many, cx));
+            size::field_piece().0
         }
-        let send = Button::icon("send", Sign::Send, if asks { "Ask" } else { "Search" })
-            .kind(ButtonKind::Main)
-            .disabled(!typed)
-            .on_press(self.on_shell(cx, |this, window, cx| this.accept_field(window, cx)));
-        right.push(send.into_any_element());
-        controls(left, right)
+    }
+
+    /// Where the words go, or who answers, on the left; who is asked in the
+    /// middle; what is added on the right.
+    fn field_piece(&self, wide: Pixels, cx: &mut Context<Self>) -> Piece {
+        let asks = self.agent_first();
+        // In a private window there is no agent to turn to.
+        if self.store.link.private {
+            return Piece::new().middle(self.where_choice(false, cx));
+        }
+        let short = wide < size::field_narrow();
+        let shell = cx.weak_entity();
+        let who = Segmented::new(
+            "who-answers",
+            "Who answers",
+            vec![Segment::new("Search"), Segment::new("Agent")],
+            usize::from(asks),
+        )
+        .bare()
+        .on_change(move |choice, window, cx| {
+            let _ = shell.update(cx, |this, cx| this.turn_agent(choice == 1, window, cx));
+        });
+        let piece = Piece::new().middle(who);
+        if !asks {
+            let piece = piece.left(self.where_choice(short, cx));
+            return match self.extra_choice(short, cx) {
+                Some(extra) => piece.right(extra),
+                None => piece,
+            };
+        }
+        let hears = matches!(
+            self.island.voice,
+            Some(Voice::Listening(_) | Voice::Finishing)
+        );
+        let speak = Button::icon(
+            "dictate",
+            Sign::Speak,
+            if hears { "Stop dictating" } else { "Dictate" },
+        )
+        .kind(ButtonKind::Bare)
+        .on(hears)
+        .on_press(self.on_shell(cx, |this, window, cx| {
+            this.field.focus(window, cx);
+            this.toggle_voice(window, cx);
+        }));
+        let mut piece = piece.left(self.model_choice(false, short, cx));
+        for along in self.along(short, cx) {
+            piece = piece.right(along);
+        }
+        if let Some(add) = self.attach_choice(cx) {
+            piece = piece.right(add);
+        }
+        piece.right(speak)
+    }
+
+    /// What Return does with the words, and what it costs.
+    fn return_key(&self, cx: &Context<Self>) -> Return {
+        let row = self.field.rows.get(self.field.highlight);
+        let name = match row {
+            _ if self.agent_first() => "Ask",
+            Some(row) if matches!(row.pick, Pick::Search { .. }) => "Search",
+            _ => "Open",
+        };
+        let press = self.on_shell(cx, |this, window, cx| this.accept_field(window, cx));
+        Return::new(name, press).price(self.price())
     }
 
     /// A site's own picture where there is one.

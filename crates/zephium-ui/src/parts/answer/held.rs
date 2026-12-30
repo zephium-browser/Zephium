@@ -261,7 +261,7 @@ impl Held {
             true => text::title(),
             false => text::heading(),
         };
-        let mark = mark.map(|icon| site_mark(icon, &name, MARK, look, s));
+        let mark = mark.map(|icon| site_mark(icon, MARK, look, s));
         let taken = matches!(below, Under::Choice(..));
         let says = !matches!(below, Under::Nothing) || !more.is_empty();
         let choice = match below {

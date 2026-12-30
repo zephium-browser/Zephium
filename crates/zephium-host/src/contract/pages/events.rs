@@ -66,6 +66,33 @@ impl MainThread {
             return out;
         }
         match event {
+            PageScroll {
+                id,
+                navigation,
+                position,
+            } => {
+                if let Some(card) = self.page_of(id)
+                    && let Some(p) = self.pages.get(&card)
+                    && p.presented == Some(navigation)
+                    && p.pending.is_none()
+                    && p.document.is_none()
+                    && !p.url.is_empty()
+                {
+                    self.positions.scroll(card, &p.url, position);
+                }
+                return out;
+            }
+            ZoomSettled {
+                id,
+                applied_scale: scale,
+                succeeded: true,
+                ..
+            }
+            | ZoomGesture { id, scale } => {
+                if let Some(card) = self.page_of(id) {
+                    self.positions.zoomed(card, scale);
+                }
+            }
             PageNotification {
                 id,
                 navigation,
@@ -102,6 +129,7 @@ impl MainThread {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.state.url != url
                     {
+                        self.positions.navigated(page, p.document.is_none());
                         p.presented = None;
                         p.playback = Default::default();
                         let state = Arc::make_mut(&mut p.state);
@@ -157,6 +185,9 @@ impl MainThread {
                     && p.presented != Some(navigation)
                     && p.pending != Some(navigation)
                 {
+                    if p.presented.is_some() {
+                        self.positions.navigated(page, false);
+                    }
                     self.refresh = true;
                     p.pending = Some(navigation);
                     let state = Arc::make_mut(&mut p.state);
@@ -554,6 +585,7 @@ impl MainThread {
             | NativeNavigationRefused { id, .. }
             | NavigationFailed { id, .. }
             | FindResult { id, .. }
+            | PageScroll { id, .. }
             | ZoomSettled { id, .. }
             | ZoomGesture { id, .. }
             | MediaChanged { id, .. }
@@ -583,7 +615,10 @@ impl PageState {
     ) -> bool {
         // A provisional URL clears navigation, but the committed document
         // can still be capturing until the next presentation takes over.
-        if page.capture_navigation != Some(navigation) || page.capture == state {
+        if page.capture_navigation != Some(navigation)
+            || state.stop_generation < page.capture.stop_generation
+            || page.capture == state
+        {
             return false;
         }
         Arc::make_mut(page).capture = state;
@@ -604,6 +639,30 @@ impl PageState {
             ..Self::default()
         }
     }
+}
+
+#[test]
+fn renewed_camera_survives_a_late_stop_in_the_same_document() {
+    use zephium_core::ports::engine::{CaptureDeviceState, MediaCaptureState};
+    let nav = NavigationPresentationId::from_raw(1);
+    let mut page = Arc::new(PageState {
+        capture_navigation: Some(nav),
+        ..Default::default()
+    });
+    let mut camera = MediaCaptureState {
+        camera: CaptureDeviceState::Active,
+        ..Default::default()
+    };
+    assert!(PageState::observe_capture(&mut page, nav, camera));
+    // Both live states may reach the window in a single frame.
+    camera.stop_generation = 1;
+    assert!(PageState::observe_capture(&mut page, nav, camera));
+    let late = MediaCaptureState {
+        camera: CaptureDeviceState::Unverified,
+        ..Default::default()
+    };
+    assert!(!PageState::observe_capture(&mut page, nav, late));
+    assert_eq!(page.capture, camera);
 }
 
 #[test]

@@ -8,6 +8,7 @@ use regex::Regex;
 use super::pair::money;
 use super::*;
 use crate::answers::{Flights, Place, Translation, Ware};
+use crate::part::Part;
 use crate::Person;
 
 /// The most that whoever asks wants to pay: "under $300".
@@ -50,8 +51,9 @@ pub(super) fn translated(t: &Translation) -> Said {
     }
 }
 
-fn row(id: String, url: Url, title: String) -> Page {
+pub(super) fn row(id: String, url: Url, title: String) -> Page {
     Page {
+        door: None,
         id,
         at: Some(url.clone()),
         url,
@@ -159,12 +161,25 @@ impl Sheet {
     /// of its shops that is near. Whoever asks for a kind of place, or when
     /// they are open, wants the list.
     pub(super) fn know_near(&mut self, query: &str, asks: Option<Asks>) {
+        // A "Tesla Supercharger" is one of many that a company has, and not
+        // the company.
+        let is_house = match self.panel {
+            Some(kind) => kind == crate::answers::PanelKind::Company,
+            None => self.about.as_deref().is_some_and(crate::answers::is_house),
+        };
         let is_its = |place: &Place| {
             let (name, query) = (words::tokens(&place.name), words::tokens(query));
-            name.starts_with(&query)
+            name.starts_with(&query) && (!is_house || name.len() == query.len())
         };
-        if self.official && asks.is_none() && self.near.as_ref().is_some_and(is_its) {
-            self.list.clear();
+        // The engine knows who that is by exactly this name.
+        let is_known = self.is_known(query) || is_house && self.official;
+        let is_known = is_known && asks.is_none();
+        let its = self.near.as_ref().is_some_and(is_its);
+        if is_known && !its && !self.list.is_empty() {
+            self.nearby = std::mem::take(&mut self.list);
+            self.near = None;
+        } else if self.official && asks.is_none() && its {
+            self.nearby = std::mem::take(&mut self.list);
             // Whoever looks for a shop does not look for one thing in it.
             self.wares.clear();
         } else {
@@ -198,6 +213,67 @@ impl Sheet {
         self.shots.clear();
         self.jumps.clear();
         self.clips.clear();
+    }
+
+    /// The front page of its own site, where the engine cut the address short.
+    /// It shows what the thing is just as well.
+    pub(super) fn know_fronts(&mut self) {
+        if !self.thing {
+            return;
+        }
+        for page in self.pages.iter_mut().filter(|page| page.door.is_none()) {
+            let host = page.at.as_ref().and_then(Url::host_str);
+            let front = host.and_then(|host| Url::parse(&format!("https://{host}/")).ok());
+            if let Some(url) = front.filter(|_| crate::form::is_official(&page.title)) {
+                page.door = Some(super::Door { url, is_sure: true });
+            }
+        }
+    }
+
+    /// The parts of its site, each by one short name of its own.
+    pub(super) fn name_parts(&mut self) {
+        let is_place = crate::form::Sort::of(self) == crate::form::Sort::Place;
+        let mut said = std::collections::HashSet::new();
+        for jump in &mut self.jumps {
+            if jump.at.is_some() || jump.note.is_some() {
+                continue;
+            }
+            let short = match crate::part::short(&jump.name, &self.name) {
+                price if is_place && price == Part::Pricing.name() => "Prices".to_owned(),
+                short => short,
+            };
+            // Two of one kind are told apart by their own names.
+            if said.insert(short.clone()) {
+                jump.name = short;
+            }
+        }
+    }
+
+    /// Where a place is, or all that were found at once.
+    pub(super) fn tell_map(&mut self) {
+        let is_list = self.led > 1 && self.pages[..self.led].iter().all(|page| page.ask.is_some());
+        let on_map = |jump: &super::Jump| {
+            let host = jump.at.as_ref().and_then(Url::host_str);
+            host.is_some_and(|host| host.starts_with("maps."))
+        };
+        let is_place = crate::form::Sort::of(self) == crate::form::Sort::Place;
+        if !is_list && !is_place || self.jumps.iter().any(on_map) {
+            return;
+        }
+        let map = Url::parse_with_params(
+            "https://www.google.com/maps/search/?api=1",
+            [("query", &self.name)],
+        );
+        if let Ok(url) = map {
+            let map = super::Jump {
+                id: "map".into(),
+                name: "Open the map".into(),
+                note: None,
+                url,
+                at: Url::parse("https://maps.google.com/").ok(),
+            };
+            self.jumps.insert(0, map);
+        }
     }
 
     /// In a list of shops those come first that say what it costs, in the

@@ -110,8 +110,6 @@ pub struct Asked {
     /// How high what it would do may stand before it is turned through.
     pub tall: Option<gpui::Pixels>,
     pub answers: Vec<Answered>,
-    /// The way to answer in words of one's own, below the others.
-    pub own: Option<gpui::AnyElement>,
     pub scale: Scale,
 }
 
@@ -123,7 +121,10 @@ impl RenderOnce for Asked {
         let dot = s.at(8.);
         let corner = s.of(radius::card());
         let change = self.change;
-        let exact = self.exact.lines().map(|line| {
+        // A new file begins nowhere else.
+        let lines = self.exact.lines();
+        let lines = lines.filter(|line| !(change && line.starts_with("@@ -0,0 ")));
+        let exact = lines.map(|line| {
             // Where a change begins, in words instead of signs for a program.
             let begins = line.strip_prefix("@@ -").filter(|_| change);
             let begins = begins.and_then(|l| l.split_once(" +")?.1.split([',', ' ']).next());
@@ -246,7 +247,6 @@ impl RenderOnce for Asked {
                     s,
                 ))
             })
-            .children(self.own)
             .min_h(s.of(size::control_l()))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
     }

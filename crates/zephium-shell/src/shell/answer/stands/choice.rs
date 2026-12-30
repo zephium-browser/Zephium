@@ -3,9 +3,7 @@
 //! is room for it, and else one below the other.
 
 use zephium_canvas::model::search::Columns;
-use zephium_host::cards::runs::{
-    spoken, Basis, By, Drawn, Hand, Known, Lacking, Place, Spot, Thing,
-};
+use zephium_host::cards::runs::{spoken, Basis, By, Drawn, Hand, Known, Place, Spot, Thing};
 use zephium_ui::material::focus_ring;
 use zephium_ui::parts::answer::{Act, Below, Held, HeldRow, Measure, Room, Run, Under};
 use zephium_ui::parts::Tooltip;
@@ -174,20 +172,12 @@ pub(super) fn told(thing: &Thing, at: usize) -> String {
     }
 }
 
-/// The same, or what it will say if a page bears it out. How a line is set
-/// is decided by that, so that it need not change with every value.
-fn will_say(thing: &Thing, at: usize) -> String {
-    match thing.places.get(at).map(|(_, p)| p) {
-        Some(Place::Due(Lacking::Checked(words))) => spoken(words),
-        _ => told(thing, at),
-    }
-}
-
 /// Where a value is from that no page says.
 fn whence(known: &Known) -> Option<&'static str> {
     match known.basis() {
         Basis::Page(_) | Basis::Here(_) => None,
         Basis::Asked => Some("From your own words"),
+        Basis::Before => Some("From the answer before"),
         Basis::Worked => Some("Worked out from the values beside it"),
     }
 }
@@ -233,7 +223,7 @@ impl AnswerLayer {
                 Place::Said(words) => spoken(words),
                 Place::Open => "not measured".to_owned(),
                 Place::Unsaid => "not stated".to_owned(),
-                Place::Empty | Place::Due(_) => return None,
+                Place::Empty => return None,
             };
             Some(format!("{label}: {words}"))
         });
@@ -345,7 +335,7 @@ impl AnswerLayer {
             false => Below::room(on.width, labels.len()),
         };
         let said: Vec<Vec<String>> = (0..labels.len())
-            .map(|at| things.iter().map(|t| will_say(t, at)).collect())
+            .map(|at| things.iter().map(|t| told(t, at)).collect())
             .collect();
         // Which of them lies furthest apart is known once all of them are.
         let open = on.open();
@@ -385,7 +375,7 @@ impl AnswerLayer {
             }
             let step = Held::step(figures, &room);
             let cells = things.iter().enumerate().map(|(i, thing)| {
-                let value = self.value(thing, (table, at, i), (step, look.ink.primary, 1), on, cx);
+                let value = self.value(thing, (table, at, i), (step, look.ink.primary), on, cx);
                 let left: Option<String> = left.get_mut(i).and_then(Option::take);
                 let left = left.filter(|_| room.each >= WITH_ROOM).map(|left| {
                     let left = look::words(left, text::small(), 1, look.ink.tertiary, s);
@@ -505,7 +495,7 @@ impl AnswerLayer {
         &mut self,
         thing: &Thing,
         (table, at, i): (u16, usize, usize),
-        (step, ink, rows): (Step, gpui::Hsla, usize),
+        (step, ink): (Step, gpui::Hsla),
         on: On,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -515,7 +505,13 @@ impl AnswerLayer {
         };
         let (words, tip) = match place {
             Place::Known(known) => (known.words(), whence(known)),
-            Place::Said(words) => (words.as_slice(), None),
+            Place::Said(words) => {
+                let read = !on.doc.sources.is_empty();
+                (
+                    words.as_slice(),
+                    read.then_some("No page it read says this"),
+                )
+            }
             Place::Empty => (&[][..], None),
             Place::Open | Place::Unsaid => {
                 let ink = on.sight.look.ink.tertiary;
@@ -526,11 +522,6 @@ impl AnswerLayer {
                 let says = look::words(open, text::body(), 1, ink, s);
                 let line = div().h(s.of(step.line)).flex().items_center();
                 return line.child(says).into_any_element();
-            }
-            Place::Due(due) => {
-                self.renewed
-                    .filled(("value", table, label, &thing.name), "");
-                return Self::due(due, (step, rows), on);
             }
         };
         // What its own page says of it needs no mark in its column.

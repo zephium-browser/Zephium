@@ -8,7 +8,7 @@ use zephium_ui::tokens::size;
 
 use super::{keys, UNNAMED};
 use crate::model::{self as m, CardId, Destination, Intent, WorkspaceId};
-use crate::shell::{Place, Shell};
+use crate::shell::Shell;
 
 /// The most workspaces a card can be moved to from its menu.
 const MOVES: usize = 8;
@@ -160,7 +160,7 @@ impl Shell {
                 Some(menu.group(first).group(vec![remove]))
             }
             RowKey::Item(OutlineKey::Slot(_)) => None,
-            RowKey::Item(OutlineKey::Record(id)) if self.working.live.contains_key(&id.into()) => {
+            RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.session_menu(id.into(), menu, cx)
             }
             RowKey::Item(OutlineKey::Record(id)) => self.card_menu(id.into(), menu, cx),
@@ -174,10 +174,7 @@ impl Shell {
             this.open_card(id, window, cx)
         });
         let show = self.item("show", "Show on canvas", cx, move |this, window, cx| {
-            if this.place != Place::Canvas {
-                this.go_back(window, cx);
-            }
-            this.go_to(id, cx);
+            this.shows_there(id, window, cx)
         });
         let mut first = vec![
             open.sign(Sign::Open)

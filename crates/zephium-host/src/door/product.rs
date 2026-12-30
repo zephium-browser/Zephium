@@ -44,6 +44,9 @@ impl Product {
             watching: Default::default(),
         })
     }
+    pub(crate) fn makes_copies(&self) -> bool {
+        self.writer.makes_copies()
+    }
     pub(crate) fn attend(
         &self,
         window: u64,
@@ -176,6 +179,17 @@ impl Product {
     > {
         self.check(scope.profile)?;
         self.writer.conversations(scope).await
+    }
+    pub(crate) async fn visits(&self, scope: Scope) -> Result<Vec<outside::Visited>, Error> {
+        self.check(scope.profile)?;
+        self.writer.visits(scope).await
+    }
+    pub(crate) async fn workplace(
+        &self,
+        key: outside::Session,
+    ) -> Result<std::path::PathBuf, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.workplace(key).await
     }
     pub(crate) async fn entry(
         &self,

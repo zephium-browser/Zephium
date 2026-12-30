@@ -1310,3 +1310,71 @@ fn local_endpoint_usage_preserves_explicit_rates_and_keeps_tokens() {
         );
     }
 }
+
+/// One loopback answer whose body arrives in exactly these pieces.
+fn serve_pieces(pieces: Vec<Vec<u8>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 65_536];
+        while !String::from_utf8_lossy(&request).ends_with('}') {
+            let read = stream.read(&mut buffer).unwrap();
+            request.extend_from_slice(&buffer[..read]);
+        }
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+            )
+            .unwrap();
+        for piece in pieces {
+            let mut chunk = format!("{:x}\r\n", piece.len()).into_bytes();
+            chunk.extend_from_slice(&piece);
+            chunk.extend_from_slice(b"\r\n");
+            stream.write_all(&chunk).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        stream.write_all(b"0\r\n\r\n").unwrap();
+    });
+    address
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_before_the_stream_loses_nothing() {
+    let body = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"index": 0, "delta": {"content": "Hi"}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1}}),
+    )
+    .into_bytes();
+    let splits: [&[&[u8]]; 4] = [
+        &[b"\xef\xbb\xbf"],
+        &[b"\xef", b"\xbb\xbf"],
+        &[b"\xef\xbb", b"\xbf"],
+        &[b"\xef", b"\xbb", b"\xbf"],
+    ];
+    for mark in splits {
+        let mut pieces: Vec<Vec<u8>> = mark.iter().map(|piece| piece.to_vec()).collect();
+        pieces.push(body.clone());
+        let text = Mutex::new(String::new());
+        let outcome = local_call(&serve_pieces(pieces))
+            .call(request(WorkModelWire::ChatCompletions, "chat"), &|event| {
+                if let WorkModelEvent::Text(delta) = event {
+                    text.lock().unwrap().push_str(&delta);
+                }
+            })
+            .await;
+        assert!(outcome.is_ok(), "{mark:?}: {:?}", outcome.err());
+        assert_eq!(*text.lock().unwrap(), "Hi", "{mark:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_alone_is_a_failed_call() {
+    let outcome = local_call(&serve_pieces(vec![b"\xef\xbb\xbf".to_vec()]))
+        .call(request(WorkModelWire::ChatCompletions, "chat"), &|_| {})
+        .await;
+    assert!(outcome.is_err());
+}

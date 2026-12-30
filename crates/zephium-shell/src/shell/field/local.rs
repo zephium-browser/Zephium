@@ -72,9 +72,7 @@ impl Shell {
                 matches!(k.group, "Pages" | "Places" | "Window")
                     && !matches!(
                         k.id,
-                        "launcher.toggle"
-                            | "launcher.clipboard"
-                            | "tab.close"
+                        "tab.close"
                             | "url.focus"
                             | "tab.new"
                             | "tab.recent.next"

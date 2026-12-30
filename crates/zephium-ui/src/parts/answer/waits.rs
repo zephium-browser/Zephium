@@ -84,7 +84,7 @@ impl Waiting {
         let from = match (&self.whose, self.who.is_empty()) {
             (_, false) => Some((face(&self.who, FACE, look, s), self.who.clone())),
             (Some(whose), true) => Some((
-                site_mark(whose.icon.clone(), &whose.name, MARK, look, s),
+                site_mark(whose.icon.clone(), MARK, look, s),
                 whose.name.clone(),
             )),
             (None, true) => None,
@@ -315,7 +315,7 @@ impl RenderOnce for There {
             .flex()
             .items_center()
             .gap(s.of(space::s8()))
-            .child(site_mark(icon, &name, MARK, &look, s))
+            .child(site_mark(icon, MARK, &look, s))
             .child(words(name, text::label(), 1, look.ink.secondary, s))
     }
 }

@@ -129,16 +129,19 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
 // Exercise the production discard monitor's tracking hooks with native-shaped
 // audio/capture objects. Terminal objects remain strongly reachable by the
 // fixture, so this proves pruning rather than depending on garbage collection.
-{
+// Windows also keeps count of its device tracks, so both ways are followed.
+for (const nativeDeviceQueue of [false, true]) {
   const rust = readFileSync(new URL("../crates/zephium-engine/src/host/scripts.rs", import.meta.url), "utf8");
-  const bootstrap = rust.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"([\s\S]*?)"#;/)[1];
+  const bootstrap = rust.match(/const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!\(\s*r#"([\s\S]*?)"#,/)[1] + `${nativeDeviceQueue})`;
   const body = parse(bootstrap, {ecmaVersion:"latest"}).body[0].expression.callee.body.body;
-  const wanted = new Set(["pruneTracked", "rememberTracked", "endedTrack", "closedContext", "rememberTrack", "changedTrack", "observeStream", "wrapAudioConstructor", "liveTrack"]);
+  const wanted = new Set(["pruneTracked", "rememberTracked", "endedTrack", "closedContext", "rememberTrack", "changedTrack", "trackEnded", "observeStream", "wrapAudioConstructor", "liveTrack"]);
   const found = body.filter(node => node.type === "FunctionDeclaration" && wanted.has(node.id.name));
   assert.equal(found.length,wanted.size,"every tracking hook is in the script");
   const hooks = found.map(node => bootstrap.slice(node.start,node.end)).join("\n");
   class AudioContext { state = "running"; }
-  const h = {apply:Reflect.apply, construct:Reflect.construct, WeakReference:WeakRef, weakDeref:WeakRef.prototype.deref,
+  const h = {nativeDeviceQueue, interrupted:0, lostTrack:false, endedCameras:0, endedMicrophones:0,
+    deviceTracks:new WeakSet(), inputs:new WeakSet(), settings:null, owns:Object.hasOwn, trackKind:function(){return this.kind;},
+    addOriginal:WeakSet.prototype.add, removeOriginal:WeakSet.prototype.delete, apply:Reflect.apply, construct:Reflect.construct, WeakReference:WeakRef, weakDeref:WeakRef.prototype.deref,
     arrayPush:Array.prototype.push, audioContexts: hooks.includes("function rememberTracked(") ? [] : new Set(), captureTracks: hooks.includes("function rememberTracked(") ? [] : new Set(), MAX_TRACKED:4096, uncertain:false, audioHooks:[],
     AudioContext, contextState:function(){return this.state;}, trackReadyState:function(){return this.readyState;},
     sources:new WeakMap(), notifyTracks:null, wakeTracks:null, originalAdd:function(name){this.heard=(this.heard??[]).concat(name);},
@@ -166,7 +169,8 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
   assert.equal(visited,1); assert.equal(h.audioContexts[0].deref(),running);
   for (let i=0;i<4097;i++) { const track={readyState:"live"}; retained.push(track); h.observeStream({tracks:[track]}); }
   assert.equal(h.captureTracks.length,4096); assert.equal(h.uncertain,true,"too many live captures still refuse discard");
-  console.log("discard audio/capture weak tracking passed");
+  assert.equal(h.lostTrack,false,"no followed track went missing");
+  console.log(`discard audio/capture weak tracking passed (${nativeDeviceQueue ? "device counts" : "plain"})`);
 }
 
 {

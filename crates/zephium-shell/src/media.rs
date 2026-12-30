@@ -224,6 +224,10 @@ pub(crate) fn sized(image: RgbaImage, least: u32) -> Snapshot {
 
 #[derive(Default)]
 pub struct Media {
+    // A missing thumbnail provider must not cause another shell lookup on
+    // every visit. Forget failures with the picture on reload or replacement.
+    #[cfg(windows)]
+    cover_failures: Cache<CardId, u8, { 64 << 10 }>,
     pictures: Cache<CardId, (Arc<RenderImage>, u32), CARD_BYTES>,
     snapshots: Cache<CardId, Arc<RenderImage>, PAGE_BYTES>,
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
@@ -326,7 +330,24 @@ impl Media {
         }
     }
 
+    pub fn needs_cover(&self, id: CardId, side: u32) -> bool {
+        #[cfg(windows)]
+        if self.cover_failures.get(&id).copied().unwrap_or_default() >= 2 {
+            return false;
+        }
+        self.needs_picture(id, side)
+    }
+
+    #[cfg(windows)]
+    pub fn cover_failed(&mut self, id: CardId) {
+        let misses = self.cover_failures.get(&id).copied().unwrap_or_default();
+        self.cover_failures
+            .insert(id, misses.saturating_add(1), 0, |_| {});
+    }
+
     pub fn card_ready(&mut self, id: CardId, image: Snapshot, side: u32, cx: &mut App) {
+        #[cfg(windows)]
+        self.cover_failures.remove(&id);
         let size = bytes(&image.small);
         self.small
             .insert(id, image.small, size, |old| cx.drop_image(old, None));
@@ -378,6 +399,8 @@ impl Media {
             .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
+        #[cfg(windows)]
+        self.cover_failures.remove(&id);
         self.clear.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
@@ -451,6 +474,36 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
         "translate.google.com" => mark!("translate.png"),
         "twitch.tv" => mark!("twitch.png"),
         "wolframalpha.com" => mark!("wolframalpha.png"),
+        "tv.apple.com" => small!("appletv.rgba"),
+        "max.com" | "hbomax.com" => small!("hbomax.rgba"),
+        "disneyplus.com" => small!("disneyplus.rgba"),
+        "netflix.com" => small!("netflix.rgba"),
+        "skyshowtime.com" => small!("skyshowtime.rgba"),
+        "paramountplus.com" => small!("paramountplus.rgba"),
+        "canalplus.com" => small!("canalplus.rgba"),
+        "play.google.com" => small!("google-play.rgba"),
+        "music.apple.com" => small!("apple-music.rgba"),
+        "deezer.com" => small!("deezer.rgba"),
+        "soundcloud.com" => small!("soundcloud.rgba"),
+        "bandcamp.com" => small!("bandcamp.rgba"),
+        "store.steampowered.com" => small!("steam.rgba"),
+        "playstation.com" => small!("playstation.rgba"),
+        "xbox.com" => small!("xbox.rgba"),
+        "gog.com" => small!("gog.rgba"),
+        "vimeo.com" => small!("vimeo.rgba"),
+        "rottentomatoes.com" => small!("rottentomatoes.rgba"),
+        "metacritic.com" => small!("metacritic.rgba"),
+        "filmweb.pl" => small!("filmweb.rgba"),
+        "goodreads.com" => small!("goodreads.rgba"),
+        "apps.microsoft.com" => small!("microsoft-store.rgba"),
+        "primevideo.com" => small!("primevideo.rgba"),
+        "imdb.com" => small!("imdb.rgba"),
+        "nintendo.com" => small!("nintendo.rgba"),
+        "tripadvisor.com" => small!("tripadvisor.rgba"),
+        "crunchyroll.com" => small!("crunchyroll.rgba"),
+        "letterboxd.com" => small!("letterboxd.rgba"),
+        "tidal.com" => small!("tidal.rgba"),
+        "businessinsider.com" => small!("businessinsider.rgba"),
         _ => return None,
     };
     decode(bytes, 96)
@@ -672,6 +725,24 @@ fn a_picture_of_a_page_that_had_drawn_nothing_is_not_taken() {
     assert!(taken(&page));
 }
 
+#[cfg(windows)]
+#[test]
+fn failed_pdf_covers_retry_once_across_sizes_without_blocking_other_cards() {
+    let mut media = Media::default();
+    let id = CardId::generate();
+    let other = CardId::generate();
+    let mut attempts = 0;
+    for side in [512, 768, 1024, 512, 768] {
+        if media.needs_cover(id, side) {
+            attempts += 1;
+            media.cover_failed(id);
+        }
+        assert!(media.needs_cover(other, side));
+        assert!(media.needs_picture(id, side));
+    }
+    assert_eq!(attempts, 2);
+}
+
 #[test]
 fn closing_and_reopening_cards_releases_images_and_evicts_oldest_first() {
     const LIMIT: usize = 64 * 1024;
@@ -711,4 +782,15 @@ fn what_is_held_stays_while_the_oldest_beside_it_goes() {
     assert!(cache.get(&0).is_some() && cache.get(&3).is_some() && gone == 1);
     cache.trim(|id| *id == 3, |()| gone += 1);
     assert!(cache.bytes <= 1000 && cache.get(&3).is_some() && gone == 2);
+}
+
+#[cfg(test)]
+impl Media {
+    /// A page that was seen, as it looked.
+    pub(crate) fn pretend_seen(&mut self, id: CardId, image: RenderImage) {
+        let image = Arc::new(image);
+        self.small
+            .insert_beside(id, image.clone(), bytes(&image), |_| true, drop);
+        self.clear.insert(id);
+    }
 }

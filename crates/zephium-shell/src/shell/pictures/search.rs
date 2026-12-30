@@ -66,7 +66,7 @@ fn with_marks(snapshot: &str) -> String {
 }
 
 /// A page of results with these pages: address, title and passage.
-fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
+pub(super) fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
     let rows = rows.iter().map(|[url, title, text]| {
         format!("<article><h2><a href='{url}'>{title}</a></h2><p>{text}</p></article>")
     });
@@ -119,7 +119,7 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
     asked_for(bench, name, time, false).map(|(card, _)| card)
 }
 
-type Looks = Vec<(url::Url, gpui::RenderImage)>;
+pub(in crate::shell) type Looks = Vec<(url::Url, gpui::RenderImage)>;
 
 /// The pictures of a search.
 fn looks(name: &str, subject: &Subject) -> Looks {
@@ -127,7 +127,14 @@ fn looks(name: &str, subject: &Subject) -> Looks {
     let shots = sheet.shots.iter().map(|s| &s.picture).take(12);
     let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
     let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
-    let icons = sheet.pages.iter().filter_map(|p| p.icon.as_ref());
+    let beside = sheet
+        .wares
+        .iter()
+        .chain(&sheet.about_it)
+        .chain(&sheet.nearby);
+    let pages = pages.chain(beside.clone().filter_map(|p| p.picture.as_ref()));
+    let icons = sheet.pages.iter().chain(beside);
+    let icons = icons.filter_map(|p| p.icon.as_ref());
     let urls: Vec<url::Url> = shots
         .chain(pages)
         .chain(clips)
@@ -137,22 +144,27 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
         .cloned()
         .collect();
-    pictures_at(name, urls)
+    pictures_at(name, urls, 640)
 }
 
-/// Pictures from their files, and those without one as the product reads them,
-/// kept in memory only.
-fn pictures_at(name: &str, urls: Vec<url::Url>) -> Looks {
+/// Pictures from their files, and those without one as the product reads them.
+/// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
+fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
     let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
-    let decode = |bytes: &[u8]| crate::media::decode(bytes, 800);
+    let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
+    let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);
+    let kept = kept.filter(|folder| folder.is_dir());
+    let file_of = |url: &url::Url| {
+        let name = format!("{:016x}", search::key(url.as_str()));
+        kept.as_ref().map(|folder| folder.join(name))
+    };
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
-        match files
-            .get(url.as_str())
-            .and_then(|file| std::fs::read(file).ok())
-        {
+        let file = files.get(url.as_str()).map(PathBuf::from);
+        let file = file.or_else(|| file_of(&url));
+        match file.and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),
             None => missing.push(url),
         }
@@ -185,8 +197,63 @@ fn pictures_at(name: &str, urls: Vec<url::Url>) -> Looks {
         println!("{name}: {} of {all} pictures, ms {times:?}", there.len());
         there
     });
+    for (url, bytes, _) in &fetched {
+        if let Some(file) = file_of(url) {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
     let read = fetched.into_iter();
     out.extend(read.filter_map(|(url, bytes, _)| Some((url, decode(&bytes)?))));
+    out
+}
+
+/// What the pages that stand large say of themselves, read as the product
+/// reads it and kept beside the pictures.
+fn leads(
+    name: &str,
+    subject: &Subject,
+) -> Vec<(zephium_search::Page, zephium_search::Told, Looks, Looks)> {
+    let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let sheet = zephium_search::Sheet::new(subject);
+    let mut out = Vec::new();
+    for page in search::SearchLayer::leading_pages(&sheet) {
+        let Some(door) = page.door.clone() else {
+            println!("{name}: no door to {}", page.site);
+            continue;
+        };
+        let file = folder.join(format!("{:016x}.told", search::key(door.url.as_str())));
+        let there = std::fs::read(&file).ok();
+        let told: Option<zephium_search::Told> = match there {
+            Some(there) => serde_json::from_slice(&there).unwrap_or_default(),
+            None => {
+                let began = std::time::Instant::now();
+                let told = tokio::runtime::Handle::current().block_on(async {
+                    let reader = zephium_host::cards::public_pictures().await;
+                    let reader = reader.with_films(true);
+                    let read = reader.told(&door, &page.title, page.text.as_deref());
+                    tokio::time::timeout(Duration::from_secs(8), read).await
+                });
+                let told = told.ok().and_then(Result::ok);
+                println!(
+                    "{name}: {} said {} parts, picture {}, in {} ms",
+                    door.url,
+                    told.as_ref().map_or(-1, |told| told.words.len() as i64),
+                    told.as_ref().is_some_and(|told| told.picture.is_some()),
+                    began.elapsed().as_millis()
+                );
+                let _ = std::fs::write(&file, serde_json::to_vec(&told).unwrap_or_default());
+                told
+            }
+        };
+        if let Some(told) = told {
+            let url = told.picture.iter().map(|picture| picture.url.clone());
+            let looks = pictures_at(name, url.collect(), 1280);
+            let marks = pictures_at(name, told.mark.iter().cloned().collect(), 192);
+            out.push((page, told, looks, marks));
+        }
+    }
     out
 }
 
@@ -197,7 +264,18 @@ fn asked_for(
     time: Option<&str>,
     late: bool,
 ) -> anyhow::Result<(CardId, Looks)> {
-    let prepared = search::reads::Prepared::new(found(name)?);
+    show(bench, name, found(name)?, time, late)
+}
+
+/// Shows what was found as an answer of its own.
+pub(in crate::shell) fn show(
+    bench: &mut Bench,
+    name: &str,
+    found: Subject,
+    time: Option<&str>,
+    late: bool,
+) -> anyhow::Result<(CardId, Looks)> {
+    let prepared = search::reads::Prepared::new(found);
     let subject = prepared.subject.clone();
     let asked = connect::maps::asked(&subject);
     let query = asked.query.to_string();
@@ -247,6 +325,7 @@ fn asked_for(
         .map_err(refused)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);
+    let leads = leads(name, &subject);
     bench.update(|s, _, cx| {
         s.search.update(cx, |layer, cx| {
             if late {
@@ -258,7 +337,13 @@ fn asked_for(
             }
         });
         s.fill_map(card, prepared, cx);
-        s.search.update(cx, |layer, cx| layer.finish(None, cx));
+        s.search.update(cx, |layer, cx| {
+            layer.finish(None, cx);
+            for (page, told, image, mark) in leads {
+                let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
+                layer.prime_told(&page, told, image, mark, cx);
+            }
+        });
     })?;
     Ok((card, looks))
 }
@@ -430,7 +515,7 @@ pub(super) fn guided(shots: &mut Shots) -> anyhow::Result<()> {
                 layer.step_pictures()
             })
         })?;
-        for (url, image) in pictures_at(name, pictures) {
+        for (url, image) in pictures_at(name, pictures, 640) {
             shots.bench.update(|s, _, cx| {
                 s.search.update(cx, |layer, cx| layer.prime(url, image, cx));
             })?;
@@ -554,6 +639,7 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
     };
     let voice = |v: &serde_json::Value| {
         Some(Page {
+            door: None,
             id: text(&v["url"])?,
             url: url(&v["url"])?,
             at: url(&v["url"]),
@@ -623,6 +709,18 @@ fn open(
 ) -> anyhow::Result<()> {
     let key = bench.update(|s, _, cx| s.search.read(cx).key_of(title))?;
     let key = key.ok_or_else(|| anyhow::anyhow!("no result {title}"))?;
+    open_at(bench, search, key, title, url, file).map(|_| ())
+}
+
+/// The same for whatever goes by `key`.
+fn open_at(
+    bench: &mut Bench,
+    search: CardId,
+    key: u64,
+    title: &str,
+    url: &str,
+    file: &str,
+) -> anyhow::Result<Option<CardId>> {
     let before = bench.read(|s| s.cards().len());
     bench.update(|s, _, _| {
         s.enqueue(m::Ask::Edit(Intent::Open {
@@ -641,13 +739,177 @@ fn open(
         let last = s.cards().iter().max_by_key(|c| c.id.bytes());
         last.map(|c| c.id)
     });
-    let bytes = std::fs::read(captures().join("pages").join(format!("{file}.png")))?;
+    let bytes = std::fs::read(captures().join("pages").join(format!("{file}.png")));
+    let bytes = bytes.unwrap_or_default();
     let picture = |side| crate::media::decode(&bytes, side).map(Arc::new);
     if let (Some(card), Some(large), Some(small)) = (card, picture(1600), picture(900)) {
         bench.update(|s, _, cx| {
             s.pages.borrow_mut().pictures.insert(card, large);
             s.board.borrow_mut().media.set_picture(card, small, cx);
+            let seen = crate::shell::board::face::Seen::of(card, &s.board.borrow());
+            s.search.update(cx, |l, _| l.page_comes = seen);
         })?;
+    }
+    Ok(card)
+}
+
+/// Sixty pictures a second of something that moves, each at its own moment.
+fn moment(
+    shots: &mut Shots,
+    step: &str,
+    frames: usize,
+    began: std::time::Instant,
+) -> anyhow::Result<()> {
+    for n in 0..frames {
+        let at = began + Duration::from_micros(16_667) * n as u32;
+        zephium_canvas::clock::hold(Some(at));
+        shots.film(&format!("{step}-{n:02}"), 1)?;
+    }
+    zephium_canvas::clock::hold(None);
+    Ok(())
+}
+
+/// A page opened from what was found while everything makes room for it, and
+/// closed again. `ZEPHIUM_PRESS` is what is pressed, or else the first page.
+pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let press = std::env::var("ZEPHIUM_PRESS").unwrap_or_default();
+    let frames = std::env::var("ZEPHIUM_FRAMES").ok();
+    let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        still(shots)?;
+        let card = ask(shots.bench, name, None)?;
+        shots.take(&format!("{name}-1"))?;
+        let thing = shots
+            .bench
+            .update(|s, _, cx| s.search.read(cx).pressable(&press))?;
+        let Some((key, title, url)) = thing else {
+            let all = shots
+                .bench
+                .update(|s, _, cx| s.search.read(cx).all_pressable())?;
+            println!("{name}: nothing called {press}, but {all:?}");
+            continue;
+        };
+        shots.bench.update(|s, _, cx| {
+            let tension = zephium_ui::motion::PANE;
+            s.set_travel(zephium_ui::motion::settle_time(tension), cx);
+        })?;
+        let began = std::time::Instant::now();
+        zephium_canvas::clock::hold(Some(began));
+        let page = open_at(shots.bench, card, key, &title, &url, name)?;
+        shots.bench.update(|s, _, cx| s.show_search(cx))?;
+        moment(shots, &format!("{name}-2"), frames, began)?;
+        shots.take(&format!("{name}-3"))?;
+        let Some(page) = page else { continue };
+        // Another search comes while it is open, and then the old one again.
+        if let Ok(next) = std::env::var("ZEPHIUM_NEXT") {
+            still(shots)?;
+            ask(shots.bench, &next, None)?;
+            shots.take(&format!("{name}-6"))?;
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |l, cx| l.open_past(cx));
+                s.show_search(cx);
+            })?;
+            shots.take(&format!("{name}-7"))?;
+            continue;
+        }
+        let began = std::time::Instant::now();
+        zephium_canvas::clock::hold(Some(began));
+        shots
+            .bench
+            .update(|s, window, cx| s.remove(vec![page], window, cx))?;
+        shots.bench.settle(|_| true, |s| s.card(page).is_none())?;
+        moment(shots, &format!("{name}-4"), frames, began)?;
+        shots.take(&format!("{name}-5"))?;
+    }
+    Ok(())
+}
+
+/// All pictures of what was found, from a saved tab: `<name>-images.wall`
+/// beside the saved pages. It opens, fills, is scrolled, one of it is looked
+/// at, and it closes.
+pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let press = std::env::var("ZEPHIUM_PRESS").unwrap_or_default();
+    let frames = std::env::var("ZEPHIUM_FRAMES").ok();
+    let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
+    let of = match press.as_str() {
+        "Videos" => Grow::Videos,
+        _ => Grow::Images,
+    };
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        still(shots)?;
+        let original = found(name)?;
+        ask(shots.bench, name, None)?;
+        // The bench's own reads for nobody.
+        let reader = zephium_host::cards::public_pictures();
+        let reader = tokio::runtime::Handle::current().block_on(reader);
+        let reader = reader.with_films(true);
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                layer.set_reader(Some(reader));
+                layer.lay_again(cx);
+            });
+        })?;
+        shots.take(&format!("{name}-1"))?;
+        let moves = |shots: &mut Shots| {
+            shots.bench.update(|s, _, cx| {
+                let tension = zephium_ui::motion::PANE;
+                s.set_travel(zephium_ui::motion::settle_time(tension), cx);
+            })
+        };
+        moves(shots)?;
+        let act = |shots: &mut Shots,
+                   step: &str,
+                   act: &dyn Fn(
+            &mut search::SearchLayer,
+            &mut gpui::Context<search::SearchLayer>,
+        )| {
+            let began = std::time::Instant::now();
+            zephium_canvas::clock::hold(Some(began));
+            shots
+                .bench
+                .update(|s, _, cx| s.search.update(cx, |layer, cx| act(layer, cx)))?;
+            moment(shots, &format!("{name}-{step}"), frames, began)
+        };
+        act(shots, "2", &|layer, cx| layer.grow(of, cx))?;
+        shots.take(&format!("{name}-3"))?;
+        let ticket = shots
+            .bench
+            .update(|s, _, cx| s.search.read(cx).wall_state())?;
+        let Some((ticket, count)) = ticket else {
+            println!("{name}: no wall");
+            continue;
+        };
+        let file = captures().join("tabs").join(format!("{name}-images.wall"));
+        if let (Grow::Images, Ok(tab)) = (of, std::fs::read_to_string(file)) {
+            let page = HiddenPage {
+                reader: &Saved(format!("<main></main>{tab}"), None),
+                engine: original.engine().unwrap_or(SearchEngine::Google),
+            };
+            let spread = page.spread(&original, zephium_search::Kind::Image);
+            let (spread, subject) = tokio::runtime::Handle::current().block_on(spread)?;
+            let urls = spread.pieces.iter().take(60);
+            let urls = urls.filter_map(|p| Some(p.picture.as_ref()?.url.clone()));
+            let looks = pictures_at(name, urls.collect(), 480);
+            println!("{name}: {count} and {} more", spread.pieces.len());
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| {
+                    for (url, image) in looks {
+                        layer.prime(url, image, cx);
+                    }
+                    let found = search::reads::Prepared::new(subject);
+                    layer.fill_wall(ticket, Some((spread.pieces, found)), cx);
+                });
+            })?;
+            shots.take(&format!("{name}-4"))?;
+            act(shots, "5", &|layer, cx| layer.press_piece(1, cx))?;
+            shots.take(&format!("{name}-6"))?;
+            act(shots, "7", &|layer, cx| _ = layer.step_out(cx))?;
+        }
+        act(shots, "8", &|layer, cx| _ = layer.step_out(cx))?;
+        shots.take(&format!("{name}-9"))?;
     }
     Ok(())
 }

@@ -17,7 +17,7 @@ use super::field::Pick;
 use super::places::keys::KNOWN;
 use super::places::Act;
 use super::{Place, Shell};
-use crate::launcher::{Deed, Question};
+use crate::launcher::{Deed, Question, Told, Work};
 use crate::model::{Ask, CardId, CardKind, Intent, Open, Origin, ResourceId};
 
 pub mod commands;
@@ -102,6 +102,18 @@ impl Shell {
             .focus_runs()
             .then(|| (self.focus_minutes_left(), self.focus_paused()));
         (page, focus)
+    }
+
+    /// Whether this is what is in front of the person here.
+    pub fn over_shows(&self, what: &What) -> bool {
+        let front = self.open_page_id();
+        match what {
+            What::Page(_) => front
+                .and_then(|id| self.page_address(id))
+                .is_some_and(|url| What::Page(url).key() == what.key()),
+            What::Workspace(room) => front.is_none() && self.workspace() == Some(*room),
+            _ => false,
+        }
     }
 
     /// The address and the title of the page in front.
@@ -260,6 +272,85 @@ impl Shell {
             .collect()
     }
 
+    /// What agents do for the person or are done with. What waits for an
+    /// answer is a question already.
+    pub fn over_works(&self) -> Vec<Work> {
+        use super::work::At as Stands;
+        let jobs = self
+            .jobs()
+            .into_iter()
+            .filter(|job| matches!(job.at, Stands::Working | Stands::Ready | Stands::Failed));
+        jobs.map(|job| Work {
+            run: job.id,
+            title: job.title,
+            going: job.at == Stands::Working,
+            line: match (&job.at, job.line.is_empty()) {
+                (Stands::Ready, true) => "Ready to read".into(),
+                (Stands::Failed, true) => "It couldn’t go on".into(),
+                _ => job.line,
+            },
+            lead: match (&job.doer, job.at) {
+                (super::work::Doer::Agent(_), Stands::Working | Stands::Ready) => {
+                    let maker = job.doer.maker();
+                    maker.map_or(Lead::Sign(Sign::Agent), Lead::Maker)
+                }
+                (super::work::Doer::Workflow(_), Stands::Working | Stands::Ready) => {
+                    Lead::Sign(Sign::Play)
+                }
+                _ => super::creature::leads(job.at.run()),
+            },
+        })
+        .collect()
+    }
+
+    /// Asks an agent. The answer is this run's, in this window's workspace.
+    pub fn over_ask(&self, words: &str, cx: &App) -> Task<Option<ResourceId>> {
+        use zephium_host::cards::runs::{Request, RunAsk, MOST_WORDS};
+        if words.len() > MOST_WORDS {
+            return Task::ready(None);
+        }
+        let request = Request {
+            words: words.to_owned(),
+            typed: true,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+            aside: false,
+            after: None,
+        };
+        let asked = self.store.link.ask(Ask::Run(RunAsk::Start(request)));
+        cx.background_spawn(async move {
+            match asked.settled.await {
+                Ok(Outcome::Done(done)) => done.run.map(|key| key.run),
+                _ => None,
+            }
+        })
+    }
+
+    /// How far a run is, and what it answered.
+    pub fn over_told(&self, run: ResourceId) -> Option<Told> {
+        self.store.state.runs.entries.get(&run).map(|row| told(row))
+    }
+
+    /// Its answer was read over the other apps, so nothing here has to say
+    /// that it is there.
+    pub fn over_read(&self, run: ResourceId) {
+        use zephium_core::product::Intent;
+        self.enqueue(Ask::Edit(Intent::Reviewed(run)));
+    }
+
+    /// A page of this window's workspace.
+    pub fn over_found(&self, card: CardId) -> Option<Found> {
+        let url = self.store.address(card)?.to_owned();
+        let title = self.card(card).map(|card| card.title.to_string());
+        let page = Thing::new(What::Page(url.clone()), title.unwrap_or_default(), 0.);
+        let mut page = Found::from(&page);
+        page.url = Some(url);
+        Some(page)
+    }
+
     /// Does what was picked. What stays behind the person's back says whether
     /// it was done.
     pub fn over_act(
@@ -301,11 +392,17 @@ impl Shell {
                 What::App(_)
                 | What::Copied(_)
                 | What::File(_)
+                | What::Files
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)
-                | What::Again(_)
-                | What::NewTask(_) => return None,
+                | What::NewTask(_)
+                | What::Ask(_)
+                | What::NewNote(_) => return None,
+                What::Run(run) => {
+                    self.open_work(run, window, cx);
+                    return None;
+                }
             },
             Deed::Ask(words) => Pick::Agent(words),
             Deed::Behind(url) => {
@@ -327,10 +424,6 @@ impl Shell {
                 self.show_settings(group, cx);
                 return None;
             }
-            Deed::Keys(id) => {
-                self.show_keys_of(id, window, cx);
-                return None;
-            }
             Deed::Answer(key, name) => {
                 // Only the very question that was read: its key has its
                 // number, and the answer is found by its words.
@@ -345,7 +438,7 @@ impl Shell {
                 let run = key.strip_prefix(RUN).and_then(ResourceId::parse);
                 match need.and_then(|need| need.opens).or(run.map(Act::Open)) {
                     Some(act) => self.need_act(&act, window, cx),
-                    None => self.bring(super::places::Panel::Needs, cx),
+                    None => self.show_bell(cx),
                 }
                 return None;
             }
@@ -405,7 +498,7 @@ impl Shell {
     }
 
     /// It answers here, however the window itself stands: it may be covered.
-    fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
+    pub(super) fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
         let settled = self.store.link.ask(ask).settled;
         cx.background_spawn(async move { matches!(settled.await, Ok(Outcome::Done(_))) })
     }
@@ -487,4 +580,47 @@ pub fn today() -> zephium_core::tasks::Date {
     })();
     own.or(Date::new(2000, 1, 1))
         .unwrap_or_else(|| unreachable!("the first of January is a day"))
+}
+
+/// How far a run is, and what it answered. No window is needed for it.
+pub fn told(row: &zephium_host::cards::runs::RunView) -> Told {
+    let words = row.answer.and(row.document.as_ref());
+    let words = words.map(|doc| super::connect::agent::words_of(doc));
+    let read = row.document.iter().flat_map(|doc| &doc.sources);
+    let pages = read.filter_map(|source| {
+        let (url, title) = source.page.as_ref()?;
+        let page = Thing::new(What::Page(url.clone()), title.clone(), 0.);
+        let mut page = Found::from(&page);
+        page.url = Some(url.clone());
+        Some(page)
+    });
+    Told {
+        words: words.unwrap_or_else(|| row.streaming.to_string()),
+        line: super::connect::agent::said_of(row),
+        going: row.live,
+        waits: row.live && (row.permission.is_some() || row.needs_page.is_some()),
+        pages: pages.collect(),
+    }
+}
+
+/// A run in a line, for where no window tells of it.
+pub fn work(row: &zephium_host::cards::runs::RunView) -> Work {
+    let told = super::connect::agent::said_of(row);
+    let failed = !row.live && row.error.is_some();
+    Work {
+        run: row.key.run,
+        title: row
+            .words
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+            .into(),
+        going: row.live,
+        line: match row.live || failed {
+            true => told,
+            false => "Ready to read".into(),
+        },
+        lead: Lead::Sign(if failed { Sign::Warning } else { Sign::Agent }),
+    }
 }

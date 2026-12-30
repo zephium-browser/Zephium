@@ -35,6 +35,8 @@ pub struct MenuItem {
     lead: Option<gpui::AnyElement>,
     /// What it comes to, like the day a word stands for.
     end: Option<SharedString>,
+    /// More about it, under its name.
+    about: Option<SharedString>,
     keys: Option<SharedString>,
     ticked: bool,
     submenu: bool,
@@ -73,6 +75,7 @@ impl MenuItem {
             picture: None,
             lead: None,
             end: None,
+            about: None,
             keys: None,
             ticked: false,
             submenu: false,
@@ -108,6 +111,18 @@ impl MenuItem {
     pub fn end(mut self, end: impl Into<SharedString>) -> Self {
         self.end = Some(end.into());
         self
+    }
+    /// A line under its name.
+    pub fn about(mut self, about: impl Into<SharedString>) -> Self {
+        self.about = Some(about.into());
+        self
+    }
+    fn height(&self, tall: bool) -> Pixels {
+        match (&self.about, tall) {
+            (Some(_), _) => size::menu_about(),
+            (None, true) => size::menu_tall(),
+            (None, false) => size::menu_row(),
+        }
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
@@ -173,6 +188,7 @@ impl RenderOnce for MenuItem {
         };
         let corner = radius::inner(radius::card(), size::menu_pad());
         let slides = self.place.is_some();
+        let high = self.height(self.tall);
         let also = self.also.map(|also| {
             let press = also.press;
             // The line under it would hear the press as its own.
@@ -198,11 +214,7 @@ impl RenderOnce for MenuItem {
             .flex()
             .items_center()
             .gap(space::s8())
-            .h(if self.tall {
-                size::menu_tall()
-            } else {
-                size::menu_row()
-            })
+            .h(high)
             .px(space::s8())
             .rounded(corner)
             .when(here && !slides, |el| {
@@ -252,7 +264,21 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(lead)
             }))
-            .child(div().min_w_0().one_line().child(self.name))
+            .child(match self.about {
+                None => div().min_w_0().one_line().child(self.name),
+                Some(about) => div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().one_line().step(text::label()).child(self.name))
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(about),
+                    ),
+            })
             .child(div().flex_1().min_w(space::s16()))
             .children(self.end.map(|end| {
                 div()
@@ -329,8 +355,16 @@ impl RenderOnce for Mark {
     }
 }
 
+/// What stands over a group: words, a mark before them, and what is said at
+/// their end.
+struct Title {
+    words: SharedString,
+    lead: Option<Lead>,
+    end: Option<SharedString>,
+}
+
 /// A group's title and its lines.
-type Lines = (Option<(SharedString, Option<Lead>)>, Vec<MenuItem>);
+type Lines = (Option<Title>, Vec<MenuItem>);
 
 /// A menu's panel. Groups are told apart by room, with a quiet title where
 /// one helps.
@@ -402,18 +436,35 @@ impl Menu {
         self.groups.push((None, items));
         self
     }
-    pub fn titled(mut self, title: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
-        self.groups.push((Some((title.into(), None)), items));
+    pub fn titled(self, title: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
+        self.titled_by(None, title.into(), None, items)
+    }
+    /// The same with something to know at the title's end.
+    pub fn titled_end(
+        self,
+        title: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+        items: Vec<MenuItem>,
+    ) -> Self {
+        self.titled_by(None, title.into(), Some(end.into()), items)
+    }
+    fn titled_by(
+        mut self,
+        lead: Option<Lead>,
+        words: SharedString,
+        end: Option<SharedString>,
+        items: Vec<MenuItem>,
+    ) -> Self {
+        self.groups.push((Some(Title { words, lead, end }), items));
         self
     }
     pub fn titled_with(
-        mut self,
+        self,
         lead: Lead,
         title: impl Into<SharedString>,
         items: Vec<MenuItem>,
     ) -> Self {
-        self.groups.push((Some((title.into(), Some(lead))), items));
-        self
+        self.titled_by(Some(lead), title.into(), None, items)
     }
     /// Under its lines, `height` high. What is pressed in it does not close
     /// the menu.
@@ -520,14 +571,6 @@ impl Menu {
         }
     }
 
-    fn row(&self) -> Pixels {
-        if self.tall {
-            size::menu_tall()
-        } else {
-            size::menu_row()
-        }
-    }
-
     fn height(&self) -> Pixels {
         let mut height = size::menu_pad() * 2.;
         if self.head.is_some() {
@@ -537,10 +580,12 @@ impl Menu {
             if i > 0 {
                 height += space::s8();
             }
-            if let Some((_, lead)) = title {
-                height += space::s6() + Self::title(lead.as_ref()) + space::s2();
+            if let Some(title) = title {
+                height += space::s6() + Self::title(title.lead.as_ref()) + space::s2();
             }
-            height += self.row() * items.len() as f32;
+            for item in items {
+                height += item.height(self.tall);
+            }
         }
         if let Some((foot, _)) = &self.foot {
             height += space::s8() + *foot;
@@ -665,14 +710,14 @@ impl RenderOnce for Menu {
                 let items: Vec<_> = items.into_iter().map(&mut guided).collect();
                 div()
                     .id(("menu-group", i))
-                    .when_some(title.as_ref(), |el, (label, _)| {
-                        el.role(Role::Group).aria_label(label.clone())
+                    .when_some(title.as_ref(), |el, title| {
+                        el.role(Role::Group).aria_label(title.words.clone())
                     })
                     .flex()
                     .flex_none()
                     .flex_col()
                     .when(i > 0, |el| el.pt(space::s8()))
-                    .when_some(title, |el, (title, lead)| {
+                    .when_some(title, |el, Title { words, lead, end }| {
                         el.child(
                             div()
                                 .flex()
@@ -685,7 +730,11 @@ impl RenderOnce for Menu {
                                 .step(text::caption())
                                 .text_color(look.ink.tertiary)
                                 .children(lead.map(|l| l.draw(look.ink.tertiary, &look)))
-                                .child(div().min_w_0().one_line().child(title)),
+                                .child(div().min_w_0().one_line().child(words))
+                                .when_some(end, |el, end| {
+                                    el.child(div().flex_1())
+                                        .child(div().flex_none().figures().child(end))
+                                }),
                         )
                     })
                     .children(items)

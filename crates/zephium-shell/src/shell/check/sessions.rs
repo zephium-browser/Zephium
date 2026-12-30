@@ -1,7 +1,7 @@
 use super::*;
 use crate::shell::sessions::SessionIntent;
 use zephium_canvas::model::{Camera, Point};
-use zephium_host::cards::outside::protocol::{ConfigChange, ModeId, Provider, State};
+use zephium_host::cards::outside::protocol::{ConfigChange, ModeId, Place, Provider, State};
 
 /// Coding agents, played by a script in place of the real ones. This side is
 /// the person: starts them, watches, answers, steers and reads.
@@ -42,12 +42,12 @@ impl<H: Capture> Check<'_, H> {
         self.key("enter")
     }
 
-    async fn starts(&mut self, who: Provider, words: &str) -> Result<CardId> {
+    async fn starts(&mut self, who: Provider, place: Place, words: &str) -> Result<CardId> {
         let folder = self.out.join("reading-list");
         self.update(|s, w, cx| {
             s.begin_session(who, w, cx);
             if let Some(new) = &mut s.working.new {
-                new.folder = Some(folder);
+                (new.folder, new.place) = (Some(folder), Some(place));
             }
         })?;
         self.pause(200).await;
@@ -91,7 +91,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.begin_session(Provider::Claude, w, cx);
             if let Some(new) = &mut s.working.new {
-                new.folder = Some(folder);
+                (new.folder, new.place) = (Some(folder), Some(Place::Folder));
             }
             s.open_words(w, cx);
             s.set_field("Count the entries".into(), w, cx);
@@ -188,7 +188,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.leave_out(p::Along::Steps, true, cx))?;
         self.pause(300).await;
         self.picture("sessions-23-without", None).await?;
-        self.update(|s, _, cx| s.give_offered(false, cx))?;
+        self.update(|s, _, cx| s.give_offered(cx))?;
         self.sees("the agent has what was given", 20, |s, cx| {
             let layer = s.session_layer.read(cx);
             let mut told = layer.works.iter().filter_map(|w| Some(w.asked()?.0));
@@ -314,6 +314,7 @@ impl<H: Capture> Check<'_, H> {
         let a = self
             .starts(
                 Provider::Claude,
+                Place::Folder,
                 "Sort the reading list by date and show it to me",
             )
             .await?;
@@ -545,6 +546,7 @@ impl<H: Capture> Check<'_, H> {
                 Provider::Acp {
                     preset_or_custom: "gemini".into(),
                 },
+                Place::OwnCopy,
                 "leave",
             )
             .await?;
@@ -576,7 +578,7 @@ impl<H: Capture> Check<'_, H> {
             (Provider::Claude, "stream the covers"),
             (gemini, "stream the authors"),
         ] {
-            self.starts(who, words).await?;
+            self.starts(who, Place::Folder, words).await?;
         }
         self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
         self.says("stream the dates").await?;
@@ -603,7 +605,8 @@ impl<H: Capture> Check<'_, H> {
 
         // What went on after the limit is the one that streamed.
         let first = self.shell.read_with(self.cx, |s, _| s.working.chosen)?;
-        self.second_waits(first.context("none is chosen")?).await?;
+        let a = first.context("none is chosen")?;
+        self.second_waits(a).await?;
         self.task_goes().await?;
         self.update(|s, _, cx| {
             s.show_settings(crate::shell::places::SettingsGroup::Connections, cx)

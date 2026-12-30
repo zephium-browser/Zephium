@@ -55,7 +55,7 @@ impl Sheet {
             if let Ok(url) = way {
                 let way = Jump {
                     id: "way".into(),
-                    name: "Way there".into(),
+                    name: "Directions".into(),
                     note: None,
                     url,
                     at: Url::parse("https://maps.google.com/").ok(),
@@ -156,7 +156,8 @@ impl Sheet {
         let site = site.clone().find(|site| same(site, &name)).cloned();
         self.name = site.unwrap_or_else(|| {
             let titles = self.pages.iter().map(|page| &*page.title);
-            crate::search_name(&words::spelled(&name, titles), "")
+            let told = self.pages.iter().filter_map(|page| page.text.as_deref());
+            crate::search_name(&words::spelled(&name, titles, told), "")
         });
         self.official = false;
         self.is_chain = true;
@@ -266,7 +267,7 @@ impl Sheet {
         self.pages = stories.into_iter().map(told).collect();
         // The words of a search are written small, and those of a title not.
         let titles = self.pages.iter().chain(&about).map(|page| &*page.title);
-        let thing = words::spelled(&alike::thing(query).join(" "), titles);
+        let thing = words::spelled(&alike::thing(query).join(" "), titles, std::iter::empty());
         self.name = format!("{} news", crate::search_name(&thing, ""));
         self.about_it = about;
         self.about_it.truncate(ABOUT);

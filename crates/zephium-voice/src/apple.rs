@@ -23,7 +23,9 @@ use objc2_speech::{
 
 use crate::failure::{domain_tag, Failure};
 use crate::stitch::Stitch;
-use crate::{pick_locale, Core, Ending, Fault, Listener, Outcome, Permission, Recognition};
+use crate::{
+    pick_locale, Core, Ending, Fault, Listener, Outcome, Permission, Recognition, Trouble,
+};
 
 /// How long a permission prompt may stay up before the take gives up.
 const PROMPT_WAIT: Duration = Duration::from_secs(300);
@@ -54,6 +56,12 @@ pub(crate) fn microphone_permission() -> Permission {
         AVAudioApplicationRecordPermission::Undetermined => Permission::Undetermined,
         _ => Permission::Denied,
     }
+}
+
+/// Whether listening would make the system ask the person.
+pub(crate) fn asks_microphone() -> bool {
+    microphone_permission() == Permission::Undetermined
+        && asks_for_itself("NSMicrophoneUsageDescription")
 }
 
 pub(crate) fn ask_microphone() -> Result<(), Fault> {
@@ -427,11 +435,12 @@ pub(crate) struct Capture {
 // block and `Core`, which is itself Sync.
 unsafe impl Send for Capture {}
 
-/// Mono samples from one tap buffer, whatever its channel layout.
+/// Mono samples from one tap buffer, whatever its channel layout, out of its
+/// first `most` channels.
 ///
 /// # Safety
 /// `buffer` must be a live float PCM buffer.
-pub(crate) unsafe fn mono(buffer: &AVAudioPCMBuffer, out: &mut Vec<f32>) {
+pub(crate) unsafe fn mono(buffer: &AVAudioPCMBuffer, most: usize, out: &mut Vec<f32>) {
     out.clear();
     // SAFETY: the caller guarantees a live float buffer.
     let (data, frames, stride, channels) = unsafe {
@@ -439,7 +448,7 @@ pub(crate) unsafe fn mono(buffer: &AVAudioPCMBuffer, out: &mut Vec<f32>) {
             buffer.floatChannelData(),
             buffer.frameLength() as usize,
             buffer.stride().max(1),
-            buffer.format().channelCount() as usize,
+            (buffer.format().channelCount() as usize).min(most),
         )
     };
     if data.is_null() || frames == 0 || channels == 0 {
@@ -503,6 +512,7 @@ impl Capture {
                 // SAFETY: cancelling a live task.
                 unsafe { on_device.task.cancel() };
             }
+            crate::report(Trouble::Input, channels.into());
             return Err(Fault::NoMicrophone);
         }
         let core = Arc::new(Core::new(
@@ -521,7 +531,7 @@ impl Capture {
                 let buffer = unsafe { buffer.as_ref() };
                 let mut samples = Vec::new();
                 // SAFETY: the tap was installed with the node's float format.
-                unsafe { mono(buffer, &mut samples) };
+                unsafe { mono(buffer, usize::MAX, &mut samples) };
                 tap_core.push(&samples);
                 if let Some(request) = &request {
                     // SAFETY: appending a live buffer to a live request; Speech
@@ -557,10 +567,10 @@ impl Capture {
             capture.engine.prepare();
             capture.engine.startAndReturnError()
         };
-        if started.is_err() {
-            capture.listener.note("engine did not start");
+        if let Err(error) = started {
+            crate::report(Trouble::Engine, error.code() as i64);
             capture.abandon();
-            return Err(Fault::NoMicrophone);
+            return Err(Fault::NotStarted);
         }
         capture.listener.note(&format!(
             "capture started rate={rate} channels={channels} on_device={}",

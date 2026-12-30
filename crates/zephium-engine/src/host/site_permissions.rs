@@ -147,11 +147,11 @@ impl EngineHost {
     )> {
         use windows::core::Interface;
         use wry::WebViewExtWindows;
-        if snapshot
-            && self.profile_persistence_classes.get(&profile)
-                == Some(&super::profiles::ProfilePersistenceClass::Ephemeral)
-        {
-            if self.erasure_tombstones.contains(&profile) {
+        // An ID alone never authorizes choosing a durable store, even if
+        // profile preparation has not reached the host yet.
+        let class = self.profile_persistence_classes.get(&profile)?;
+        if *class == super::profiles::ProfilePersistenceClass::Ephemeral {
+            if !snapshot || self.erasure_tombstones.contains(&profile) {
                 return None;
             }
             let view = self.views.iter().find_map(|(id, view)| {

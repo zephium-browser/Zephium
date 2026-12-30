@@ -500,7 +500,7 @@ def start(binary, part, env, limit, requests, world):
                 if line.startswith(("PASS ", "FAIL ", "SEEN ", "Browser shutdown incomplete")) \
                         or check_quit.TIMING.fullmatch(line):
                     print(line, flush=True)
-                elif line == "view-create: provisional first-load navigation failed before commit":
+                elif line.startswith("view-create: provisional first-load navigation failed before commit"):
                     print("SEEN view retired before first commit", flush=True)
                 elif line in ("HARNESS start", "HARNESS address"):
                     threading.Thread(target=requests, args=(line[8:], log), daemon=True).start()

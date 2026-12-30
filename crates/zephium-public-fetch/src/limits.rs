@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 pub const MAX_REDIRECTS: u8 = 3;
+/// A site's rules are followed further, as RFC 9309 asks, also to another host.
+pub const MAX_RULES_REDIRECTS: u8 = 5;
 pub const MAX_LOCATION_BYTES: usize = 4096;
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;

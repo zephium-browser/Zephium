@@ -14,7 +14,6 @@ use gpui_component::input::{Input, InputState};
 
 use super::under::{corner, pad};
 use crate::maker::{Maker, MakerMark};
-use crate::material::{focus_ring, Lit, Reach, Relief};
 use crate::movement::Spring;
 use crate::parts::slip::Ground;
 use crate::parts::{release, Release};
@@ -592,103 +591,5 @@ impl RenderOnce for Orb {
         )
         .flex_none()
         .size(size::thinking())
-    }
-}
-
-/// What the field says about who answers: the mark, the model and how hard it
-/// thinks. It opens the choice.
-#[derive(IntoElement)]
-pub struct ModelButton {
-    maker: Maker,
-    name: SharedString,
-    thinking: Option<SharedString>,
-    open: bool,
-    press: Option<Handler>,
-}
-
-impl ModelButton {
-    pub fn new(maker: Maker, name: impl Into<SharedString>) -> Self {
-        Self {
-            maker,
-            name: name.into(),
-            thinking: None,
-            open: false,
-            press: None,
-        }
-    }
-    pub fn thinking(mut self, thinking: Option<SharedString>) -> Self {
-        self.thinking = thinking;
-        self
-    }
-    pub fn open(mut self, open: bool) -> Self {
-        self.open = open;
-        self
-    }
-    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.press = Some(Rc::new(press));
-        self
-    }
-}
-
-impl RenderOnce for ModelButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let touch = Touch::new(&"choose-model-button".into(), Held::default(), window, cx);
-        let warm = touch.warm(window, cx);
-        let round = size::control_m() / 2.;
-        let tone = if self.open {
-            look.fill.quiet_on
-        } else {
-            warm.tone(
-                gpui::transparent_black(),
-                look.fill.quiet_hover,
-                look.fill.quiet_pressed,
-            )
-        };
-        let level = look.edge(Relief::Level, Reach::Control);
-        let el = div()
-            .id("choose-model-button")
-            .role(Role::Button)
-            .aria_label(format!("Who answers: {}", self.name))
-            .aria_expanded(self.open)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s6())
-            .h(size::control_m())
-            .pl(space::s8())
-            .pr(space::s12())
-            .rounded(round)
-            .bg(tone)
-            .when(self.open, |el| el.lit(round, level))
-            .whitespace_nowrap()
-            .child(MakerMark::new(self.maker).size(space::s16()))
-            .child(
-                div()
-                    .step(text::label())
-                    .text_color(look.ink.primary)
-                    .child(self.name),
-            )
-            .when_some(self.thinking, |el, thinking| {
-                el.child(
-                    div()
-                        .step(text::body())
-                        .text_color(look.ink.tertiary)
-                        .child(thinking),
-                )
-            })
-            .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(round, &look))
-            });
-        // It opens on the way down, as every menu does.
-        match self.press {
-            Some(press) => touch.opens(
-                el,
-                Default::default(),
-                Rc::new(move |_, window, cx| press(window, cx)),
-            ),
-            None => touch.wire(el, None),
-        }
     }
 }

@@ -14,9 +14,9 @@ use zephium_core::{
     ports::{engine::*, store::Store},
     zoom,
 };
-pub use zephium_engine::page_reader::{PagePassage, PageRole};
+pub use zephium_engine::page_reader::{PageKind, PagePassage, PageRole};
 use zephium_engine::{
-    page_reader::{self, PageKind, PageReadFailure},
+    page_reader::{self, PageReadFailure},
     WebviewEngine,
 };
 use zephium_store::SqliteStore;
@@ -105,7 +105,9 @@ pub enum PassageResult {
 pub struct About {
     pub failure: Option<PageReadFailure>,
     pub marked: Option<Arc<str>>,
-    pub questions: &'static [&'static str],
+    /// There are words on it.
+    pub readable: bool,
+    pub kind: Option<PageKind>,
 }
 
 // A presentation acknowledgement can precede the reader's document handshake.
@@ -197,6 +199,37 @@ async fn seek(engine: Weak<WebviewEngine>, id: ItemId, epoch: u64, spot: Spot) {
     }
 }
 
+/// The front page of a repository: whose it is and its name, on a site that
+/// holds nothing else.
+fn is_repository(path: &str) -> bool {
+    repository(path).is_some()
+}
+
+/// The repository whose first page this is, as `owner/name`.
+pub fn repository(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next()?;
+    let sites = [
+        "https://github.com/",
+        "https://gitlab.com/",
+        "https://codeberg.org/",
+    ];
+    let rest = sites.iter().find_map(|site| path.strip_prefix(site));
+    let own = [
+        "about",
+        "features",
+        "marketplace",
+        "orgs",
+        "settings",
+        "topics",
+        "explore",
+    ];
+    let rest = rest?.trim_end_matches('/');
+    let mut parts = rest.split('/');
+    let whose = parts.next().unwrap_or_default();
+    let names = parts.next().is_some_and(|name| !name.is_empty());
+    (names && parts.next().is_none() && !own.contains(&whose)).then_some(rest)
+}
+
 fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
     use page_reader::PageFieldKind;
     use PageKind::*;
@@ -234,7 +267,7 @@ fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
         Some(Video)
     } else if path.contains("://mail.") || path.contains("/mail/") {
         Some(Mail)
-    } else if path.contains("/blob/") || path.contains("/tree/") {
+    } else if path.contains("/blob/") || path.contains("/tree/") || is_repository(path) {
         Some(Repository)
     } else if fields >= 2 {
         Some(Form)
@@ -243,71 +276,55 @@ fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
     }
 }
 
+/// What a person may well want of a page of this kind, as they would say it.
+/// Nothing where only something could be said that fits every page.
+pub fn questions(kind: Option<PageKind>) -> &'static [&'static str] {
+    use PageKind::*;
+    match kind {
+        Some(Product) => &[
+            "Is it any good?",
+            "Where is it cheaper?",
+            "What speaks against it?",
+        ],
+        Some(Video) => &["What is said in it?", "Write it down as notes"],
+        Some(Article) => &["What does it come down to?", "What do others say about it?"],
+        Some(Repository) => &["Explain how it works", "How do I try it?"],
+        Some(Mail) => &["What do they want from me?", "Draft a reply"],
+        Some(Form) => &[
+            "What do I need to fill this in?",
+            "What do I agree to here?",
+        ],
+        None => &[],
+    }
+}
+
+/// The same for a document.
+pub const OF_A_DOCUMENT: &[&str] = &["What does it come down to?", "What do I have to do?"];
+
+/// What an address alone says about what is there.
+pub fn kind_of(url: &str) -> Option<PageKind> {
+    inferred_kind(url, &[])
+}
+
+/// Whether this is a document and not a page.
+pub fn is_document(url: &str) -> bool {
+    let path = url.split(['?', '#']).next();
+    path.is_some_and(|p| p.to_ascii_lowercase().ends_with(".pdf"))
+}
+
 fn about(
     url: &str,
     parts: &[PagePassage],
     kind: Option<PageKind>,
     marked: Option<String>,
 ) -> About {
-    use PageKind::*;
     let marked = marked
         .filter(|q| !zephium_agentic::contains_recognized_secret(q))
         .map(Arc::from);
-    let questions: &[&str] = if marked.is_some() {
-        &[
-            "What does this passage mean?",
-            "How does it fit the rest of the page?",
-        ]
-    } else if parts.is_empty() {
-        &[]
-    } else {
-        match kind.or_else(|| inferred_kind(url, parts)) {
-            Some(Product) => &[
-                "What does it cost and what’s included?",
-                "How does it compare to alternatives?",
-                "What do buyers complain about?",
-            ],
-            Some(Video) => &[
-                "What are the key moments?",
-                "What examples does the speaker give?",
-            ],
-            Some(Mail) => &[
-                "What needs a reply?",
-                "Which dates matter?",
-                "Draft a short reply",
-            ],
-            Some(Repository) => &[
-                "How does this work?",
-                "What could go wrong?",
-                "Show a usage example",
-            ],
-            Some(Form) => &[
-                "What do I need to fill this out?",
-                "Which fields are required?",
-                "What happens when I submit?",
-            ],
-            None if parts.len() > 80
-                || url
-                    .split(['?', '#'])
-                    .next()
-                    .is_some_and(|p| p.ends_with(".pdf")) =>
-            {
-                &[
-                    "Give me a section outline",
-                    "What are the main conclusions?",
-                    "Which details are easy to miss?",
-                ]
-            }
-            Some(Article) | None => &[
-                "What’s the main point?",
-                "What evidence supports it?",
-                "What’s left unanswered?",
-            ],
-        }
-    };
     About {
         marked,
-        questions,
+        readable: !parts.is_empty(),
+        kind: kind.or_else(|| inferred_kind(url, parts)),
         failure: None,
     }
 }
@@ -388,6 +405,81 @@ pub(crate) struct Tools {
     seek: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
+    engine: Weak<WebviewEngine>,
+    /// Where the words of this page go, until they have.
+    remembers: Option<Remembers>,
+    reads: Option<tokio::task::JoinHandle<()>>,
+}
+type Remembers = (Weak<crate::history::History>, crate::history::Visit);
+/// A page looked at for less than this was only passed.
+const LOOKED_AT: std::time::Duration = std::time::Duration::from_millis(2500);
+/// A page with less on it may still be building itself.
+const LITTLE: usize = 200;
+
+/// What a page says to somebody who reads it: no buttons, nothing written in
+/// its fields, and no line that looks like a secret.
+fn said(passages: &[PagePassage]) -> String {
+    let mut words = String::new();
+    for passage in passages {
+        let read = matches!(
+            passage.role,
+            PageRole::Heading(_)
+                | PageRole::Text
+                | PageRole::ListItem
+                | PageRole::Cell
+                | PageRole::Link { .. }
+        );
+        let text = passage.text.trim();
+        if !read || text.is_empty() || zephium_agentic::contains_recognized_secret(text) {
+            continue;
+        }
+        if words.len() + text.len() + 1 > zephium_core::words::MAX_PAGE_WORDS {
+            break;
+        }
+        words.push_str(text);
+        words.push('\n');
+    }
+    words
+}
+
+/// Reads the page once, after the person has looked at it for a while.
+async fn remember(
+    engine: Weak<WebviewEngine>,
+    id: ItemId,
+    epoch: u64,
+    url: String,
+    (history, visit): Remembers,
+) {
+    for wait in [LOOKED_AT, LOOKED_AT * 2] {
+        tokio::time::sleep(wait).await;
+        if page_reader::committed_epoch(id) != Some(epoch) {
+            return;
+        }
+        if !page_reader::readable(id) {
+            continue;
+        }
+        let Some(engine) = engine.upgrade() else {
+            return;
+        };
+        let (send, read) = tokio::sync::oneshot::channel();
+        engine.page_read(id, epoch, move |page| {
+            let _ = send.send(page);
+        });
+        drop(engine);
+        let Ok(Ok(page)) = read.await else { continue };
+        if page.epoch != epoch {
+            return;
+        }
+        let words = said(&page.passages);
+        if !words.is_empty()
+            && let Some(history) = history.upgrade()
+        {
+            let _ = history.words(visit.clone(), url.clone(), words.clone());
+        }
+        if words.len() >= LITTLE {
+            return;
+        }
+    }
 }
 impl Drop for Tools {
     fn drop(&mut self) {
@@ -408,6 +500,9 @@ impl Tools {
             seek: None,
             follow: None,
             timeout: None,
+            engine: Weak::new(),
+            remembers: None,
+            reads: None,
         }
     }
     pub(crate) fn feed(&self) -> PageFeed {
@@ -455,6 +550,10 @@ impl Tools {
         if let Some(task) = self.timeout.take() {
             task.abort()
         }
+        if let Some(task) = self.reads.take() {
+            task.abort()
+        }
+        self.remembers = None;
         self.epoch = 0;
         update(&self.tx, |s| {
             *s = PageState {
@@ -476,6 +575,7 @@ impl Tools {
         if !presented {
             self.end_seek();
         }
+        self.read_when_looked_at(presented);
         update(&self.tx, |state| {
             state.presented = presented;
             state.about_id = None;
@@ -485,6 +585,35 @@ impl Tools {
                 state.about = None;
             }
         });
+    }
+
+    /// The words of this page are kept with this visit, and only while the
+    /// person wants pages found by them.
+    pub(crate) fn remembers(&mut self, to: Option<Remembers>) {
+        self.remembers = to;
+        let presented = self.tx.borrow().presented;
+        self.read_when_looked_at(presented);
+    }
+
+    fn read_when_looked_at(&mut self, looked_at: bool) {
+        if !looked_at {
+            if let Some(task) = self.reads.take().filter(|task| !task.is_finished()) {
+                task.abort();
+            }
+            return;
+        }
+        let wanted = self.settings.borrow().value.remembers_words();
+        if let Some(to) = self.remembers.clone().filter(|_| wanted && self.epoch != 0)
+            && self.reads.is_none()
+        {
+            self.reads = Some(tokio::spawn(remember(
+                self.engine.clone(),
+                self.item,
+                self.epoch,
+                self.url.clone(),
+                to,
+            )));
+        }
     }
 
     fn end_seek(&mut self) {
@@ -506,6 +635,7 @@ impl Tools {
         let site = self.site.clone();
         let item = self.item;
         let engine = Arc::downgrade(engine);
+        self.engine = engine.clone();
         let tx = self.tx.clone();
         self.follow = Some(tokio::spawn(async move {
             let mut last = None;
@@ -638,7 +768,8 @@ impl Tools {
                         state.passage_id = None;
                         state.passage = Some(if !found {
                             if scroll {
-                                state.error = Some("This passage is no longer on the page.");
+                                state.error =
+                                    Some("These words can’t be found on the page as it is now.");
                             }
                             PassageResult::Missing
                         } else if scroll {
@@ -767,8 +898,7 @@ impl Tools {
             // A slow document can finish after the initial bounded read.
             LoadingChanged { loading: false, .. }
                 if self.tx.borrow().about.as_ref().is_some_and(|a| {
-                    a.questions.is_empty()
-                        && matches!(a.failure, None | Some(PageReadFailure::NotReady))
+                    !a.readable && matches!(a.failure, None | Some(PageReadFailure::NotReady))
                 }) =>
             {
                 update(&self.tx, |state| state.about = None);

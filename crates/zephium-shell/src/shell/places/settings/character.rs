@@ -1,7 +1,7 @@
 //! Who does the work: its character, its feathers and its name.
 
 use super::*;
-use crate::shell::creature::{chosen, tile, Creature, Kin, State};
+use crate::shell::creature::{chosen, tile, Creature, Kin, State, NAME as ITS_OWN};
 use zephium_ui::parts::Word;
 
 /// A long name would push away what it does.
@@ -24,19 +24,15 @@ impl Shell {
                 it
             }
         };
-        let (other, state) = it.update(cx, |it, cx| {
-            let other = it.become_kin(now, cx);
+        let state = it.update(cx, |it, cx| {
+            it.become_kin(now, cx);
             if !works {
                 it.to(State::Sleeps, still, cx);
             } else if self.everyday.settings.slept {
                 it.to(State::Rests, still, cx);
             }
-            (other, it.state())
+            it.state()
         });
-        if other {
-            // The name it goes by, unless it was given one.
-            self.everyday.settings.typed.remove("character-name");
-        }
         self.everyday.settings.slept = !works;
         let look = cx.look();
 
@@ -109,22 +105,15 @@ impl Shell {
                 )
                 .child(div().flex().gap(space::s6()).children(tiles))
         };
-        let called = match self.word(P::CharacterName, "") {
-            name if name.is_empty() => now.who().to_owned(),
-            name => name,
-        };
+        let called = crate::shell::creature::called();
         let name = self.typed(
             "character-name",
-            now.who(),
-            called,
+            ITS_OWN,
+            called.to_string(),
             move |this, words, cx| {
                 let name: String = words.chars().take(NAME).collect();
                 // Its own name is not something to keep.
-                let name = if name == now.who() {
-                    String::new()
-                } else {
-                    name
-                };
+                let name = if name == ITS_OWN { String::new() } else { name };
                 this.set(P::CharacterName, V::Text(name), cx);
                 false
             },

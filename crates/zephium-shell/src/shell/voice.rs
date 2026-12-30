@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Instant};
 use zephium_host::cards::runs as core;
 use zephium_host::voice::{Control, Conversation, Fault, Stop};
 use zephium_ui::parts::island::Spoken;
-mod live;
+pub(super) mod live;
 mod route;
 #[cfg(windows)]
 mod windows;
@@ -124,6 +124,9 @@ impl Shell {
     }
 
     pub(super) fn voice_blur(&mut self, cx: &mut Context<Self>) {
+        if self.asks_microphone() {
+            return;
+        }
         #[cfg(windows)]
         self.voice.windows.reset();
         self.release_voice_key();
@@ -153,7 +156,7 @@ impl Shell {
     pub(super) fn stop_live(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.island.voice,
-            Some(Voice::Live(..) | Voice::Disconnected(_))
+            Some(Voice::Live(..) | Voice::Disconnected(..))
         ) {
             self.cancel_voice(cx)
         }
@@ -371,6 +374,11 @@ impl Shell {
         else {
             return;
         };
+        self.speak_words(id, words, cx);
+    }
+
+    /// Says it aloud where that is waited for.
+    pub(super) fn speak_words(&mut self, id: u64, words: String, cx: &mut Context<Self>) {
         if words.is_empty() {
             return;
         }

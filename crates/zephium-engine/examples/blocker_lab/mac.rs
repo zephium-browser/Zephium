@@ -1,3 +1,6 @@
+#[path = "../../src/platform/macos/page_keys.rs"]
+mod page_keys;
+
 use super::common::*;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{autoreleasepool, Retained};
@@ -325,6 +328,7 @@ pub fn run() {
     let scratch = tempfile::tempdir().unwrap();
     let list = (run.mode == "on").then(|| look_up(mtm, &run.prepared));
     let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
+    page_keys::answer(&store).unwrap();
     let runtime = Runtime::new(mtm, &store, None, Rc::new(Closed));
     let script = PageScript::new(runtime.controller(), true);
     if let Some(rules) = &run.rules {

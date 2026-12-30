@@ -1,10 +1,11 @@
 //! What a person has in hand in each place: the words half written, the row
-//! they are on, how far it was scrolled. Tasks, Notes and Time each keep
-//! their own, so one can stand in the card while another is in the middle,
-//! and going from one to the other loses nothing.
+//! they are on, how far it was scrolled. Each tool keeps its own, so one can
+//! stand in the card while another is in the middle, and going from one to
+//! the other loses nothing.
 
 use gpui::{Context, FocusHandle, ScrollHandle, UniformListScrollHandle, Window};
 
+use super::listed::Of;
 use super::{Line, Panel, Written};
 use crate::model::ResourceId;
 use crate::shell::tools::Tool;
@@ -17,21 +18,31 @@ pub(in crate::shell) enum At {
     Tasks,
     Notes,
     Time,
-    Bell,
+    List(Of),
+    Extensions,
     /// Every other place, of which one is open at a time.
     Middle,
 }
 
 impl At {
-    pub(super) const TOOLS: [Self; 4] = [Self::Tasks, Self::Notes, Self::Time, Self::Bell];
+    pub(super) const TOOLS: [Self; 8] = [
+        Self::Tasks,
+        Self::Notes,
+        Self::Time,
+        Self::List(Of::History),
+        Self::List(Of::Bookmarks),
+        Self::List(Of::Downloads),
+        Self::List(Of::Passwords),
+        Self::Extensions,
+    ];
 
     pub(super) fn of(panel: Panel) -> Self {
         match panel {
             Panel::Tasks => Self::Tasks,
             Panel::Notes => Self::Notes,
             Panel::Time => Self::Time,
-            Panel::Needs => Self::Bell,
-            _ => Self::Middle,
+            Panel::Extensions => Self::Extensions,
+            _ => Of::shown_in(panel).map_or(Self::Middle, Self::List),
         }
     }
 
@@ -40,7 +51,8 @@ impl At {
             Self::Tasks => Some(Panel::Tasks),
             Self::Notes => Some(Panel::Notes),
             Self::Time => Some(Panel::Time),
-            Self::Bell => Some(Panel::Needs),
+            Self::Extensions => Some(Panel::Extensions),
+            Self::List(of) => Some(of.panel()),
             Self::Middle => None,
         }
     }
@@ -56,6 +68,8 @@ pub(super) struct Hand {
     pub written: Option<Written>,
     pub to_agent: bool,
     pub focus: Option<FocusHandle>,
+    /// When it went out of sight.
+    pub gone: Option<std::time::Instant>,
 }
 
 impl Hand {
@@ -69,10 +83,11 @@ pub(super) struct Hands {
     pub tasks: Hand,
     pub notes: Hand,
     pub time: Hand,
-    pub bell: Hand,
+    pub extensions: Hand,
+    pub lists: [Hand; 4],
     pub middle: Hand,
     /// Which of the tools are to be seen.
-    seen: [bool; 4],
+    seen: [bool; At::TOOLS.len()],
 }
 
 impl Hands {
@@ -81,7 +96,8 @@ impl Hands {
             At::Tasks => &self.tasks,
             At::Notes => &self.notes,
             At::Time => &self.time,
-            At::Bell => &self.bell,
+            At::Extensions => &self.extensions,
+            At::List(of) => &self.lists[of as usize],
             At::Middle => &self.middle,
         }
     }
@@ -91,19 +107,15 @@ impl Hands {
             At::Tasks => &mut self.tasks,
             At::Notes => &mut self.notes,
             At::Time => &mut self.time,
-            At::Bell => &mut self.bell,
+            At::Extensions => &mut self.extensions,
+            At::List(of) => &mut self.lists[of as usize],
             At::Middle => &mut self.middle,
         }
     }
 
-    pub fn all(&self) -> [&Hand; 5] {
-        [
-            &self.tasks,
-            &self.notes,
-            &self.time,
-            &self.bell,
-            &self.middle,
-        ]
+    pub fn all(&self) -> impl Iterator<Item = &Hand> {
+        let tools = At::TOOLS.into_iter().chain([At::Middle]);
+        tools.map(|at| self.at(at))
     }
 }
 
@@ -125,13 +137,21 @@ impl Shell {
     /// The words half written there.
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(in crate::shell) fn line_at_hand(&self, cx: &Context<Self>) -> Option<String> {
+        if let Some(words) = self
+            .places
+            .planner
+            .words()
+            .filter(|_| self.at() == At::Tasks)
+        {
+            return Some(words.read(cx).value().to_string());
+        }
         let (line, _) = self.places.hands.at(self.at()).line.as_ref()?;
         Some(line.read(cx).value().to_string())
     }
 
     /// Reads a tool anew when it comes into sight, and lets go of what it
     /// followed once it is gone.
-    pub(in crate::shell) fn follow_tools(&mut self) {
+    pub(in crate::shell) fn follow_tools(&mut self, cx: &mut Context<Self>) {
         let scope = self.store.scope().0;
         self.places.keep_scope(scope);
         for (i, at) in At::TOOLS.into_iter().enumerate() {
@@ -144,8 +164,10 @@ impl Shell {
                 At::Notes => self.places.books.turn(seen),
                 At::Time if seen => self.places.hours.refresh(),
                 At::Time => self.places.planner.pause_calendar(),
-                // What left while nobody looked leaves no gap.
-                At::Bell => self.places.lines = Default::default(),
+                At::List(of) if seen => self.tool_here(of, cx),
+                At::List(of) => self.tool_gone(of, cx),
+                At::Extensions if seen => self.arrive_extensions(cx),
+                At::Extensions => self.everyday.added.open = None,
                 _ => {}
             }
         }
@@ -192,7 +214,15 @@ impl Shell {
         };
         let at = At::of(panel);
         let left = match at {
-            At::Tasks => self.step_back(at, cx),
+            At::Tasks => {
+                let words = self.places.planner.words();
+                let writes = words.is_some_and(|words| {
+                    let hand = gpui::Focusable::focus_handle(words.read(cx), cx);
+                    hand.is_focused(window)
+                });
+                // What only came out goes with the words, one that stays shows its list.
+                self.step_back(at, cx) || (writes && !self.card_over())
+            }
             At::Time => self.cancel_slot(window, cx) || self.step_back(at, cx),
             At::Notes if self.leave_note(window, cx) => return true,
             At::Notes => {
@@ -203,7 +233,9 @@ impl Shell {
                 }
                 some
             }
-            _ => false,
+            At::List(of) => return self.list_escape(of, window, cx),
+            At::Extensions => self.everyday.added.open.take().is_some(),
+            At::Middle => false,
         };
         if left {
             self.focus_at(at, window, cx);

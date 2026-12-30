@@ -58,6 +58,12 @@ pub struct MediaCaptureState {
     pub camera: CaptureDeviceState,
     pub microphone: CaptureDeviceState,
     pub screen: CaptureDeviceState,
+    /// Trusted external ends for camera and microphone respectively. A
+    /// reason for a missing sign only, never evidence for a Stop.
+    pub interrupted: [bool; 2],
+    /// Advances only when a Stop is accounted for in this document. The
+    /// window can receive a new capture before it draws the intervening end.
+    pub stop_generation: u16,
 }
 
 impl MediaCaptureState {
@@ -1912,6 +1918,12 @@ pub enum EngineEvent {
         /// was showing (WebView2). The view and its history stay; chrome
         /// shows the failure over it until another document commits.
         replaced_page: bool,
+    },
+    /// The main document started scrolling, or came to rest at this position.
+    PageScroll {
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        position: Option<crate::product::PagePosition>,
     },
     /// The exact native zoom invocation settled. `applied_scale` is the
     /// adapter's last successfully applied scale for this view generation, so

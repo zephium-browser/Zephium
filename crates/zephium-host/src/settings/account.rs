@@ -104,6 +104,53 @@ fn usage(u: &zephium_account::wire::Usage) -> Option<String> {
         total
     ))
 }
+/// The models a service offers to answer with.
+fn offered(catalog: zephium_agentic::lead::CloudCatalog) -> Vec<Model> {
+    use zephium_core::work::model::WorkModelRole;
+    catalog
+        .models
+        .into_iter()
+        .filter(|r| {
+            (r.available || r.plan_min.is_some())
+                && r.entry.roles.contains(&WorkModelRole::Lead)
+                && r.entry.supports.tools
+                && r.entry.id.len() <= 160
+                && !r.entry.id.starts_with(':')
+        })
+        .take(64)
+        .map(|r| Model {
+            name: clean(&r.entry.display_name),
+            maker: r.upstream,
+            about: r.description.as_deref().map(clean),
+            plan: r.plan_min.filter(|_| !r.available).map(|p| clean(&p)),
+            recommended: r.entry.recommended,
+            levels: if r.entry.supports.reasoning {
+                zephium_agentic::lead::models::efforts(r.upstream, &r.entry.model.model)
+            } else {
+                Vec::new()
+            },
+            id: r.entry.id,
+        })
+        .collect()
+}
+
+/// What the service on this computer offers. It asks for no account, as when
+/// it answers.
+pub(crate) async fn local_models(origin: &str) -> Option<Vec<Model>> {
+    let session = zephium_agentic::lead::LeadSecret::new(
+        zephium_core::ids::ResourceId::generate().to_string(),
+    )
+    .ok()?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        zephium_agentic::lead::fetch_cloud_catalog(origin, &session),
+    )
+    .await
+    .ok()?
+    .ok()
+    .map(offered)
+}
+
 pub(crate) async fn request(
     store: Arc<SqliteStore>,
     window: zephium_core::ids::WindowId,
@@ -196,7 +243,6 @@ pub(crate) async fn request(
         }
         Request::Payment => return account.portal().await.map(Reply::Payment),
         Request::Models => {
-            use zephium_core::work::model::WorkModelRole;
             let key = hosted
                 .credential()
                 .secret()
@@ -211,33 +257,7 @@ pub(crate) async fn request(
                     }
                     Err(_) => return Err(AccountError::Unavailable),
                 };
-            return Ok(Reply::Models(
-                catalog
-                    .models
-                    .into_iter()
-                    .filter(|r| {
-                        (r.available || r.plan_min.is_some())
-                            && r.entry.roles.contains(&WorkModelRole::Lead)
-                            && r.entry.supports.tools
-                            && r.entry.id.len() <= 160
-                            && !r.entry.id.starts_with(':')
-                    })
-                    .take(64)
-                    .map(|r| Model {
-                        name: clean(&r.entry.display_name),
-                        maker: r.upstream,
-                        about: r.description.as_deref().map(clean),
-                        plan: r.plan_min.filter(|_| !r.available).map(|p| clean(&p)),
-                        recommended: r.entry.recommended,
-                        levels: if r.entry.supports.reasoning {
-                            zephium_agentic::lead::models::efforts(r.upstream, &r.entry.model.model)
-                        } else {
-                            Vec::new()
-                        },
-                        id: r.entry.id,
-                    })
-                    .collect(),
-            ));
+            return Ok(Reply::Models(offered(catalog)));
         }
         Request::Read => {}
     }

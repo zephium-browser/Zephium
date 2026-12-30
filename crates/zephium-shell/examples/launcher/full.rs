@@ -9,6 +9,7 @@ use std::time::Instant;
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
 use zephium_host::clipboard::{Closed, Content, History, Key, New, Vault};
 use zephium_shell::clips::{Clips, Front, Hands, Just};
+use zephium_shell::launcher::To;
 use zephium_system::{Big, Clipboard};
 
 use super::{cost, drawn, launcher, main_window, wait};
@@ -118,7 +119,7 @@ async fn list(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<(AnyWindowHandle, String)> {
     let began = Instant::now();
-    cx.update(|cx| panel.toggle_copied(cx));
+    cx.update(|cx| panel.go(To::Copied, cx));
     let window = loop {
         if let Some(window) = panel.window() {
             break window;
@@ -264,6 +265,9 @@ pub fn unseen(rest: u64) -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "ten") {
         return ten(&mut cx);
     }
+    if std::env::args().any(|a| a == "own") {
+        return own(&panel, rest, &mut cx);
+    }
     let (_folder, history) = full()?;
     cx.update(|cx| share(history, cx));
     cx.run_until_parked();
@@ -282,6 +286,60 @@ pub fn unseen(rest: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Notes and tasks: 2,440 of the one and 300 of the other.
+fn own(
+    panel: &launcher::Panel,
+    rest: u64,
+    cx: &mut gpui::HeadlessAppContext,
+) -> anyhow::Result<()> {
+    round(panel, false, cx)?;
+    println!("before: {:.1} MB", cost().0);
+    for _ in 0..4 {
+        round(panel, false, cx)?;
+    }
+    let held = |key: &str| Keystroke {
+        modifiers: gpui::Modifiers {
+            platform: cfg!(target_os = "macos"),
+            control: cfg!(not(target_os = "macos")),
+            ..Default::default()
+        },
+        key: key.into(),
+        ..Default::default()
+    };
+    for (what, opens) in [
+        ("tasks", &["t"][..]),
+        ("notes", &["n", "f"][..]),
+        ("a note", &["n"][..]),
+    ] {
+        for _ in 0..4 {
+            cx.update(|cx| panel.toggle(cx));
+            cx.run_until_parked();
+            let window = panel
+                .window()
+                .ok_or_else(|| anyhow::anyhow!("no window came"))?;
+            cx.capture_screenshot(window)?;
+            let mut times = Vec::new();
+            let keys = opens.iter().map(|key| held(key));
+            for key in keys.chain(["h", "a", "r", "b"].map(press)) {
+                let began = Instant::now();
+                cx.update_window(window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+                cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx))?;
+                times.push(began.elapsed());
+                cx.run_until_parked();
+            }
+            println!("{what}: {times:.1?}; {:.1} MB", cost().0);
+            cx.update_window(window, |_, w, cx| w.dispatch_keystroke(press("escape"), cx))?;
+            cx.update(|cx| panel.toggle(cx));
+            cx.run_until_parked();
+        }
+    }
+    println!("closed: {:.1} MB", cost().0);
+    std::thread::sleep(std::time::Duration::from_secs(rest));
+    cx.run_until_parked();
+    println!("closed for {rest} s: {:.1} MB", cost().0);
+    Ok(())
+}
+
 fn round(
     panel: &launcher::Panel,
     copied: bool,
@@ -289,7 +347,7 @@ fn round(
 ) -> anyhow::Result<()> {
     let began = Instant::now();
     cx.update(|cx| match copied {
-        true => panel.toggle_copied(cx),
+        true => panel.go(To::Copied, cx),
         false => panel.toggle(cx),
     });
     // One thing after another, with every picture they lead to.

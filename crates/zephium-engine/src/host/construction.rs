@@ -31,14 +31,24 @@ use wry::{DownloadPolicy, WebViewBuilder};
 use crate::navigation_epoch::{NavigationEpochTracker, NavigationTransition};
 use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use zephium_core::ports::engine::NavigationFailureReason;
-use zephium_core::ports::engine::{EngineEvent, Partition, RunAt, UserScript, World};
+use zephium_core::ports::engine::{
+    EngineEvent, NavigationFailureReason, Partition, RunAt, UserScript, World,
+};
 
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+
+// A frame can reach LaunchingExternalUriScheme without a top-level start.
+// The Windows PDF viewer has only the separate, web-only link path.
+#[cfg(any(windows, target_os = "macos"))]
+fn app_link_target(local_pdf: bool, target: &str) -> Option<url::Url> {
+    if cfg!(windows) && local_pdf {
+        return None;
+    }
+    zephium_core::navigation::external_app_link(target)
+}
 
 fn admit_native_url_refusal(
     target: wry::NativeUrlTarget,
@@ -54,6 +64,19 @@ fn admit_native_url_refusal(
     }
     last.set(Some(now));
     true
+}
+
+fn refuse_initial_navigation(permit: &EventPermit, sink: &super::Sink, id: ItemId) {
+    // The terminal event retires this generation. Give the page its load
+    // failure first, as for a refusal before the first navigation commits.
+    permit.emit(
+        sink,
+        EngineEvent::NativeNavigationRefused {
+            id,
+            embedded: false,
+        },
+    );
+    permit.emit(sink, EngineEvent::ViewCreationFailed { id });
 }
 
 pub(super) enum NativeViewPurpose {
@@ -873,9 +896,15 @@ impl EngineHost {
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let local_pdf = event_permit.document.is_some();
+        // What lies in a folder is shown there and goes nowhere else.
+        let local: Option<Rc<str>> = crate::Local::of(url).map(Into::into);
+        let is_local = local.is_some();
         let public_target = move |target: &str| {
             if local_pdf {
                 return crate::document::observed(target);
+            }
+            if let Some(local) = &local {
+                return target == "about:blank" || target.starts_with(&**local);
             }
             #[cfg(feature = "agentic-browser")]
             if public_card {
@@ -889,7 +918,7 @@ impl EngineHost {
             true
         };
         if !public_target(url) {
-            event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+            refuse_initial_navigation(&event_permit, &self.sink, id.get());
             return None;
         }
         #[cfg(target_os = "macos")]
@@ -1107,7 +1136,7 @@ impl EngineHost {
                       initiator: zephium_core::navigation::AppLinkSource|
                       -> bool {
                     use zephium_core::navigation::{app_link_outcome, AppLinkOutcome};
-                    let Some(link) = zephium_core::navigation::external_app_link(target) else {
+                    let Some(link) = app_link_target(local_pdf, target) else {
                         return false;
                     };
                     let committed = committed_origin(&app_link_navigation);
@@ -1536,6 +1565,7 @@ impl EngineHost {
         let voice_check = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice");
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
+        let may_show = public_target.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1571,7 +1601,7 @@ impl EngineHost {
             // policy. Wry currently ignores this setting on WebKit platforms.
             .with_general_autofill_enabled(false)
             .with_navigation_handler(move |target| {
-                if !public_target(&target)
+                if !may_show(&target)
                     || (workflow && !zephium_core::navigation::is_allowed_str(&target))
                 {
                     return false;
@@ -1859,6 +1889,11 @@ impl EngineHost {
                     )
                 });
             }
+        }
+        // Windows PDF requests must spend input in native event order.
+        // Installing the generic popup handler would defer them.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !(cfg!(windows) && local_pdf) {
             let source = id.clone();
             let permit = event_permit.clone();
             let tracker = navigation.clone();
@@ -1869,8 +1904,10 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            #[cfg(target_os = "macos")]
             let popup_visible = presentation_permit.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                #[cfg(target_os = "macos")]
                 if local_pdf {
                     if features.user_initiated
                         && popup_visible.load(Ordering::Acquire)
@@ -1887,7 +1924,7 @@ impl EngineHost {
                     return wry::NewWindowResponse::Deny;
                 }
 
-                if workflow || public_card {
+                if workflow || public_card || is_local {
                     return wry::NewWindowResponse::Deny;
                 }
                 #[cfg(target_os = "macos")]
@@ -1980,6 +2017,10 @@ impl EngineHost {
                 #[cfg(feature = "agentic-browser")]
                 super::page_reader::attempt(&attempt_reader, &target);
             });
+        }
+        if !workflow && !local_pdf {
+            builder =
+                builder.with_initialization_script_for_main_only(include_str!("scroll.js"), true);
         }
         if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
             builder = builder
@@ -2421,15 +2462,15 @@ impl EngineHost {
         // event; chrome uses it to explain a failed address the person asked
         // for, in place of WebKit's blank or WebView2's own error page.
         // WebView2 can put its error document in place of the shown page;
-        // the failure handler names that navigation for its Failed event.
-        let replaced_navigation = Rc::new(Cell::new(None::<wry::NavigationId>));
+        // keep the reason and replacement tied to the same native event.
+        let reported_failure = Rc::new(Cell::new(None));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let failure_permit = load_permit.clone();
             let failure_sink = on_load.clone();
             let failure_id = load_id.clone();
             let failure_certificates = Rc::downgrade(&certificates);
-            let failure_replaced = replaced_navigation.clone();
+            let reported = reported_failure.clone();
             let failure_navigation = navigation.clone();
             builder =
                 builder.with_navigation_failure_handler(move |navigation, reason, document| {
@@ -2468,8 +2509,8 @@ impl EngineHost {
                         wry::FailedDocument::Replaced { url } => Some(url),
                         wry::FailedDocument::Kept | wry::FailedDocument::Refused { .. } => None,
                     };
-                    failure_replaced.set(replaced.is_some().then_some(navigation));
                     let replaced_page = replaced.is_some();
+                    reported.set(Some((navigation, replaced_page, reason)));
                     let url = matches!(reason, NavigationFailureReason::Certificate(_))
                         .then(|| failure_certificates.upgrade()?.refused_url())
                         .flatten()
@@ -2487,6 +2528,8 @@ impl EngineHost {
         }
         // Held while this view's main frame loads; list updates wait for quiet.
         let page_load = Cell::new(None::<zephium_core::blocker::ActivePageLoad>);
+        #[cfg(windows)]
+        let load_tracks = tracks.clone();
         builder = builder.with_navigation_event_handler(move |event| {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if event.phase == wry::NavigationEventPhase::Committed && event.url != "about:blank" {
@@ -2504,6 +2547,8 @@ impl EngineHost {
             };
             match transition {
                 NavigationTransition::Started(epoch) => {
+                    #[cfg(windows)]
+                    load_tracks.pending.clear();
                     #[cfg(target_os = "macos")]
                     if let Some(broker) = load_file_uploads.upgrade() {
                         broker.cancel();
@@ -2545,6 +2590,8 @@ impl EngineHost {
                     }
                 }
                 NavigationTransition::Committed(epoch) => {
+                    #[cfg(windows)]
+                    load_tracks.commit(epoch);
                     #[cfg(target_os = "macos")]
                     load_replay.commit();
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2610,7 +2657,10 @@ impl EngineHost {
                     if let Some(request) = request {
                         load_permit.emit(&on_load, EngineEvent::NavigationFailed { id, request });
                     }
-                    let replaced = replaced_navigation.take() == Some(event.id);
+                    let (_, replaced, reason) = reported_failure
+                        .take()
+                        .filter(|(id, _, _)| *id == event.id)
+                        .unwrap_or((event.id, false, NavigationFailureReason::Other));
                     // WebKit stops a load whose sign-in was turned down
                     // without saying why; the page says it, as on Windows.
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2630,10 +2680,8 @@ impl EngineHost {
                     let ending = if event.phase == wry::NavigationEventPhase::Cancelled && !declined
                     {
                         super::navigation::FailedNavigationEnd::Cancelled
-                    } else if replaced {
-                        super::navigation::FailedNavigationEnd::PageReplaced
                     } else {
-                        super::navigation::FailedNavigationEnd::Failed
+                        super::navigation::FailedNavigationEnd::Failed { replaced, reason }
                     };
                     queue_navigation_failure(
                         id,
@@ -3577,10 +3625,13 @@ impl EngineHost {
             let sink = self.sink.clone();
             let visible = presentation_permit.clone();
             let item = id.get();
-            let link = move |target: String| {
-                if visible.load(Ordering::Acquire)
-                    && let Some(url) = zephium_core::navigation::external_target(&target)
-                {
+            let take = self.chrome.pdf_press(item);
+            let link = move |loaded_at, target: Option<&str>| {
+                if let Some(url) = crate::platform::imp::document::link_target(
+                    take(loaded_at),
+                    visible.load(Ordering::Acquire),
+                    target,
+                ) {
                     permit.emit(
                         &sink,
                         EngineEvent::NewWindowRequested {
@@ -3590,12 +3641,20 @@ impl EngineHost {
                     );
                 }
             };
-            if crate::platform::imp::document::install(&view, event_permit.clone(), link).is_err() {
+            if let Err(error) =
+                crate::platform::imp::document::open(&view, url, event_permit.clone(), link)
+            {
+                navigation.fail_synchronous(epoch);
+                eprintln!(
+                    "view-create: document setup failed hr={:#x}",
+                    error.code().0
+                );
                 event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
                 return None;
             }
         }
-        if let Err(error) = if native_popup {
+        // The Windows viewer already issued its marked request above.
+        if let Err(error) = if native_popup || (cfg!(windows) && local_pdf) {
             Ok(())
         } else {
             match restored {
@@ -3629,6 +3688,8 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            #[cfg(any(target_os = "macos", windows))]
+            position_read: Cell::new(false),
             restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),

@@ -15,6 +15,23 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What was set up in another launcher comes over.
+pub(super) fn exported(shots: &mut Shots) -> anyhow::Result<()> {
+    let _keys = shots
+        .bench
+        .cx
+        .update(|cx| crate::launcher::pretend(cx, Vec::new(), |_, _| {}));
+    for step in [
+        "asks", "locked", "wrong", "failed", "review", "open", "done",
+    ] {
+        shots
+            .bench
+            .update(|s, w, cx| s.picture_exported(step, w, cx))??;
+        shots.take(step)?;
+    }
+    Ok(())
+}
+
 pub(super) fn upgrade(shots: &mut Shots) -> anyhow::Result<()> {
     use zephium_host::migration::{Migration, MigrationState::*};
     let all = Migration {

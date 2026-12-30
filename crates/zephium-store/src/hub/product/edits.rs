@@ -96,7 +96,10 @@ pub(super) fn conflicts(
             _ => origin.parent().map_or(Ok(false), card),
         },
         Connect { from, to, .. } => Ok(card(*from)? || card(*to)?),
-        Move { cards, .. } | Split { cards, .. } | StartRun { cards, .. } => {
+        Move { cards, .. }
+        | Split { cards, .. }
+        | StartRun { cards, .. }
+        | StartTalk { cards, .. } => {
             limit(cards.len() <= MAX_SELECTION)?;
             for id in cards {
                 if card(*id)? {
@@ -130,9 +133,11 @@ pub(super) fn conflicts(
         RemoveApp(id) => changed(format!("app:{id}")),
         SaveWorkflow(a) => changed(format!("workflow:{}", a.id)),
         SaveTask(t) => changed(format!("task:{}", t.id)),
-        Complete(id) | Observe { task: id, .. } | Reviewed(id) | SetRun { run: id, .. } => {
-            changed(format!("task:{id}"))
-        }
+        Complete(id)
+        | Observe { task: id, .. }
+        | Reviewed(id)
+        | PlaceTalk(id)
+        | SetRun { run: id, .. } => changed(format!("task:{id}")),
         Correct(id, _) | Forget(id) => changed(format!("knowledge:{id}")),
         UndoOpen(revision) => db
             .prepare_cached(

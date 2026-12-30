@@ -1,4 +1,6 @@
 use super::bench::{run, Bench};
+use super::conversation::ask::PassageNotice;
+use super::conversation::dialogue::{Came, TalkIntent};
 use super::*;
 use std::sync::Arc;
 
@@ -120,12 +122,16 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
     use super::field::Pick;
     run(|b| {
         b.update(|s, w, cx| {
+            // A name is looked up, and its site is one key away.
             s.type_in_field("amazon", w, cx);
             assert!(matches!(
                 &s.field.rows[..],
-                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                [field::Row { pick: Pick::Search { .. }, .. }, field::Row { pick: Pick::Go(url), .. }, ..]
                     if url == "https://www.amazon.com/"
             ));
+            // What one goes to in order to use it is opened.
+            s.type_in_field("github", w, cx);
+            assert!(matches!(s.field.rows[0].pick, Pick::App(_) | Pick::Go(_)));
             let query = "coastal walk !videos";
             let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
             s.type_in_field(query, w, cx);
@@ -377,6 +383,56 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
     })
 }
 
+/// The engine sent them to its own page, and they closed it: the day is there
+/// again, not an empty canvas around a search nobody sees.
+#[test]
+fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
+    let page = "https://www.google.com/search?q=orchards";
+    run(|b| {
+        draw(b)?;
+        let (scope, revision) = b.update(|s, _, cx| {
+            assert!(s.shows_day() && s.only_day(cx));
+            s.store.scope()
+        })?;
+        // The host makes its card, as it does for every search.
+        let open = zephium_host::product::CanvasEdit::Intent(Intent::Open {
+            content: Open::Search("orchards".into()),
+            origin: Origin::Field,
+        });
+        let product = b.product.as_ref().unwrap();
+        let made = tokio::runtime::Handle::current().block_on(product.edit(scope, revision, open));
+        assert!(made.is_ok());
+        b.settle(|_| true, |s| s.cards().len() == 1)?;
+        b.update(|s, _, cx| {
+            let words = zephium_search::Request::new("orchards", zephium_search::Mode::Everything);
+            let empty = b"event: start\ndata: {\"search\":\"s\",\"expect\":[]}\n\nevent: done\ndata: {\"cost\":{}}\n\n";
+            let nothing = zephium_search::replay(words, [empty.as_slice()], |_| {}).unwrap();
+            let nothing = Arc::new(nothing);
+            let id = s.cards()[0].id;
+            s.begin_search(
+                search::Search {
+                    query: "orchards".into(),
+                    mode: search::Mode::Everything,
+                },
+                cx,
+            );
+            s.search.update(cx, |l, cx| l.fill(Some(id), nothing, cx));
+            s.leave_for_engine(page.parse().unwrap(), None, cx);
+        })?;
+        let opened = |s: &Shell| {
+            let mut cards = s.cards().iter();
+            s.cards().len() == 1 && cards.all(|c| matches!(c.kind, CardKind::Page(_)))
+        };
+        b.settle(|_| true, opened)?;
+        b.update(|s, _, _| {
+            let id = s.cards()[0].id;
+            s.enqueue(m::Ask::Remove(vec![id]));
+        })?;
+        b.settle(|_| true, |s| s.cards().is_empty())?;
+        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+    })
+}
+
 /// The launcher draws what the window under it shows. This window hears what
 /// the workspace answers in its own window all the same, and goes on hearing
 /// it when the other one has closed.
@@ -568,9 +624,9 @@ fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
             for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
                 publish(s, w, cx, None);
                 s.type_in_field("amazon", w, cx);
-                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
-                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
-                s.field.highlight = usize::from(search);
+                assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
+                assert_eq!(s.field.rows[1].pick, Pick::Go(HOME.into()));
+                s.field.highlight = usize::from(!search);
                 let before = s.field.rows[s.field.highlight].pick.clone();
                 publish(s, w, cx, Some(url));
                 assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
@@ -714,6 +770,169 @@ fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+        let key = gpui::Keystroke::parse(key)?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(key, cx)
+        })?;
+        Ok(())
+    }
+    fn visit(b: &mut Bench, address: &str) -> anyhow::Result<CardId> {
+        let before = b.read(|s| s.place.card());
+        b.update(|s, w, cx| s.type_in_field(address, w, cx))?;
+        press(b, "enter")?;
+        let is_there = |s: &Shell| matches!(s.place, Place::Open(id) if Some(id) != before);
+        b.settle(|_| true, is_there)?;
+        draw(b)?;
+        b.read(|s| s.place.card())
+            .ok_or_else(|| anyhow::anyhow!("no page"))
+    }
+    /// The view, and what of the searches is in it.
+    fn seen(b: &mut Bench) -> anyhow::Result<(Camera, usize)> {
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let now = s.canvas.read(cx).camera();
+            let there = s.search.read(cx).taken().into_iter();
+            let there = there.filter(|r| camera::sees(now, *r, s.area()));
+            (now, there.count())
+        })
+    }
+    run(|b| {
+        b.cx.update(bind_keys);
+        for words in ["obsidian", "inception", "tesla", "lisbon"] {
+            let subject = found(words, KETTLES)?;
+            super::pictures::search::show(b, words, (*subject).clone(), None, false)?;
+        }
+        let before = seen(b)?;
+        assert!(before.1 >= 2, "{before:?}");
+        let close = if cfg!(windows) { "ctrl-w" } else { "cmd-w" };
+        for way in [close, "escape", "back"] {
+            let page = visit(b, "https://wikipedia.org")?;
+            match way {
+                // The button that leaves a page.
+                "back" => b.update(|s, w, cx| s.go_back(w, cx))?,
+                key => press(b, key)?,
+            }
+            assert_eq!(seen(b)?, before, "{way}");
+            // One that was only left still stands, and is not needed again.
+            b.update(|s, w, cx| {
+                if s.card(page).is_some() {
+                    s.remove(vec![page], w, cx);
+                }
+            })?;
+            b.settle(|_| true, |s| s.card(page).is_none())?;
+        }
+        // One after another, and both at once.
+        visit(b, "https://wikipedia.org")?;
+        press(b, close)?;
+        assert_eq!(seen(b)?, before);
+        let first = visit(b, "https://wikipedia.org")?;
+        let second = visit(b, "https://example.org")?;
+        press(b, close)?;
+        b.settle(|_| true, |s| s.card(second).is_none())?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        press(b, close)?;
+        assert_eq!(seen(b)?, before);
+        // What was looked at since is what they come back to.
+        let page = visit(b, "https://wikipedia.org")?;
+        press(b, "escape")?;
+        seen(b)?;
+        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        b.update(|s, w, cx| {
+            s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
+            s.open(page, w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Open(page))?;
+        press(b, close)?;
+        assert_eq!(seen(b)?.0, since);
+        // Nobody comes back to a place where nothing is.
+        let empty = Camera::new(before.0.center + Point::new(90_000., 0.), 1.);
+        b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(empty, cx)))?;
+        visit(b, "https://wikipedia.org")?;
+        press(b, close)?;
+        assert!(seen(b)?.1 >= 1);
+        Ok(())
+    })
+}
+
+#[test]
+fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        b.cx.update(bind_keys);
+        let subject = found("descale a kettle", KETTLES)?;
+        let (search, _) =
+            super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        let old = notes_here(b)?;
+        for key in [if cfg!(windows) { "ctrl-w" } else { "cmd-w" }, "escape"] {
+            let result =
+                b.update(|s, _, cx| s.search.read(cx).key_of("Descale it with vinegar"))?;
+            let result = result.ok_or_else(|| anyhow::anyhow!("nothing found"))?;
+            let there = b.read(|s| s.cards().len());
+            b.update(|s, _, cx| {
+                // Something else was chosen before.
+                s.select(old, cx);
+                let page = Open::Page {
+                    url: "https://one.example/a".into(),
+                    title: "Descale it with vinegar".into(),
+                };
+                s.save_result(search, result, super::search::Wish::Open, page, None, cx);
+            })?;
+            b.settle(|_| true, |s| s.cards().len() > there)?;
+            b.settle(|_| true, |s| s.board.borrow().in_use.is_some())?;
+            let page = b.read(|s| s.board.borrow().in_use);
+            let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert_eq!(s.page_beside(cx), Some(page));
+                s.set_travel(Duration::ZERO, cx);
+                w.refresh();
+            })?;
+            b.settle(|_| true, |s| s.pages.borrow().presented(page))?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                assert!(s.pages.borrow().has_keyboard(page, w, cx));
+            })?;
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.dispatch_keystroke(key, cx)
+            })?;
+            b.settle(|_| true, |s| s.card(page).is_none())?;
+            assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
+            draw(b)?;
+            // With nothing open and nothing chosen it closes nothing.
+            b.update(|s, w, cx| {
+                assert_eq!(s.board.borrow().in_use, None);
+                s.command(Command::Close, w, cx);
+            })?;
+            assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
+        }
+        Ok(())
+    })
+}
+
+/// A note that lies on the canvas, for what must stay as it is.
+fn notes_here(b: &mut Bench) -> anyhow::Result<CardId> {
+    let there = b.read(|s| s.cards().len());
+    b.update(|s, _, _| s.new_note("Kept".into()))?;
+    b.settle(
+        |_| true,
+        |s| s.cards().len() > there && s.waiting_edits.borrow().is_empty(),
+    )?;
+    b.update(|s, w, cx| s.go_back(w, cx))?;
+    draw(b)?;
+    b.settle(|_| true, |s| s.place == Place::Canvas)?;
+    let notes = |s: &Shell| s.cards().iter().map(|c| c.id).max_by_key(|id| id.bytes());
+    b.read(notes).ok_or_else(|| anyhow::anyhow!("no note"))
+}
+
+#[test]
 fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| {
@@ -739,6 +958,75 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
         let key = gpui::Keystroke::parse("s")?;
         b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
         assert_eq!(text(b)?.1, "Coastal walks");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_note_added_out_of_sight_has_the_keyboard_once_it_is_reached() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, _, cx| {
+            s.set_travel(motion::open(), cx);
+            let far = Camera::new(Point::new(40_000., 40_000.), 1.);
+            s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
+        })?;
+        b.update(|s, _, _| s.new_note(String::new()))?;
+        b.settle(|_| true, |s| !s.notes.is_empty())?;
+        // The note was read while the view was still on its way to it.
+        for _ in 0..3 {
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            b.cx.advance_clock(Duration::from_secs(1));
+            b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+            b.cx.run_until_parked();
+        }
+        let written = b.update(|s, w, cx| {
+            assert!(!s.canvas.read(cx).travelling());
+            let note = s.notes.values().next().expect("the note was read");
+            note.0.read(cx).is_written(w, cx)
+        })?;
+        assert!(written);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_new_note_left_without_a_word_is_gone_again() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        let add = |b: &mut Bench, had: usize| {
+            b.update(|s, _, _| s.new_note(String::new()))?;
+            b.settle(
+                |_| true,
+                |s| s.cards().len() > had && s.notes.len() > had && s.focus_note.is_none(),
+            )?;
+            for _ in 0..3 {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.cx.run_until_parked();
+            }
+            anyhow::Ok(())
+        };
+        let press = |b: &mut Bench, key: &'static str| {
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))
+        };
+        add(b, 0)?;
+        press(b, "escape")?;
+        b.settle(|_| true, |s| s.cards().is_empty())?;
+        // One that held a word stays, also when nothing is left of it.
+        add(b, 0)?;
+        press(b, "a")?;
+        press(b, "backspace")?;
+        press(b, "escape")?;
+        b.cx.run_until_parked();
+        assert_eq!(b.read(|s| (s.cards().len(), s.fresh_note)), (1, None));
+        // So does one that was there before.
+        add(b, 1)?;
+        b.update(|s, _, _| s.fresh_note = None)?;
+        press(b, "escape")?;
+        b.cx.run_until_parked();
+        assert_eq!(b.read(|s| s.cards().len()), 2);
         Ok(())
     })
 }
@@ -1929,6 +2217,42 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 }
 
 #[test]
+fn everything_on_the_canvas_is_chosen_with_one_key() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let key = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        b.cx.update(|cx| {
+            let all = gpui_component::input::SelectAll;
+            cx.bind_keys([gpui::KeyBinding::new(key, all, Some("Shell"))]);
+        });
+        let all = |b: &mut Bench| {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))
+        };
+        b.update(|s, w, cx| {
+            s.front.beside = None;
+            s.place = Place::Canvas;
+            s.canvas.read(cx).focus_handle(cx).focus(w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas_selection(cx), [first, second]))?;
+        // In the field it means the words there.
+        b.update(|s, w, cx| {
+            s.canvas.update(cx, |c, cx| c.choose([], cx));
+            s.type_in_field("plums", w, cx);
+        })?;
+        draw(b)?;
+        all(b)?;
+        b.update(|s, _, cx| assert!(s.canvas_selection(cx).is_empty()))
+    })
+}
+
+#[test]
 fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<()> {
     run(|b| {
         let size = |b: &mut Bench, wide: f32, high: f32| {
@@ -1964,6 +2288,344 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
             assert!(over < 1., "{over} at {wide}");
         }
         Ok(())
+    })
+}
+
+const TIMETABLE: &str = "https://a.example/timetable";
+const QUOTE: &str = "The last train leaves at nine.";
+
+fn citation(
+    s: &Shell,
+    source: CardId,
+    url: Option<&str>,
+    entered: bool,
+    cx: &mut Context<Shell>,
+) -> TalkIntent {
+    use zephium_host::cards::runs::{Section, Span};
+    let run = m::ResourceId::from(1_u128);
+    let mut view = an_answer(1);
+    view.blocks[0].part = answer::Part::Written(Section::Text {
+        words: vec![Span::Says {
+            page: 1,
+            words: QUOTE.into(),
+        }],
+    });
+    view.sources.push(answer::Source {
+        card: Some(source),
+        site: "a.example".into(),
+        icon: None,
+        title: "Timetable".into(),
+        url: url.map(|u| u.to_owned().into()),
+        live: false,
+        entered,
+        picture: None,
+    });
+    let came = Came {
+        view: Some(view.into()),
+        ..Came::default()
+    };
+    s.dialogue.update(cx, |d, _| {
+        d.pretend(run, "Which train?".into(), (Some(source), None), came)
+    });
+    TalkIntent::Cite(run, 1, true)
+}
+
+fn cited_page(s: &mut Shell, id: CardId) -> &mut zephium_host::contract::PageState {
+    let pages = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).pages);
+    Arc::make_mut(pages.cards.entry(id).or_default())
+}
+
+fn open_it(s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>) {
+    assert_eq!(
+        &s.notices.message.as_ref().unwrap().0[..],
+        "This passage was on another page"
+    );
+    let Some(PassageNotice::Open(passage)) = &s.notices.passage else {
+        panic!("no action for the cited page")
+    };
+    let passage = passage.clone();
+    s.open_passage(&passage, w, cx);
+    assert!(s.notices.message.is_none());
+}
+
+fn kept_window() -> bench::Stage {
+    bench::Stage {
+        kept: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_citation_opens_a_child_and_waits_for_its_loaded_document() -> anyhow::Result<()> {
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(kept_window(), chrome, false, |b| {
+            let (source, _) = pages(b)?;
+            let original = b.update(|s, w, cx| {
+                s.show_page(source, w, cx);
+                let original = s.page_address(source).unwrap();
+                let page = cited_page(s, source);
+                page.url = original.clone();
+                page.back = true;
+                let click = citation(s, source, Some(TIMETABLE), false, cx);
+                s.talk_intent(&TalkIntent::Cite(1_u128.into(), 1, false), w, cx);
+                assert!(s.notices.message.is_none());
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+                s.talk_intent(&click, w, cx);
+                assert!(s.front.beside.is_none());
+                assert_eq!(s.open_page_id(), Some(source));
+                open_it(s, w, cx);
+                // A second click before the first save returns shares its card.
+                s.talk_intent(&click, w, cx);
+                open_it(s, w, cx);
+                original
+            })?;
+            b.settle(
+                |s| {
+                    s.page_address(source).as_ref() == Some(&original)
+                        && s.pages.borrow().navigated.borrow().is_empty()
+                },
+                |s| s.waiting_edits.borrow().is_empty() && s.front.beside.is_some(),
+            )?;
+            let (id, feed) = b.update(|s, _, cx| {
+                assert_eq!(s.place, Place::Open(source));
+                let id = s.open_page_id().unwrap();
+                assert_ne!(id, source);
+                assert_eq!(s.card(id).unwrap().origin, Origin::Card(source));
+                assert_eq!(s.store.address(id), Some(TIMETABLE));
+                assert_eq!(s.cards().len(), 3);
+                let page = cited_page(s, id);
+                page.url = TIMETABLE.into();
+                page.loading = true;
+                let mut tools = page::Tools::default();
+                tools.epoch = 23;
+                tools.presented = true;
+                let (feed, rx) = tokio::sync::watch::channel(Arc::new(tools));
+                s.pages.borrow_mut().page_feed = Some((id, rx));
+                s.follow_page(cx);
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+                cited_page(s, id).loading = false;
+                s.follow_page(cx);
+                s.follow_page(cx);
+                assert_eq!(
+                    &*s.pages.borrow().passages.borrow(),
+                    &[(id, QUOTE.to_owned(), true, 23)]
+                );
+                (id, feed)
+            })?;
+            let missing = "These words can’t be found on the page as it is now.";
+            feed.send_modify(|tools| {
+                let tools = Arc::make_mut(tools);
+                tools.passage = Some(zephium_host::page_tools::PassageResult::Missing);
+                tools.error = Some(missing);
+            });
+            b.cx.run_until_parked();
+            b.read(|s| {
+                assert_eq!(&s.notices.message.as_ref().unwrap().0[..], missing);
+                assert_eq!(s.open_page_id(), Some(id));
+                assert_eq!(s.pages.borrow().passages.borrow().len(), 1);
+                assert!(s.pages.borrow().navigated.borrow().is_empty());
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_citation_reuses_the_other_side_and_waits_for_presentation() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (source, other) = pages(b)?;
+        b.update(|s, w, cx| s.show_page(source, w, cx))?;
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        let feed = b.update(|s, w, cx| {
+            s.put_beside(other, w, cx);
+            s.enter_side(source, w, cx);
+            cited_page(s, other).url = format!("{TIMETABLE}#evening");
+            let (feed, rx) = tokio::sync::watch::channel(Arc::new(page::Tools::default()));
+            s.pages.borrow_mut().page_feed = Some((other, rx));
+            let before = s.waiting_edits.borrow().len();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            open_it(s, w, cx);
+            assert_eq!(s.waiting_edits.borrow().len(), before);
+            assert_eq!(s.open_page_id(), Some(other));
+            assert!(s.pages.borrow().passages.borrow().is_empty());
+            feed
+        })?;
+        feed.send_modify(|tools| {
+            let tools = Arc::make_mut(tools);
+            tools.presented = true;
+            tools.epoch = 17;
+        });
+        b.cx.run_until_parked();
+        b.read(|s| {
+            assert_eq!(
+                &*s.pages.borrow().passages.borrow(),
+                &[(other, QUOTE.to_owned(), true, 17)]
+            );
+            assert_eq!(s.cards().len(), 2);
+            assert!(s.pages.borrow().navigated.borrow().is_empty());
+        });
+        Ok(())
+    })
+}
+
+#[test]
+fn a_redirect_cancels_the_wait_for_a_cited_passage() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (other, source) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(other, w, cx);
+            s.put_beside(source, w, cx);
+            cited_page(s, other).url = TIMETABLE.into();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            open_it(s, w, cx);
+            assert_eq!(s.open_page_id(), Some(other));
+            assert_eq!(s.beside_cards(), vec![source]);
+            cited_page(s, other).url = format!("{TIMETABLE}?day=tomorrow");
+            let tools = Arc::make_mut(&mut s.front.tools);
+            tools.presented = true;
+            tools.epoch = 18;
+            s.find_passage(cx);
+            cited_page(s, other).url = TIMETABLE.into();
+            s.find_passage(cx);
+            assert!(s.pages.borrow().passages.borrow().is_empty());
+        })
+    })
+}
+
+#[test]
+fn the_same_page_still_previews_and_scrolls_in_place() -> anyhow::Result<()> {
+    run(|b| {
+        let (source, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(source, w, cx);
+            s.follow_page(cx);
+            Arc::make_mut(&mut s.front.tools).epoch = 9;
+            cited_page(s, source).url = format!("{TIMETABLE}?day=today#late");
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&TalkIntent::Cite(1_u128.into(), 1, false), w, cx);
+            s.talk_intent(&click, w, cx);
+            assert_eq!(
+                &*s.pages.borrow().passages.borrow(),
+                &[
+                    (source, QUOTE.to_owned(), false, 9),
+                    (source, QUOTE.to_owned(), true, 9)
+                ]
+            );
+            assert!(s.notices.message.is_none() && s.front.beside.is_none());
+        })
+    })
+}
+
+#[test]
+fn session_and_unopenable_citations_only_say_where_the_words_were() -> anyhow::Result<()> {
+    for (stage, private) in [
+        (bench::Stage::default(), false),
+        (kept_window(), true),
+        (kept_window(), false),
+    ] {
+        bench::run_window(stage, Chrome::Windows, private, |b| {
+            let (source, _) = pages(b)?;
+            b.update(|s, w, cx| {
+                s.show_page(source, w, cx);
+                let before = s.waiting_edits.borrow().len();
+                let mut cases = vec![
+                    (Some(TIMETABLE), true),
+                    (None, false),
+                    (Some("about:blank"), false),
+                    (Some("file:///notes.pdf"), false),
+                    (Some("https://user:pass@a.example/"), false),
+                    (Some("http://localhost/"), false),
+                    (Some("invalid"), false),
+                ];
+                if private || !stage.kept {
+                    cases.push((Some(TIMETABLE), false));
+                }
+                for (url, entered) in cases {
+                    let click = citation(s, source, url, entered, cx);
+                    s.talk_intent(&click, w, cx);
+                    assert_eq!(
+                        &s.notices.message.as_ref().unwrap().0[..],
+                        "This passage was on another page"
+                    );
+                    assert!(matches!(
+                        s.notices.passage,
+                        Some(PassageNotice::Unavailable)
+                    ));
+                }
+                assert_eq!(s.waiting_edits.borrow().len(), before);
+                assert!(s.pages.borrow().navigated.borrow().is_empty());
+                assert!(s.pages.borrow().passages.borrow().is_empty());
+            })
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaced_notice_cannot_open_a_page_and_a_local_document_has_no_action() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (source, front) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(front, w, cx);
+            let before = s.waiting_edits.borrow().len();
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            s.talk_intent(&click, w, cx);
+            let Some(PassageNotice::Open(offer)) = &s.notices.passage else {
+                panic!("missing action for the other card")
+            };
+            let offer = offer.clone();
+            s.confirmed("Link copied", cx);
+            s.open_passage(&offer, w, cx);
+            assert_eq!(&s.notices.message.as_ref().unwrap().0[..], "Link copied");
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            Arc::make_mut(&mut canvas.documents).insert(
+                source,
+                Arc::new(zephium_core::product::LocalPdf {
+                    path: "timetable.pdf".into(),
+                    bookmark: None,
+                }),
+            );
+            s.talk_intent(&click, w, cx);
+            assert!(matches!(
+                s.notices.passage,
+                Some(PassageNotice::Unavailable)
+            ));
+            assert_eq!(s.waiting_edits.borrow().len(), before);
+            assert_eq!(s.open_page_id(), Some(front));
+        })
+    })
+}
+
+#[test]
+fn a_saved_citation_cannot_visit_a_different_document_on_the_old_card() -> anyhow::Result<()> {
+    bench::run_on(kept_window(), |b| {
+        let (source, front) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(front, w, cx);
+            let click = citation(s, source, Some(TIMETABLE), false, cx);
+            let state = Arc::make_mut(&mut s.store.state);
+            let canvas = Arc::make_mut(&mut state.canvas);
+            Arc::make_mut(&mut canvas.bindings).anonymous.insert(source);
+            let pages = Arc::make_mut(&mut state.pages);
+            let old = Arc::make_mut(pages.cards.entry(source).or_default());
+            old.url = "https://a.example/later".into();
+            old.gone = true;
+            old.failed = true;
+            s.talk_intent(&click, w, cx);
+            assert_eq!(s.open_page_id(), Some(front));
+            assert!(s
+                .waiting_edits
+                .borrow()
+                .iter()
+                .all(|edit| edit.asked.visiting() != Some(source)));
+            assert!(matches!(
+                s.notices.passage,
+                Some(PassageNotice::Unavailable)
+            ));
+        })
     })
 }
 
@@ -2305,7 +2967,7 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             s.go_back(w, cx);
         })?;
         b.settle(|_| true, |s| s.place == Place::Canvas)?;
-        // Far from where the person was, the page must not be lost from sight.
+        // There was nothing before it, so the page is what is there.
         let near = b.update(|s, w, cx| {
             let card = s
                 .cards()
@@ -2839,9 +3501,8 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
         use answer::{AnswerView, Block, Part, QuestionCard};
         let asked = QuestionCard {
             hits: vec![],
-            early: None,
-            leans: None,
             asks: None,
+            given: None,
             threads: vec![],
             pages: vec![],
             shows: None,
@@ -3198,19 +3859,41 @@ fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
 #[test]
 fn a_save_settles_without_drawing() -> anyhow::Result<()> {
     run(|b| {
+        let mut pending = b.read(|s| s.store.link.feeds().pending.clone());
         b.update(|s, _, _| s.new_note("Behind".into()))?;
-        let start = std::time::Instant::now();
-        loop {
+        // A single database busy wait can take five seconds. Give the real
+        // writer the bench's budget, shared by the save and any follow-up edits.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let first = |s: &Shell| s.waiting_edits.borrow().first().map(|e| e.asked.ticket);
+        b.cx.run_until_parked();
+        while let Some(ticket) = b.read(first) {
+            let result = tokio::runtime::Handle::current().block_on(async {
+                tokio::time::timeout_at(
+                    deadline,
+                    pending.wait_for(|p| !p.entries.iter().any(|e| e.ticket == ticket)),
+                )
+                .await
+                .map(|state| state.map(drop))
+            });
+            result.map_err(|_| {
+                let state = pending.borrow();
+                let edit = state.entries.iter().find(|e| e.ticket == ticket);
+                let phase = edit.map(|e| &e.state);
+                anyhow::anyhow!("writer stalled on {ticket:?} ({phase:?})")
+            })??;
+
+            // The pending feed changes just before the reply is sent. Reading
+            // under the publication lock waits for both the reply and its wake,
+            // without advancing the shell or consuming its receipt.
+            b.read(|s| drop(s.store.link.latest()));
             b.cx.run_until_parked();
-            if b.read(|s| s.cards().len() == 1 && s.waiting_edits.borrow().is_empty()) {
-                return Ok(());
-            }
             anyhow::ensure!(
-                start.elapsed() < Duration::from_secs(5),
-                "save still pending"
+                b.read(first) != Some(ticket),
+                "writer finished {ticket:?} but the shell missed the reply without drawing"
             );
-            std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
         }
+        assert_eq!(b.read(|s| s.cards().len()), 1);
+        Ok(())
     })
 }
 
@@ -3218,42 +3901,32 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
 fn escape_closes_what_opened_last() -> anyhow::Result<()> {
     run(|b| {
         let (first, _) = pages(b)?;
-        let open = |b: &mut Bench| {
-            b.update(|s, _, _| {
-                let place = s.places.open.is_some();
-                (s.downloads_place.open, place, s.front.find.is_some())
-            })
-        };
+        let open =
+            |b: &mut Bench| b.update(|s, _, _| (s.places.open.is_some(), s.front.find.is_some()));
+        let writes = |b: &mut Bench| b.update(|s, w, cx| s.card_writes(w, cx));
         let escape = |b: &mut Bench| {
             b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
             draw(b)
         };
-        // Over a page, the list of downloads goes before the page does.
+        // Over a page, the list of downloads is left before the page is.
         b.update(|s, w, cx| s.open(first, w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.find_words(w, cx))?;
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (true, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), true));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, true));
+        assert_eq!((open(b)?, writes(b)?), ((false, true), false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
-        // The other way round the line for finding words goes first.
-        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
-        draw(b)?;
-        b.update(|s, w, cx| s.find_words(w, cx))?;
-        draw(b)?;
-        escape(b)?;
-        assert_eq!(open(b)?, (true, false, false));
-        // Somewhere else the list is gone, and what came last closes.
+        // What came last closes.
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
         draw(b)?;
-        assert_eq!(open(b)?, (false, true, false));
+        assert_eq!(open(b)?, (true, false));
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert_eq!(open(b)?, (false, false));
         assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
         // A coding agent that is begun on the canvas is left the same way.
         escape(b)?;
@@ -3263,8 +3936,9 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
         draw(b)?;
         b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
         draw(b)?;
+        assert!(writes(b)?);
         escape(b)?;
-        assert_eq!(open(b)?, (false, false, false));
+        assert!(!writes(b)?);
         assert!(b.read(|s| s.working.new.is_some()));
         escape(b)?;
         assert!(b.read(|s| s.working.new.is_none()));
@@ -3481,6 +4155,524 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
             let mut last = s.ask_pdf(id, 3, w, cx).unwrap();
             s.answer(ask::Answer::Proceed, cx);
             assert_eq!(last.try_recv(), Ok(true));
+        })
+    })
+}
+
+/// The launcher hears of a run through the window, also of one the window
+/// does not show. Its end changes nothing but the run itself.
+#[cfg(debug_assertions)]
+#[test]
+fn whoever_listens_is_told_how_a_run_ended() -> anyhow::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use zephium_host::cards::runs::{Activity, Event, Update};
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (shown, _shown) = made(b)?;
+        b.settle(
+            |_| true,
+            |s| {
+                s.connected
+                    .agent
+                    .key
+                    .is_some_and(|key| key.run == shown.run)
+            },
+        )?;
+        let (asked, mut drive) = made(b)?;
+        let finished = Event::Step(Activity::Finished);
+        drive(Update::Agent(finished));
+        b.settle(
+            |_| true,
+            |s| {
+                s.over_told(asked.run)
+                    .is_some_and(|told| told.line == "Finished work")
+            },
+        )?;
+        let heard = Rc::new(Cell::new(None));
+        let _listens = b.cx.update({
+            let (heard, shell) = (heard.clone(), b.shell.clone());
+            move |cx| {
+                cx.observe(&shell, move |shell, cx| {
+                    heard.set(shell.read(cx).over_told(asked.run).map(|told| told.going));
+                })
+            }
+        });
+        drive(Update::End(Ok(zephium_host::product::TaskState::Done)));
+        b.settle(
+            |_| true,
+            |s| s.over_told(asked.run).is_some_and(|told| !told.going),
+        )?;
+        assert_eq!(heard.get(), Some(false));
+        Ok(())
+    })
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use zephium_host::cards::runs::{Event, Update};
+    run(|b| {
+        let made = |b: &mut Bench| {
+            let run = b.read(|s| s.store.link.made_up_run());
+            run.ok_or_else(|| anyhow::anyhow!("no run"))
+        };
+        let (shown, _shown) = made(b)?;
+        b.settle(
+            |_| true,
+            |s| {
+                s.connected
+                    .agent
+                    .key
+                    .is_some_and(|key| key.run == shown.run)
+            },
+        )?;
+        let (asked, mut drive) = made(b)?;
+        let says = |words: &str| Update::Agent(Event::Text(words.into()));
+        let said = |words: &'static str| {
+            move |s: &Shell| {
+                s.over_told(asked.run)
+                    .is_some_and(|told| told.words == words)
+            }
+        };
+        // The first piece also changes what the run says it is doing.
+        drive(says("The"));
+        b.settle(|_| true, said("The"))?;
+        let (drawn, heard) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let _listens = b.cx.update({
+            let (drawn, heard, shell) = (drawn.clone(), heard.clone(), b.shell.clone());
+            move |cx| {
+                let draws = cx.observe(&shell, move |_, _| drawn.set(drawn.get() + 1));
+                let read = shell.clone();
+                let news = move |cx: &mut gpui::App| {
+                    heard.set(read.read(cx).over_told(asked.run).map(|told| told.words));
+                };
+                (draws, Shell::over_hear(&shell, news, cx))
+            }
+        });
+        drive(says("The body"));
+        b.settle(|_| true, said("The body"))?;
+        assert_eq!(drawn.get(), 0);
+        let last = heard.take();
+        assert_eq!(last.as_deref(), Some("The body"));
+        drive(Update::Agent(Event::Plan(vec!["Look".into()])));
+        b.settle(|_| true, |_| drawn.get() > 0)?;
+        Ok(())
+    })
+}
+
+/// What the service offers is chosen by its word or in its menu, for one
+/// search, and never where it can't be paid for.
+#[test]
+fn a_source_of_the_service_is_added_to_one_search() -> anyhow::Result<()> {
+    use zephium_search::{Depth, Extra, Offers};
+    let offers = |left: &str| {
+        let told = format!(
+            r#"{{"credit_units":"1000","credits_remaining":"{left}","sources":[
+            {{"id":"products","parts":["product"],"units":"15000"}}]}}"#
+        );
+        Offers::read(told.as_bytes()).ok()
+    };
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.draw_searches(true);
+            s.new_field(w, cx);
+            // Before it has answered nothing is offered, and a word is a word.
+            s.field.offers = None;
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.type_in_field("papers ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), None);
+            s.type_in_field("products ", w, cx);
+            s.site_typed(w, cx);
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field.text(cx), "");
+            // Backspace takes it back and gives the word.
+            assert!(s.give_back(w, cx));
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field.text(cx), "products");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            assert_eq!(s.price().as_deref(), Some("Up to 15 credits"));
+            assert_eq!(s.field_depth(), Depth::With(Extra::Products));
+            // An address costs nothing, and neither does the agent here.
+            s.type_in_field("https://example.org/", w, cx);
+            assert_eq!(s.price(), None);
+            s.type_in_field("quiet headphones", w, cx);
+            // With too little left it stays, says so, and the search is free.
+            s.field.offers = offers("8000");
+            assert_eq!(s.extra(), Some(Extra::Products));
+            assert_eq!(s.field_depth(), Depth::Engine);
+            assert!(s.price().is_none() && s.short_of().is_some());
+            // A site is not searched by it.
+            s.field.offers = offers("412000");
+            s.turn_site(Some("youtube".into()), w, cx);
+            assert_eq!(s.extra(), None);
+            s.turn_site(None, w, cx);
+            assert_eq!(s.extra(), None);
+            // It holds for one search.
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.type_in_field("quiet headphones", w, cx);
+            s.accept_field(w, cx);
+            s.new_field(w, cx);
+            assert_eq!(s.extra(), None);
+            s.field.offers = offers("412000");
+            s.turn_extra(Some(Extra::Products), w, cx);
+            s.store.link.private = true;
+            assert_eq!(s.extra(), None);
+            assert_eq!(s.field_depth(), Depth::Engine);
+        })
+    })
+}
+
+/// Tab turns between searching and the agent, and the words stay in hand.
+#[test]
+fn tab_turns_the_field_to_the_agent_and_back() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        let (first, _) = pages(b)?;
+        for page in [false, true] {
+            b.update(|s, w, cx| {
+                if page {
+                    s.show_page(first, w, cx);
+                }
+                s.command(Command::Field, w, cx);
+                s.type_in_field("who wrote this", w, cx);
+            })?;
+            for asks in [true, false] {
+                b.settle(|_| true, |_| true)?;
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx)
+                })?;
+                b.update(|s, w, cx| {
+                    assert_eq!(s.field.agent, Some(asks), "over a page: {page}");
+                    assert!(s.field.focused(w, cx));
+                    assert_eq!(s.field.text(cx), "who wrote this");
+                })?;
+            }
+            b.update(|s, w, cx| s.field.close(w, cx))?;
+        }
+        Ok(())
+    })
+}
+
+/// Turned to the agent over a page, the words go along and the page comes
+/// with them; one press leaves it out, and turning back is the page again.
+#[test]
+fn a_question_over_a_page_takes_the_page_along() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.command(Command::Field, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            s.type_in_field("who wrote this", w, cx);
+            s.turn_agent(true, w, cx);
+            assert_eq!(s.field.target, field::Target::New);
+            assert_eq!(s.field.text(cx), "who wrote this");
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_along(first, w, cx);
+            assert!(s.comes_along().is_empty());
+            s.turn_along(first, w, cx);
+            assert_eq!(s.comes_along(), [first]);
+            s.turn_agent(false, w, cx);
+            assert_eq!(s.field.target, field::Target::Page(first));
+            assert_eq!(s.field.text(cx), "who wrote this");
+        })
+    })
+}
+
+/// What lies on the canvas is found again where the view was left empty, and
+/// keeps its place beside the agent.
+#[test]
+fn the_view_keeps_what_was_in_sight() -> anyhow::Result<()> {
+    run(|b| {
+        let cards = notes(b, 1)?;
+        let card = cards[0].1.rect();
+        let sees = move |s: &Shell, cx: &gpui::App| {
+            camera::shows(s.canvas.read(cx).camera(), card, s.area())
+        };
+        let from = b.update(|s, _, cx| {
+            let far = Camera::new(card.center() + Point::new(9000., 0.), 1.);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(far, cx);
+                c.untouch();
+            });
+            s.unsure = true;
+            s.find_sight(cx);
+            assert!(sees(s, cx));
+
+            // At the edge the agent is about to take.
+            let (area, now) = (s.area(), s.canvas.read(cx).camera());
+            let edge = now.project(card, area.view).end().x - area.free.end().x;
+            let from = Camera::new(now.center + Point::new(edge / now.zoom(), 0.), now.zoom());
+            s.canvas.update(cx, |c, cx| c.set_camera(from, cx));
+            assert!(sees(s, cx));
+            from
+        })?;
+        let turned = |b: &mut Bench, out: bool| -> anyhow::Result<()> {
+            b.update(|s, w, cx| s.toggle_talk(w, cx))?;
+            for _ in 0..200 {
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+                b.update(|_, _, cx| cx.notify())?;
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                if b.read(|s| !s.tools.aside.moving()) {
+                    break;
+                }
+            }
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            assert!(b.read(|s| s.aside_out() == out && !s.tools.aside.moving()));
+            Ok(())
+        };
+        turned(b, true)?;
+        b.update(|s, _, cx| assert!(sees(s, cx), "the agent lies over it"))?;
+        turned(b, false)?;
+        b.update(|s, _, cx| {
+            let back = s.canvas.read(cx).camera();
+            assert!(
+                (back.center - from.center).x.abs() < 1.,
+                "it did not go back"
+            );
+        })
+    })
+}
+
+/// Whatever is opened, closed or left for somebody who talks in the chat,
+/// the next words are said there too. What they open themselves takes it.
+#[test]
+fn who_talks_keeps_the_keyboard() -> anyhow::Result<()> {
+    use zephium_host::cards::runs::own::{Is, Thing};
+    let card = |room, id| Thing {
+        is: Some(Is::Card(room, id)),
+        title: String::new(),
+        facts: String::new(),
+        url: None,
+        text: String::new(),
+    };
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let home = b.read(|s| s.workspace()).unwrap();
+        b.update(|s, w, cx| {
+            s.go_back(w, cx);
+            s.toggle_talk(w, cx);
+        })?;
+        draw(b)?;
+        draw(b)?;
+        b.update(|s, w, cx| s.speak_here(w, cx))?;
+        let stays = |b: &mut Bench, what: &str, place: fn(Place) -> bool| -> anyhow::Result<()> {
+            b.settle(
+                |_| true,
+                |s| place(s.place) && s.waiting_edits.borrow().is_empty(),
+            )?;
+            draw(b)?;
+            draw(b)?;
+            b.update(|s, w, cx| assert!(s.speaks_here(w, cx), "{what}"))
+        };
+        let open = |place| matches!(place, Place::Open(_));
+        let new = b.update(|s, _, _| s.opens("https://new.invalid/".into(), "New".into(), true))?;
+        stays(b, "a new page took it", open)?;
+        drop(new);
+        for id in [first, second] {
+            b.update(|s, w, cx| {
+                let thing = card(home, id);
+                s.by_hand(w, cx, |s, w, cx| s.brings_up(thing, w, cx))
+                    .unwrap();
+            })?;
+            b.settle(|_| true, |s| s.open_page_id() == Some(id))?;
+            stays(b, "a page brought to the front took it", open)?;
+        }
+        let closed =
+            b.update(|s, w, cx| s.by_hand(w, cx, |s, w, cx| s.lets_go(vec![second], w, cx)))?;
+        assert!(closed.is_some());
+        b.settle(|_| true, |s| s.card(second).is_none())?;
+        stays(b, "a page that was closed took it", |place| {
+            matches!(place, Place::Open(_) | Place::Canvas)
+        })?;
+        b.update(|s, _, _| {
+            s.enqueue(m::Ask::Edit(Intent::CreateWorkspace("Move".into())));
+        })?;
+        b.settle(|_| true, |s| s.workspace() != Some(home))?;
+        b.update(|s, w, cx| s.speak_here(w, cx))?;
+        b.update(|s, w, cx| {
+            let thing = card(home, first);
+            s.by_hand(w, cx, |s, w, cx| s.brings_up(thing, w, cx))
+                .unwrap();
+        })?;
+        b.settle(|_| true, |s| s.open_page_id() == Some(first))?;
+        stays(b, "another workspace took it", open)?;
+        // It is theirs to take away.
+        b.update(|s, w, cx| {
+            assert!(!s.companion.stays);
+            s.go_back(w, cx);
+            s.focus_canvas(w, cx);
+            s.open_card(first, w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        b.update(|s, w, cx| assert!(!s.speaks_here(w, cx)))
+    })
+}
+
+/// A note that is to stand beside a page does so on the canvas and in the
+/// list, while the page stays in front. Taken back it is in neither.
+#[test]
+fn a_note_stands_beside_the_page_they_named() -> anyhow::Result<()> {
+    use super::conversation::dialogue::TalkIntent;
+    use zephium_core::ids::ResourceId;
+    use zephium_host::cards::runs::own::{Do, Is, Receipt, Step};
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let key = b.read(|s| s.store.link.made_up_run());
+        let (key, _tell) = key.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        let acts = |b: &mut Bench, step: Step| -> anyhow::Result<Receipt> {
+            let does = b.read(|s| s.store.link.does_here(key, vec![step]));
+            let does = does.ok_or_else(|| anyhow::anyhow!("no hands"))?;
+            let does = tokio::spawn(does);
+            b.settle(|_| true, |_| does.is_finished())?;
+            let made = tokio::runtime::Handle::current().block_on(does)?;
+            let made = made.and_then(|mut made| made.pop());
+            made.ok_or_else(|| anyhow::anyhow!("nothing was done"))
+        };
+        let write = |b: &mut Bench, to: Option<Is>| -> anyhow::Result<(ResourceId, Receipt)> {
+            let made = acts(
+                b,
+                Step {
+                    to,
+                    stands: true,
+                    text: "# Lisbon\n\nRead about it".into(),
+                    ..Step::new(Do::Note)
+                },
+            )?;
+            let Some(Is::Note(note)) = made.things[0].is else {
+                anyhow::bail!("no note: {made:?}")
+            };
+            b.settle(|_| true, |s| s.note_here(note).is_some())?;
+            Ok((note, made))
+        };
+        let lies = |s: &Shell, note: CardId| s.card(note).unwrap().bounds.rect();
+        b.update(|s, w, cx| s.open_card(second, w, cx))?;
+        b.settle(|_| true, |s| s.open_page_id() == Some(second))?;
+        let (id, did) = write(b, Some(Is::Page("https://b.example/".into())))?;
+        assert_eq!(did.says, "Note, beside b.example");
+        let note = b.read(|s| {
+            assert_eq!(s.open_page_id(), Some(second), "the page lost the front");
+            let note = s.note_here(id).unwrap();
+            let (other, page, at) = (lies(s, first), lies(s, second), lies(s, note));
+            assert!(!at.overlaps(page) && !at.overlaps(other));
+            let near = page.expand(Point::new(at.size.x + 100., at.size.y + 100.));
+            assert!(
+                near.overlaps(at),
+                "it lies away from its page: {at:?} {page:?}"
+            );
+            assert!(s.store.state.canvas.outline.contains(&note));
+            let made = s.made(&did);
+            assert_eq!(
+                (made.name.as_ref(), made.end.as_ref()),
+                ("Lisbon", "Note, beside b.example")
+            );
+            assert_eq!(
+                (made.sign, made.card),
+                (zephium_ui::sign::Sign::Note, Some(note))
+            );
+            note
+        });
+        // It is there when they leave the page, and a press on what it says
+        // it did leads to it, also from the page.
+        for press in [false, true] {
+            b.update(|s, w, cx| match press {
+                true => {
+                    s.open_card(second, w, cx);
+                    s.arrived(Some(second), w, cx);
+                    s.talk_intent(&TalkIntent::Own(Is::Note(id)), w, cx);
+                }
+                false => s.go_back(w, cx),
+            })?;
+            b.settle(|_| true, |s| s.place == Place::Canvas)?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                let camera = s.canvas.read(cx).camera();
+                assert!(
+                    crate::shell::camera::shows(camera, lies(s, note), s.area()),
+                    "it is out of sight, {press}"
+                );
+                assert!(s.places.open.is_none());
+            })?;
+        }
+        // On the canvas the next one comes into view.
+        let (other, did) = write(b, None)?;
+        assert_eq!(did.says, "Note, on the canvas");
+        b.update(|s, _, cx| {
+            let at = lies(s, s.note_here(other).unwrap());
+            assert!(
+                s.cards()
+                    .iter()
+                    .filter(|c| c.bounds.rect().overlaps(at))
+                    .count()
+                    == 1
+            );
+            assert!(crate::shell::camera::sees(
+                s.canvas.read(cx).camera(),
+                at,
+                s.area()
+            ));
+        })?;
+        for _ in 0..2 {
+            assert!(acts(b, Step::new(Do::Undo))?.done);
+        }
+        b.settle(
+            |_| true,
+            |s| {
+                let outline = &s.store.state.canvas.outline;
+                s.note_here(id).is_none()
+                    && s.note_here(other).is_none()
+                    && !outline.contains(&note)
+            },
+        )?;
+        b.read(|s| assert!(s.card(first).is_some() && s.card(second).is_some()));
+        Ok(())
+    })
+}
+
+/// Whatever says something, only the newest line is there.
+#[test]
+fn a_newer_notice_takes_the_place_of_the_older() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.notice("Couldn’t open this page. Try again.", cx);
+            s.say(
+                zephium_ui::sign::Sign::Bookmark,
+                "Kept in your bookmarks",
+                None,
+                cx,
+            );
+            assert!(s.notices.message.is_none() && s.says("Kept in your bookmarks"));
+            s.confirmed("Link copied", cx);
+            assert!(s.notices.message.is_some() && !s.says("Kept in your bookmarks"));
+        })
+    })
+}
+
+/// A private window has no history, and that is not a fault.
+#[test]
+fn history_in_a_private_window_is_calm() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.store.link.private = true;
+            s.show_tool(tools::Tool::History, w, cx);
+        })?;
+        b.settle(|_| true, |_| true)?;
+        b.update(|s, _, _| {
+            assert!(s.notices.message.is_none());
+            assert!(s
+                .everyday
+                .view
+                .as_ref()
+                .is_none_or(|v| !v.history.value.loaded));
         })
     })
 }

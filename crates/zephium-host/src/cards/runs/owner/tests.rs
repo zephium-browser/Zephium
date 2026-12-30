@@ -35,6 +35,89 @@ async fn edit(link: &mut Window, ask: Ask) {
 }
 
 #[tokio::test]
+async fn what_belongs_to_other_work_reaches_only_that() {
+    let key = |workspace: u128| Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: workspace.into(),
+        run: ResourceId::generate(),
+    };
+    let (trip, bikes, talk, elsewhere) = (key(3), key(3), key(3), key(4));
+    let works = AtWork::default();
+    let ear = |at: Key, asked: &str| {
+        let (control, heard) = w::Control::channel();
+        works.begins(at, asked, control.clone());
+        (control, heard)
+    };
+    let (_one, mut trip_hears) = ear(trip, "a trip in May");
+    let (two, _bikes_hear) = ear(bikes, "a folding bike");
+    let (_three, _talk_hears) = ear(talk, "rather in June");
+    let (_four, _other_hears) = ear(elsewhere, "private");
+    let asked = |all: Vec<(ResourceId, String)>| all.into_iter().map(|(_, a)| a);
+    let beside: Vec<_> = asked(works.beside(talk)).collect();
+    assert_eq!(beside, ["a trip in May", "a folding bike"]);
+
+    works.tell(talk, trip.run, "rather in June".into()).unwrap();
+    assert!(matches!(
+        trip_hears.recv().await,
+        Some(w::Command::Correct(words)) if words == "rather in June"
+    ));
+    let to = |run| works.tell(talk, run, "x".into());
+    assert_eq!(to(elsewhere.run), Err(Error::Stale));
+    assert_eq!(to(talk.run), Err(Error::Stale));
+
+    // One of them stops, and only that one.
+    two.stop().unwrap();
+    assert_eq!(works.beside(talk).len(), 1);
+    works.ended(trip);
+    assert_eq!(to(trip.run), Err(Error::Stale));
+    assert!(works.beside(talk).is_empty());
+}
+
+/// What they say to a talk reaches it, though no list of work has it.
+#[tokio::test]
+async fn a_talk_hears_stop_and_no_other_workspace_reaches_it() {
+    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let _session = profile.begin_session().await.unwrap();
+    let (mut link, _writer) = Window::connect(&profile).await.unwrap();
+    let request = Request {
+        words: "How sharp is it?".into(),
+        typed: true,
+        selected: vec![],
+        beside: false,
+        workspace: false,
+        workflows: vec![],
+        before: vec![],
+        aside: true,
+        after: None,
+    };
+    let scope = link.current().canvas.scope;
+    let run = service(&profile).start(scope, request).await.unwrap();
+    let key = run.key();
+    let mut changes = link.changes();
+    let there = |frame: &crate::contract::Frame| {
+        let canvas = &frame.canvas;
+        canvas.talks.contains(&key.run) && !canvas.run_cards.is_empty()
+    };
+    while !there(&link.advance()) {
+        changes.changed().await.unwrap();
+    }
+    assert!(!link.current().attention.tasks.contains_key(&key.run));
+    for ask in [RunAsk::Pause(key), RunAsk::Steer(key, "in June".into())] {
+        // It got through the door. No agent is set up to drive this one.
+        let outcome = link.ask(Ask::Run(ask)).settled.await;
+        assert!(matches!(outcome, Ok(Outcome::Refused(Refusal::Busy))));
+    }
+    let create = Ask::Edit(Intent::CreateWorkspace("Research".into()));
+    edit(&mut link, create).await;
+    assert!(matches!(
+        link.ask(Ask::Run(RunAsk::Pause(key))).settled.await,
+        Ok(Outcome::Refused(Refusal::Scope))
+    ));
+}
+
+#[tokio::test]
 async fn streaming_across_workspaces_and_recovery() {
     let (dir, temp) = ProfileDirectory::throwaway().unwrap();
     let profile = Profile::prepare(dir).await.unwrap();
@@ -69,6 +152,8 @@ async fn streaming_across_workspaces_and_recovery() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                aside: false,
+                after: None,
             },
         )
         .await
@@ -240,6 +325,7 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
         effect: Effect::Irreversible,
         target: "https://example.org".into(),
         preview: "Compare body".into(),
+        cost: None,
         why: "To see the body alone".into(),
     })));
     row.fold(Update::Show(first));
@@ -255,4 +341,101 @@ fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
     row.fold(Update::NeedsPage(asked, true));
     row.fold(Update::End(Ok(TaskState::Cancelled)));
     assert!(row.waiting.is_empty() && !row.holds() && row.show.is_none());
+}
+
+#[test]
+fn every_change_but_streamed_words_is_told() {
+    let key = |run| Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: 3.into(),
+        run,
+    };
+    let row = RunView::new(key(ResourceId::generate()), String::new());
+    let differs = |change: &dyn Fn(&mut RunView)| {
+        let mut next = row.clone();
+        change(&mut next);
+        next.differs_besides_words(&row)
+    };
+    assert!(!differs(&|_| {}));
+    assert!(!differs(&|r| r.streaming = "The body".into()));
+    let (id, card) = (ResourceId::generate(), CardId::generate());
+    let text = || String::from("x");
+    let changes: [&dyn Fn(&mut RunView); 27] = [
+        &|r| r.key = key(id),
+        &|r| r.words = text(),
+        &|r| r.said.push(text()),
+        &|r| r.beside = true,
+        &|r| r.by = Some(text()),
+        &|r| r.client = Some(id),
+        &|r| r.state = TaskState::Done,
+        &|r| r.live = true,
+        &|r| r.rests = true,
+        &|r| r.error = Some(Error::Stale),
+        &|r| r.plan.push(text()),
+        &|r| r.activity.push(Activity::Finished),
+        &|r| r.pages.push(text()),
+        &|r| {
+            r.findings.insert(text(), (card, text(), text()));
+        },
+        &|r| r.aside = true,
+        &|r| {
+            r.asks = Some(Asks {
+                question: text(),
+                answers: vec![text()],
+                said: None,
+            });
+        },
+        &|r| {
+            r.read.insert(text());
+        },
+        &|r| {
+            r.results.insert(card, vec![(text(), Fate::Read)]);
+        },
+        &|r| {
+            r.serves.insert(card, 1);
+        },
+        &|r| r.reading = Some(card),
+        &|r| r.needs_page = Some(card),
+        &|r| r.waiting.push(card),
+        &|r| r.show = Some(card),
+        &|r| {
+            r.permission = Some(Arc::new(DecisionView {
+                id,
+                card: None,
+                effect: Effect::Send,
+                target: text(),
+                preview: text(),
+                cost: None,
+                why: text(),
+            }))
+        },
+        &|r| r.acts = true,
+        &|r| r.answer = Some(card),
+        &|r| r.status = text(),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        assert!(differs(change), "change {i}");
+    }
+
+    let view = |rows: &[&RunView]| RunsView {
+        entries: rows
+            .iter()
+            .map(|r| (r.key.run, Arc::new((*r).clone())))
+            .collect(),
+        ..Default::default()
+    };
+    let other = RunView::new(key(id), String::new());
+    let mut streamed = row.clone();
+    streamed.streaming = "The body".into();
+    let before = view(&[&row, &other]);
+    assert!(!view(&[&other, &streamed]).differs_besides_words(&before));
+    assert!(view(&[&row]).differs_besides_words(&before));
+    assert!(before.differs_besides_words(&view(&[&row])));
+    let mut waits = before.clone();
+    waits.waiting.push((row.key, card));
+    assert!(waits.differs_besides_words(&before));
+    let mut goes = before.clone();
+    goes.active.push(row.key);
+    assert!(goes.differs_besides_words(&before));
 }

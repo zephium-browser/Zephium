@@ -1,6 +1,9 @@
 use std::{
     net::IpAddr,
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -10,7 +13,7 @@ use crate::fixture::Fixture;
 use crate::route::Route;
 use crate::{
     Expect, PublicReader, ReadRefusal, ReadRequest, ReaderLimits, SizeLimit, StatusClass,
-    StatusRefusal, TimeoutPhase, MAX_REDIRECTS, USER_AGENT,
+    StatusRefusal, TimeoutPhase, MAX_REDIRECTS, MAX_RULES_REDIRECTS, USER_AGENT,
 };
 
 fn limits() -> ReaderLimits {
@@ -291,6 +294,71 @@ async fn a_name_that_resolves_inward_or_mixed_is_refused_before_connecting() {
 }
 
 #[tokio::test]
+async fn rules_are_followed_five_times_also_to_another_host() {
+    const RULES: &[u8] = b"User-agent: *\nDisallow: /private\n";
+    let hops = Arc::new(AtomicUsize::new(0));
+    let most = usize::from(MAX_RULES_REDIRECTS);
+    let server = Server::start({
+        let hops = Arc::clone(&hops);
+        move |seen| match seen.path() {
+            path if path == "/robots.txt" || path.starts_with("/rules/") => {
+                match hops.load(Ordering::Acquire) {
+                    0 => ok("text/plain", RULES),
+                    left => {
+                        hops.store(left - 1, Ordering::Release);
+                        redirect(&format!("/rules/{left}"))
+                    }
+                }
+            }
+            _ => ok("text/plain", RULES),
+        }
+    });
+    let (reader, _) = reader();
+    let read = |path: &str| reader.read(request(server.url(path), Expect::Text));
+    hops.store(most, Ordering::Release);
+    let body = read("/robots.txt").await.unwrap();
+    assert_eq!(usize::from(body.hops), most);
+    assert_eq!(body.bytes, RULES);
+    hops.store(most + 1, Ordering::Release);
+    assert_eq!(
+        read("/robots.txt").await,
+        Err(ReadRefusal::TooManyRedirects)
+    );
+    // Any other text is led on no further than a page.
+    hops.store(usize::from(MAX_REDIRECTS) + 1, Ordering::Release);
+    assert_eq!(read("/rules/x").await, Err(ReadRefusal::TooManyRedirects));
+
+    let other = Server::start(|_| ok("text/plain", RULES));
+    let to = other.url("/kept/rules").to_string();
+    let first = Server::start(move |_| redirect(&to));
+    let asked = request(first.url("/robots.txt"), Expect::Text);
+    let body = reader.read(asked).await.unwrap();
+    assert_eq!(body.final_url, other.url("/kept/rules"));
+    assert_eq!(body.bytes, RULES);
+}
+
+#[tokio::test]
+async fn rules_that_lead_to_a_page_or_to_this_network_are_not_read() {
+    for (to, refusal) in [
+        ("/front", ReadRefusal::WrongContentType),
+        ("https://10.0.0.1/robots.txt", ReadRefusal::RedirectRefused),
+        ("https://localhost/robots.txt", ReadRefusal::RedirectRefused),
+        (
+            "http://docs.example.com/robots.txt",
+            ReadRefusal::RedirectRefused,
+        ),
+    ] {
+        let server = Server::start(move |seen| match seen.path() {
+            "/robots.txt" => redirect(to),
+            _ => ok("text/html", PAGE),
+        });
+        let (reader, _) = reader();
+        let read = reader.read(request(server.url("/robots.txt"), Expect::Text));
+        assert_eq!(read.await, Err(refusal), "{to}");
+    }
+}
+
+#[tokio::test]
 async fn redirects_stop_at_the_hop_limit_and_on_a_loop() {
     let server = Server::start(|seen| {
         let path = seen.path().to_owned();
@@ -353,6 +421,8 @@ async fn each_status_class_is_refused_by_class() {
             "/cf" => reply("403 Forbidden", &[("cf-mitigated", "challenge")]),
             "/cf-ok" => reply("200 OK", &[("CF-Mitigated", "Challenge")]),
             "/waf" => reply("202 Accepted", &[("x-amzn-waf-action", "captcha")]),
+            "/kept" => reply("403 Forbidden", &[("X-DataDome", "protected")]),
+            "/kept-404" => reply("404 Not Found", &[("X-DataDome", "protected")]),
             _ => reply("200 OK", &[]),
         }
     });
@@ -370,6 +440,8 @@ async fn each_status_class_is_refused_by_class() {
         ("/cf", StatusRefusal::Challenge),
         ("/cf-ok", StatusRefusal::Challenge),
         ("/waf", StatusRefusal::Challenge),
+        ("/kept", StatusRefusal::Challenge),
+        ("/kept-404", StatusRefusal::Missing),
     ] {
         let (reader, _) = self::reader();
         assert_eq!(
@@ -378,6 +450,36 @@ async fn each_status_class_is_refused_by_class() {
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_page_that_only_leads_on_is_followed_once_and_within_the_rules() {
+    let server = Server::start(|seen| {
+        let to = |path: &str| format!("<meta http-equiv=refresh content='0; url={path}'>");
+        let page = match seen.path() {
+            "/robots.txt" => return ok("text/plain", b"User-agent: *\nDisallow: /closed"),
+            "/latest" => to("/today"),
+            "/today" => "<h1>Today</h1><p>This is what is new today.</p>".into(),
+            "/twice" => to("/latest"),
+            "/into" => to("/closed"),
+            _ => String::new(),
+        };
+        ok("text/html", page.as_bytes())
+    });
+    let (reader, _) = reader();
+    let read = async |path: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let page = crate::read_page(&reader, server.url(path), until, &|_| true).await;
+        page.map(|(at, page)| (at.path().to_owned(), page.title))
+    };
+    let there = Ok(("/today".to_owned(), "Today".to_owned()));
+    assert_eq!(read("/latest").await, there);
+    assert_eq!(read("/twice").await, Err(crate::PageRefusal::Empty));
+    assert_eq!(read("/into").await, Err(crate::PageRefusal::Empty));
+    assert_eq!(read("/closed").await, Err(crate::PageRefusal::Robots));
+    let asked = server.seen();
+    let of = |path| asked.iter().filter(|seen| seen.path() == path).count();
+    assert_eq!((of("/today"), of("/closed")), (1, 0));
 }
 
 #[tokio::test]
@@ -1197,6 +1299,27 @@ async fn rate_limits_stop_map_work_spread_and_render_on_the_responding_origin() 
         assert!(spread.read(html(other.url("/other-origin"))).await.is_ok());
         assert_eq!(server.seen().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_site_without_text_versions_gives_its_page() {
+    let server = Server::start(|seen| {
+        match seen.path() {
+        "/llms.txt" | "/gone.md" => Reply::Keep(response("404 Not Found", &[], b"")),
+        "/hint" => ok(
+            "text/html",
+            br#"<html><head><link rel="alternate" type="text/markdown" href="/gone.md"></head></html>"#,
+        ),
+        _ => ok("text/html", PAGE),
+    }
+    });
+    let (reader, _) = reader();
+    for path in ["/one", "/two", "/hint"] {
+        let read = reader.read(request(server.url(path), Expect::Document));
+        assert!(read.await.is_ok(), "{path}");
+    }
+    let seen = server.seen();
+    assert_eq!(seen.iter().filter(|s| s.path() == "/llms.txt").count(), 1);
 }
 
 #[tokio::test]

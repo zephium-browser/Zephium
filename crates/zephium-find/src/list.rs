@@ -5,6 +5,7 @@ use zephium_core::product::{CardId, ResourceId, WorkspaceId};
 use zephium_search::Quick;
 
 use crate::doing::Doing;
+use crate::everywhere::few;
 use crate::fit::{self, Sure, Typed};
 use crate::habits::{Habits, Leaning, Moment};
 use crate::pages::{self, Known, Memory};
@@ -17,6 +18,8 @@ pub enum What {
     App(String),
     /// A file or folder, by its path.
     File(String),
+    /// All files that fit the words.
+    Files,
     /// Something that was copied, by its number.
     Copied(u64),
     /// A page that isn't open.
@@ -28,6 +31,8 @@ pub enum What {
     Note(ResourceId),
     Task(ResourceId),
     Workflow(ResourceId),
+    /// Work of an agent, and what came of it.
+    Run(ResourceId),
     Command(&'static str),
     /// A command that is on or off, put the way the words say.
     Turn(&'static str, bool),
@@ -40,10 +45,11 @@ pub enum What {
         words: String,
     },
     Answer(Box<Quick>),
+    /// The words as a question to an agent.
+    Ask(String),
     Focus(u16),
     NewTask(String),
-    /// Words that were typed before, to type them again.
-    Again(String),
+    NewNote(String),
 }
 
 impl What {
@@ -60,13 +66,16 @@ impl What {
             Self::Command(id) | Self::Turn(id, _) => format!("do:{id}"),
             Self::Card(..)
             | Self::Copied(_)
+            | Self::Files
             | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }
             | Self::Answer(_)
+            | Self::Ask(_)
             | Self::Focus(_)
-            | Self::Again(_)
-            | Self::NewTask(_) => return None,
+            | Self::NewTask(_)
+            | Self::NewNote(_)
+            | Self::Run(_) => return None,
         })
     }
     pub(crate) fn is_key(&self, key: &str) -> bool {
@@ -248,6 +257,64 @@ impl Sources<'_> {
     pub(crate) fn leaning(&self, words: &str) -> Option<Leaning<'_>> {
         Some(self.habits?.leaning(&Typed::new(words).plain, self.now))
     }
+    /// A program and our own place of the same name stand under each other. The
+    /// one that is opened more is first, and the program while none is.
+    pub fn beside(&self, mut rows: Vec<Found>) -> Vec<Found> {
+        let named = self.named.iter().flat_map(|all| &all.0);
+        let called = |place: &What, name: &str| {
+            let thing = named.clone().find(|thing| thing.what == *place);
+            thing.is_some_and(|thing| thing.is_called(name))
+        };
+        let often = |row: &Found| {
+            let key = row.key.as_deref();
+            let habits = self.habits.zip(key);
+            habits.map_or(0., |(habits, key)| habits.often(key, self.now))
+        };
+        let programs: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.what, What::App(_)))
+            .map(|row| (row.what.clone(), row.name.clone()))
+            .collect();
+        for (program, name) in programs {
+            let place =
+                |row: &Found| matches!(row.what, What::Command(_)) && called(&row.what, &name);
+            let Some(ours) = rows.iter().position(place) else {
+                continue;
+            };
+            let Some(its) = rows.iter().position(|row| row.what == program) else {
+                continue;
+            };
+            // A word that the person gave to one of them says which.
+            let given = rows[ours.min(its)].score == f32::MAX;
+            let ours_first = if given {
+                ours < its
+            } else {
+                often(&rows[ours]) > often(&rows[its])
+            };
+            let (at, below) = (ours.min(its), ours.max(its));
+            let other = rows.remove(below);
+            rows.insert(at + 1, other);
+            if ours_first != (ours < its) {
+                rows.swap(at, at + 1);
+            }
+        }
+        rows
+    }
+
+    fn known(&self, what: &What) -> Option<&Thing> {
+        let mut all = self.named.iter().flat_map(|all| &all.0);
+        all.find(|thing| thing.what == *what)
+    }
+
+    /// Every name it has, as names are compared.
+    pub(crate) fn names(&self, what: &What) -> &[String] {
+        self.known(what).map_or(&[], Thing::names)
+    }
+
+    pub(crate) fn worth(&self, what: &What) -> f32 {
+        self.known(what).map_or(0., |thing| thing.worth)
+    }
+
     /// Whether this command is one that is on or off.
     pub(crate) fn turns(&self, id: &str) -> bool {
         let mut all = self.named.iter().flat_map(|all| &all.0);
@@ -363,8 +430,12 @@ impl Sources<'_> {
                 begins = true;
             }
             let place = thing.what.is_place();
-            let leads =
-                learned >= 40. || sure > Sure::No || if place { fit >= 60. } else { fit >= 82. };
+            let leads = learned >= 40.
+                || match thing.what {
+                    // One they never opened is not what a search was for.
+                    What::File(_) => sure == Sure::Whole || fit >= 82. && thing.worth > 0.,
+                    _ => sure > Sure::No || if place { fit >= 60. } else { fit >= 82. },
+                };
             let at = found.partition_point(|f| f.score >= score);
             if at < many {
                 found.insert(at, self.thing(thing, score, leads));
@@ -381,7 +452,7 @@ impl Sources<'_> {
                     continue;
                 }
                 page.score += learned;
-                page.leads |= learned >= 40.;
+                page.leads |= learned >= 40. || hit.named && !few(&typed);
                 found.push(page);
             }
         }
@@ -416,14 +487,6 @@ impl Sources<'_> {
 
 /// Where a file lies, as people say it.
 pub fn folder(path: &str) -> String {
-    let parts: Vec<_> = path.split(['/', '\\']).collect();
-    let end = parts.len().saturating_sub(1);
-    // Neither the disk nor the person's own folder says anything.
-    let home = match parts.as_slice() {
-        ["", "Users" | "home", _, ..] | [_, "Users", _, ..] => 3,
-        _ => 1,
-    };
-    let within = parts.get(home.min(end)..end).unwrap_or_default();
-    let from = within.len().saturating_sub(3);
-    within[from..].join(" › ")
+    let within = crate::files::within(path);
+    within[within.len().saturating_sub(3)..].join(" › ")
 }

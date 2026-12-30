@@ -51,7 +51,7 @@ pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
 
 pub(super) mod bell;
 mod bookmarks;
-pub(super) mod books;
+pub(crate) mod books;
 mod downloads;
 pub(super) mod everyday;
 pub(super) mod extensions;
@@ -59,20 +59,22 @@ mod halt;
 pub(in crate::shell) mod hands;
 mod history;
 mod hours;
-pub(super) mod keyboard;
-pub(super) mod keys;
+pub(crate) mod keyboard;
+pub(crate) mod keys;
 mod lexicon;
 pub(super) mod library;
+pub(super) mod listed;
 mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
 mod plan;
-pub(super) mod planner;
+pub(crate) mod planner;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
 mod start_field;
+mod start_launcher;
 mod start_mark;
 mod system;
 mod tasks;
@@ -110,7 +112,6 @@ pub use words::Written;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
-    Needs,
     Tasks,
     Notes,
     Time,
@@ -120,6 +121,8 @@ pub enum Panel {
     Bookmarks,
     Downloads,
     Extensions,
+    /// Whole, they are a part of the settings.
+    Passwords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,12 +238,6 @@ type Line = (Entity<InputState>, gpui::Subscription);
 pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
-    /// The papers of a place with nothing in it, from the left.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(super) papers: [crate::shell::check::Target; 4],
-    /// The task drawn last.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(super) row: crate::shell::check::Target,
     /// Time can stand in the sidebar while the bell is open.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
@@ -327,10 +324,9 @@ impl PlacesState {
             self.due.clear();
             self.hands = Default::default();
         } else if old.space != scope.space {
-            let tasks = &mut self.hands.tasks;
-            self.planner.give_line_back(&mut tasks.line);
-            self.planner = Default::default();
-            tasks.cursor = None;
+            self.planner.leave_space();
+            self.hands.tasks.line = None;
+            self.hands.tasks.cursor = None;
             self.hands.time.line = None;
         }
     }
@@ -378,6 +374,9 @@ impl Shell {
 
     /// Goes to a place, or back to what was there before.
     pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        if panel == Some(Panel::Passwords) {
+            return self.show_settings(settings::Group::Passwords, cx);
+        }
         if panel == self.places.open {
             if let Some(panel) = panel {
                 self.leave_view(At::of(panel), cx);
@@ -408,9 +407,6 @@ impl Shell {
             self.card_gives(panel, cx);
             self.read_line(At::of(panel), cx);
         }
-        if panel == Some(Panel::Needs) {
-            self.quiet_bell(cx);
-        }
         self.everyday_turned(panel, cx);
         cx.notify();
     }
@@ -427,6 +423,10 @@ impl Shell {
             return;
         }
         if self.step_back(at, cx) || self.places.editing.take().is_some() {
+            self.focus_at(at, window, cx);
+        } else if let Some(words) = self.places.planner.words().filter(|_| at == At::Tasks)
+            && gpui::Focusable::focus_handle(words.read(cx), cx).is_focused(window)
+        {
             self.focus_at(at, window, cx);
         } else if let Some((line, _)) = &self.places.hands.at(at).line
             && !line.read(cx).value().is_empty()
@@ -452,7 +452,7 @@ impl Shell {
 
     /// Leaves what a tool shows over what it is, one thing at a time.
     fn step_back(&mut self, at: At, cx: &mut Context<Self>) -> bool {
-        at == At::Tasks && self.cancel_command(cx)
+        at == At::Tasks && (self.fold_part(cx) || self.cancel_command(cx) || self.pick_none(cx))
             || self.places.planner.is_opened(at) && self.fold_task(cx)
             || self.leave_view(at, cx)
     }
@@ -484,7 +484,10 @@ impl Shell {
         let today = self.today();
         let places = &mut self.places;
         let hand = places.hands.at_mut(at);
-        let text = hand.line.as_ref().map(|(line, _)| line.read(cx).value());
+        let text = match places.planner.words().filter(|_| at == At::Tasks) {
+            Some(words) => Some(words.read(cx).value()),
+            None => hand.line.as_ref().map(|(line, _)| line.read(cx).value()),
+        };
         let text = text.filter(|text| !text.trim().is_empty());
         hand.written = text.map(|text| match at {
             At::Tasks => places.planner.read(&text, today),
@@ -523,6 +526,15 @@ impl Shell {
     }
 
     fn write_at(&mut self, at: At, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(area) = self.places.planner.words().filter(|_| at == At::Tasks) {
+            let area = area.clone();
+            area.update(cx, |area, cx| {
+                area.focus(window, cx);
+                area.set_value(words.to_owned(), window, cx);
+            });
+            self.read_line(at, cx);
+            return cx.notify();
+        }
         let today = self.today();
         let hand = self.places.hands.at_mut(at);
         let Some((line, _)) = &hand.line else {
@@ -565,13 +577,17 @@ impl Shell {
             })
             .cloned()
             .collect();
-        due.sort_by(|a, b| {
-            (a.is_over(), a.due, a.time.is_none(), &a.time).cmp(&(
-                b.is_over(),
-                b.due,
-                b.time.is_none(),
-                &b.time,
-            ))
+        // What is late comes first, then the hours of today. The rest stands
+        // as the person ordered it in the list.
+        due.sort_by_cached_key(|t| {
+            let hour = t.time.clone().filter(|_| t.due == Some(today));
+            (
+                t.is_over(),
+                t.due >= Some(today),
+                hour.is_none(),
+                hour,
+                self.place_today(t.id),
+            )
         });
         due
     }
@@ -701,16 +717,16 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
-            Panel::Needs => self.render_bell(width, side, window, cx),
             Panel::Tasks => self.render_tasks(width, side, window, cx),
             Panel::Notes => self.render_books(width, side, window, cx),
             Panel::Time => self.render_hours(width, side, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
-            Panel::History => self.render_history(width, window, cx),
-            Panel::Bookmarks => self.render_bookmarks(width, window, cx),
-            Panel::Downloads => self.render_downloaded(width, window, cx),
-            Panel::Extensions if side => self.extensions_beside(cx),
+            Panel::History => self.render_history(width, side, window, cx),
+            Panel::Bookmarks => self.render_bookmarks(width, side, window, cx),
+            Panel::Downloads => self.render_downloaded(width, side, window, cx),
+            Panel::Passwords => self.passwords_beside(width, window, cx),
+            Panel::Extensions if side => self.extensions_beside(window, cx),
             Panel::Extensions => self.render_extensions(wide, window, cx),
         }
     }
@@ -729,6 +745,11 @@ impl Shell {
         self.arrive_once(panel, window, cx);
         // It is laid out once for where the window comes to rest.
         let settled = self.settled_well().size.width;
+        #[cfg(test)]
+        let drawn = self.tools.drawn[1].map(|draw| draw(self, settled, window, cx));
+        #[cfg(test)]
+        let body = drawn.unwrap_or_else(|| self.panel_body(panel, settled, false, window, cx));
+        #[cfg(not(test))]
         let body = self.panel_body(panel, settled, false, window, cx);
         let body = div().h_full().w(settled).child(body).into_any_element();
         // The well stays opaque even on the first frame over a page.
@@ -812,7 +833,8 @@ impl Shell {
                     Panel::Tasks => true,
                     // Its list, where a note is found or begun.
                     Panel::Notes => this.places.open != Some(panel) && this.places.books.lists(),
-                    Panel::History | Panel::Bookmarks | Panel::Downloads => true,
+                    Panel::History | Panel::Bookmarks | Panel::Downloads | Panel::Passwords => true,
+                    Panel::Extensions => this.places.open != Some(panel),
                     _ => false,
                 };
                 if writes && this.places.hands.at(at).cursor.is_none() {
@@ -830,6 +852,14 @@ impl Shell {
     }
 
     fn focus_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        if at == At::Tasks {
+            self.start_words(window, cx);
+            if let Some(words) = self.places.planner.words().cloned() {
+                self.places.hands.tasks.cursor = None;
+                words.update(cx, |words, cx| words.focus(window, cx));
+                return cx.notify();
+            }
+        }
         let hand = self.places.hands.at_mut(at);
         if let Some((line, _)) = &hand.line {
             let line = line.clone();
@@ -887,6 +917,10 @@ impl Shell {
     fn clear_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
         let hand = self.places.hands.at_mut(at);
         hand.written = None;
+        if let Some(words) = self.places.planner.words().filter(|_| at == At::Tasks) {
+            let words = words.clone();
+            return words.update(cx, |words, cx| words.set_value("", window, cx));
+        }
         if let Some((line, _)) = &hand.line {
             let line = line.clone();
             line.update(cx, |line, cx| line.set_value("", window, cx));
@@ -927,14 +961,14 @@ impl Shell {
     }
 }
 
-/// Something a button does to the shell.
-fn act(
-    cx: &Context<Shell>,
-    f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+/// Something a button does to who draws it.
+fn act<T: 'static>(
+    cx: &Context<T>,
+    f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
-    let shell = cx.entity().downgrade();
+    let this = cx.weak_entity();
     move |window, cx| {
-        let _ = shell.update(cx, |this, cx| f(this, window, cx));
+        let _ = this.update(cx, |this, cx| f(this, window, cx));
     }
 }
 

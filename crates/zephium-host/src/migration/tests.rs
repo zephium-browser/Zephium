@@ -420,7 +420,9 @@ async fn locked_interrupted_then_reopened() {
         .unwrap();
     let card = canvas.cards.first().unwrap().id;
     let history = &profile.history;
-    let visit = history.record(scope, card, url.into()).unwrap();
+    let visit = history
+        .record(scope, card, url.into(), Default::default())
+        .unwrap();
     history
         .title(visit, "Arrived later".into())
         .unwrap()
@@ -433,7 +435,11 @@ async fn locked_interrupted_then_reopened() {
     };
     let missing = CardId::generate();
     for (scope, card) in [(alien, card), (scope, missing)] {
-        drop(history.record(scope, card, url.into()).unwrap());
+        drop(
+            history
+                .record(scope, card, url.into(), Default::default())
+                .unwrap(),
+        );
     }
     history
         .ask(crate::history::HistoryAsk::Find(Default::default()))

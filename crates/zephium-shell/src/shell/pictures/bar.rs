@@ -20,29 +20,38 @@ const BARE: [(&str, f32); 5] = [
 /// How far above the window's end the tools stand.
 const FOOT: f32 = 46.;
 
+/// The tools of the bar, each with where it stands.
+fn tools(shots: &mut Shots) -> anyhow::Result<Vec<(&'static str, gpui::Point<gpui::Pixels>)>> {
+    shots.bench.update(|s, w, _| {
+        let view = s.area().view;
+        let high = f32::from(w.viewport_size().height);
+        let named = view.size.x >= f32::from(zephium_ui::tokens::size::named_room());
+        let tools = if named { NAMED } else { BARE };
+        let at = |x: f32| {
+            gpui::point(
+                gpui::Pixels::from(view.center().x + x),
+                gpui::Pixels::from(high - FOOT),
+            )
+        };
+        tools.map(|(name, x)| (name, at(x))).into()
+    })
+}
+
+/// A press on the tool of this name.
+pub(super) fn press(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
+    let tools = tools(shots)?;
+    let tool = tools.iter().find(|t| t.0 == name);
+    click(shots, tool.expect("a tool of the bar").1)
+}
+
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("rest")?;
-    let (middle, high, wide) = shots.bench.update(|s, w, _| {
-        let view = s.area().view;
-        let size = w.viewport_size();
-        (view.center().x, f32::from(size.height), view.size.x)
-    })?;
-    let tools = if wide >= f32::from(zephium_ui::tokens::size::named_room()) {
-        NAMED
-    } else {
-        BARE
-    };
-    let at = |x: f32| {
-        gpui::point(
-            gpui::Pixels::from(middle + x),
-            gpui::Pixels::from(high - FOOT),
-        )
-    };
-    for (name, x) in tools {
-        shots.point(at(x))?;
+    let tools = tools(shots)?;
+    for (name, at) in &tools {
+        shots.point(*at)?;
         shots.take(&format!("tip-{name}"))?;
     }
-    let pointer = at(tools[0].1);
+    let pointer = tools[0].1;
     click(shots, pointer)?;
     shots.point(gpui::Point::default())?;
     shots.take("hand")?;
@@ -50,7 +59,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("tip-hand")
 }
 
-fn click(shots: &mut Shots, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+pub(super) fn click(shots: &mut Shots, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
     shots.point(position)?;
     shots.rest()?;
     let b = &mut *shots.bench;

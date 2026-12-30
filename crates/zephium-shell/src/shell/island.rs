@@ -33,7 +33,8 @@ pub enum Voice {
     Listening(gpui::Entity<Spoken>),
     Finishing,
     Live(gpui::Entity<Spoken>, bool),
-    Disconnected(&'static str),
+    /// Why, the system setting that helps, and how to go on.
+    Disconnected(&'static str, &'static str, &'static str),
     Issue(zephium_host::voice::Fault),
     /// What was heard of the person so far, and how loud they are.
     Hears(SharedString, [f32; 5]),
@@ -165,7 +166,12 @@ impl Shell {
             .runs
             .active
             .iter()
-            .any(|key| Some(*key) != self.connected.agent.key)
+            .any(|key| Some(*key) != self.connected.agent.key && !self.stands_here(key))
+    }
+
+    /// Whether it is told on this canvas already, as a piece of work.
+    fn stands_here(&self, key: &crate::pages::runs::Key) -> bool {
+        self.working.card_of(key.run).is_some()
     }
 
     fn island_runs(&self) -> impl Iterator<Item = &crate::pages::runs::Key> {
@@ -178,7 +184,7 @@ impl Shell {
             .runs
             .active
             .iter()
-            .filter(move |key| Some(**key) != beside)
+            .filter(move |key| Some(**key) != beside && !self.stands_here(key))
     }
 
     /// What the island holds now, and what it looks like.
@@ -191,16 +197,21 @@ impl Shell {
         let over_page = self.place != Place::Canvas;
         if let Some(voice) = self.island.voice.clone() {
             let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
-            let limits = self.live_limits().map(|(seconds, micros, low)| {
-                let amount = micros as f64 / 1e6;
+            // Nothing counts down before them. It is said once it matters.
+            let ends = self.live_limits().and_then(|(seconds, _, low)| {
+                if seconds <= 30 {
+                    Some("Voice ends in less than half a minute")
+                } else {
+                    low.then_some("Voice is close to its limit")
+                }
+            });
+            let limits = ends.map(|words| {
                 div()
-                    .step(text::body())
-                    .text_color(cx.look().ink.primary)
-                    .child(if low {
-                        format!("Near the voice limit · up to {seconds}s or ${amount:.2}")
-                    } else {
-                        format!("Up to {seconds}s or ${amount:.2} left")
-                    })
+                    .px(space::s12())
+                    .pt(space::s6())
+                    .step(text::small())
+                    .text_color(cx.look().ink.secondary)
+                    .child(words)
             });
             let row = self.voice_part(voice, wide, cx);
             return (
@@ -237,7 +248,10 @@ impl Shell {
         }
         if (!over_page || self.focus_status().is_some())
             && self.show_agents()
-            && !matches!(self.run_line(), Some(RunLine::Asking { .. }))
+            && !matches!(
+                self.run_line(),
+                Some(RunLine::Asking { .. } | RunLine::Question { .. })
+            )
         {
             return if self.island.open {
                 (Over::Agents, Some(self.agents_part(wide, cx)))
@@ -261,7 +275,14 @@ impl Shell {
                 page: Some(page), ..
             } => Some(*page) == self.front_card(),
             RunLine::Asking { .. } => false,
-            _ if self.connected.agent.page.is_some() => self.talking_here(),
+            // What was said in the chat is answered there. Only while it works
+            // with the chat closed is there something to say of it here.
+            line if self.connected.agent.aside => !matches!(
+                line,
+                RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Stopping
+            ),
+            // It stands on the canvas with its answers.
+            RunLine::Question { .. } => !over_page,
             _ => over_page && self.focus_status().is_none(),
         };
         if quiet {
@@ -275,10 +296,6 @@ impl Shell {
         }
         let says = match &line {
             RunLine::Done { .. } => self.island.result.clone().unwrap_or_else(|| line.step()),
-            // What it is at stands under the question already.
-            RunLine::Starting { .. } | RunLine::Working { .. } if self.answer_in_sight(cx) => {
-                "At work".into()
-            }
             line => line.step(),
         };
         let acts = self.run_actions(&line, cx);
@@ -594,10 +611,7 @@ impl Shell {
         let Some(running) = self.running.as_ref() else {
             return div().into_any_element();
         };
-        let live = matches!(
-            line,
-            RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Rests { .. }
-        );
+        let live = matches!(line, RunLine::Starting { .. } | RunLine::Working { .. });
         let detail = match line {
             RunLine::NotSetUp { .. } => super::status::NOT_SET_UP_LONG.into(),
             line => line.step(),
@@ -620,13 +634,7 @@ impl Shell {
                 .child(div().flex_1().min_w_0().lines(2).child(step.clone()))
         });
         let steer = match line {
-            RunLine::Starting { id, .. }
-            | RunLine::Working { id, .. }
-            | RunLine::Rests { id, .. }
-                if *id != 0 =>
-            {
-                Some(*id)
-            }
+            RunLine::Starting { id, .. } | RunLine::Working { id, .. } if *id != 0 => Some(*id),
             _ => None,
         };
         let inner = wide - space::s12() * 2.;
@@ -744,9 +752,7 @@ impl Shell {
             };
         let mut actions = Vec::new();
         match line {
-            RunLine::Starting { id, .. }
-            | RunLine::Working { id, .. }
-            | RunLine::Rests { id, .. } => actions.push(
+            RunLine::Starting { id, .. } | RunLine::Working { id, .. } => actions.push(
                 Button::new("run-stop", "Stop")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
@@ -764,6 +770,9 @@ impl Shell {
                             this.open_card(card, window, cx)
                         })),
                 );
+            }
+            RunLine::Question { .. } => {
+                actions.push(button("run-answer", "Answer".into(), RunIntent::Result, cx));
             }
             RunLine::Asking { page: None, .. } | RunLine::Stopping => {}
             RunLine::Stopped { id, .. } => {

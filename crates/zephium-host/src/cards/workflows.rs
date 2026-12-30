@@ -54,6 +54,10 @@ pub(super) struct Jobs {
     pub(super) settings: crate::owner::Feed<crate::settings::Settings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(super) unsaved: std::sync::atomic::AtomicBool,
+    /// How the sites met the runs of this profile.
+    pub(super) sites: super::runs::Sites,
+    /// Who works for the person now, and how they are told something.
+    pub(super) at_work: super::runs::AtWork,
     playback: Arc<tokio::sync::Mutex<()>>,
     pub(super) stopping: watch::Sender<bool>,
 }
@@ -64,6 +68,8 @@ impl Jobs {
             actions: Default::default(),
             tasks: Default::default(),
             unsaved: Default::default(),
+            sites: Default::default(),
+            at_work: Default::default(),
             playback: Default::default(),
             stopping: Default::default(),
         }

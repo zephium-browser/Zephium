@@ -413,7 +413,7 @@ pub(super) fn given(shots: &mut Shots) -> anyhow::Result<()> {
             }],
             cx,
         );
-        s.show_panel(Some(Panel::Needs), cx);
+        s.show_bell(cx);
     })?;
     shots.rest()?;
     shots.take("05-plan")

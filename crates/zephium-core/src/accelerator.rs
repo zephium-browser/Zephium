@@ -116,7 +116,7 @@ impl Key {
 
     /// The token written into canonical accelerator text. Every token is
     /// accepted by both this parser and the native menu parser.
-    fn token(self) -> String {
+    pub fn token(self) -> String {
         let named = match self {
             Key::Letter(byte) | Key::Digit(byte) => return char::from(byte).to_string(),
             Key::Function(number) => return format!("F{number}"),
@@ -336,6 +336,64 @@ impl Accelerator {
         Ok(())
     }
 
+    /// Whether a person may have this heard over every app. What other apps
+    /// do with it is theirs to weigh, so more is allowed than in a window:
+    /// only what types, moves in text or is needed everywhere is not.
+    pub fn everywhere(&self, platform: Platform) -> Result<(), AcceleratorError> {
+        let Accelerator {
+            meta,
+            ctrl,
+            alt,
+            shift,
+            key,
+        } = *self;
+        let held = [meta, ctrl, alt].into_iter().filter(|held| *held).count();
+        if held == 0 && !matches!(key, Key::Function(_)) {
+            return Err(AcceleratorError::Unbindable);
+        }
+        let letter = |c: u8| key == Key::Letter(c);
+        let edits = matches!(
+            key,
+            Key::Up
+                | Key::Down
+                | Key::Left
+                | Key::Right
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Backspace
+                | Key::Delete
+        );
+        // One key held with these goes through words, with or without Shift.
+        let own = edits && held == 1
+            || matches!(key, Key::Tab | Key::Escape)
+            || held == 1
+                && !shift
+                && if platform == Platform::Mac {
+                    meta
+                } else {
+                    ctrl
+                }
+                && b"QWCXVAZ".iter().any(|c| letter(*c));
+        let own = own
+            || match platform {
+                Platform::Mac => {
+                    meta && !ctrl && !alt && shift && (letter(b'Z') || letter(b'Q'))
+                        || meta && ctrl && !alt && !shift && letter(b'Q')
+                }
+                Platform::Other => {
+                    ctrl && !alt && (!shift && letter(b'Y') || shift && letter(b'Z'))
+                        || alt && !ctrl && key == Key::Function(4)
+                        || ctrl && alt && key == Key::Delete
+                }
+            };
+        if own {
+            return Err(AcceleratorError::Reserved);
+        }
+        Ok(())
+    }
+
     fn reserved(&self, platform: Platform) -> bool {
         let Accelerator {
             meta,
@@ -445,6 +503,87 @@ mod tests {
         );
         assert_eq!(Accelerator::parse("Cmd+KeyKK", Platform::Mac), None);
         assert_eq!(Accelerator::parse("Cmd+Digit", Platform::Mac), None);
+    }
+
+    #[test]
+    fn keys_for_every_app_never_take_writing_or_leaving() {
+        let may = |text: &str, platform| parse(text, platform).everywhere(platform);
+        for text in [
+            "Cmd+Shift+R",
+            "Option+Space",
+            "Cmd+Ctrl+Option+Shift+S",
+            "Option+N",
+            "F6",
+        ] {
+            assert_eq!(may(text, Platform::Mac), Ok(()), "{text}");
+        }
+        for text in [
+            "Ctrl+Shift+R",
+            "Alt+Space",
+            "Ctrl+Alt+Shift+S",
+            "Alt+N",
+            "F6",
+        ] {
+            assert_eq!(may(text, Platform::Other), Ok(()), "{text}");
+        }
+        for text in [
+            "S",
+            "Shift+S",
+            "Space",
+            "Shift+Space",
+            "Enter",
+            "Shift+Enter",
+        ] {
+            for platform in [Platform::Mac, Platform::Other] {
+                assert_eq!(
+                    may(text, platform),
+                    Err(AcceleratorError::Unbindable),
+                    "{text}"
+                );
+            }
+        }
+        for text in [
+            "Cmd+Q",
+            "Cmd+W",
+            "Cmd+C",
+            "Cmd+V",
+            "Cmd+X",
+            "Cmd+Z",
+            "Cmd+A",
+            "Cmd+Shift+Z",
+            "Cmd+Tab",
+            "Cmd+Option+Escape",
+            "Option+Left",
+            "Cmd+Shift+Left",
+            "Option+Backspace",
+        ] {
+            assert_eq!(
+                may(text, Platform::Mac),
+                Err(AcceleratorError::Reserved),
+                "{text}"
+            );
+        }
+        for text in [
+            "Ctrl+Q",
+            "Ctrl+W",
+            "Ctrl+C",
+            "Ctrl+V",
+            "Ctrl+X",
+            "Ctrl+Z",
+            "Ctrl+Y",
+            "Ctrl+A",
+            "Alt+F4",
+            "Alt+Tab",
+            "Ctrl+Escape",
+            "Ctrl+Left",
+            "Ctrl+Alt+Delete",
+        ] {
+            assert_eq!(
+                may(text, Platform::Other),
+                Err(AcceleratorError::Reserved),
+                "{text}"
+            );
+        }
     }
 
     #[test]

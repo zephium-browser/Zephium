@@ -87,6 +87,12 @@ pub enum CanvasEdit {
     TypedNote(ResourceId, String),
     /// A note an agent put there, originating from that agent's card.
     NoteBy(CardId, String),
+    /// One agent goes on where another stopped: what lies here because of the
+    /// first is the second's from now on.
+    GoesOn {
+        from: CardId,
+        to: CardId,
+    },
     Reorder {
         workspace: WorkspaceId,
         to: usize,
@@ -941,6 +947,28 @@ impl Edit<'_> {
             CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
             CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
+            CanvasEdit::GoesOn { from, to } => {
+                for card in [from, to] {
+                    let card = canvas::card(self.db, w, card)?;
+                    require(card.is_some_and(|c| matches!(c.kind, CardKind::AgentSession(_))))?;
+                }
+                let made: Vec<CardId> = self
+                    .db
+                    .prepare(
+                        "UPDATE cards SET origin=?1 WHERE origin=?2 AND id IN
+                        (SELECT card FROM placements WHERE workspace=?3) RETURNING id",
+                    )?
+                    .query_map(
+                        params![
+                            json(&Origin::Agent(to))?,
+                            json(&Origin::Agent(from))?,
+                            w.to_string()
+                        ],
+                        |r| parse(r.get(0)?),
+                    )?
+                    .collect::<rusqlite::Result<_>>()?;
+                made.into_iter().try_for_each(|card| self.refresh(card))
+            }
             // A search may have changed since it was seen: that it found more
             // is no reason to take the two apart again.
             CanvasEdit::Compare([from, to], on) => {
@@ -1101,12 +1129,7 @@ impl Edit<'_> {
         } else {
             title
         };
-        let lines = body
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .take(7)
-            .count();
-        let height = 56 + lines.saturating_sub(1) as u16 * 22;
+        let (_, height) = zephium_core::product::note_size(&body);
         let node = |kind: &str, content, text| DocumentNode {
             kind: kind.into(),
             content,

@@ -154,6 +154,8 @@ pub struct Apart {
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub apart: Apart,
+    /// Some of it is in the folder already.
+    pub joined: bool,
     pub conflicts: Vec<PathBuf>,
     pub seen: Seen,
 }
@@ -506,6 +508,7 @@ impl Shelf {
         apart.blocked = blocked.iter().cloned().collect();
         Ok(Preview {
             apart,
+            joined: history > 0,
             conflicts,
             seen: Seen {
                 joining,

@@ -135,20 +135,20 @@ async fn journeys() {
         let output = if i < 12 {
             let rows = field.suggest(profile, q, None).unwrap();
             assert_eq!(rows[0].action, field.understand(profile, q).unwrap());
-            if i < 3 {
-                assert_eq!(rows[1].action, Action::Search(q.into(), Mode::Everything));
-            }
             match &rows[0].action {
                 Action::Switch(FieldTarget::App(_)) if q == "github" => "app".to_owned(),
+                Action::Search(..) if i < 5 => {
+                    let Action::Address(url) = &rows[1].action else {
+                        panic!("{q}")
+                    };
+                    let home = zephium_search::known_site(q).unwrap();
+                    assert_eq!(*url, home.1);
+                    format!("search + {}", rows[1].title)
+                }
                 Action::Address(url) => {
                     assert_eq!(
                         url.domain().unwrap(),
                         match q {
-                            "apple" => "www.apple.com",
-                            "notion" => "www.notion.com",
-                            "linear" => "linear.app",
-                            "amazon" => "www.amazon.com",
-                            "stripe" => "stripe.com",
                             "youtube" | "yt gpui" => "www.youtube.com",
                             "figma" => "www.figma.com",
                             "apple.com/support" => "apple.com",
@@ -302,10 +302,58 @@ fn shortcuts_keep_their_profile_and_cannot_override_a_typed_address() {
         url.query_pairs().collect::<Vec<_>>(),
         [("q".into(), "tea & coffee".into())]
     );
-    let Action::Address(url) = field.understand(profile, "apple").unwrap() else {
-        panic!()
-    };
-    assert_eq!(url.domain(), Some("www.apple.com"));
+}
+
+#[test]
+fn a_name_is_looked_up_and_a_place_to_use_is_opened() {
+    let profile = 1.into();
+    let field = Field::new(profile, []);
+    for (name, home) in [
+        ("apple", "www.apple.com"),
+        ("Tesla", "www.tesla.com"),
+        ("obsidian", "obsidian.md"),
+        ("figma", "www.figma.com"),
+    ] {
+        let rows = field.suggest(profile, name, None).unwrap();
+        let search = Action::Search(name.into(), Mode::Everything);
+        assert_eq!(field.understand(profile, name).unwrap(), search);
+        assert_eq!(rows[0].action, search);
+        let Action::Address(site) = &rows[1].action else {
+            panic!("{name}")
+        };
+        assert_eq!(site.domain(), Some(home));
+    }
+    for (name, home) in [
+        ("youtube", "www.youtube.com"),
+        ("Gmail", "mail.google.com"),
+        ("github", "github.com"),
+        ("maps", "maps.google.com"),
+        ("google maps", "maps.google.com"),
+        ("chatgpt", "chatgpt.com"),
+        ("reddit", "www.reddit.com"),
+        ("stack overflow", "stackoverflow.com"),
+        ("twitter", "x.com"),
+        ("docs", "docs.google.com"),
+        ("spotify", "open.spotify.com"),
+    ] {
+        let Action::Address(url) = field.understand(profile, name).unwrap() else {
+            panic!("{name}")
+        };
+        assert_eq!(url.domain(), Some(home), "{name}");
+    }
+    // Once they have been there, its name opens it.
+    let been = Field::new(
+        profile,
+        [FieldEntry {
+            target: FieldTarget::History,
+            title: "Apple".into(),
+            address: "https://www.apple.com/".into(),
+        }],
+    );
+    assert!(matches!(
+        been.understand(profile, "apple").unwrap(),
+        Action::Address(_)
+    ));
 }
 
 #[tokio::test]
@@ -389,7 +437,7 @@ fn ambiguous_names_and_titles_never_grant_return() {
         Action::Search(..)
     ));
     assert!(
-        matches!(f.understand(profile,"python").unwrap(),Action::Address(u) if u.domain()==Some("www.python.org"))
+        matches!(&f.suggest(profile,"python",None).unwrap()[1].action,Action::Address(u) if u.domain()==Some("www.python.org"))
     );
     for name in ["Linear", "Arc", "Notion"] {
         let rows = f.suggest(profile, name, None).unwrap();

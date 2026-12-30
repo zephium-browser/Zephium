@@ -177,7 +177,7 @@ impl Shell {
             .pb(space::s32())
             .into_any_element()
         };
-        let compose = self.render_compose(narrow, window, cx);
+        let compose = self.compose_field(narrow, window, cx);
         let apart = self.lists_in_card(super::Panel::Tasks);
         let head = div()
             .flex()

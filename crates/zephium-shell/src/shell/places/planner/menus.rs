@@ -5,9 +5,9 @@ use crate::shell::menu::Subject;
 use gpui::{IntoElement as _, SharedString};
 use zephium_core::tasks::{Repeat, RepeatFrom, RepeatUnit};
 use zephium_ui::{
-    parts::{Menu, MenuItem, Month, MonthDay, StandMark, Weight},
+    parts::{beside::dot, Menu, MenuItem, Month, MonthDay, StandMark, Weight},
     sign::Sign,
-    tokens::{size, space},
+    tokens::{size, space, People},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,9 @@ pub(in crate::shell) enum TaskMenu {
     Task(ResourceId),
     State(ResourceId),
     Day(ResourceId),
+    Time(ResourceId),
+    Repeat(ResourceId),
+    Remind(ResourceId),
     Deadline(ResourceId),
     Length(ResourceId),
     Project(ResourceId),
@@ -23,8 +26,6 @@ pub(in crate::shell) enum TaskMenu {
     Labels(ResourceId),
     /// Whose it is.
     Who(ResourceId),
-    /// What is not said about it yet.
-    Add(ResourceId),
     /// The lists there are.
     Lists,
     /// What can be done with the list itself.
@@ -50,13 +51,15 @@ impl TaskMenu {
             Self::Task(_) => "task-more",
             Self::State(_) => "task-state",
             Self::Day(_) => "task-day",
+            Self::Time(_) => "task-time",
+            Self::Repeat(_) => "task-repeat",
+            Self::Remind(_) => "task-remind",
             Self::Deadline(_) => "task-deadline",
             Self::Length(_) => "task-length",
             Self::Project(_) => "task-project",
             Self::Priority(_) => "task-priority",
             Self::Labels(_) => "task-labels",
             Self::Who(_) => "task-who",
-            Self::Add(_) => "task-add",
             Self::Lists => "task-lists",
             Self::List => "list-more",
         }
@@ -66,11 +69,13 @@ impl TaskMenu {
             Self::Task(id)
             | Self::State(id)
             | Self::Day(id)
+            | Self::Time(id)
+            | Self::Repeat(id)
+            | Self::Remind(id)
             | Self::Deadline(id)
             | Self::Length(id)
             | Self::Project(id)
             | Self::Priority(id)
-            | Self::Add(id)
             | Self::Who(id)
             | Self::Labels(id) => Some(id),
             Self::Lists | Self::List => None,
@@ -106,6 +111,14 @@ pub(super) fn say_minutes(m: u32) -> String {
     }
 }
 
+pub(super) fn say_remind(before: u16) -> String {
+    match before {
+        0 => "At its time".into(),
+        1440 => "1 day before".into(),
+        m => format!("{} before", say_minutes(m.into())),
+    }
+}
+
 /// What a menu says about the task it is for.
 #[derive(Default)]
 pub(super) struct About {
@@ -119,6 +132,7 @@ pub(super) struct About {
     priority: Priority,
     labels: Vec<String>,
     minutes: Option<u32>,
+    remind: Option<u16>,
     /// An agent can take it.
     free: bool,
 }
@@ -143,10 +157,8 @@ impl Shell {
         self.find_coders(cx);
         let plan = &mut self.places.planner;
         let spots = plan.spots.borrow();
-        let add = menu.task().map(TaskMenu::Add);
-        let under = spots.get(menu.key());
-        let under = under.or_else(|| spots.get(add?.key())).filter(|_| {
-            menu.task().is_none()
+        let under = spots.get(menu.key()).filter(|_| {
+            menu.task().is_none_or(|id| id == add::new())
                 || plan
                     .editor
                     .as_ref()
@@ -163,6 +175,11 @@ impl Shell {
         self.open_menu(Subject::Task(menu), at, window, cx);
     }
 
+    /// The task that is open, wherever it was opened.
+    pub(in crate::shell) fn task_in_view(&self) -> Option<ResourceId> {
+        self.places.planner.open_task()
+    }
+
     fn close_task_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &self.menu {
             let flyout = menu.flyout.clone();
@@ -172,6 +189,22 @@ impl Shell {
 
     pub(super) fn about(&self, id: ResourceId) -> Option<About> {
         let plan = &self.places.planner;
+        if id == add::new() {
+            let w = self.places.hands.tasks.written.as_ref();
+            let w = plan.meant(w, self.today());
+            return Some(About {
+                due: w.due,
+                time: w.time,
+                deadline: w.deadline,
+                repeat: w.repeat,
+                someday: w.later,
+                project: w.list,
+                priority: w.priority,
+                labels: w.labels,
+                minutes: w.duration,
+                ..Default::default()
+            });
+        }
         let row = plan.rows().iter().find(|r| r.id == id);
         if let Some(e) = plan.editor.as_ref().filter(|e| e.task.id == id) {
             let t = &e.task;
@@ -186,6 +219,7 @@ impl Shell {
                 priority: t.plan.priority,
                 labels: t.plan.labels.clone(),
                 minutes: t.plan.duration,
+                remind: opened::reminds(t),
                 free: row.is_some_and(|r| r.run.is_none()) && t.state == p::TaskState::Ready,
             });
         }
@@ -201,6 +235,7 @@ impl Shell {
             priority: t.priority,
             labels: t.labels.clone(),
             minutes: t.duration,
+            remind: None,
             free: t.run.is_none() && t.state == p::TaskState::Ready,
         })
     }
@@ -220,13 +255,15 @@ impl Shell {
         Some(match menu {
             TaskMenu::State(_) => self.state_menu(id, &t, cx),
             TaskMenu::Day(_) => self.day_menu(id, &t, false, cx),
+            TaskMenu::Time(_) => self.time_menu(id, t.time.as_deref(), cx),
+            TaskMenu::Repeat(_) => self.repeat_menu(id, &t, cx),
+            TaskMenu::Remind(_) => self.remind_menu(id, &t, cx),
             TaskMenu::Deadline(_) => self.day_menu(id, &t, true, cx),
             TaskMenu::Length(_) => self.length_menu(id, &t, cx),
             TaskMenu::Project(_) => self.project_menu(id, &t, cx),
             TaskMenu::Priority(_) => self.priority_menu(id, &t, cx),
             TaskMenu::Labels(_) => self.label_menu(id, &t, cx),
             TaskMenu::Who(_) => self.who_menu(super::who::Whose::Task(id), cx),
-            TaskMenu::Add(_) => self.add_menu(id, &t, cx),
             _ => self.whole_task_menu(id, &t, cx),
         })
     }
@@ -447,6 +484,18 @@ impl Shell {
             ])
     }
 
+    fn remind_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
+        let item = |before: u16| {
+            let name = say_remind(before);
+            let on = t.remind.unwrap_or(0) == before;
+            let change = Change::Remind((before > 0).then_some(before));
+            self.change_item(name.clone(), name, id, change, on, cx)
+        };
+        Menu::new("remind-menu", size::menu_choices())
+            .group(vec![item(0)])
+            .group([5, 10, 30, 60, 1440].map(item).into())
+    }
+
     fn length_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
         let item = |m: u32| {
             let name = say_minutes(m);
@@ -503,7 +552,7 @@ impl Shell {
             let key = format!("to-{}", project.id);
             let mut item = self
                 .change_item(key.clone(), project.title.clone(), id, change, on, cx)
-                .sign(Sign::Folder);
+                .lead(dot(People::of(project.ink)));
             if !project.headings.is_empty() {
                 let mut inside = vec![self.change_item(
                     format!("{key}-top"),
@@ -525,15 +574,15 @@ impl Shell {
             menu = menu.group(items);
         }
         let mut more = vec![self
-            .item("new-project", "New project", cx, |s, w, cx| {
+            .item("new-project", "New list", cx, |s, w, cx| {
                 s.run_command("project", w, cx)
             })
             .sign(Sign::Add)];
         if t.project.is_some() {
             let change = Change::Project(None, None);
             more.push(
-                self.change_item("no-project", "No project", id, change, false, cx)
-                    .sign(Sign::Close),
+                self.change_item("no-project", "Back to the inbox", id, change, false, cx)
+                    .sign(Sign::Inbox),
             );
         }
         menu.group(more)
@@ -577,50 +626,6 @@ impl Shell {
         menu.group(vec![new.sign(Sign::Add)])
     }
 
-    /// What could be said about it, by name, where it says nothing yet.
-    fn add_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
-        let opens = |key: &'static str, name: &'static str, sign, menu: Menu| {
-            self.item(key, name, cx, |_, _, _| {})
-                .sign(sign)
-                .opens(menu)
-        };
-        let mut items = Vec::new();
-        if t.due.is_none() && !t.someday {
-            let menu = self.day_menu(id, t, false, cx);
-            items.push(opens("day", "Day", Sign::Calendar, menu));
-        }
-        if t.deadline.is_none() {
-            let menu = self.day_menu(id, t, true, cx);
-            items.push(opens("deadline", "Deadline", Sign::Bell, menu));
-        }
-        if t.minutes.is_none() {
-            let menu = self.length_menu(id, t, cx);
-            items.push(opens("length", "How long it takes", Sign::Clock, menu));
-        }
-        if t.project.is_none() {
-            let menu = self.project_menu(id, t, cx);
-            items.push(opens("project", "Project", Sign::Folder, menu));
-        }
-        if t.priority == Priority::None {
-            let menu = self.priority_menu(id, t, cx);
-            items.push(opens("priority", "Priority", Sign::Bars, menu));
-        }
-        if t.labels.is_empty() {
-            let menu = self.label_menu(id, t, cx);
-            items.push(opens("label", "Label", Sign::Bookmark, menu));
-        }
-        let menu = Menu::new("add-menu", size::menu_choices()).group(items);
-        if !(t.free() && self.work.item(id).is_none()) {
-            return menu;
-        }
-        menu.group(vec![opens(
-            "who",
-            "Give it to…",
-            Sign::Person,
-            self.who_menu(super::who::Whose::Task(id), cx),
-        )])
-    }
-
     fn whole_task_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
         let plan = &self.places.planner;
         let many = plan.ids(id).len();
@@ -637,10 +642,11 @@ impl Shell {
                 .opens(menu)
         };
         let state = self
-            .item("state", "State", cx, |_, _, _| {})
+            .item("state", "Status", cx, |_, _, _| {})
             .lead(StandMark::new(draw::stand(t.state, false)).size(size::icon_s()))
             .end(draw::say_state(t.state))
-            .opens(self.state_menu(id, t, cx));
+            .opens(self.state_menu(id, t, cx))
+            .keys("S");
         let priority = opens(
             "priority",
             "Priority",
@@ -654,8 +660,8 @@ impl Shell {
         );
         let project = opens(
             "project",
-            "Project",
-            Sign::Folder,
+            "List",
+            Sign::Inbox,
             String::new(),
             self.project_menu(id, t, cx),
         );
@@ -781,10 +787,13 @@ impl Shell {
         let mut projects: Vec<_> = plan
             .projects
             .iter()
-            .map(|p| item(List::Project(p.id), p.title.clone().into(), Sign::Folder))
+            .map(|p| {
+                let row = item(List::Project(p.id), p.title.clone().into(), Sign::Folder);
+                row.lead(dot(People::of(p.ink)))
+            })
             .collect();
         projects.push(
-            self.item("new-project", "New project", cx, |s, w, cx| {
+            self.item("new-project", "New list", cx, |s, w, cx| {
                 s.run_command("project", w, cx)
             })
             .sign(Sign::Add),
@@ -799,8 +808,32 @@ impl Shell {
         ];
         Menu::new("lists-menu", size::menu_wide())
             .group(lists.into())
-            .titled("Projects", projects)
+            .titled("Lists", projects)
             .group(last)
+    }
+
+    fn ink_menu(&self, id: ResourceId, cx: &Context<Self>) -> Menu {
+        let lists = &self.places.planner.projects;
+        let now = lists.iter().find(|p| p.id == id).map(|p| p.ink);
+        let inks = [
+            "Blue", "Slate", "Heather", "Rose", "Brick", "Clay", "Amber", "Fern", "Teal",
+        ];
+        let items = (1u8..).zip(inks).map(|(ink, name)| {
+            let item = self
+                .item(name, name, cx, move |s, _, cx| {
+                    let lists = &s.places.planner.projects;
+                    if let Some(list) = lists.iter().find(|p| p.id == id).cloned() {
+                        s.commit_plan(Edit::Project(p::TaskProject { ink, ..list }), cx)
+                    }
+                })
+                .lead(dot(People::of(ink)));
+            if now == Some(ink) {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        Menu::new("ink-menu", size::menu_choices() * 0.7).group(items.collect())
     }
 
     fn list_menu(&self, cx: &Context<Self>) -> Menu {
@@ -818,10 +851,10 @@ impl Shell {
         let mut menu = Menu::new("list-menu", size::menu_wide());
         if let List::Project(id) = self.places.planner.list {
             let remove = self
-                .item("remove-project", "Remove project", cx, move |s, w, cx| {
+                .item("remove-project", "Remove this list", cx, move |s, w, cx| {
                     s.commit_plan(Edit::RemoveProject(id), cx);
                     s.show_list(List::Today, 0, w, cx);
-                    s.say_once("Project removed, its tasks stay".into(), Sign::Folder, cx);
+                    s.say_once("List removed, its tasks stay".into(), Sign::Tick, cx);
                 })
                 .sign(Sign::Delete)
                 .danger();
@@ -829,6 +862,9 @@ impl Shell {
                 run("rename", "Rename", Sign::Rename, ""),
                 run("notes", "What it is about", Sign::Answer, ""),
                 run("heading", "Add a heading", Sign::Add, ""),
+                self.item("ink", "Colour", cx, |_, _, _| {})
+                    .sign(Sign::Palette)
+                    .opens(self.ink_menu(id, cx)),
                 remove,
             ]);
         }
@@ -852,5 +888,68 @@ impl Shell {
                 })
                 .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A menu goes with what it is about: the side, the open task, the workspace.
+    #[test]
+    fn a_menu_of_a_task_goes_with_the_side_and_the_task() -> anyhow::Result<()> {
+        use crate::shell::{
+            bench::{run, Bench},
+            bind_keys, menu, tools,
+        };
+        run(|b| {
+            b.cx.update(bind_keys);
+            let menu = |b: &mut Bench| -> anyhow::Result<()> {
+                b.update(|s, w, cx| {
+                    s.show_tool(tools::Tool::Tasks, w, cx);
+                    let id = s.places.planner.rows()[0].id;
+                    if s.places.planner.open_task().is_none() {
+                        s.unfold(id, false, w, cx);
+                    }
+                })?;
+                b.settle(|_| true, |s| s.places.planner.open_task().is_some())?;
+                b.update(|s, w, cx| {
+                    let id = s.places.planner.rows()[0].id;
+                    let subject = menu::Subject::Task(TaskMenu::Priority(id));
+                    s.open_menu(subject, gpui::Point::default(), w, cx);
+                })?;
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.update(|s, _, cx| assert!(s.menu_subject(cx).is_some()))
+            };
+            let gone = |b: &mut Bench| -> anyhow::Result<()> {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.update(|s, _, cx| assert!(s.menu.is_none() && s.menu_subject(cx).is_none()))
+            };
+            b.update(|s, w, cx| {
+                s.show_tool(tools::Tool::Tasks, w, cx);
+                s.focus_line(At::Tasks, w, cx);
+                s.write_in_place("Call the bank", w, cx);
+                s.submit_plan(w, cx);
+            })?;
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 1)?;
+            const KEY: &str = if cfg!(windows) { "ctrl-h" } else { "cmd-y" };
+            let press = |b: &mut Bench| {
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse(KEY).unwrap(), cx)
+                })
+            };
+            menu(b)?;
+            press(b)?;
+            gone(b)?;
+            b.update(|s, _, _| assert_eq!(s.tools.tool, tools::Tool::History))?;
+            press(b)?;
+            gone(b)?;
+            menu(b)?;
+            b.update(|s, _, cx| s.fold_task(cx))?;
+            gone(b)?;
+            menu(b)?;
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+            gone(b)
+        })
     }
 }

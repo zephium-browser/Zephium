@@ -95,7 +95,7 @@ impl RenderOnce for PageSeen {
             .h(s.of(card::head()))
             .px(ends)
             .gap(s.of(space::s8()))
-            .child(site_mark(self.whose.icon, &self.whose.name, mark, &look, s))
+            .child(site_mark(self.whose.icon, mark, &look, s))
             .child(say(self.title, text::small(), 1, look.ink.primary, s).flex_1())
             .children(turns);
         let ground = match self.over {

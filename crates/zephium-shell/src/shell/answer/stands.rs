@@ -15,6 +15,7 @@ use super::layer::{eased, AnswerLayer, Sight};
 use super::*;
 use gpui::canvas;
 
+mod by;
 mod choice;
 pub(super) mod comes;
 mod days;
@@ -31,6 +32,7 @@ mod see;
 mod sheets;
 mod waits;
 
+pub(super) use by::based_on;
 use glide::Glide;
 pub(super) use lines::Tables;
 pub(super) use renewed::Renewed;
@@ -61,6 +63,8 @@ struct On<'a> {
     width: f32,
     /// It lies on the canvas, and not in a column beside a page.
     free: bool,
+    /// What it comes to is told above it already.
+    led: bool,
 }
 
 impl On<'_> {
@@ -203,7 +207,7 @@ impl AnswerLayer {
         &mut self,
         doc: &AnswerView,
         layout: &Layout,
-        width: f32,
+        (width, led): (f32, bool),
         (sight, trace): (&Sight, &Trace),
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -215,6 +219,7 @@ impl AnswerLayer {
             trace,
             width,
             free: false,
+            led,
         };
         self.stand(layout, on, None, cx).into_any_element()
     }
@@ -237,6 +242,7 @@ impl AnswerLayer {
             trace: &trace,
             width,
             free: true,
+            led: false,
         };
         self.reads.went.clear();
         let (reads, small) = match layout.stands {
@@ -395,6 +401,7 @@ impl AnswerLayer {
             true => div().opacity(part).child(el).into_any_element(),
             false => el,
         });
+        let by = self.based(layout, on, cx);
         let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         // What parts are made from lies right under them.
@@ -413,6 +420,7 @@ impl AnswerLayer {
             .children(places.map(|places| near(places.into_any_element())))
             .children(alone.map(below))
             .children(rest)
+            .children(by.map(near))
     }
 
     /// What the way leads to, with what it shows said under it. It is as high
@@ -454,16 +462,20 @@ impl AnswerLayer {
 
     /// What it comes to, and the few words that decide.
     fn verdict(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> AnyElement {
+        if on.led {
+            return div().into_any_element();
+        }
         let (s, ink) = (on.sight.scale, on.sight.look.ink);
-        let step = if on.both() {
-            text::display()
-        } else {
-            text::heading()
+        // In a conversation it is the first thing said, and no headline.
+        let step = match (on.free, on.both()) {
+            (false, _) => text::title(),
+            (_, true) => text::display(),
+            _ => text::heading(),
         };
         let head = layout
             .head
             .clone()
-            .unwrap_or_else(|| on.doc.asked.to_string());
+            .unwrap_or_else(|| super::parts::capital(&on.doc.asked));
         let wide = self.even(&head, step, on.width.min(BROAD), 4, cx);
         let drawn = on.trace.words(head.clone(), step, 4, ink.primary, s);
         let block = super::hands::head_of(on.doc).filter(|_| on.free && self.theirs(on.doc, cx));
@@ -482,43 +494,13 @@ impl AnswerLayer {
         let head = div().max_w(s.at(wide)).child(head);
         let head = head.opacity(self.renewed.part("head", &layout.head));
         let head = self.coming("head", head, on.sight);
-        let turned = layout.turned.as_ref();
-        let turned = turned.map(|why| self.turned(why, on, cx));
         let words = self.told(layout, on, cx);
         div()
             .flex()
             .flex_col()
             .child(head)
-            .children(turned)
             .children(words.map(|words| words.mt(s.of(space::s8()))))
             .into_any_element()
-    }
-
-    /// What turned it round, under a head that says something else now. What
-    /// stands below makes room for it step by step.
-    fn turned(&mut self, why: &Words, on: On, cx: &mut Context<Self>) -> AnyElement {
-        const OF: u16 = u16::MAX;
-        let s = on.sight.scale;
-        let step = if on.both() {
-            text::lead()
-        } else {
-            text::reading()
-        };
-        let drawn = Prose {
-            id: "turned".into(),
-            runs: self.runs(on.doc, why, on.sight),
-            step,
-            ink: on.sight.look.ink.primary,
-            lines: None,
-            trace: on.trace.clone(),
-            open: self.follows(cx),
-            scale: s,
-        };
-        let part = self.came("turned");
-        let line = div().pt(s.of(space::s8())).opacity(part).child(drawn);
-        let wide = on.width.min(LINE);
-        let settles = self.tables.settling(OF, wide, self.settled);
-        settles.row(0, part, line.into_any_element(), s)
     }
 
     /// How wide a head may run for its lines to be of about one length, so
@@ -561,7 +543,10 @@ impl AnswerLayer {
         } else {
             text::reading()
         };
-        let ink = on.sight.look.ink.secondary;
+        let ink = match on.free {
+            true => on.sight.look.ink.secondary,
+            false => on.sight.look.ink.primary,
+        };
         let mut told = Vec::new();
         for (i, words) in words.iter().enumerate() {
             let drawn = Prose {
@@ -591,7 +576,7 @@ impl AnswerLayer {
         }
         // One paragraph never leaves a word alone on its last line.
         let most = match &words[..] {
-            [only] => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
+            [only] if on.free => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
             _ => LINE,
         };
         let told = div()

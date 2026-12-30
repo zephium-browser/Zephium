@@ -3,27 +3,31 @@
 //! when every window is closed.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, RenderImage, Task};
-use zephium_core::product::WorkspaceId;
+use futures_util::future::{BoxFuture, FutureExt as _};
+use gpui::{App, AppContext as _, RenderImage, Subscription, Task};
+use zephium_core::notes::NoteSummary;
+use zephium_core::product::{CardId, Error, ResourceId, Task as Todo, TaskChange, WorkspaceId};
 use zephium_find::doing::Doing;
 use zephium_find::words::Reader;
-use zephium_find::{habits::Moment, Found, Sources, What};
+use zephium_find::{habits::Moment, Found, Sources, Thing, What};
 use zephium_host::launch::Request;
 use zephium_host::memory::{MemoryAsk, Mind};
 use zephium_host::over::Over;
-use zephium_host::product::Scope;
+use zephium_host::product::{Book, Scope};
 use zephium_search::Quick;
 use zephium_shell::launcher::commands::{cleared, Change, Here, Round};
 use zephium_shell::launcher::{
-    due_today, reader, task_of, today, Around, Computer, Deed, Panel, Question,
+    due_today, reader, task_of, today, Around, Computer, Deed, Kept, Panel, Question, Told,
+    Unsaved, Work,
 };
 
-use super::{front, CardHost, Desktop, Link, State};
+use super::{front, CardHost, Closing, Desktop, Link, Rescue, State};
 
+mod keys;
 #[cfg(feature = "measure")]
 mod walk;
 
@@ -38,9 +42,13 @@ pub(super) struct Launch {
     reader: RefCell<Option<(u64, zephium_core::ids::ProfileId, Rc<Reader>)>>,
     /// Where the last window was, for when none is open.
     scope: Cell<Option<Scope>>,
+    /// What was asked while no window was open, and wasn't read yet.
+    asked: Rc<RefCell<Vec<ResourceId>>>,
     sites: Pictures,
-    /// Pages as they were seen last, by their address.
+    /// The tops of pages, by their address.
     pages: Pictures,
+    /// Pages of which no top is kept: as they are now, they are known too.
+    topless: Rc<RefCell<HashSet<String>>>,
 }
 
 type Pictures = Rc<RefCell<HashMap<String, Arc<RenderImage>>>>;
@@ -52,8 +60,10 @@ impl Launch {
             private_origin: None,
             reader: RefCell::new(None),
             scope: Cell::new(None),
+            asked: Rc::default(),
             sites: Rc::default(),
             pages: Rc::default(),
+            topless: Rc::default(),
         }
     }
 
@@ -116,21 +126,34 @@ impl Launch {
         self.core()?.profile().over()
     }
 
+    /// The same with the place it is for: where the last window was, or where
+    /// the person was last.
+    fn at(&self) -> impl Future<Output = Option<(Over, Scope)>> + Send + 'static {
+        let over = self.over();
+        let whose = self.core().map(|core| core.profile().id());
+        let scope = self.scope.get();
+        let scope = scope.filter(|scope| Some(scope.profile) == whose);
+        async move {
+            let over = over?;
+            let scope = match scope {
+                Some(scope) => scope,
+                None => over.scope().await?,
+            };
+            Some((over, scope))
+        }
+    }
+
     /// Does it where the person's things are, without a window.
     fn keep<F>(&self, cx: &App, does: impl FnOnce(Over, Scope) -> F + Send + 'static) -> Task<bool>
     where
         F: Future<Output = bool> + Send + 'static,
     {
-        let (Some(over), scope) = (self.over(), self.scope.get()) else {
-            return Task::ready(false);
-        };
+        let at = self.at();
         cx.background_spawn(async move {
-            let scope = match scope {
-                Some(scope) => Some(scope),
-                None => over.scope().await,
-            };
-            let Some(scope) = scope else { return false };
-            does(over, scope).await
+            match at.await {
+                Some((over, scope)) => does(over, scope).await,
+                None => false,
+            }
         })
     }
 
@@ -224,6 +247,131 @@ impl Around for Launch {
         if let (Some(core), Some(scope)) = (self.core(), self.scope.get()) {
             let _ = core.profile().memory.ask(MemoryAsk::Read(scope));
         }
+    }
+
+    fn whose(&self) -> Option<zephium_core::ids::ProfileId> {
+        Some(self.core()?.profile().id())
+    }
+
+    fn book(&self, call: Book) -> Kept {
+        let at = self.at();
+        async move {
+            let (over, scope) = at.await.ok_or(Error::Missing)?;
+            over.book(scope, call).await
+        }
+        .boxed()
+    }
+
+    fn keep_note(&self, left: Unsaved) -> BoxFuture<'static, Option<NoteSummary>> {
+        let at = self.at();
+        async move {
+            let (over, scope) = at.await?;
+            let body = left.body;
+            let kept = over.finish_note(scope, left.previous, left.dirty, move || body.to_string());
+            kept.await
+        }
+        .boxed()
+    }
+
+    fn add_task(&self, task: Todo, cx: &mut App) -> Task<bool> {
+        self.keep(cx, async move |over, scope| over.task(scope, task).await)
+    }
+
+    fn change_task(&self, task: ResourceId, change: TaskChange, cx: &mut App) -> Task<bool> {
+        self.keep(cx, async move |over, scope| {
+            over.change_task(scope, task, change).await
+        })
+    }
+
+    fn read(&self, run: ResourceId, cx: &mut App) {
+        if self.shell(cx, |shell| shell.over_read(run)).is_none() {
+            self.keep(cx, async move |over, scope| over.read(scope, run).await)
+                .detach();
+        }
+    }
+
+    fn left(&self) {
+        self.pages.borrow_mut().clear();
+        self.topless.borrow_mut().clear();
+    }
+
+    fn works(&self, cx: &App) -> Vec<Work> {
+        if let Some(works) = self.shell(cx, |shell| shell.over_works()) {
+            return works;
+        }
+        let Some(over) = self.over() else {
+            return Vec::new();
+        };
+        let asked = self.asked.borrow();
+        let runs = over.runs().borrow().clone();
+        let own = runs.entries.values().rev();
+        // What waits for a yes is a question already.
+        let own = own.filter(|run| run.by.is_none() && run.permission.is_none());
+        let own = own.filter(|run| run.live || asked.contains(&run.key.run));
+        own.map(|run| zephium_shell::launcher::work_of(run))
+            .collect()
+    }
+
+    fn ask(&self, words: &str, cx: &mut App) -> Option<Task<Option<ResourceId>>> {
+        if let Some(asked) = self.shell(cx, |shell| shell.over_ask(words, cx)) {
+            return Some(asked);
+        }
+        self.over()?;
+        let (at, words, asked) = (self.at(), words.to_owned(), self.asked.clone());
+        Some(cx.spawn(async move |_| {
+            let (over, scope) = at.await?;
+            let run = over.ask(scope, words).await?.run;
+            asked.borrow_mut().push(run);
+            Some(run)
+        }))
+    }
+
+    fn told(&self, run: ResourceId, cx: &App) -> Option<Told> {
+        if let Some(told) = self.shell(cx, |shell| shell.over_told(run)) {
+            return told;
+        }
+        let runs = self.over()?.runs().borrow().clone();
+        let told = zephium_shell::launcher::told_of(runs.entries.get(&run)?);
+        if !told.going {
+            // It is being read.
+            self.asked.borrow_mut().retain(|asked| *asked != run);
+        }
+        Some(told)
+    }
+
+    fn alone(&self) -> bool {
+        self.window().is_none()
+    }
+
+    fn hear(&self, news: Box<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        let Some(window) = self.window() else {
+            let mut runs = self.over()?.runs();
+            let hears = cx.spawn(async move |cx| {
+                while runs.changed().await.is_ok() {
+                    cx.update(|cx| news(cx));
+                }
+            });
+            return Some(Subscription::new(move || drop(hears)));
+        };
+        let app = window.app.upgrade()?;
+        let shell = app.read(cx).shell.clone();
+        Some(zephium_shell::Shell::over_hear(&shell, news, cx))
+    }
+
+    fn page(&self, card: CardId, cx: &App) -> Option<Found> {
+        if let Some(found) = self.shell(cx, |shell| shell.over_found(card)).flatten() {
+            return Some(found);
+        }
+        let mind = self.mind();
+        let mut rooms = mind.pages.rooms.iter();
+        rooms.find_map(|room| {
+            let mut pages = mind.pages.within(room.id);
+            let page = pages.find(|page| page.open.iter().any(|(_, there)| *there == card))?;
+            let of = Thing::new(What::Page(page.url.to_owned()), page.title.to_owned(), 0.);
+            let mut found = Found::from(&of);
+            found.url = Some(page.url.to_owned());
+            Some(found)
+        })
     }
 
     fn reader(&self) -> Option<Rc<Reader>> {
@@ -336,6 +484,15 @@ impl Around for Launch {
                 shell.update(cx, |shell, cx| shell.over_focus(round, cx));
                 Task::ready(true)
             }
+            Change::NoKeys(command) => {
+                use zephium_host::settings::SettingChange;
+                let none = SettingChange::Bind {
+                    command: command.to_owned(),
+                    accelerator: None,
+                    replace: None,
+                };
+                settles(profile.settings.ask(none), cx)
+            }
             Change::Window(_)
             | Change::Settings(_)
             | Change::Computer(_)
@@ -346,21 +503,29 @@ impl Around for Launch {
     }
 
     fn picture(&self, page: &Found, cx: &App) -> Option<Arc<RenderImage>> {
-        let open = match page.what {
-            What::Card(_, card) => self.shell(cx, |shell| shell.over_picture(card)).flatten(),
+        let url = page.url.as_ref()?;
+        if let Some(top) = self.pages.borrow().get(url) {
+            return Some(top.clone());
+        }
+        match page.what {
+            What::Card(_, card) if self.topless.borrow().contains(url) => {
+                self.shell(cx, |shell| shell.over_picture(card)).flatten()
+            }
             _ => None,
-        };
-        open.or_else(|| self.pages.borrow().get(page.url.as_ref()?).cloned())
+        }
     }
 
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool> {
         let Some(over) = self.over() else {
-            return Task::ready(false);
+            self.topless.borrow_mut().insert(url.to_owned());
+            return Task::ready(true);
         };
-        let (pages, url) = (self.pages.clone(), url.to_owned());
+        let (pages, topless) = (self.pages.clone(), self.topless.clone());
+        let url = url.to_owned();
         cx.spawn(async move |_| {
             let Some(picture) = over.picture(url.clone()).await else {
-                return false;
+                topless.borrow_mut().insert(url);
+                return true;
             };
             let picture = zephium_shell::media::glance(&picture);
             hold(&pages, url, picture, PAGES);
@@ -453,13 +618,12 @@ impl Around for Launch {
         }
     }
 
-    fn worked_out(&self, words: String, value: String) {
+    fn was_exchanged(&self, words: String) {
         if self.private() {
             return;
         }
         if let Some(core) = self.core() {
-            let ask = MemoryAsk::WorkedOut { words, value };
-            let _ = core.profile().memory.ask(ask);
+            let _ = core.profile().memory.ask(MemoryAsk::Exchanged(words));
         }
     }
 
@@ -474,7 +638,6 @@ impl Around for Launch {
     }
 
     fn act(&self, deed: Deed, cx: &mut App) -> Option<Task<bool>> {
-        use zephium_core::product::TaskChange;
         if self.private() {
             if !deed.allowed_in_private() {
                 return Some(Task::ready(false));
@@ -548,6 +711,11 @@ impl Around for Launch {
                 }
                 (doing, _) => Deed::With(of, doing),
             },
+            #[cfg(windows)]
+            Deed::Go(What::Command("window.new")) if self.window().is_none() => {
+                self.open_for(None, Request::NewWindow, cx);
+                return None;
+            }
             Deed::Go(What::Command("window.newPrivate")) if self.window().is_none() => {
                 self.open_for(None, Request::Private(None), cx);
                 return None;
@@ -588,6 +756,36 @@ struct PendingLauncher {
 impl gpui::Global for PendingLauncher {}
 
 impl Desktop {
+    /// What was written in the launcher is kept before everything stops. What
+    /// can't be is there to copy, like the notes of a window.
+    pub(super) fn finish_launcher(&self, cx: &mut App) -> Option<Closing> {
+        let panel = self.0.borrow().launcher.clone()?;
+        let owed = panel.finish(cx);
+        let state = self.0.borrow();
+        let session = state.session.as_ref().filter(|_| !owed.is_empty())?;
+        let rescues = session.rescues.clone();
+        #[cfg(windows)]
+        let window = session
+            .windows
+            .first()
+            .map(|link| link.hwnd)
+            .or_else(|| session.ready.as_ref().map(|ready| ready.owner()))
+            .unwrap_or_default();
+        Some(Closing::new(async move {
+            let left = futures_util::future::join_all(owed).await;
+            let mut all = true;
+            for text in left.into_iter().flatten() {
+                all = false;
+                rescues.borrow_mut().push(Rescue {
+                    #[cfg(windows)]
+                    window,
+                    text,
+                });
+            }
+            all
+        }))
+    }
+
     pub(super) fn install_launcher(
         &self,
         core: &CardHost,
@@ -611,46 +809,8 @@ impl Desktop {
         if !keys {
             return;
         }
-        // Keep the origin immutable through asynchronous clipboard actions and
-        // a second shortcut that switches the already open panel to history.
-        let private = RefCell::new(None::<Panel>);
-        zephium_shell::launcher::install(cx, move |command, cx| {
-            let Some(desktop) = launch.desktop.upgrade() else {
-                return;
-            };
-            let origin = {
-                let Ok(state) = desktop.try_borrow() else {
-                    return;
-                };
-                let Some(session) = &state.session else {
-                    return;
-                };
-                if state.requests.is_closed() {
-                    return;
-                }
-                let active = cx.active_window();
-                session
-                    .windows
-                    .iter()
-                    .find(|w| Some(w.handle) == active)
-                    .or_else(|| session.windows.last())
-                    .filter(|w| w.private)
-                    .map(|w| w.profile)
-            };
-            if !panel.is_open() && !private.borrow().as_ref().is_some_and(Panel::is_open) {
-                private.replace(origin.map(|id| {
-                    let mut around = Launch::new(&Desktop(desktop));
-                    around.private_origin = Some(id);
-                    Panel::new(Rc::new(around), Computer::default())
-                }));
-            }
-            let panel = private.borrow().clone().unwrap_or_else(|| panel.clone());
-            if command == zephium_core::commands::CLIPBOARD {
-                panel.toggle_copied(cx);
-            } else {
-                panel.toggle(cx);
-            }
-        });
+        self.0.borrow_mut().launcher = Some(panel.clone());
+        keys::install(core, launch, panel, cx);
     }
 
     /// Only the first window can consume this, and only once. Frame callbacks

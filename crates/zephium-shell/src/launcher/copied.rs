@@ -19,7 +19,6 @@ use zephium_host::clipboard::{colour, Content, Entry, Kind, Stand, DAYS};
 use super::{today, Asked as Asks, At, Deed, Launcher, Was};
 use crate::clips::{kinds, Clips, Just};
 use crate::shell::places::words;
-use zephium_ui::parts::field::under::Hit;
 use zephium_ui::sign::Sign;
 
 /// Among other things, only a few.
@@ -76,14 +75,6 @@ pub(super) const SORTS: [Sort; 7] = [
     ("Pinned", Sign::Pushpin, |e| e.pinned),
 ];
 
-/// One line of the list.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Line {
-    Day(SharedString),
-    /// By its place among the rows.
-    Row(usize),
-}
-
 pub(super) struct Level {
     /// What led here.
     was: Option<Was>,
@@ -91,7 +82,6 @@ pub(super) struct Level {
     pub taken: Vec<u64>,
     /// Only these, of [`SORTS`].
     pub sort: Option<usize>,
-    pub lines: Vec<Line>,
     /// The one that is shown large, and all of its words once they were read.
     /// A secret's only when the person wanted to see it.
     pub shown: Option<(u64, Option<SharedString>)>,
@@ -115,13 +105,13 @@ fn day(at: i64) -> Option<Date> {
     Date::new(at.year() as u16, at.month() as u8, at.day() as u8)
 }
 
-/// "Now", "5 min", "14:20", "Yesterday", "Mon", "14 Mar".
+/// "Now", "5 min ago", "14:20", "Yesterday", "Mon", "14 Mar".
 pub(super) fn when(at: i64) -> String {
     let ago = (jiff::Timestamp::now().as_millisecond() - at) / 60_000;
     if ago < 1 {
         return "Now".into();
     } else if ago < 60 {
-        return format!("{ago} min");
+        return format!("{ago} min ago");
     }
     match (day(at), local(at)) {
         (Some(day), Some(at)) if day == today() => at.strftime("%H:%M").to_string(),
@@ -249,6 +239,8 @@ fn row(entry: &Entry) -> Found {
         }
         Kind::Text | Kind::Colour | Kind::Code => line(&entry.head),
     };
+    let own = entry.called.as_ref().map(|(name, _)| name.clone());
+    let name = own.filter(|own| !own.is_empty()).unwrap_or(name);
     let what = What::Copied(entry.id);
     Found {
         key: what.key(),
@@ -260,6 +252,12 @@ fn row(entry: &Entry) -> Found {
         score: 0.,
         goes: false,
         leads: true,
+    }
+}
+
+impl Copied {
+    pub fn end(&mut self) -> Option<Was> {
+        self.level.take()?.was
     }
 }
 
@@ -352,15 +350,13 @@ impl Launcher {
     ) {
         let days = Clips::of(cx).map_or(DAYS[1], |clips| clips.rules().days);
         self.copied.days = DAYS.iter().position(|d| *d == days).unwrap_or(1);
+        let was = self.up_from_here(cx);
         self.copied.level = Some(Level {
-            was: Some(self.was()),
+            was: Some(was),
             taken: Vec::new(),
             sort: None,
-            lines: Vec::new(),
             shown: None,
         });
-        self.with = None;
-        self.stop_looking();
         self.write("", window, cx);
         self.answer(cx);
         let is = |row: &Found| on.is_some_and(|id| row.what == What::Copied(id));
@@ -396,8 +392,7 @@ impl Launcher {
     }
 
     /// Those that fit the words, the last one first unless the words say more.
-    /// Whether they lie by day is told as well.
-    fn fitting(&self, typed: &str) -> (Vec<(f32, &Known)>, bool) {
+    fn fitting(&self, typed: &str) -> Vec<(f32, &Known)> {
         let start = crate::shell::places::week_start();
         let days = words::past(typed, today(), start);
         let (rest, days) = match days {
@@ -430,7 +425,10 @@ impl Launcher {
                 called.extend(["phone", "device"]);
             }
             let (url, title) = entry.page.clone().unwrap_or_default();
-            let own = self.title_of(entry).unwrap_or_default();
+            let own = match &entry.called {
+                Some((name, short)) => format!("{name}\n{short}"),
+                None => self.title_of(entry).unwrap_or_default(),
+            };
             let fits = asked.fits(&Piece {
                 text: &format!(
                     "{}\n{own}\n{}",
@@ -454,12 +452,12 @@ impl Launcher {
             .collect();
         // Only a much better one comes before a later one.
         found.sort_by_key(|(fit, _)| *fit < 60. && !asked.is_empty());
-        (found, asked.is_empty())
+        found
     }
 
     /// What a copied link is called, if the person was there.
     pub(super) fn title_of(&self, entry: &Entry) -> Option<String> {
-        if entry.kind != Kind::Link {
+        if entry.kind != Kind::Link || entry.called.is_some() {
             return None;
         }
         let mind = self.around.mind();
@@ -483,7 +481,8 @@ impl Launcher {
 
     /// The rows of the list that is about them.
     pub(super) fn pieces(&mut self) {
-        self.phrases.clear();
+        self.under.clear();
+        self.late.clear();
         self.web = None;
         self.list_pieces();
         self.at = At::Row(0);
@@ -492,39 +491,8 @@ impl Launcher {
     }
 
     fn list_pieces(&mut self) {
-        let (found, by_day) = self.fitting(self.typed.trim());
-        let mut lines = Vec::with_capacity(found.len() + 8);
-        let mut last = None;
-        for (i, (_, one)) in found.iter().enumerate() {
-            let day = one.day.filter(|_| by_day);
-            if let Some(day) = day.filter(|day| last != Some(*day)) {
-                lines.push(Line::Day(words::say_day(day, today()).into()));
-                last = Some(day);
-            }
-            lines.push(Line::Row(i));
-        }
+        let found = self.fitting(self.typed.trim());
         self.rows = found.iter().map(|(_, one)| self.piece(one)).collect();
-        if let Some(level) = &mut self.copied.level {
-            level.lines = lines;
-        }
-    }
-
-    /// The chosen one is in sight, and so is the day above the first one.
-    pub(super) fn scroll_in_copied(&self) {
-        let (At::Row(at), Some(level)) = (self.at, &self.copied.level) else {
-            return;
-        };
-        let line = level.lines.iter().position(|line| *line == Line::Row(at));
-        let line = if at == 0 { Some(0) } else { line };
-        if let Some(line) = line {
-            let list = &self.copied.list;
-            let above = -list.0.borrow().base_handle.offset().y;
-            // The list begins a little above where it is seen: what is the
-            // first one there shows whole when the one before it is there too.
-            let first = Hit::height() * line as f32 <= above;
-            let line = line.saturating_sub(usize::from(first));
-            list.scroll_to_item(line, ScrollStrategy::Nearest);
-        }
     }
 
     /// The kinds there are any of.
@@ -550,14 +518,6 @@ impl Launcher {
         let many = all.len();
         let step = if on { 1 } else { many - 1 };
         self.only_sort(all[(at + step) % many]);
-    }
-
-    /// The app it would be pasted to.
-    pub(super) fn target(&self) -> Option<String> {
-        let front = self.running.first()?;
-        let installed = self.computer.installed.borrow();
-        let app = installed.iter().find(|app| app.id == *front)?;
-        Some(app.name.clone())
     }
 
     /// All of its words, once they were read. The beginning is there already.
@@ -634,7 +594,7 @@ impl Launcher {
         if typed.chars().count() < LETTERS {
             return;
         }
-        let (found, _) = self.fitting(typed);
+        let found = self.fitting(typed);
         let ordinary = |(fit, one): &&(f32, &Known)| *fit >= 60. && one.entry.kind != Kind::Secret;
         let rows: Vec<_> = found
             .iter()
@@ -780,7 +740,7 @@ impl Launcher {
             Stand::Shut(_) => clips.try_again(cx),
             // What is missing is the system's word.
             Stand::On => {
-                zephium_system::open_allows(zephium_system::Allows::Clipboard);
+                crate::outside::open_allows(zephium_system::Allows::Clipboard);
                 return cx.emit(Asks::Away);
             }
         };
@@ -817,8 +777,11 @@ impl Launcher {
         }
         let clips = Clips::of(cx)?;
         if large {
-            // One is enough: the others are only seen in their rows.
-            self.copied.hold(|_, side| side != WHOLE);
+            // The others are only seen in their rows. The one that is there
+            // stays until this one can take its place.
+            let there = self.seen.what();
+            let is_there = |id: u64| matches!(there, Some(What::Copied(of)) if *of == id);
+            self.copied.hold(|id, side| side != WHOLE || is_there(id));
         }
         self.copied.pictures.insert((id, side), None);
         let small = clips.small(id, cx);
@@ -923,7 +886,7 @@ impl Launcher {
             }
             Doing::Reveal => {
                 if let Some(path) = entry.head.lines().next() {
-                    zephium_system::reveal(path);
+                    crate::outside::reveal(path);
                     cx.emit(Asks::Away);
                 }
             }
