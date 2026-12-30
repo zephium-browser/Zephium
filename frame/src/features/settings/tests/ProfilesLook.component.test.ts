@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import type { AccountV1, ProfileEntryView, ProfilesView } from "$shared/ipc/bindings";
@@ -147,11 +147,14 @@ async function settingsAt(section: SettingsSection) {
   return screen;
 }
 
-test("Profiles: three profiles, then the create and edit sheets", async () => {
+beforeEach(async () => {
   photo.url = paintPhoto();
   native.account = accountFixture();
   native.profiles = roster;
   await page.viewport(1280, 860);
+});
+
+test("Profiles: three profiles and the create sheet", async () => {
   const screen = await settingsAt("profiles");
   await look("profiles", async () => {});
   await screen.getByRole("button", { name: "New Profile…" }).click();
@@ -161,7 +164,11 @@ test("Profiles: three profiles, then the create and edit sheets", async () => {
   await screen.getByRole("button", { name: "Color 4" }).click();
   await look("create-sheet", async () => {});
   await screen.getByRole("button", { name: "Cancel" }).click();
-  await settle();
+  await screen.unmount();
+});
+
+test("Profiles: edit a profile with a photo and open the delete confirmation", async () => {
+  const screen = await settingsAt("profiles");
   await screen.getByRole("button", { name: "Edit Ada Lovelace" }).click();
   await look("edit-photo-sheet", async () => {});
   await screen.getByRole("button", { name: "Cancel" }).click();
@@ -173,11 +180,7 @@ test("Profiles: three profiles, then the create and edit sheets", async () => {
   await screen.unmount();
 });
 
-test("Account: signed out, the code step, and signed in with a plan", async () => {
-  photo.url = paintPhoto();
-  native.profiles = roster;
-  await page.viewport(1280, 860);
-  native.account = accountFixture();
+test("Account: signed out and waiting for the code", async () => {
   let screen = await settingsAt("account");
   await look("account-signed-out", async () => {});
   await screen.unmount();
@@ -186,16 +189,21 @@ test("Account: signed out, the code step, and signed in with a plan", async () =
   screen = await settingsAt("account");
   await look("account-code", async () => {});
   await screen.unmount();
+});
 
+test("Account: signed in with a plan", async () => {
   native.account = signedIn();
-  screen = await settingsAt("account");
+  const screen = await settingsAt("account");
   await look("account-signed-in", async () => {});
   const scroller = document.querySelector<HTMLElement>(".settings-content")!;
   await look("account-signed-in-lower", async () => {
     scroller.scrollTop = scroller.scrollHeight;
   });
   await screen.unmount();
+});
 
+test("Account: signed in without a chosen avatar", async () => {
+  native.account = signedIn();
   native.profiles = {
     ...roster,
     profiles: [
@@ -203,7 +211,7 @@ test("Account: signed out, the code step, and signed in with a plan", async () =
       ...roster.profiles.slice(1),
     ],
   };
-  screen = await settingsAt("account");
+  const screen = await settingsAt("account");
   await look("account-unchosen-avatar", async () => {});
   await screen.unmount();
 });

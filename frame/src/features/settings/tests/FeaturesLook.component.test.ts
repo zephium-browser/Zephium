@@ -1,12 +1,11 @@
 import "$styles/global.css";
-import { afterEach, test, vi } from "vitest";
-import { render } from "vitest-browser-svelte";
+import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { accountFixture } from "$shared/testing/account";
 import { preferences } from "$domain/preferences";
 import * as settings from "../lib/settings-state.svelte";
-import type { SettingsSection } from "../lib/settings-model";
 import SettingsLookStage from "./SettingsLookStage.svelte";
 
 const native = vi.hoisted(() => ({ settings: {} as Record<string, string> }));
@@ -72,46 +71,60 @@ vi.mock("$shared/ipc/bindings", async () => {
   };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanup();
   preferences.dispose();
   native.settings = {};
+  document.documentElement.dataset.theme = "dark";
 });
 
 const shots = "../../../../../target/look/settings";
-const settle = (ms = 450) => new Promise((done) => setTimeout(done, ms));
 
-async function shoot(name: string, section: SettingsSection) {
-  settings.select(section);
-  await settle();
-  for (const theme of ["dark", "light"]) {
-    document.documentElement.dataset.theme = theme;
-    await settle(250);
-    await page.screenshot({ path: `${shots}/${name}-${theme}.png` });
-  }
-  document.documentElement.dataset.theme = "dark";
-}
-
-test("Features, and the Work group as AI and Work go off, both themes", async () => {
+async function openSettings(theme: string) {
   await page.viewport(1280, 1100);
   await preferences.init();
-  await render(SettingsLookStage);
-  await settle();
-  await shoot("features", "features");
-  await shoot("work-on", "work");
-  await shoot("models", "ai");
-
+  document.documentElement.dataset.theme = theme;
   settings.select("features");
-  await page.getByRole("switch", { name: "AI" }).click();
-  await settle();
-  for (const theme of ["dark", "light"]) {
-    document.documentElement.dataset.theme = theme;
-    await settle(250);
-    await page.screenshot({ path: `${shots}/ai-confirm-${theme}.png` });
-  }
-  await page.getByRole("button", { name: "Cancel" }).click();
+  const screen = await render(SettingsLookStage);
+  return async (name: string, ready: string) => {
+    // The heading precedes the lazy section. Wait for its content and entrance.
+    await expect
+      .poll(() => screen.container.querySelector(ready), { timeout: 5000 })
+      .not.toBeNull();
+    await document.fonts.ready;
+    await Promise.allSettled(
+      screen.container
+        .getAnimations({ subtree: true })
+        .filter((motion) => motion.effect?.getComputedTiming().iterations !== Infinity)
+        .map((motion) => motion.finished),
+    );
+    await page.screenshot({ path: `${shots}/${name}-${theme}.png` });
+  };
+}
 
-  emitNativeEvent("uiCommand", "preference.ai.enabled=false");
-  emitNativeEvent("uiCommand", "preference.notes.enabled=false");
-  await shoot("features-off", "features");
-  await shoot("work-ai-off", "work");
-});
+for (const theme of ["dark", "light"]) {
+  test(`Features and the prompt to turn AI off (${theme})`, async () => {
+    const shoot = await openSettings(theme);
+    await shoot("features", '.feature[data-setting="ai.enabled"][data-on="true"]');
+    await page.getByRole("switch", { name: "AI" }).click();
+    await shoot("ai-confirm", ".confirm[open]");
+    await page.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  test(`Work settings and models (${theme})`, async () => {
+    const shoot = await openSettings(theme);
+    settings.select("work");
+    await shoot("work-on", '[data-setting="work.screenshots"]');
+    settings.select("ai");
+    await shoot("models", '.ai-row .status[data-tone="valid"]');
+  });
+
+  test(`Features and Work with AI and notes off (${theme})`, async () => {
+    const shoot = await openSettings(theme);
+    emitNativeEvent("uiCommand", "preference.ai.enabled=false");
+    emitNativeEvent("uiCommand", "preference.notes.enabled=false");
+    await shoot("features-off", '.feature[data-setting="notes.enabled"][data-on="false"]');
+    settings.select("work");
+    await shoot("work-ai-off", ".work-note .link");
+  });
+}

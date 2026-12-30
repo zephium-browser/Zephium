@@ -46,9 +46,17 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+// A real pointer over the sliding card can re-enter it after a synthetic leave.
+function moveOffCard() {
+  return userEvent.hover(document.documentElement, {
+    position: { x: window.innerWidth - 1, y: window.innerHeight - 1 },
+  });
+}
+
 async function peek(panel = "") {
   await sidebar.init();
   await render(SidebarHost, { panel });
+  await moveOffCard();
   const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
   window.dispatchEvent(new CustomEvent("zephium:sidebar-edge", { detail: { near: true } }));
   await expect.poll(() => aside.dataset.peek).toBe("true");
@@ -66,6 +74,7 @@ test("a live Essential without a panel does not hold the card open", async () =>
   const aside = await peek();
   expect(aside.querySelector('.essential[data-open="true"]')).not.toBeNull();
   await userEvent.click(aside.querySelector<HTMLButtonElement>(".essential button")!);
+  await moveOffCard();
   await leave(aside);
   expect(aside.dataset.peek).toBeUndefined();
 });

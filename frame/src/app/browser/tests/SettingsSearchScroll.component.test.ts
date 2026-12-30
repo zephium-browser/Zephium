@@ -61,18 +61,11 @@ test("jumping from settings search keeps the sidebar header visible", async () =
 
   await screen.getByRole("button", { name: /Default zoom/u }).click();
 
-  const highlighted = await expect
-    .poll(() =>
-      screen.container.querySelector<HTMLElement>(
-        '[data-setting="appearance.zoom"][data-highlighted]',
-      ),
-    )
-    .not.toBeNull()
-    .then(() =>
-      screen.container.querySelector<HTMLElement>(
-        '[data-setting="appearance.zoom"][data-highlighted]',
-      )!,
-    );
+  const zoom = await screen
+    .getByRole("button", { name: "Default zoom", exact: true })
+    .findElement();
+  const highlighted = zoom.closest<HTMLElement>('[data-setting="appearance.zoom"]')!;
+  await expect.element(highlighted).toHaveAttribute("data-highlighted", "true");
 
   await new Promise((resolve) => requestAnimationFrame(resolve));
 

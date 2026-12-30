@@ -81,7 +81,27 @@ test("a sign-in the run waits on holds its page still while frames refresh", asy
   });
   await expect.poll(() => screen.container.querySelector("[data-part] .window")).not.toBeNull();
   const row = screen.container.querySelector<HTMLElement>("[data-part]:has(.window)")!;
-  await settle();
+  // ResizeObserver measures the other rows on a frame. Their heights can
+  // move this card before the first refresh, even after its window appears.
+  await document.fonts.ready;
+  const card = row.closest(".svelte-flow__node")!;
+  let previous = "";
+  let still = 0;
+  await expect
+    .poll(
+      async () => {
+        await new Promise((paint) => requestAnimationFrame(paint));
+        const moving =
+          card.classList.contains("settling") ||
+          card.getAnimations().some((motion) => motion.playState === "running");
+        const now = boxes(row).join("|");
+        still = !moving && now === previous ? still + 1 : 0;
+        previous = now;
+        return still;
+      },
+      { timeout: 5000 },
+    )
+    .toBe(3);
   const matrix = new DOMMatrixReadOnly(
     getComputedStyle(screen.container.querySelector(".svelte-flow__viewport")!).transform,
   );

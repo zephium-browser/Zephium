@@ -120,7 +120,10 @@ test("Area from a selection creates the area, moves every selected element in, a
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(2);
+  // WorkCanvas is imported on first use. Both handles need to mount before Shift.
+  await expect
+    .poll(() => screen.container.querySelectorAll(".work-drag-handle").length, { timeout: 5000 })
+    .toBe(2);
   const flow = screen.container.querySelector(".svelte-flow")!.getBoundingClientRect();
   await userEvent.keyboard("{Shift>}");
   await marquee(

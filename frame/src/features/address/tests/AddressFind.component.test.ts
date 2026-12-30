@@ -104,8 +104,10 @@ test.each(["refused", "failed"])("a %s find answers with no results", async (fai
   else native.find.mockRejectedValueOnce(new Error("unavailable"));
   const { screen, tab } = await field();
   find.show(tab.id);
-  await userEvent.type(screen.getByRole("searchbox"), "missing");
+  // Send one query so a typing pause cannot use up the mocked response.
+  await screen.getByRole("searchbox").fill("missing");
   await expect.element(screen.getByText("No results")).toBeVisible();
+  expect(native.find).toHaveBeenLastCalledWith("missing", true);
 });
 
 test("an older find refusal cannot answer a newer search", async () => {

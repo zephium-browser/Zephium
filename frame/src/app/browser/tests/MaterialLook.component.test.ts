@@ -1,4 +1,4 @@
-import { afterEach, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
@@ -9,6 +9,7 @@ import { tabs } from "$domain/tabs";
 import { preferences } from "$domain/preferences";
 import { keymap } from "$domain/keymap";
 import * as sidebar from "$session/sidebar-mode.svelte";
+import { loadSettings } from "$features/settings";
 import Shell from "../Shell.svelte";
 import { paint, settle, shot, wallpaper } from "./look-bench";
 
@@ -46,6 +47,8 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+await loadSettings();
+
 afterEach(() => {
   sidebar.adoptMode("default");
   favicons.dispose();
@@ -56,7 +59,8 @@ afterEach(() => {
 });
 
 for (const theme of ["light", "dark"] as const) {
-  test(`chrome over glass, ${theme}`, async () => {
+  const background = theme === "light" ? "#ffffff" : "#0d1117";
+  async function glass() {
     await page.viewport(1100, 760);
     native.settings = { appearance: theme };
     document.documentElement.dataset.theme = theme;
@@ -64,9 +68,13 @@ for (const theme of ["light", "dark"] as const) {
     document.body.style.background = "transparent";
     await paint();
     await keymap.init();
-    const screen = await render(Shell);
+    return render(Shell);
+  }
+
+  test(`chrome over glass, ${theme}`, async () => {
+    const screen = await glass();
     for (const kind of ["mono", "violet"] as const) {
-      wallpaper(kind, theme, theme === "light" ? "#ffffff" : "#0d1117");
+      wallpaper(kind, theme, background);
       await settle();
       await shot(`${theme}-${kind}`);
     }
@@ -74,13 +82,20 @@ for (const theme of ["light", "dark"] as const) {
     await settle();
     await shot(`${theme}-tools`);
     await page.getByRole("button", { name: "Tools", exact: true }).click();
+  });
 
+  test(`settings over glass, ${theme}`, async () => {
+    const screen = await glass();
+    wallpaper("violet", theme, background);
     emitNativeEvent("uiCommand", "browser.settings");
     await page.getByRole("button", { name: "Appearance", exact: true }).click();
-    await settle();
+    await expect.element(screen.getByRole("radiogroup", { name: "Appearance" })).toBeVisible();
     await settle();
     await shot(`${theme}-settings-appearance`);
     await page.getByRole("button", { name: "General", exact: true }).click();
+    await expect
+      .element(screen.getByRole("heading", { name: "General", exact: true }))
+      .toBeVisible();
     await settle();
     await shot(`${theme}-settings-general`);
   });

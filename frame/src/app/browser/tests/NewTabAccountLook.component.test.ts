@@ -4,6 +4,8 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { AccountV1 } from "$shared/ipc/bindings";
 import { accountFixture, portraitFixture, usageFixture } from "$shared/testing/account";
+import { loadNewTab } from "$features/newtab";
+import { loadNewTabSearch } from "$features/search";
 import NewTabLook from "./NewTabLook.svelte";
 
 const native = vi.hoisted(() => ({
@@ -46,6 +48,8 @@ vi.mock("$domain/tabs", () => ({
   },
 }));
 
+await Promise.all([loadNewTab(), loadNewTabSearch()]);
+
 const onaccount = vi.fn();
 const shots = "../../../../../target/look/newtab-account";
 const settled = () =>
@@ -82,7 +86,7 @@ async function stage(account: AccountV1) {
   await page.viewport(860, 560);
   const screen = await render(NewTabLook, { onaccount });
   screen.container.style.cssText = "inline-size:820px;block-size:520px;padding:6px";
-  await new Promise((done) => setTimeout(done, 300));
+  await expect.element(screen.getByRole("combobox")).toBeVisible();
   return screen;
 }
 
@@ -102,7 +106,6 @@ test("the sign-in button clears the search field when the pane gets narrow", asy
   const screen = await stage(accountFixture());
   const account = screen.getByRole("button", { name: "Sign in", exact: true });
   const input = screen.getByRole("combobox");
-  await expect.element(input).toBeVisible();
   screen.container.style.inlineSize = "540px";
   await expect
     .poll(() => input.element().getBoundingClientRect().top)

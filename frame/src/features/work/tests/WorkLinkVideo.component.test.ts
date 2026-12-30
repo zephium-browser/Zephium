@@ -168,6 +168,8 @@ const posterOf = (container: HTMLElement) =>
 test("a video link draws its admitted thumbnail as its poster and opens its page", async () => {
   native.admit.mockClear();
   const { screen, environment } = await workspace(true);
+  // Start the poster check after the lazily imported canvas has mounted.
+  await expect.element(screen.getByLabelText("Work canvas")).toBeVisible();
   await expect
     .poll(() => posterOf(screen.container), { timeout: 5000 })
     .toBe(`${PIXEL}#${"e".repeat(64)}`);
