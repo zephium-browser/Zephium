@@ -539,6 +539,79 @@ impl RenderOnce for Tile {
     }
 }
 
+impl Tile {
+    /// Seen large, with what it is under it.
+    pub fn shown(self) -> Goods {
+        Goods(self)
+    }
+}
+
+/// Something that is sold, as it is seen in a shop.
+#[derive(Clone, IntoElement)]
+pub struct Goods(Tile);
+
+impl Goods {
+    /// Around its picture, and around its words.
+    const EDGE: f32 = 6.;
+    const IN: f32 = 12.;
+    const UNDER: f32 = 9.;
+
+    fn seen(wide: f32) -> f32 {
+        ((wide - 2. * Self::EDGE) * 0.74).round()
+    }
+
+    pub fn height(wide: f32) -> f32 {
+        let words = f32::from(text::label().line) + f32::from(text::small().line);
+        Self::EDGE + Self::seen(wide) + Self::UNDER + words + Self::IN
+    }
+}
+
+impl RenderOnce for Goods {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let Tile {
+            name,
+            note,
+            picture,
+            wide,
+            shelf,
+            scale: s,
+            ..
+        } = self.0;
+        let corner = s.of(radius::card());
+        let room = wide - 2. * Self::IN;
+        let line = |words: &SharedString, step, ink| {
+            let words = fit(words, step, room, 1, cx);
+            say(words, step, 1, ink, s).mx(s.at(Self::IN))
+        };
+        let name = line(&name, text::label(), look.ink.primary).mt(s.at(Self::UNDER));
+        let note = line(&note, text::small(), look.ink.secondary).figures();
+        let picture = Pane {
+            still: picture,
+            corner: radius::card() - px(Self::EDGE),
+            scale: s,
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(look.fill.card)
+            .when(shelf.over, |el| el.bg(look.fill.quiet_hover))
+            .lit(corner, look.edge(Relief::Raised, Reach::Control))
+            .child(
+                div()
+                    .flex_none()
+                    .m(s.at(Self::EDGE))
+                    .mb_0()
+                    .h(s.at(Self::seen(wide)))
+                    .child(picture),
+            )
+            .child(name)
+            .child(note)
+            .when(shelf.focused, |el| el.child(focus_ring(corner, &look)))
+    }
+}
+
 /// A page in two short lines: what it is called, and whose it is since when.
 #[derive(Clone, IntoElement)]
 pub struct Line {

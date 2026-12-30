@@ -1643,6 +1643,13 @@ impl SearchLayer {
             .into_any_element()
     }
 
+    /// Whether the rest of it came, once that is known.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn wall_came(&self) -> Option<bool> {
+        let gallery = self.walls.open.as_ref()?;
+        (gallery.came != Came::Asked).then_some(gallery.came == Came::Whole)
+    }
+
     /// What the open one was asked for with, and how many are in it.
     #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn wall_state(&self) -> Option<(u64, usize)> {

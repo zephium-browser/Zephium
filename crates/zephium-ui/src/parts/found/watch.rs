@@ -166,6 +166,7 @@ impl RenderOnce for ClipCard {
         let title = self.title(self.wide, cx);
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
         let by = fit_line(&by, text::small(), self.wide - SIGN - NEAR, cx);
+        let is_known = self.icon.is_some() || !by.is_empty();
         let sign = site_mark(self.icon.clone(), SIGN, &look, s);
         let still = Film {
             picture: self.picture,
@@ -183,14 +184,10 @@ impl RenderOnce for ClipCard {
             .py(s.at(ROOM))
             .child(still)
             .child(say(title, text::label(), 2, look.ink.primary, s).mt(s.at(UNDER)))
-            .child(
-                div()
-                    .mt(s.at(BETWEEN))
-                    .flex()
-                    .items_center()
-                    .gap(s.at(NEAR))
-                    .child(sign)
-                    .child(say(by, text::small(), 1, look.ink.tertiary, s)),
-            )
+            .when(is_known, |el| {
+                let whose = div().mt(s.at(BETWEEN)).flex().items_center();
+                let by = say(by, text::small(), 1, look.ink.tertiary, s);
+                el.child(whose.gap(s.at(NEAR)).child(sign).child(by))
+            })
     }
 }

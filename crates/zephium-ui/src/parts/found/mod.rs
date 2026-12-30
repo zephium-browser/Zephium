@@ -26,8 +26,8 @@ pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
 pub use form::{
-    day_line, Chip, Crest, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote, Rate, Seen,
-    SetPage, Social, Standing, Standings, Tile, Words,
+    day_line, Chip, Crest, Goods, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote,
+    Rate, Seen, SetPage, Social, Standing, Standings, Tile, Words,
 };
 pub use held::{below, cell, Held, HeldName, DRAWN};
 pub use order::Order;

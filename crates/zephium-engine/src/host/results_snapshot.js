@@ -730,6 +730,8 @@ function results(engine, tileLimit) {
         attribute(link, "aria-label") || attribute(select(link, "img"), "alt");
       const duration = words(select(article, 'img + span:has(svg)'), 12) || facts.duration || words(select(card, '.tile__duration,.tile__time,[data-testid*="duration"],[itemprop="duration"]'), 12);
       const site = words(channel, 100);
+      // "YouTube · Lofi Girl · 2 months ago", under what is said in it.
+      const line = !site && words(select(card, ".gqF9jc,.ITZIwc + div"), 300);
       const thumbnail = select(article, ":scope > div:first-child img") ||
         select(card, "img:not([src*='.ico'])");
       if (!href || href.length > 2048 || !title || title.length > 300 ||
@@ -739,6 +741,7 @@ function results(engine, tileLimit) {
         (views ? ' data-result-views="' + escape(views) + '"' : '') +
         (duration ? ' data-result-duration="' + escape(duration) + '"' : '') +
         (site ? ' data-result-site="' + escape(site) + '"' : '') +
+        (line ? ' data-result-kind="video" data-result-line="' + escape(line) + '"' : '') +
         (facts.age ? ' data-result-age="' + escape(facts.age) + '"' : '') +
         '>' + escape(title) + '</a></h2></article>';
       kept++;

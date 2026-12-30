@@ -276,6 +276,11 @@ impl Reads {
         self.ready.get(url).is_some() || self.coming.contains_key(url)
     }
 
+    /// It is there, or it can be asked for and nobody said no.
+    pub fn may_come(&self, url: &Url) -> bool {
+        self.awaits(url) || self.reader.is_some() && !self.failed.contains(url)
+    }
+
     /// A picture that is there.
     pub fn still(&self, url: &Url) -> Option<Arc<RenderImage>> {
         self.ready.get(url).map(|r| r.image.clone())
@@ -420,11 +425,13 @@ impl SearchLayer {
         self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
-            .chain(sheet.wares.iter().map(|ware| &ware.picture))
             .chain(sheet.brought.iter().map(|it| &it.page.picture))
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
+        }
+        for ware in sheet.wares.iter().filter_map(|w| w.picture.as_ref()) {
+            self.load(&ware.url, 400, cx);
         }
     }
 

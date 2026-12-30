@@ -15,9 +15,9 @@ use zephium_host::cards::runs::regional;
 use zephium_search::form::{At, Computer, Does, Form, Kind, Large, Sort};
 use zephium_search::{Clip, Page};
 use zephium_ui::parts::found::{
-    day_line, width, Chip, ClipCard, Crest, Facts, Foot, Limb, Line, Loud, Named, Part, Passage,
-    Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing, Standings,
-    Still, Tile, VersusRow, Way, Words,
+    day_line, width, Chip, ClipCard, Crest, Facts, Foot, Goods, Limb, Line, Loud, Named, Part,
+    Passage, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing,
+    Standings, Still, Tile, VersusRow, Way, Words,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::text;
@@ -50,6 +50,8 @@ pub(super) enum View {
     Line,
     Story,
     Tile,
+    /// The same, with its picture large.
+    Goods,
     Chip,
     Set,
     Meet,
@@ -1061,6 +1063,16 @@ impl SearchLayer {
         self.laid.below.iter().enumerate().map(foot).collect()
     }
 
+    /// What of it is sold can be shown.
+    fn seen_wares(&self, branch: &zephium_search::form::Branch, sheet: &Sheet) -> Vec<At> {
+        let is_seen = |at: &&At| {
+            let At::Ware(i) = at else { return false };
+            let ware = sheet.wares.get(*i).and_then(|ware| ware.picture.as_ref());
+            ware.is_some_and(|picture| self.reads.may_come(&picture.url))
+        };
+        branch.items.iter().filter(is_seen).copied().collect()
+    }
+
     /// One branch with all its rows. How many of them stand is decided with
     /// the others.
     fn form_limb(
@@ -1192,6 +1204,15 @@ impl SearchLayer {
                     .collect();
                 out.stem = true;
                 out.least = 3;
+            }
+            Kind::Wares if !frame.slim && self.seen_wares(branch, sheet).len() >= 3 => {
+                let across = if right > 420. { 3 } else { 2 };
+                let wide = cells(across, 1.)[0].size.x;
+                let high = Goods::height(wide);
+                let seen = self.seen_wares(branch, sheet).into_iter();
+                let place = |(at, place): (At, Rect)| Some((spot(&at)?, place, View::Goods));
+                let row = seen.zip(cells(across, high)).filter_map(place).collect();
+                out.rows.push(Block::row(high, row));
             }
             Kind::Where | Kind::Wares => {
                 let across = match branch.kind {
@@ -1930,6 +1951,11 @@ impl SearchLayer {
                 tile.icon = tile.icon.map(tuned);
                 let name = tile.name.clone();
                 (tile.into_any_element(), name)
+            }
+            View::Goods => {
+                let tile = self.tile(sheet, spot, room.x, shelf, scale)?;
+                let name = tile.name.clone();
+                (tile.shown().into_any_element(), name)
             }
             View::Chip => {
                 let Spot::Cast(i) = spot else { return None };

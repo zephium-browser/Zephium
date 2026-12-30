@@ -161,7 +161,8 @@ pub fn asked(query: &str, mode: Mode) -> (String, Option<f32>) {
 
 /// `words` the way pages write them: "macbook air m5" is "MacBook Air M5". A
 /// headline in English writes every word large, so a plain large letter only
-/// counts where sentences have it too, or where none has the word at all.
+/// counts where sentences have it too, or where none has the word at all and
+/// `words` are a name, not a wish like "headphones for flights".
 pub fn spelled<'a>(
     words: &str,
     titles: impl Iterator<Item = &'a str>,
@@ -203,9 +204,12 @@ pub fn spelled<'a>(
     };
     titles.for_each(|title| read(title, true));
     told.for_each(|text| read(text, false));
+    let is_wish = |word: &str| ["for", "how", "best", "with", "without"].contains(&word);
+    let is_name = !words.split(' ').any(is_wish);
     let one = |word: &str| {
         let key = word.to_lowercase();
-        let forms = in_text.get(&key).or_else(|| in_titles.get(&key))?;
+        let titled = || in_titles.get(&key).filter(|_| is_name);
+        let forms = in_text.get(&key).or_else(titled)?;
         let best = forms.iter().max_by_key(|(w, n)| (**n, **w))?;
         Some((*best.0).to_owned())
     };
@@ -302,9 +306,10 @@ mod tests {
         let write = |words| super::spelled(words, titles.into_iter(), told.into_iter());
         assert_eq!(
             write("best headphones for flights"),
-            "Best headphones for flights"
+            "best headphones for flights"
         );
         assert_eq!(write("sushi kraków"), "sushi Kraków");
+        assert_eq!(write("best laptop review"), "best laptop review");
         // Nobody wrote these in a sentence, or everybody writes them so.
         assert_eq!(write("macbook air review"), "MacBook Air Review");
     }
