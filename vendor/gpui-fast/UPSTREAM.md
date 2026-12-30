@@ -21,6 +21,9 @@ paint order decides what covers a page on both platforms.
 
 ## Patch
 
+- On Windows, `windows_underlay` reserves the lower composition target.
+  The window reports when the renderer has replaced the upper one.
+
 `gpui-fast`:
 
 - Use the SVG renderer’s existing Skrifa version for character coverage, fixed

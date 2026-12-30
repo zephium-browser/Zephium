@@ -23,7 +23,7 @@ use gpui_component::input::{Input, InputState};
 use crate::material::{edge_layer, Reach, Relief};
 use crate::parts::{Handler, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook};
 
 pub use beside::{nothing, page, page_height, rows, Beside};
 pub use days::Days;
@@ -78,12 +78,24 @@ pub fn outlines(high: Pixels) -> [(Bounds<Pixels>, Pixels); 2] {
     ]
 }
 
+/// The window can be narrower than the usual sheet.
+#[cfg(windows)]
+pub fn window_outlines(high: Pixels, wide: Pixels) -> [(Bounds<Pixels>, Pixels); 2] {
+    outlines(high).map(|(mut bounds, round)| {
+        let room = (wide - bounds.left() * 2.).max(px(0.));
+        bounds.size.width = bounds.size.width.min(room);
+        let radius = round.min(bounds.size.width.min(bounds.size.height) / 2.);
+        (bounds, radius.max(px(0.)))
+    })
+}
+
 /// What both pieces cast, and then the ground of each: the system's own
 /// material, with nothing of the shadow under it. A piece's shadow never falls
 /// on the other one.
 fn grounds(high: Pixels, material: bool, cx: &App) -> impl IntoElement {
     let look = cx.look();
-    let shadow = look.shadow(Depth::Alone);
+    #[cfg(not(windows))]
+    let shadow = look.shadow(crate::tokens::Depth::Alone);
     // Without a material it is a sheet of its own.
     let covers = if material { look.launcher_cover } else { 1. };
     let (cover, veil) = (look.tone.overlay.opacity(covers), look.fill.launcher);
@@ -91,16 +103,21 @@ fn grounds(high: Pixels, material: bool, cx: &App) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |window_bounds, (), window, _| {
-            let both = outlines(high)
+            #[cfg(windows)]
+            let bounds = window_outlines(high, window_bounds.size.width);
+            #[cfg(not(windows))]
+            let bounds = outlines(high);
+            let both = bounds
                 .map(|(bounds, round)| (bounds + window_bounds.origin, round))
                 .into_iter()
                 .filter(|(bounds, _)| bounds.size.height > px(0.));
-            let both: Vec<_> = both.collect();
-            for (bounds, round) in both.iter().copied() {
+            #[cfg(not(windows))]
+            for (bounds, round) in both.clone() {
                 window.paint_drop_shadows(bounds, round.into(), &shadow);
             }
-            for (key, (bounds, round)) in (1..).zip(both) {
-                window.paint_opening(key, bounds, round.into());
+            for (_key, (bounds, round)) in (1..).zip(both) {
+                #[cfg(not(windows))]
+                window.paint_opening(_key, bounds, round.into());
                 for tone in [cover, veil] {
                     if tone.a > 0. {
                         window.paint_quad(fill(bounds, tone).corner_radii(round));

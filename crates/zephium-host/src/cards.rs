@@ -2040,5 +2040,7 @@ async fn cold_profile_measurement() {
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{release_main_thread_host, stop_previews, WindowlessRelease};
+pub use zephium_engine::{
+    release_main_thread_host, stop_previews, CompositionQueue, WindowlessRelease,
+};
 pub use zephium_engine::{MainThreadDispatch, ViewConstruction};

@@ -3,6 +3,8 @@
 //! `zephium-system`, and what is Zephium's own is done by its owners, or by a
 //! window where only a window can.
 
+#[cfg(windows)]
+mod backdrop;
 mod beside;
 mod copied;
 mod deeds;
@@ -401,8 +403,10 @@ pub enum Asked {
     /// What they asked for takes them somewhere else.
     Away,
     /// It is light now, or dark.
+    #[cfg(target_os = "macos")]
     Look(bool),
     /// The piece below the line is so high from this frame on.
+    #[cfg(target_os = "macos")]
     Stands(gpui::Pixels),
 }
 impl EventEmitter<Asked> for Launcher {}
@@ -463,6 +467,8 @@ pub struct Launcher {
     foot: foot::Foot,
     /// The system lays its material under both pieces.
     material: bool,
+    #[cfg(windows)]
+    backdrop: Option<backdrop::Backdrop>,
     /// A word that is looked up in the computer's own dictionary.
     meaning: Option<meaning::Meaning>,
     /// The person is asked whether Zephium may paste for them.
@@ -492,6 +498,7 @@ pub struct Launcher {
     front: SharedString,
     announcer: Announcer,
     icons: icons::Icons,
+    #[cfg(target_os = "macos")]
     dark: bool,
     /// Whether the list may still change by itself: nothing was typed since
     /// it opened without knowing anything.
@@ -568,7 +575,9 @@ impl Launcher {
             holds: None,
             seen: beside::Seen::default(),
             foot: foot::Foot::default(),
-            material: true,
+            material: cfg!(target_os = "macos"),
+            #[cfg(windows)]
+            backdrop: None,
             meaning: None,
             stale: false,
             still: zephium_ui::tokens::ActiveLook::look(&**cx).reduce_motion,
@@ -589,6 +598,7 @@ impl Launcher {
             front: SharedString::default(),
             announcer: Announcer::default(),
             icons,
+            #[cfg(target_os = "macos")]
             dark: zephium_ui::tokens::ActiveLook::look(&**cx).is_dark(),
             knew: false,
             _subs: subs,

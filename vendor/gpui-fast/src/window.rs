@@ -2009,6 +2009,8 @@ impl Window {
         cx: &mut App,
     ) -> Result<Self> {
         let WindowOptions {
+            #[cfg(windows)]
+            windows_underlay,
             window_bounds,
             titlebar,
             focus,
@@ -2063,6 +2065,8 @@ impl Window {
         let mut platform_window = cx.platform.open_window(
             handle,
             WindowParams {
+                #[cfg(windows)]
+                windows_underlay,
                 window_bounds,
                 titlebar,
                 kind,
@@ -3852,6 +3856,13 @@ impl Window {
     pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.platform_window
             .set_background_appearance(background_appearance);
+    }
+
+    /// Changes when the renderer replaces the target above a caller's visuals.
+    /// Zero while the target cannot draw, or absent without composition.
+    #[cfg(windows)]
+    pub fn underlay_generation(&self) -> Option<u64> {
+        self.platform_window.underlay_generation()
     }
 
     /// Normal and highlighted system colours in high contrast.

@@ -10572,6 +10572,7 @@ dependencies = [
  "tokio",
  "url",
  "windows 0.61.3",
+ "windows-numerics 0.2.0",
  "windows-version",
  "wry",
  "zephium-canvas",

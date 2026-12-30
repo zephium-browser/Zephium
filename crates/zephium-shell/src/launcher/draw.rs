@@ -19,7 +19,7 @@ use zephium_ui::parts::{ButtonKind, Handler, Lead, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
-use super::{Asked, At, Launcher};
+use super::{At, Launcher};
 use crate::shell::creature::State;
 use crate::shell::over::commands::{self, Stand};
 
@@ -578,9 +578,12 @@ const NEAREST: gpui::ScrollStrategy = gpui::ScrollStrategy::Nearest;
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.look().is_dark();
-        if std::mem::replace(&mut self.dark, dark) != dark {
-            cx.emit(Asked::Look(dark));
+        #[cfg(target_os = "macos")]
+        {
+            let dark = cx.look().is_dark();
+            if std::mem::replace(&mut self.dark, dark) != dark {
+                cx.emit(super::Asked::Look(dark));
+            }
         }
         for gone in std::mem::take(&mut self.copied.gone) {
             cx.drop_image(gone, Some(window));
@@ -610,6 +613,14 @@ impl Render for Launcher {
             self.found_page(window, cx)
         };
         let high = self.stands(wanted, window, cx);
+        // The tint and what lies under it must agree in this frame.
+        #[cfg(windows)]
+        {
+            self.material = self
+                .backdrop
+                .as_mut()
+                .is_some_and(|backdrop| backdrop.lay(high, window, cx.look().launcher_cover));
+        }
         let line = self.line(cx);
         let leave = self.press(cx, |this, _, cx| this.close(cx));
         sheet(line, piece, high, self.material, leave, cx)

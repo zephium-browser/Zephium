@@ -241,8 +241,21 @@ async fn keys(panel: launcher::Panel, cx: &mut AsyncApp) -> anyhow::Result<()> {
     for round in 0..3 {
         println!("KEYS {round} {}", std::process::id());
         cx.update(|cx| panel.toggle(cx));
+        #[cfg(windows)]
+        let mut last = None;
         for _ in 0..15 {
             wait(100, cx).await;
+            #[cfg(windows)]
+            {
+                let material = cx.update(|cx| panel.material(cx));
+                if last != material {
+                    if let Some(on) = material {
+                        anyhow::ensure!(!on || std::env::var_os("ZEPHIUM_NO_MATERIAL").is_none());
+                        println!("  launcher material {on}");
+                    }
+                    last = material;
+                }
+            }
             let rows = cx.update(|cx| panel.rows(cx));
             let active = cx.update(|cx| cx.active_window() == panel.window());
             println!("  active {active} {:?}", rows.first());

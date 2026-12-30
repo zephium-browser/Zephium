@@ -1260,6 +1260,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn visibility(&self) -> WindowVisibility;
     fn is_hovered(&self) -> bool;
     fn background_appearance(&self) -> WindowBackgroundAppearance;
+
+    /// The current topmost composition target, if the window reserved a lower one.
+    #[cfg(windows)]
+    fn underlay_generation(&self) -> Option<u64> {
+        None
+    }
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
@@ -2878,6 +2884,10 @@ pub struct WindowOptions {
 
     /// Whether to render the window using the Display P3 color space on macOS.
     pub use_display_p3: bool,
+
+    /// Reserve the lower composition target for the caller and leave the HWND clear.
+    #[cfg(windows)]
+    pub windows_underlay: bool,
 }
 
 /// The variables that can be configured when creating a new window
@@ -2891,6 +2901,9 @@ pub struct WindowOptions {
 )]
 #[allow(missing_docs)]
 pub struct WindowParams {
+    #[cfg(windows)]
+    pub windows_underlay: bool,
+
     /// Whether the window opens windowed, maximized or fullscreen, and its
     /// bounds when windowed or restored.
     pub window_bounds: WindowBounds,
@@ -3013,6 +3026,8 @@ impl Default for WindowOptions {
             window_decorations: None,
             tabbing_identifier: None,
             use_display_p3: false,
+            #[cfg(windows)]
+            windows_underlay: false,
         }
     }
 }
