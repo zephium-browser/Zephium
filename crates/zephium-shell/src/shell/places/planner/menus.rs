@@ -175,6 +175,11 @@ impl Shell {
         self.open_menu(Subject::Task(menu), at, window, cx);
     }
 
+    /// The task that is open, wherever it was opened.
+    pub(in crate::shell) fn task_in_view(&self) -> Option<ResourceId> {
+        self.places.planner.open_task()
+    }
+
     fn close_task_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &self.menu {
             let flyout = menu.flyout.clone();
@@ -883,5 +888,68 @@ impl Shell {
                 })
                 .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A menu goes with what it is about: the side, the open task, the workspace.
+    #[test]
+    fn a_menu_of_a_task_goes_with_the_side_and_the_task() -> anyhow::Result<()> {
+        use crate::shell::{
+            bench::{run, Bench},
+            bind_keys, menu, tools,
+        };
+        run(|b| {
+            b.cx.update(bind_keys);
+            let menu = |b: &mut Bench| -> anyhow::Result<()> {
+                b.update(|s, w, cx| {
+                    s.show_tool(tools::Tool::Tasks, w, cx);
+                    let id = s.places.planner.rows()[0].id;
+                    if s.places.planner.open_task().is_none() {
+                        s.unfold(id, false, w, cx);
+                    }
+                })?;
+                b.settle(|_| true, |s| s.places.planner.open_task().is_some())?;
+                b.update(|s, w, cx| {
+                    let id = s.places.planner.rows()[0].id;
+                    let subject = menu::Subject::Task(TaskMenu::Priority(id));
+                    s.open_menu(subject, gpui::Point::default(), w, cx);
+                })?;
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.update(|s, _, cx| assert!(s.menu_subject(cx).is_some()))
+            };
+            let gone = |b: &mut Bench| -> anyhow::Result<()> {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                b.update(|s, _, cx| assert!(s.menu.is_none() && s.menu_subject(cx).is_none()))
+            };
+            b.update(|s, w, cx| {
+                s.show_tool(tools::Tool::Tasks, w, cx);
+                s.focus_line(At::Tasks, w, cx);
+                s.write_in_place("Call the bank", w, cx);
+                s.submit_plan(w, cx);
+            })?;
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 1)?;
+            const KEY: &str = if cfg!(windows) { "ctrl-h" } else { "cmd-y" };
+            let press = |b: &mut Bench| {
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse(KEY).unwrap(), cx)
+                })
+            };
+            menu(b)?;
+            press(b)?;
+            gone(b)?;
+            b.update(|s, _, _| assert_eq!(s.tools.tool, tools::Tool::History))?;
+            press(b)?;
+            gone(b)?;
+            menu(b)?;
+            b.update(|s, _, cx| s.fold_task(cx))?;
+            gone(b)?;
+            menu(b)?;
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+            gone(b)
+        })
     }
 }

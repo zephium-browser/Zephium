@@ -8,8 +8,9 @@ use zephium_ui::parts::sidebar::RowKey;
 use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
 
 use super::places::planner::who::Whose;
+use super::tools::Tool;
 use super::Shell;
-use crate::model::CardId;
+use crate::model::{CardId, WorkspaceId};
 
 /// What the menu is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,9 +39,22 @@ pub(super) enum Subject {
     Step(usize),
 }
 
+/// What a menu stands on. It goes with it, whatever takes it away: a key, a
+/// button, another window or an agent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ground {
+    workspace: Option<WorkspaceId>,
+    whole: Option<super::places::Panel>,
+    /// What the card at the left shows, for what lies in it.
+    card: Option<Tool>,
+    /// The task that is open, for what is asked about it.
+    task: Option<crate::model::ResourceId>,
+}
+
 /// The menu and what it was opened for last.
 pub(super) struct Pointed {
     subject: Subject,
+    ground: Ground,
     selected: Vec<CardId>,
     _selection: Option<gpui::Subscription>,
     pub(super) flyout: Entity<Flyout>,
@@ -97,11 +111,27 @@ impl Shell {
         });
         self.menu = Some(Pointed {
             subject,
+            ground: self.ground(subject),
             flyout,
             selected: cards,
             _selection: selection,
         });
         cx.notify();
+    }
+
+    fn ground(&self, subject: Subject) -> Ground {
+        // These lie in the middle or at the right, wherever the card is.
+        let apart = matches!(
+            subject,
+            Subject::Canvas | Subject::Extension(_) | Subject::Step(_)
+        );
+        let of_task = matches!(subject, Subject::Task(_));
+        Ground {
+            workspace: self.workspace(),
+            whole: self.places.open,
+            card: (!apart && self.card_out()).then_some(self.tools.tool),
+            task: self.task_in_view().filter(|_| of_task),
+        }
     }
 
     /// What the open menu is about.
@@ -131,6 +161,12 @@ impl Shell {
     ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let (subject, flyout) = (menu.subject, menu.flyout.clone());
+        if menu.ground != self.ground(subject) {
+            self.menu = None;
+            flyout.update(cx, |flyout, cx| flyout.close(window, cx));
+            return None;
+        }
+        let menu = self.menu.as_ref()?;
         let menu: Menu = match subject {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),

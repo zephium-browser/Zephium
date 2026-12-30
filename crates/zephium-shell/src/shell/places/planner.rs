@@ -287,6 +287,10 @@ impl Planner {
         self.opened(at).is_some()
     }
 
+    fn open_task(&self) -> Option<ResourceId> {
+        self.editor.as_ref().map(|e| e.task.id)
+    }
+
     /// The open task, where it was opened.
     fn opened(&self, at: At) -> Option<&Editor> {
         self.editor.as_ref().filter(|_| self.opened_at == at)
