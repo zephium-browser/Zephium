@@ -283,7 +283,8 @@ impl Shell {
     pub fn save_camera(&self, cx: &gpui::App) {
         let product = &self.store;
         let canvas = self.canvas.read(cx);
-        let camera = canvas.home().unwrap_or_else(|| canvas.camera());
+        // On its way somewhere, that is where they are to find it again.
+        let camera = canvas.heading();
         let value = m::Camera {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
