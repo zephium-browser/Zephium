@@ -1023,6 +1023,7 @@ impl Shell {
                         return;
                     };
                     let carried = &mut s.places.planner.carried;
+                    carried.at = event.event.position;
                     let here = event.bounds.contains(&event.event.position)
                         && ResourceId::from(*task) != id;
                     let there = Some((0, Some(id)));
@@ -1034,12 +1035,14 @@ impl Shell {
             )
             .on_drag(
                 Carry::Task(u128::from_be_bytes(id.bytes())),
-                move |_, _, _, cx| {
-                    let _ = owner.update(cx, |s, cx| s.carry_task(id, cx));
-                    cx.new(|_| Drag {
+                move |_, grip, _, cx| {
+                    let held = cx.new(|_| Drag {
                         title: title.clone(),
                         stand: mark,
-                    })
+                    });
+                    let view = held.clone().into();
+                    let _ = owner.update(cx, |s, cx| s.carry_task(id, view, grip, cx));
+                    held
                 },
             )
             .on_drop(cx.listener(move |s, d: &Carry, _, cx| {

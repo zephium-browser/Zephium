@@ -106,7 +106,9 @@ impl Shell {
                 (self.tasks_top(cx), list.into_any_element(), (0, 0))
             }
         };
+        let landing = self.landing(window, cx);
         self.tasks_frame(cx)
+            .children(landing)
             .gap(gpui::px(0.))
             .px(beside::pad())
             .size_full()

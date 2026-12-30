@@ -69,6 +69,7 @@ impl Shell {
                 .child(adding)
                 .children(self.days_over(cx))
         });
+        let landing = self.landing(window, cx);
         let aside = opened.and_then(|id| self.task_aside(id, part, window, cx));
         let body = if self.places.planner.rows().is_empty() {
             self.no_tasks(cx)
@@ -115,7 +116,8 @@ impl Shell {
             .w(wide)
             .child(head)
             .child(main)
-            .children(aside);
+            .children(aside)
+            .children(landing);
         self.tasks_frame(cx)
             .flex_row()
             .gap(space::s32())
@@ -211,7 +213,7 @@ impl Shell {
                 .right(-space::s24() * (1. - part))
                 .w(panel())
                 // The list has made its room by then.
-                .opacity(arrival(part, 0.5))
+                .opacity(arrival(part, 0.65))
                 .flex()
                 .flex_col()
                 .child(

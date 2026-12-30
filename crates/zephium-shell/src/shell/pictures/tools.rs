@@ -478,6 +478,21 @@ pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
     )?;
     shots.film("12-lands", 8)?;
     shots.take("13-landed")?;
+    // Onto a day of the week.
+    let from = middle(shots, "Call Leon about the proofs")?;
+    let day = middle(shots, "Choose the headphones")?;
+    let high = middle(shots, "Send the print estimate to Ada")?.y;
+    let day = gpui::point(day.x, high - zephium_ui::tokens::space::s32() * 3.6);
+    let step = zephium_ui::tokens::space::s8();
+    hand(shots, from, true)?;
+    carry(shots, from + gpui::point(step, step))?;
+    shots.rest()?;
+    carry(shots, day)?;
+    shots.film("15-day", 5)?;
+    shots.take("16-day")?;
+    hand(shots, day, false)?;
+    shots.film("17-day-takes", 6)?;
+    shots.take("18-day-took")?;
     open(shots, "Prepare the winter catalogue")?;
     shots.take("14-board-open")
 }
