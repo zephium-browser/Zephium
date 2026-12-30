@@ -1551,15 +1551,31 @@ impl Shell {
         );
     }
 
+    /// Gives the note that waits for it the keyboard. A card out of sight is
+    /// not drawn and could not hold it, so on the way there it waits on.
+    pub(crate) fn take_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focus_note else {
+            return;
+        };
+        if self.canvas.read(cx).travelling() {
+            return;
+        }
+        if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
+            self.focus_note = None;
+            note.update(cx, |n, cx| n.focus(window, cx));
+        }
+    }
+
     /// Leaves a note nothing was ever written in, which then goes again.
     pub(super) fn drop_fresh_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.fresh_note else {
             return false;
         };
         let note = self.notes.get(&id).map(|n| n.0.read(cx));
+        let coming = self.focus_note == Some(id);
         let left = match note {
-            Some(note) => note.is_written(window, cx) && note.is_empty(cx),
-            None => self.focus_note == Some(id),
+            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(cx),
+            None => coming,
         };
         if !left || self.place != Place::Canvas {
             return false;
@@ -1678,10 +1694,10 @@ impl Shell {
             }
             CardKind::Note(_) => {
                 self.go_to(id, cx);
-                if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
-                    note.update(cx, |n, cx| n.focus(window, cx));
+                self.focus_note = Some(id);
+                if self.notes.contains_key(&id) {
+                    self.take_note(window, cx);
                 } else {
-                    self.focus_note = Some(id);
                     self.read_card(id, window, cx);
                 }
             }
@@ -2010,6 +2026,11 @@ impl Shell {
                     || (id.is_none() && matches!(self.place, Place::Closing(_) | Place::Canvas))
                 {
                     self.arrived(id, window, cx);
+                }
+                // Somebody who turned to something else on the way keeps that.
+                let waits = self.focus_note.map(canvas_id);
+                if waits.is_some_and(|id| self.canvas.read(cx).selection.ids.contains(&id)) {
+                    self.take_note(window, cx);
                 }
                 // Looked at once it has been drawn at the nearness it came to.
                 cx.on_next_frame(window, |this, _, cx| this.rest_arrived(cx));
