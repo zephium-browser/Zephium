@@ -16,3 +16,9 @@ Steam, Vimeo and Xbox are each site's own public favicon or touch icon, taken
 from the site in December 2026 and scaled to 32 × 32 RGBA images. The
 PlayStation one is drawn in the white the site's icon uses on dark grounds.
 These marks identify the respective sites and belong to their owners.
+
+The marks of Business Insider, Crunchyroll, IMDb, Letterboxd, Nintendo, Prime
+Video, TIDAL and Tripadvisor are the icons of their publishers' own apps, as
+shown on the apps' public Google Play pages in December 2026 and scaled to
+32 × 32 RGBA images. The Nintendo one is that of the Nintendo Switch App.
+These marks identify the respective sites and belong to their owners.
