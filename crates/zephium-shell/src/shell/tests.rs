@@ -383,6 +383,56 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
     })
 }
 
+/// The engine sent them to its own page, and they closed it: the day is there
+/// again, not an empty canvas around a search nobody sees.
+#[test]
+fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
+    let page = "https://www.google.com/search?q=orchards";
+    run(|b| {
+        draw(b)?;
+        let (scope, revision) = b.update(|s, _, cx| {
+            assert!(s.shows_day() && s.only_day(cx));
+            s.store.scope()
+        })?;
+        // The host makes its card, as it does for every search.
+        let open = zephium_host::product::CanvasEdit::Intent(Intent::Open {
+            content: Open::Search("orchards".into()),
+            origin: Origin::Field,
+        });
+        let product = b.product.as_ref().unwrap();
+        let made = tokio::runtime::Handle::current().block_on(product.edit(scope, revision, open));
+        assert!(made.is_ok());
+        b.settle(|_| true, |s| s.cards().len() == 1)?;
+        b.update(|s, _, cx| {
+            let words = zephium_search::Request::new("orchards", zephium_search::Mode::Everything);
+            let empty = b"event: start\ndata: {\"search\":\"s\",\"expect\":[]}\n\nevent: done\ndata: {\"cost\":{}}\n\n";
+            let nothing = zephium_search::replay(words, [empty.as_slice()], |_| {}).unwrap();
+            let nothing = Arc::new(nothing);
+            let id = s.cards()[0].id;
+            s.begin_search(
+                search::Search {
+                    query: "orchards".into(),
+                    mode: search::Mode::Everything,
+                },
+                cx,
+            );
+            s.search.update(cx, |l, cx| l.fill(Some(id), nothing, cx));
+            s.leave_for_engine(page.parse().unwrap(), None, cx);
+        })?;
+        let opened = |s: &Shell| {
+            let mut cards = s.cards().iter();
+            s.cards().len() == 1 && cards.all(|c| matches!(c.kind, CardKind::Page(_)))
+        };
+        b.settle(|_| true, opened)?;
+        b.update(|s, _, _| {
+            let id = s.cards()[0].id;
+            s.enqueue(m::Ask::Remove(vec![id]));
+        })?;
+        b.settle(|_| true, |s| s.cards().is_empty())?;
+        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+    })
+}
+
 /// The launcher draws what the window under it shows. This window hears what
 /// the workspace answers in its own window all the same, and goes on hearing
 /// it when the other one has closed.

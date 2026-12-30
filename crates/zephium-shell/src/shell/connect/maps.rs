@@ -270,6 +270,11 @@ impl Shell {
         if self.store.link.sealed() {
             return;
         }
+        // It found nothing, so nothing of it stays on the canvas either.
+        let empty = self.search.read(cx).card();
+        if let Some(empty) = empty.filter(|id| self.card(*id).is_some()) {
+            self.enqueue(m::Ask::Remove(vec![empty]));
+        }
         self.search.update(cx, |l, cx| l.return_to_previous(cx));
         self.connected.map.current = self.search.read(cx).card();
         self.connected.map.asker = waits
