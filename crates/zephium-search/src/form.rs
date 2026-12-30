@@ -186,7 +186,7 @@ pub struct Form {
 }
 
 /// Which computer it would be for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Computer {
     Mac,
     Windows,
@@ -199,6 +199,17 @@ impl Computer {
         } else {
             Self::Mac
         }
+    }
+
+    /// Whether a text says it is for this one.
+    pub(crate) fn is_named(self, text: &str) -> bool {
+        says(text, self.words())
+    }
+
+    /// Whether it says for any at all, a phone too.
+    pub(crate) fn says_any(text: &str) -> bool {
+        const OTHERS: [&str; 5] = ["linux", "ios", "iphone", "ipad", "android"];
+        Self::Mac.is_named(text) || Self::Windows.is_named(text) || says(text, &OTHERS)
     }
 
     fn name(self) -> &'static str {
@@ -500,8 +511,42 @@ impl Sort {
     }
 }
 
+impl Sheet {
+    /// Whether its own page says where it is had for this computer, and none
+    /// of its parts does so far.
+    pub fn lacks_gets(&self, told: &crate::Told, on: Computer) -> bool {
+        let name = format!("Download for {}", on.name());
+        let is_told = told.gets.iter().any(|(of, _)| *of == on);
+        is_told && !self.jumps.iter().any(|jump| jump.name == name)
+    }
+
+    /// Takes that among its parts, in the place of what only leads to all of
+    /// them.
+    pub fn take_gets(&mut self, told: &crate::Told, on: Computer) {
+        let Some((_, url)) = told.gets.iter().find(|(of, _)| *of == on) else {
+            return;
+        };
+        let name = format!("Download for {}", on.name());
+        let thing = self.name.clone();
+        let own = |jump: &&mut Jump| {
+            let is_own = jump.at.is_none() && jump.note.is_none();
+            is_own && Part::of(&jump.name, &thing) == Some(Part::Download)
+        };
+        match self.jumps.iter_mut().find(own) {
+            Some(jump) => (jump.name, jump.url) = (name, url.clone()),
+            None => self.jumps.push(Jump {
+                id: format!("get {url}"),
+                name,
+                note: None,
+                url: url.clone(),
+                at: None,
+            }),
+        }
+    }
+}
+
 /// The part of its own site where it is had for this computer, and never for
-/// another. What nobody says for which it is, says no more than that.
+/// another. Where nobody says that it is for this one, there is none.
 fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
     let gets = |jump: &Jump| {
         let own = jump.at.is_none() && jump.note.is_none();
@@ -523,11 +568,8 @@ fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
     let jumps = sheet.jumps.iter().map(|jump| Some(&*jump.name));
     let words = [sheet.words.as_deref(), sheet.about.as_deref()].into_iter();
     let mut all = pages.chain(facts).chain(jumps).chain(words).flatten();
-    let words = match all.any(|text| names(text, on)) {
-        true => format!("Download for {}", on.name()),
-        false => "Download".to_owned(),
-    };
-    Some((i, words))
+    let is_named = all.any(|text| names(text, on));
+    is_named.then(|| (i, format!("Download for {}", on.name())))
 }
 
 impl Form {
