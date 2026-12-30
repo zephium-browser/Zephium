@@ -45,7 +45,7 @@ pub(in crate::shell) fn found(query: &str, rows: &[(&str, &str)]) -> anyhow::Res
     ))
 }
 
-const KETTLES: &[(&str, &str)] = &[
+pub(in crate::shell) const KETTLES: &[(&str, &str)] = &[
     ("one.example/a", "Descale it with vinegar"),
     ("two.example/b", "Citric acid for a kettle"),
     ("three.example/c", "How often to do it"),
@@ -381,6 +381,65 @@ fn a_picture_that_comes_moves_nothing() -> anyhow::Result<()> {
 }
 
 /// Where the films of the open search stand.
+/// Where the picture stands that its own page gives of itself.
+fn own_place(layer: &SearchLayer) -> Option<Rect> {
+    let mut spots = layer.laid.spots.iter();
+    spots.find_map(|(spot, _, r)| matches!(spot, Spot::Own).then_some(*r))
+}
+
+#[test]
+fn its_own_picture_has_a_place_before_it_comes_and_none_if_it_does_not() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        // An engine has a small one, which stands there when there is no other.
+        pictured(layer, 1, Some(200), cx)?;
+        let site: url::Url = "https://tower.example/".parse()?;
+        let picture = zephium_search::Picture {
+            url: site.join("shared.png")?,
+            width: None,
+            height: None,
+            shape: None,
+        };
+        let told = zephium_search::Told {
+            picture: Some(picture),
+            words: vec![zephium_search::Passage::Words("The tower.".into())],
+            ..Default::default()
+        };
+        let mut own = 0;
+        if let Some(now) = &mut layer.now {
+            let mut sheet = (*now.row.sheet).clone();
+            sheet.official = true;
+            let page = &mut sheet.pages[0];
+            own = key(page.url.as_str());
+            page.door = Some(zephium_search::Door {
+                url: site,
+                is_sure: true,
+            });
+            now.row.sheet = Arc::new(sheet);
+        }
+        layer.lay(cx);
+        assert!(own_place(layer).is_none() && shots(layer).len() == 1);
+        layer.hears(own, Some(told.clone()), true, cx);
+        let kept = own_place(layer);
+        assert!(kept.is_some());
+        let image = image::RgbaImage::from_fn(1200, 630, |x, y| {
+            image::Rgba([(x % 251) as u8, (y % 241) as u8, 90, 255])
+        });
+        let ready = reads::Ready::new(Arc::new(crate::media::render(image)));
+        let read = told::Pictured {
+            picture: Some(ready),
+            mark: None,
+        };
+        layer.sees(own, read, cx);
+        assert_eq!(own_place(layer), kept);
+        // None that can be shown: the place goes to the other one.
+        layer.hears(own, Some(told), true, cx);
+        assert_eq!(own_place(layer), kept);
+        layer.sees(own, Default::default(), cx);
+        assert!(own_place(layer).is_none() && shots(layer).len() == 1);
+        Ok(())
+    })
+}
+
 fn films(layer: &SearchLayer) -> Vec<Rect> {
     let spots = layer.laid.spots.iter();
     spots
@@ -597,6 +656,13 @@ impl SearchLayer {
     pub(in crate::shell) fn first_page(&self) -> Option<(String, String)> {
         let page = self.sheet()?.pages.first()?;
         Some((page.title.clone(), page.url.to_string()))
+    }
+
+    /// Presses the line of the last one that was folded.
+    pub(in crate::shell) fn open_past(&mut self, cx: &mut Context<Self>) {
+        if let Some(last) = self.laid.folded.last().map(|folded| folded.at) {
+            self.press(Spot::Past(last), cx);
+        }
     }
 
     pub(in crate::shell) fn all_pressable(&self) -> Vec<String> {

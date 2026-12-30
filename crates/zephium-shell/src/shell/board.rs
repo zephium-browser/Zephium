@@ -160,6 +160,8 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
+    /// What lies in the line of a folded search and is drawn there.
+    pub tucked: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
     pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
     /// Pages a run has open and has found nothing on yet.
@@ -264,6 +266,7 @@ impl Board {
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            tucked: HashSet::new(),
             devices: Default::default(),
             interruptions: Default::default(),
             unread: HashSet::new(),
@@ -808,7 +811,8 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        let Some(face) = board.faces.get(&id).filter(|_| !board.waits) else {
+        let drawn = !board.waits && !board.tucked.contains(&id);
+        let Some(face) = board.faces.get(&id).filter(|_| drawn) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
@@ -836,8 +840,9 @@ impl Cards for Painter {
 
     fn over(&self, frame: &CardFrame, cx: &mut App) -> Option<AnyElement> {
         let board = self.board.borrow();
-        let face = board.faces.get(&CardId::from(frame.id))?;
-        if board.waits {
+        let id = CardId::from(frame.id);
+        let face = board.faces.get(&id)?;
+        if board.waits || board.tucked.contains(&id) {
             return None;
         }
         face::over(frame, face, &board, cx)

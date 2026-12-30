@@ -625,8 +625,12 @@ impl Shell {
         .detach();
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
-            let canvas = canvas.clone();
-            cx.new(|cx| search::SearchLayer::new(canvas, cx))
+            let (canvas, board) = (canvas.clone(), board.clone());
+            cx.new(|cx| {
+                let mut layer = search::SearchLayer::new(canvas, cx);
+                layer.board = Some(board);
+                layer
+            })
         };
         subs.push(cx.subscribe_in(
             &search,
@@ -1233,6 +1237,8 @@ impl Shell {
             .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
+        let tucked = self.search.read(cx).tucked().collect();
+        self.board.borrow_mut().tucked = tucked;
         // Once a page is closed all of it is seen again, as before it came.
         let is_back = self.search.update(cx, |l, _| l.take_back());
         if is_back && self.place == Place::Canvas && self.is_at_rest(cx) {
@@ -1938,14 +1944,46 @@ impl Shell {
             }
             Place::Closing(_) => {}
             Place::Canvas => {
-                let c = self.canvas.read(cx);
                 let mut ids = self.canvas_selection(cx);
                 if ids.is_empty() {
-                    ids.extend(c.selection.focus.map(CardId::from));
+                    ids.extend(self.canvas.read(cx).selection.focus.map(CardId::from));
+                }
+                if ids.is_empty() && self.close_beside(window, cx) {
+                    return;
                 }
                 self.remove(ids, window, cx);
             }
         }
+    }
+
+    /// The page that lies open beside its search, while the canvas is in front.
+    pub(super) fn page_beside(&self, cx: &gpui::App) -> Option<CardId> {
+        let is_free = self.place == Place::Canvas && self.places.open.is_none();
+        let (card, _) = self.search.read(cx).seated().filter(|_| is_free)?;
+        // One that lies out of view is not what they mean.
+        let there = self.canvas.read(cx).shown(canvas_id(card))?;
+        let seen = self.canvas.read(cx).heading();
+        let seen = seen.visible(self.area().view);
+        let middle = Rect {
+            origin: there.center(),
+            size: Point::new(1., 1.),
+        };
+        seen.overlaps(middle).then_some(card)
+    }
+
+    /// It goes back into what it was opened from.
+    pub(super) fn close_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(card) = self.page_beside(cx) else {
+            return false;
+        };
+        if self.navigation.closing.contains(&card) {
+            return true;
+        }
+        if self.board.borrow().in_use == Some(card) {
+            self.use_here(None, window, cx);
+        }
+        self.remove(vec![card], window, cx);
+        true
     }
 
     fn redo(&mut self) {

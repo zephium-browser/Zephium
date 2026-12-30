@@ -576,8 +576,52 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
+        self.tucked_pages(sight, &mut out, cx);
         out.extend(self.moving_page(sight, cx));
         out
+    }
+
+    /// The pages in the lines of the folded searches. They go under the field
+    /// with their line, so they are drawn with it.
+    fn tucked_pages(&self, sight: &Sight, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let Some(board) = &self.board else { return };
+        for &card in &self.laid.tucked {
+            let id = crate::shell::canvas_id(card);
+            let Some(place) = self.canvas.read(cx).shown(id) else {
+                continue;
+            };
+            let at = sight.at(place);
+            let clear = clear_of_field(at);
+            if clear <= 0. || !sight.seen.overlaps(place) {
+                continue;
+            }
+            let Some(page) = crate::shell::board::face::Seen::of(card, &board.borrow()) else {
+                continue;
+            };
+            let (near, look) = (sight.camera.zoom(), sight.look);
+            // So small, a picture says it without a frame.
+            let picture = page.picture.clone().filter(|_| place.size.x < 180.);
+            let corner = match picture {
+                Some(_) => zephium_ui::tokens::radius::badge(),
+                None => zephium_ui::tokens::radius::card(),
+            };
+            let corner = sight.scale.of(corner);
+            let paint = move |at, _: (), w: &mut Window, cx: &mut gpui::App| match picture {
+                Some(picture) => {
+                    let all = gpui::Corners::all(corner);
+                    crate::shell::paint::cover(w, at, all, picture)
+                }
+                None => page.paint(at, near, &look, w, cx),
+            };
+            let page = gpui::canvas(|_, _, _| (), paint).size_full();
+            let page = lifted(corner, &sight.look).size_full().child(page);
+            out.push(
+                placed(div(), at)
+                    .opacity(clear)
+                    .child(page)
+                    .into_any_element(),
+            );
+        }
     }
 
     /// The page that was closed goes back to what it was opened from, as it

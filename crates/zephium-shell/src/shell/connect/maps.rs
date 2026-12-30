@@ -636,7 +636,7 @@ impl Shell {
 
     /// Makes a card of something that was found. It stays tied to what it
     /// came from, wherever its page goes.
-    fn save_result(
+    pub(in crate::shell) fn save_result(
         &mut self,
         search: p::CardId,
         key: u64,
@@ -688,6 +688,11 @@ impl Shell {
                 self.touch(page);
                 self.search.update(cx, |l, cx| l.put_beside(page, cx));
                 self.show_search(cx);
+                // What was just opened is what the keys mean.
+                self.canvas
+                    .update(cx, |canvas, _| canvas.selection = Default::default());
+                self.board.borrow_mut().in_use = Some(page);
+                self.pages.borrow_mut().focus(page, w, cx);
             }
             search::Wish::Keep | search::Wish::Lay(_) | search::Wish::Beside => {}
         }

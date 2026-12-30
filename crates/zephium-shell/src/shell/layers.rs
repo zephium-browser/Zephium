@@ -16,6 +16,8 @@ pub(super) enum Layer {
     Card,
     /// A page used where it lies on the canvas.
     InUse,
+    /// A page that was opened beside its search.
+    Beside,
     /// The steps of a search, or one of them by itself.
     Steps,
     Reading,
@@ -70,6 +72,7 @@ impl Shell {
             when(self.writes_aside(window, cx), Layer::Aside),
             when(writes || self.card_over(), Layer::Card),
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
+            when(self.page_beside(cx).is_some(), Layer::Beside),
             when(steps, Layer::Steps),
             when(reads, Layer::Reading),
             when(self.front.find.is_some(), Layer::Find),
@@ -152,6 +155,7 @@ impl Shell {
             Layer::Card if self.places.open.is_some() => return false,
             Layer::Card => self.return_focus(window, cx),
             Layer::InUse => self.use_here(None, window, cx),
+            Layer::Beside => return self.close_beside(window, cx),
             Layer::Steps => {
                 return self
                     .search

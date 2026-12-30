@@ -62,7 +62,7 @@ pub const BESIDE: f32 = 40.;
 /// and only their lines end earlier.
 pub const SLIM: f32 = 400.;
 /// Around the search that is open.
-const AROUND: f32 = 32.;
+pub const AROUND: f32 = 32.;
 
 /// How wide the parts of a search are. All searches share it, so each lies
 /// exactly under the last, and all stand whole at their natural size.

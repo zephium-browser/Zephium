@@ -218,8 +218,8 @@ impl SearchLayer {
                 opened.push((title, page.mark.clone()));
             }
         }
-        let seated = both()
-            .any(|row| self.note_of(row).is_some() || self.opened_from(row).any(|p| !p.placed));
+        let seated = both().flat_map(|row| self.opened_from(row));
+        let seated = seated.filter(|page| !page.placed).count();
         let noted = both().any(|row| row.cards.iter().any(|c| self.notes.contains_key(c)));
         let said = row.sheet.in_short().unwrap_or_default();
         let (name, said) = match twin.and_then(|twin| self.names_of(i, twin)) {
@@ -243,7 +243,7 @@ impl SearchLayer {
             },
             time: row.time(),
             follows: follows.is_some(),
-            taken: if seated { self.seats_width() } else { 0. },
+            taken: Self::thumbs(seated),
             shelf: Shelf {
                 open: false,
                 over: self.over == Some(Spot::Past(i)),

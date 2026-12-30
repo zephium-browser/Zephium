@@ -23,14 +23,14 @@ const OVER: f32 = 64.;
 /// One of the others, and each of them once their search is folded.
 const SEAT: Point = Point::new(112., 84.);
 const SEAT_GAP: f32 = 8.;
+/// The same in the line of a folded search.
+const THUMB: Point = Point::new(60., 40.);
+const THUMB_GAP: f32 = 6.;
 /// A note has words, so it takes the place of two of them, and more under an
 /// open search.
-const NOTE: Point = Point::new(2. * SEAT.x + SEAT_GAP, 96.);
 const OPEN_NOTE: Point = Point::new(320., 168.);
 /// More than these lie on the last one.
 const SEATS: usize = 3;
-/// What the words of a folded search need beside them.
-const WORDS: f32 = 200.;
 /// How far the plain ground reaches beyond the words.
 const CLEAR: f32 = 48.;
 /// How many other times two sides met are told of.
@@ -255,6 +255,9 @@ pub(super) fn fades(passed: f32) -> (f32, f32) {
 #[derive(Default)]
 pub(super) struct Laid {
     pub folded: Vec<Folded>,
+    /// The pages that lie small in their lines, and the notes there.
+    pub tucked: Vec<CardId>,
+    noted: Vec<CardId>,
     /// The line for the days before, and how many searches it stands for.
     pub earlier: Option<(Rect, usize)>,
     /// The open search: its corner and what stands around that.
@@ -1084,6 +1087,8 @@ impl SearchLayer {
             (Rect::new(-model::PAD, top, 320., EARLIER), count)
         });
         self.laid.folded.clear();
+        self.laid.tucked.clear();
+        self.laid.noted.clear();
         self.laid.open = None;
         self.laid.seats.clear();
         let mut heights = lines[usize::from(count > 0)..].iter().map(|l| l.height);
@@ -1097,33 +1102,27 @@ impl SearchLayer {
                 continue;
             }
             let rect = Rect::new(-model::PAD, top, width + 2. * model::PAD, height);
-            // On the side where they lay open.
-            let left = width - self.seats_width();
             let twin = self.twin(i);
             let rows = || {
                 let rows = [Some(i), twin].into_iter().flatten();
                 rows.map(|i| &self.trail[i])
             };
-            let y = top + (height - SEAT.y) / 2.;
-            let note = rows().find_map(|row| self.note_of(row));
+            let left = self.strip(i, follows, Scale(1.));
+            let left = rect.origin.x + left.map_or(0., |strip| strip.pages(cx));
+            let y = top + (height - THUMB.y) / 2.;
             let pages = rows().flat_map(|row| self.opened_from(row));
-            let pages: Vec<_> = pages.filter(|p| !p.placed).map(|p| p.card).collect();
-            // With little room and a page beside it a note has one place.
-            let most = self.seats_there();
-            let wide = if most == SEATS || pages.is_empty() {
-                2
-            } else {
-                1
-            };
-            let from = note.map_or(0, |_| wide);
-            let pages = pages.into_iter().enumerate().map(|(n, card)| {
-                let x = left + (SEAT.x + SEAT_GAP) * (from + n).min(most - 1) as f32;
-                (card, Rect::new(x, y, SEAT.x, SEAT.y))
+            let pages = pages.filter(|p| !p.placed).enumerate().map(|(n, page)| {
+                let x = left + (THUMB.x + THUMB_GAP) * n.min(SEATS - 1) as f32;
+                (page.card, Rect::new(x, y, THUMB.x, THUMB.y))
             });
-            let size = if wide == 2 { NOTE } else { SEAT };
-            let note = note.map(|card| (card, Rect::new(left, y, size.x, size.y)));
-            let seats: Vec<(CardId, Rect)> = note.into_iter().chain(pages).collect();
-            self.laid.seats.extend(seats);
+            let pages: Vec<(CardId, Rect)> = pages.collect();
+            // A note is told of in words.
+            let note = rows().find_map(|row| self.note_of(row));
+            let note = note.map(|card| (card, Rect::new(left, y, THUMB.x, THUMB.y)));
+            self.laid.tucked.extend(pages.iter().map(|(card, _)| *card));
+            self.laid.noted.extend(note.iter().map(|(card, _)| *card));
+            self.laid.seats.extend(note);
+            self.laid.seats.extend(pages);
             self.laid.folded.push(Folded {
                 at: i,
                 follows,
@@ -1213,21 +1212,17 @@ impl SearchLayer {
         self.laid.seats.extend(hidden);
     }
 
-    /// How much of the end of a folded search its pages take.
-    pub(super) fn seats_width(&self) -> f32 {
-        let most = self.seats_there();
-        let least = most as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
-        if most == SEATS {
-            self.breadth.side.max(least)
-        } else {
-            least
+    /// How much room `many` pages take in the line of a folded search.
+    pub(super) fn thumbs(many: usize) -> f32 {
+        match many.min(SEATS) {
+            0 => 0.,
+            many => many as f32 * (THUMB.x + THUMB_GAP) - THUMB_GAP,
         }
     }
 
-    /// How many of them stand beside each other there.
-    fn seats_there(&self) -> usize {
-        let room = self.breadth.whole - WORDS + SEAT_GAP;
-        ((room / (SEAT.x + SEAT_GAP)) as usize).clamp(2, SEATS)
+    /// What lies in a folded search and is drawn with it.
+    pub(in crate::shell) fn tucked(&self) -> impl Iterator<Item = CardId> + '_ {
+        self.laid.tucked.iter().chain(&self.laid.noted).copied()
     }
 
     /// Where the ground of the canvas is plain, so that nothing stands between
@@ -1635,6 +1630,19 @@ impl SearchLayer {
         ))
     }
 
+    /// The room that takes over what is asked now.
+    pub(super) fn line_over(&self) -> f32 {
+        let (open, today) = (self.trail.len(), rows::today());
+        let order = self.in_order();
+        let end = order.iter().position(|(i, _)| *i == open).unwrap_or(0);
+        let strip = order[..end].iter().rev().find_map(|&(i, first)| {
+            let row = self.trail.get(i)?;
+            let shown = !self.is_told_of(i) && (!row.is_before(today) || self.has_opened(row));
+            self.strip(i, first, Scale(1.)).filter(|_| shown)
+        });
+        strip.map_or(0., |strip| strip.height() + model::AROUND)
+    }
+
     /// How far over the open one the line before it begins, so it is clear
     /// that the last search is still there.
     pub(in crate::shell) fn line_before(&self) -> Option<f32> {
@@ -1651,7 +1659,7 @@ impl SearchLayer {
             .map(|r| r.origin.y)
             .reduce(f32::max)?;
         // One that lies further off is not of this day.
-        Some(top - line).filter(|over| *over <= 80.)
+        Some(top - line).filter(|over| *over <= 90.)
     }
 
     /// The person has begun to look around in it.

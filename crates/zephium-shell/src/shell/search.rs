@@ -299,6 +299,8 @@ pub struct SearchLayer {
     opened: HashMap<CardId, Vec<Opened>>,
     /// The one that was looked at last lies beside the list.
     front: Option<CardId>,
+    /// What the cards of the canvas show.
+    pub(super) board: Option<std::rc::Rc<std::cell::RefCell<super::board::Board>>>,
     /// How it was seen last, for its way back.
     pub(super) page_seen: Option<super::board::face::Seen>,
     /// The same of one that has just come.
@@ -355,6 +357,7 @@ impl SearchLayer {
             icons: Default::default(),
             opened: HashMap::new(),
             front: None,
+            board: None,
             page_seen: None,
             page_comes: None,
             taken: Vec::new(),

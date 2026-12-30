@@ -686,9 +686,11 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let loads = face.kind == Kind::Page && board.loading.contains(&id);
     let run = board.runs.get(&id);
     let used = board.in_use == Some(id);
+    // One beside its search is used as it is.
+    let beside = board.seated.iter().any(|(card, _)| *card == id);
     let tools = face.kind == Kind::Page
         && plan.head >= size::badge()
-        && (used || frame.over && run.is_none());
+        && (used && !beside || frame.over && run.is_none());
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
     let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
     let devices = board.devices.get(&id);
@@ -759,7 +761,10 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
             let ground = div().flex_none().bg(look.tone.raised).pl(space::s8());
             ground.child(MakerMark::new(*maker).size(plan.mark()))
         }))
-        .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
+        .children(tools.then(|| {
+            let used = (!beside).then_some(used);
+            tools_for(id, used, plan.head, board, &look)
+        }))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);
             div()
@@ -805,7 +810,13 @@ fn identical_device_marks_on_different_cards_have_distinct_parents() {
 }
 
 /// Using the page where it lies, or opening it whole.
-fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -> impl IntoElement {
+fn tools_for(
+    id: CardId,
+    used: Option<bool>,
+    high: Pixels,
+    board: &Board,
+    look: &Look,
+) -> impl IntoElement {
     let on = |act: fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>)| {
         let shell = board.shell.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -822,15 +833,15 @@ fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -
         // The card's name goes on under it.
         .bg(look.tone.raised)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
+        .children(used.map(|used| {
             Button::new("use", if used { "Done" } else { "Use here" })
                 .kind(ButtonKind::Bare)
                 .size(ButtonSize::Small)
                 .on_press(on(|this, id, window, cx| {
                     let used = this.board.borrow().in_use == Some(id);
                     this.use_here((!used).then_some(id), window, cx)
-                })),
-        )
+                }))
+        }))
         .child(
             Button::icon("open", Sign::Whole, "Open")
                 .size(ButtonSize::Small)
