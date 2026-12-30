@@ -21,6 +21,9 @@ pub enum Passage {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Told {
     pub picture: Option<Picture>,
+    /// The mark of the site it is on, larger than an engine has it.
+    #[serde(default)]
+    pub mark: Option<url::Url>,
     pub by: Option<String>,
     pub when: Option<String>,
     pub words: Vec<Passage>,
@@ -60,6 +63,7 @@ impl Pictures {
                     height: None,
                     shape: None,
                 }),
+                mark: glance.icon.map(|url| *url),
                 by: glance.author,
                 when: glance
                     .published

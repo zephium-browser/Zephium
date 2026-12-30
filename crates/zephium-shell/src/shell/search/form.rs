@@ -15,9 +15,9 @@ use zephium_host::cards::runs::regional;
 use zephium_search::form::{At, Computer, Does, Form, Kind, Large, Sort};
 use zephium_search::{Clip, Page};
 use zephium_ui::parts::found::{
-    day_line, width, Chip, ClipCard, Facts, Foot, Limb, Line, Loud, Named, Part, Passage, Press,
-    Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing, Standings, Still,
-    Tile, VersusRow, Way, Words,
+    day_line, width, Chip, ClipCard, Crest, Facts, Foot, Limb, Line, Loud, Named, Part, Passage,
+    Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social, Standing, Standings,
+    Still, Tile, VersusRow, Way, Words,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::text;
@@ -443,7 +443,7 @@ impl SearchLayer {
                 let end = width(&answer.words, answer.step, cx).min(frame.left);
                 (end, f32::from(answer.step.line) / 2.)
             }
-            None => self.named(sheet, frame, one).end(cx),
+            None => self.named(&form, sheet, frame, one).end(cx),
         };
         let rows = |limb: &Limbed| Rows {
             rows: limb.rows.iter().map(|row| row.high).collect(),
@@ -492,14 +492,14 @@ impl SearchLayer {
         out
     }
 
-    fn named(&self, sheet: &Sheet, frame: Frame, scale: Scale) -> Named {
+    fn named(&self, form: &Form, sheet: &Sheet, frame: Frame, scale: Scale) -> Named {
         let name = match &sheet.said {
             Some(said) if said.meanings.is_empty() => said.asked.clone().into(),
             _ => self.name_of_now(sheet),
         };
         Named {
             name,
-            icon: self.own_icon(sheet),
+            crest: self.crest(form, sheet),
             tight: frame.tight,
             wide: frame.left,
             scale,
@@ -549,7 +549,7 @@ impl SearchLayer {
             block(&mut out, 2., Told::Answer);
             block(&mut out, 8., Told::Note);
         } else {
-            let named = self.named(sheet, frame, one).height(cx);
+            let named = self.named(form, sheet, frame, one).height(cx);
             let over = air(&out, if frame.tight { 18. } else { 26. });
             out.push(Block::told(over, left, named, Told::Name));
         }
@@ -1717,8 +1717,15 @@ impl SearchLayer {
         let (form, frame) = (&formed.form, formed.frame);
         Some(match told {
             Told::Name if form.sort.is_one() => {
-                let mut named = self.named(sheet, frame, scale);
-                named.icon = named.icon.map(|icon| self.icons.tune(icon, look.is_dark()));
+                let mut named = self.named(form, sheet, frame, scale);
+                named.crest = named.crest.map(|crest| {
+                    let tuned = |icon| self.icons.tune(icon, look.is_dark());
+                    match crest {
+                        Crest::Whole(icon, seen) => Crest::Whole(tuned(icon), seen),
+                        Crest::Small(icon) => Crest::Small(tuned(icon)),
+                        Crest::Coming => Crest::Coming,
+                    }
+                });
                 named.into_any_element()
             }
             Told::Name => {

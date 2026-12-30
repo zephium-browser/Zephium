@@ -212,7 +212,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
 fn leads(
     name: &str,
     subject: &Subject,
-) -> Vec<(zephium_search::Page, zephium_search::Told, Looks)> {
+) -> Vec<(zephium_search::Page, zephium_search::Told, Looks, Looks)> {
     let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
         return Vec::new();
     };
@@ -250,7 +250,8 @@ fn leads(
         if let Some(told) = told {
             let url = told.picture.iter().map(|picture| picture.url.clone());
             let looks = pictures_at(name, url.collect(), 1280);
-            out.push((page, told, looks));
+            let marks = pictures_at(name, told.mark.iter().cloned().collect(), 192);
+            out.push((page, told, looks, marks));
         }
     }
     out
@@ -338,9 +339,9 @@ pub(in crate::shell) fn show(
         s.fill_map(card, prepared, cx);
         s.search.update(cx, |layer, cx| {
             layer.finish(None, cx);
-            for (page, told, image) in leads {
-                let image = image.into_iter().next().map(|(_, image)| image);
-                layer.prime_told(&page, told, image, cx);
+            for (page, told, image, mark) in leads {
+                let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
+                layer.prime_told(&page, told, image, mark, cx);
             }
         });
     })?;

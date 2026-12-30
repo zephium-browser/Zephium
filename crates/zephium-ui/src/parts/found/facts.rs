@@ -160,7 +160,7 @@ fn sourced(
         return value.into_any_element();
     };
     let step = f32::from(text::label().line);
-    let mark = site_mark(whose.icon, &whose.name, Facts::SIGN, look, s);
+    let mark = site_mark(whose.icon, Facts::SIGN, look, s);
     let mark = div()
         .flex_none()
         .mt(s.at((step - Facts::SIGN) / 2.))

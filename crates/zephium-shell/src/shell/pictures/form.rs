@@ -459,10 +459,9 @@ fn piece(v: &Value, z: f32, look: &Look) -> AnyElement {
         }
         "mark" => {
             let side = num(&v["side"]).unwrap_or(16.);
-            let name = v["name"].as_str().unwrap_or_default();
             own()
                 .flex_none()
-                .child(site_mark(icon(&v["src"]), name, side, look, s))
+                .child(site_mark(icon(&v["src"]), side, look, s))
                 .into_any_element()
         }
         "face" => {

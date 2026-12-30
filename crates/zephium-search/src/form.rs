@@ -4,6 +4,7 @@
 //! Pure: the same sheet always takes the same form.
 
 use crate::answers::PanelKind;
+use crate::part::Part;
 use crate::sheet::{is_book, is_posts, Clip, Jump, Page, Sheet};
 use crate::words::joined;
 use url::Url;
@@ -199,11 +200,19 @@ impl Computer {
             Self::Mac
         }
     }
-    /// The shop of programs that comes with it.
-    fn shop(self) -> &'static str {
+
+    fn name(self) -> &'static str {
         match self {
-            Self::Mac => "apps.apple.com",
-            Self::Windows => "apps.microsoft.com",
+            Self::Mac => "Mac",
+            Self::Windows => "Windows",
+        }
+    }
+
+    /// What a text names it by.
+    fn words(self) -> &'static [&'static str] {
+        match self {
+            Self::Mac => &["mac", "macos", "osx", "macbook"],
+            Self::Windows => &["windows", "win"],
         }
     }
 }
@@ -491,7 +500,44 @@ impl Sort {
     }
 }
 
+/// The part of its own site where it is had for this computer, and never for
+/// another. What nobody says for which it is, says no more than that.
+fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
+    let gets = |jump: &Jump| {
+        let own = jump.at.is_none() && jump.note.is_none();
+        // "Windows" alone is the part for Windows.
+        let alone = on
+            .words()
+            .iter()
+            .any(|word| jump.name.eq_ignore_ascii_case(word));
+        own && (alone || Part::of(&jump.name, &sheet.name) == Some(Part::Download))
+    };
+    let every = [Computer::Mac, Computer::Windows];
+    let names = |text: &str, on: Computer| says(text, on.words());
+    let is_for = |text: &str| names(text, on) || !every.into_iter().any(|of| names(text, of));
+    let own = sheet.jumps.iter();
+    let i = own.enumerate().find(|(_, j)| gets(j) && is_for(&j.name))?.0;
+    let pages = sheet.pages.iter();
+    let pages = pages.flat_map(|page| [Some(&*page.title), page.text.as_deref()]);
+    let facts = sheet.facts.iter().map(|(_, value)| Some(&**value));
+    let jumps = sheet.jumps.iter().map(|jump| Some(&*jump.name));
+    let words = [sheet.words.as_deref(), sheet.about.as_deref()].into_iter();
+    let mut all = pages.chain(facts).chain(jumps).chain(words).flatten();
+    let words = match all.any(|text| names(text, on)) {
+        true => format!("Download for {}", on.name()),
+        false => "Download".to_owned(),
+    };
+    Some((i, words))
+}
+
 impl Form {
+    /// The page whose mark it goes by: what is used and who makes it are known
+    /// by one, a person or a tower is not.
+    pub fn crest(&self) -> Option<usize> {
+        let has = matches!(self.sort, Sort::App | Sort::Company | Sort::Game);
+        self.own.filter(|_| has)
+    }
+
     pub fn of(sheet: &Sheet, on: Computer) -> Self {
         let sort = Sort::of(sheet);
         let host = |url: &Url| {
@@ -760,28 +806,10 @@ impl Form {
             let host = host.strip_prefix("www.").unwrap_or(host);
             act(Does::Open, At::Page(own), format!("Open {host}"));
         }
-        // Whatever is there for this computer, and never for another.
-        if matches!(self.sort, Sort::App | Sort::Game) {
-            let part = sheet.jumps.iter().position(|jump| {
-                jump.at.is_none() && says(&jump.name, &["download", "downloads", "install"])
-            });
-            let shop = sheet.pages.iter().position(|page| {
-                let is_for = |text: &str| match on {
-                    Computer::Windows => true,
-                    Computer::Mac => says(text, &["mac", "macos"]),
-                };
-                host(page) == on.shop()
-                    && is_for(&format!(
-                        "{} {}",
-                        page.title,
-                        page.text.as_deref().unwrap_or_default()
-                    ))
-            });
-            match (part, shop) {
-                (Some(i), _) => act(Does::Get, At::Jump(i), "Get it".to_owned()),
-                (None, Some(i)) => act(Does::Get, At::Page(i), "Get it".to_owned()),
-                _ => {}
-            }
+        if matches!(self.sort, Sort::App | Sort::Game)
+            && let Some((i, words)) = download(sheet, on)
+        {
+            act(Does::Get, At::Jump(i), words);
         }
         if self.sort == Sort::Game {
             let shop = sheet.pages.iter().position(|page| self::on(page, &PLAYS));
@@ -827,7 +855,7 @@ impl Form {
         if self.sort == Sort::Place && says(about, &TOWNS) && sheet.hours.is_none() {
             self.turns = vec![
                 ("Weather", format!("weather {name}")),
-                ("Time there", format!("time in {name}")),
+                ("Local time", format!("time in {name}")),
                 ("Things to do", format!("things to do in {name}")),
                 ("Restaurants", format!("restaurants in {name}")),
                 ("Hotels", format!("hotels in {name}")),
@@ -893,7 +921,7 @@ impl Form {
             }
             Kind::Read => {
                 match self.sort {
-                    Sort::Ware => "Tests and shops",
+                    Sort::Ware => "Reviews and shops",
                     _ => "Read more",
                 }
                 .clone_into(&mut name);
@@ -915,12 +943,12 @@ impl Form {
             Kind::Turns => {
                 name = match self.sort {
                     Sort::Place => format!("In {}", sheet.name),
-                    _ => "Look up".to_owned(),
+                    _ => format!("More on {}", sheet.name),
                 };
                 (0..self.turns.len()).map(At::Turn).collect()
             }
             Kind::Cast => {
-                "With".clone_into(&mut name);
+                "Cast".clone_into(&mut name);
                 (0..sheet.people.len()).map(At::Person).collect()
             }
             Kind::News => {
@@ -932,7 +960,7 @@ impl Form {
             Kind::Wares => {
                 match self.sort {
                     Sort::Company | Sort::App => "Products",
-                    Sort::Ware => "More like it",
+                    Sort::Ware => "Similar",
                     _ => "Shops",
                 }
                 .clone_into(&mut name);
@@ -957,7 +985,7 @@ impl Form {
                 (1..sheet.meets.len()).map(At::Meet).collect()
             }
             Kind::Asks => {
-                "People ask".clone_into(&mut name);
+                "Questions people ask".clone_into(&mut name);
                 (0..sheet.asks.len()).map(At::Ask).collect()
             }
         };

@@ -15,6 +15,7 @@ pub use instant::{
 };
 mod catalog;
 pub mod form;
+pub mod part;
 mod person;
 mod pictures;
 mod price;

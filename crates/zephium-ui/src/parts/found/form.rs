@@ -7,7 +7,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, point, px, App, Div, Hsla, IntoElement,
-    ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, Window,
+    ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, StyledImage as _,
+    Window,
 };
 
 use super::sheet::{ground, width, PAD};
@@ -85,11 +86,51 @@ impl RenderOnce for Words {
     }
 }
 
+/// The mark a thing goes by, as large as its name.
+#[derive(Clone)]
+pub enum Crest {
+    /// How far it has come in.
+    Whole(Arc<RenderImage>, f32),
+    /// One that was made for a line of text lies on a tile: larger it would
+    /// only be blurred.
+    Small(Arc<RenderImage>),
+    /// Its place, as long as it is on its way.
+    Coming,
+}
+
+impl Crest {
+    fn draw(self, side: f32, look: &Look, scale: Scale) -> Div {
+        let at = scale.at(side);
+        let corner = at * 0.24;
+        let place = div().flex_none().size(at).rounded(corner);
+        match self {
+            Self::Whole(image, seen) => {
+                let fit = gpui::ObjectFit::Contain;
+                place.child(
+                    gpui::img(image)
+                        .size(at)
+                        .object_fit(fit)
+                        .rounded(corner)
+                        .opacity(seen),
+                )
+            }
+            Self::Small(image) => place
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(look.fill.card)
+                .lit(corner, look.edge(Relief::Raised, Reach::Control))
+                .child(site_mark(Some(image), side / 2., look, scale)),
+            Self::Coming => place,
+        }
+    }
+}
+
 /// The name of a thing, with its mark before it.
 #[derive(Clone, IntoElement)]
 pub struct Named {
     pub name: SharedString,
-    pub icon: Option<Arc<RenderImage>>,
+    pub crest: Option<Crest>,
     pub tight: bool,
     pub wide: f32,
     pub scale: Scale,
@@ -99,10 +140,10 @@ impl Named {
     const GAP: f32 = 14.;
     const LINES: usize = 2;
 
-    fn icon_side(&self) -> f32 {
+    fn crest_side(&self) -> f32 {
         match self.tight {
-            true => 40.,
-            false => 56.,
+            true => 44.,
+            false => 64.,
         }
     }
 
@@ -110,9 +151,9 @@ impl Named {
     /// lower, so that it does not fill the place of everything else.
     fn step(&self, cx: &App) -> (Step, f32) {
         let own = self
-            .icon
+            .crest
             .as_ref()
-            .map_or(0., |_| self.icon_side() + Self::GAP);
+            .map_or(0., |_| self.crest_side() + Self::GAP);
         let room = self.wide - own;
         let steps = match self.tight {
             true => [text::display(), text::large()],
@@ -126,8 +167,8 @@ impl Named {
     pub fn height(&self, cx: &App) -> f32 {
         let (step, room) = self.step(cx);
         let name = high(step, lines(&self.name, step, room, Self::LINES, cx));
-        match self.icon {
-            Some(_) => name.max(self.icon_side()),
+        match self.crest {
+            Some(_) => name.max(self.crest_side()),
             None => name,
         }
     }
@@ -165,16 +206,13 @@ impl RenderOnce for Named {
         let s = self.scale;
         let (step, room) = self.step(cx);
         let name = fit(&self.name, step, room, Self::LINES, cx);
-        let side = self.icon_side();
+        let side = self.crest_side();
         div()
             .size_full()
             .flex()
             .items_center()
             .gap(s.at(Self::GAP))
-            .children(
-                self.icon
-                    .map(|icon| site_mark(Some(icon), &self.name, side, &look, s)),
-            )
+            .children(self.crest.map(|crest| crest.draw(side, &look, s)))
             .child(say(name, step, Self::LINES, look.ink.primary, s))
     }
 }
@@ -269,7 +307,7 @@ impl RenderOnce for Social {
             .flex()
             .items_center()
             .justify_center()
-            .child(site_mark(self.icon, &self.name, Self::MARK, &look, s))
+            .child(site_mark(self.icon, Self::MARK, &look, s))
     }
 }
 
@@ -322,7 +360,7 @@ impl RenderOnce for Rate {
             })
             .children(
                 self.icon
-                    .map(|icon| site_mark(Some(icon), &self.who, Self::MARK, &look, s)),
+                    .map(|icon| site_mark(Some(icon), Self::MARK, &look, s)),
             )
             .child(
                 div()
@@ -453,7 +491,9 @@ impl RenderOnce for Tile {
             true => (Self::MARK, false),
             false => (Self::SEEN, true),
         };
-        let room = self.wide - 2. * Self::IN - side - 12.;
+        let has_mark = has_picture || self.icon.is_some();
+        let own = if has_mark { side + 12. } else { 0. };
+        let room = self.wide - 2. * Self::IN - own;
         let mark = match has_picture {
             true => div()
                 .flex_none()
@@ -464,7 +504,7 @@ impl RenderOnce for Tile {
                     scale: s,
                 })
                 .into_any_element(),
-            false => site_mark(self.icon, &self.name, side, &look, s).into_any_element(),
+            false => site_mark(self.icon, side, &look, s).into_any_element(),
         };
         div()
             .size_full()
@@ -475,7 +515,7 @@ impl RenderOnce for Tile {
             .bg(look.fill.card)
             .when(self.shelf.over, |el| el.bg(look.fill.quiet_hover))
             .lit(corner, look.edge(Relief::Raised, Reach::Control))
-            .child(mark)
+            .when(has_mark, |el| el.child(mark))
             .child(
                 div()
                     .min_w_0()
@@ -560,7 +600,7 @@ impl RenderOnce for Line {
                 .size(s.at(SIGN))
                 .color(look.ink.secondary)
                 .into_any_element(),
-            None => site_mark(self.icon, &self.site, SIGN, &look, s).into_any_element(),
+            None => site_mark(self.icon, SIGN, &look, s).into_any_element(),
         };
         let has_picture = !self.picture.is_none();
         ground(self.shelf, &look, s)
@@ -661,7 +701,7 @@ impl RenderOnce for Quote {
                     .flex()
                     .items_center()
                     .gap(s.at(8.))
-                    .child(site_mark(self.icon, &self.site, Self::MARK, &look, s))
+                    .child(site_mark(self.icon, Self::MARK, &look, s))
                     .child(say(by, text::small(), 1, look.ink.secondary, s)),
             )
     }
@@ -1009,7 +1049,7 @@ impl RenderOnce for SetPage {
                             .items_center()
                             .gap(s.at(8.))
                             .when(!self.site.is_empty(), |el| {
-                                el.child(site_mark(self.icon, &self.site, 16., &look, s))
+                                el.child(site_mark(self.icon, 16., &look, s))
                             })
                             .child(say(by, text::small(), 1, look.ink.tertiary, s)),
                     )
@@ -1284,7 +1324,7 @@ impl RenderOnce for Seen {
         let look = cx.look();
         let s = self.scale;
         let title = fit(&self.title, text::small(), self.wide - 22., 1, cx);
-        let mark = site_mark(self.icon.clone(), &self.site, 14., &look, s);
+        let mark = site_mark(self.icon.clone(), 14., &look, s);
         let near = self.shelf.over || self.shelf.focused;
         div()
             .size_full()
@@ -1295,7 +1335,6 @@ impl RenderOnce for Seen {
                     picture: self.picture,
                     length: self.length,
                     icon: self.icon,
-                    site: self.site,
                     wide: self.wide,
                     near,
                     scale: s,

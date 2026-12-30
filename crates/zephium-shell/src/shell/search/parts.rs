@@ -13,7 +13,7 @@ use zephium_ui::parts::found::{
 use zephium_ui::sign::Sign;
 
 /// The least width of a mark that stands beside a name.
-const OWN: i32 = 56;
+pub(super) const OWN: i32 = 56;
 
 impl SearchLayer {
     pub(super) fn wall(&self) -> Option<&'static str> {

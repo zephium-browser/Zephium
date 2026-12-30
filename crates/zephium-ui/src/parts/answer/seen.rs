@@ -41,7 +41,7 @@ impl RenderOnce for Seen {
                 .justify_center()
                 .rounded(corner)
                 .bg(look.fill.quiet)
-                .child(site_mark(self.icon, &self.site, 24., &look, s))
+                .child(site_mark(self.icon, 24., &look, s))
                 .into_any_element(),
             still => Pane {
                 still,

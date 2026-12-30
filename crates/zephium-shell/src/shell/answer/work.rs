@@ -100,7 +100,6 @@ impl AnswerLayer {
             let came = self.landed.get(&page.url).map_or(1., |at| eased(*at));
             let icon = site_mark(
                 self.tuned(&page.icon, &look),
-                &page.site,
                 size::icon_s().into(),
                 &look,
                 s,
