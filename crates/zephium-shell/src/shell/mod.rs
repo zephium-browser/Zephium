@@ -1222,6 +1222,11 @@ impl Shell {
             .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
+        // Once a page is closed all of it is seen again, as before it came.
+        let is_back = self.search.update(cx, |l, _| l.take_back());
+        if is_back && self.place == Place::Canvas && self.is_at_rest(cx) {
+            self.come_to(Asked::Search, None, cx);
+        }
         if seats == self.store.seats {
             return;
         }
@@ -1229,6 +1234,15 @@ impl Shell {
         self.store.seats = seats;
         self.store.show_placing();
         self.sync(Some(&old), window, cx);
+        // A page grows out of what was pressed for it.
+        let grows = self.search.update(cx, |l, _| l.take_growing());
+        if let Some((card, from)) = grows {
+            let seen = board::face::Seen::of(card, &self.board.borrow());
+            self.search.update(cx, |l, _| l.page_comes = seen);
+            let id = canvas_id(card);
+            self.canvas
+                .update(cx, |canvas, cx| canvas.grow(id, from, cx));
+        }
     }
 
     /// Shows the search that is open, with the page beside it.

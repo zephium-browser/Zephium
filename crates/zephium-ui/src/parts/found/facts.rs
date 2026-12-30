@@ -76,6 +76,10 @@ impl Facts {
                     continue;
                 }
                 let short = fit(&fact.value, text::label(), wide, self.lines, cx);
+                let short: SharedString = match short.contains('\n') {
+                    true => short.replace('\n', " ").into(),
+                    false => short,
+                };
                 fact.value = whole_names(&fact.value, &short).map_or(short, Into::into);
             }
         }

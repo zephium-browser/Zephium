@@ -599,15 +599,24 @@ impl SearchLayer {
         Some((page.title.clone(), page.url.to_string()))
     }
 
-    /// Everything on its way from where it was, this far.
-    pub(in crate::shell) fn glide_at(
-        &mut self,
-        from: &HashMap<u64, Rect>,
-        part: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.lay_from(from.clone(), cx);
-        self.laid.hold(part);
+    pub(in crate::shell) fn all_pressable(&self) -> Vec<String> {
+        let spots = self.laid.spots.iter();
+        spots
+            .filter_map(|(spot, ..)| Some(self.thing(*spot)?.2.to_string()))
+            .collect()
+    }
+
+    /// What can be pressed that is called so: its key, its name and address.
+    pub(in crate::shell) fn pressable(&self, name: &str) -> Option<(u64, String, String)> {
+        let mut spots = self.laid.spots.iter();
+        spots.find_map(|(spot, ..)| {
+            let (key, url, title, _) = self.thing(*spot)?;
+            let is_it = match name.is_empty() {
+                true => matches!(spot, Spot::Page(_)),
+                false => title.starts_with(name),
+            };
+            is_it.then(|| (key, title.to_string(), url.to_string()))
+        })
     }
 
     /// Tells the open search what else is known of its thing.

@@ -58,7 +58,7 @@ impl Travel {
 
     pub fn timed(from: Place, to: Place, duration: Duration) -> Self {
         Self {
-            timed: Some((from, Instant::now(), duration)),
+            timed: Some((from, crate::clock::now(), duration)),
             ..Self::new(to, None)
         }
     }

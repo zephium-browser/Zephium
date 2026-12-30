@@ -299,6 +299,10 @@ pub struct SearchLayer {
     opened: HashMap<CardId, Vec<Opened>>,
     /// The one that was looked at last lies beside the list.
     front: Option<CardId>,
+    /// How it was seen last, for its way back.
+    pub(super) page_seen: Option<super::board::face::Seen>,
+    /// The same of one that has just come.
+    pub(super) page_comes: Option<super::board::face::Seen>,
     /// What else lies on the canvas, for the column to go around.
     taken: Vec<Rect>,
     /// Those that are held against each other, as they stand from the left.
@@ -351,6 +355,8 @@ impl SearchLayer {
             icons: Default::default(),
             opened: HashMap::new(),
             front: None,
+            page_seen: None,
+            page_comes: None,
             taken: Vec::new(),
             pairs: Vec::new(),
             tied: Vec::new(),

@@ -43,6 +43,7 @@ pub use watch::ClipCard;
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, App, Div, Hsla, ParentElement, Pixels, RenderImage, SharedString, Styled, TextRun,
     WindowTextSystem,
@@ -98,11 +99,13 @@ pub fn say(
                 .bg(color.opacity(color.a * 0.3)),
         );
     }
+    let is_broken = lines > 1 && words.contains('\n');
     div()
         .min_w_0()
         .step(shown)
         .text_color(color)
         .lines(lines)
+        .when(is_broken, |el| el.whitespace_nowrap())
         .child(words)
 }
 
@@ -159,7 +162,7 @@ fn high(step: Step, lines: usize) -> f32 {
 }
 
 /// A piece that lies on the canvas, lifted a little.
-pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
+pub fn lifted(corner: Pixels, look: &Look) -> Div {
     div()
         .size_full()
         .bg(look.tone.raised)

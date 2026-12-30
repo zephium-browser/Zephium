@@ -2,6 +2,7 @@
 //! A workspace-local GPUI canvas. Subscribe to [Intent] and supply confirmed
 //! geometry with [Canvas::set_scene]. All window coordinates are logical pixels.
 
+pub mod clock;
 mod images;
 mod input;
 mod paint;
@@ -413,7 +414,7 @@ impl Canvas {
             self.set_camera(back, cx);
         }
         if !self.style.travel.is_zero() {
-            let now = Instant::now();
+            let now = clock::now();
             for id in scene.cards.reading_order() {
                 let (Some(old), Some(new)) = (self.shown(id), scene.cards.rect(id)) else {
                     continue;
@@ -453,7 +454,7 @@ impl Canvas {
         connections: Vec<(Id, Id)>,
         cx: &mut Context<Self>,
     ) {
-        let now = Instant::now();
+        let now = clock::now();
         if !removed.is_empty() {
             self.cancel();
         }
@@ -517,11 +518,25 @@ impl Canvas {
     }
 
     fn slide(&self) -> f32 {
-        self.style.travel.as_secs_f32() * 0.75
+        self.slides_for().as_secs_f32()
+    }
+
+    /// How long a card takes to its new place. What is drawn with it goes at
+    /// the same pace.
+    pub fn slides_for(&self) -> Duration {
+        self.style.travel.mul_f32(0.75)
+    }
+
+    /// Lets a card that has just come grow out of `from`.
+    pub fn grow(&mut self, id: Id, from: Rect, cx: &mut Context<Self>) {
+        if !self.style.travel.is_zero() && self.scene.cards.rect(id).is_some() {
+            self.moves.insert(id, (from, clock::now()));
+            cx.notify();
+        }
     }
 
     /// Where a card is drawn now: its place, or on its way there.
-    pub(crate) fn shown(&self, id: Id) -> Option<Rect> {
+    pub fn shown(&self, id: Id) -> Option<Rect> {
         let to = self.scene.cards.rect(id)?;
         let Some((from, start)) = self.moves.get(&id) else {
             return Some(to);
@@ -529,7 +544,7 @@ impl Canvas {
         if self.gesture.is_some() {
             return Some(to);
         }
-        let t = settle((start.elapsed().as_secs_f32() / self.slide()).min(1.));
+        let t = settle((clock::since(*start).as_secs_f32() / self.slide()).min(1.));
         Some(Rect {
             origin: from.origin.lerp(to.origin, t),
             size: from.size.lerp(to.size, t),
@@ -539,7 +554,7 @@ impl Canvas {
     fn shown_shape(&self, shape: &Shape) -> Rect {
         match self.shape_moves.get(&shape.key) {
             Some((from, start)) => {
-                let t = settle((start.elapsed().as_secs_f32() / self.slide()).min(1.));
+                let t = settle((clock::since(*start).as_secs_f32() / self.slide()).min(1.));
                 Rect {
                     origin: from.origin.lerp(shape.rect.origin, t),
                     size: from.size.lerp(shape.rect.size, t),
@@ -553,9 +568,9 @@ impl Canvas {
     fn settle_moves(&mut self) -> bool {
         let slide = self.slide();
         self.moves
-            .retain(|_, (_, start)| start.elapsed().as_secs_f32() < slide);
+            .retain(|_, (_, start)| clock::since(*start).as_secs_f32() < slide);
         self.shape_moves
-            .retain(|_, (_, start)| start.elapsed().as_secs_f32() < slide);
+            .retain(|_, (_, start)| clock::since(*start).as_secs_f32() < slide);
         !self.moves.is_empty() || !self.shape_moves.is_empty()
     }
 
@@ -579,7 +594,7 @@ impl Canvas {
         self.lifts.get(&id).map_or(0., |lift| {
             let whole = self.style.lift.as_secs_f32();
             let part = if whole > 0. {
-                settle((lift.since.elapsed().as_secs_f32() / whole).min(1.))
+                settle((clock::since(lift.since).as_secs_f32() / whole).min(1.))
             } else {
                 1.
             };
@@ -591,7 +606,7 @@ impl Canvas {
     pub(crate) fn hold(&mut self, ids: &[Id], held: bool) {
         for &id in ids {
             let from = self.lift(id);
-            let since = Instant::now();
+            let since = clock::now();
             self.lifts.insert(id, Lift { held, from, since });
         }
     }
@@ -600,8 +615,10 @@ impl Canvas {
     fn settle_lifts(&mut self) -> bool {
         let whole = self.style.lift;
         self.lifts
-            .retain(|_, lift| lift.held || lift.since.elapsed() < whole);
-        self.lifts.values().any(|lift| lift.since.elapsed() < whole)
+            .retain(|_, lift| lift.held || clock::since(lift.since) < whole);
+        self.lifts
+            .values()
+            .any(|lift| clock::since(lift.since) < whole)
     }
 
     /// The canvas area in window pixels, as of the last frame.
@@ -789,7 +806,7 @@ impl Canvas {
         } else {
             Duration::ZERO
         };
-        let (next, there) = travel.step(at, Instant::now(), response, self.viewport);
+        let (next, there) = travel.step(at, clock::now(), response, self.viewport);
         (self.camera, self.progress) = (next.camera, next.open);
         if !there {
             self.publish(cx);
@@ -859,7 +876,7 @@ impl Canvas {
 
 /// A critically damped spring over normalised time: it leaves gently,
 /// covers most of the way early and settles without overshoot.
-fn settle(x: f32) -> f32 {
+pub fn settle(x: f32) -> f32 {
     const K: f32 = 7.;
     let raw = |x: f32| 1. - (1. + K * x) * (-K * x).exp();
     (raw(x) / raw(1.)).min(1.)

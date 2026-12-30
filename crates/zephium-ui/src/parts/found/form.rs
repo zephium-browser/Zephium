@@ -57,7 +57,15 @@ pub struct Words {
 }
 
 impl Words {
-    fn fitted(&self, cx: &App) -> SharedString {
+    /// Where its first line ends, and the middle of that.
+    pub fn end(&self, cx: &App) -> (f32, f32) {
+        let words = self.fitted(cx);
+        let first = words.lines().next().unwrap_or_default();
+        let end = width(first, self.step, cx).min(self.wide);
+        (end, f32::from(self.step.line) / 2.)
+    }
+    /// The same as it is set: with the end of each of its lines.
+    pub fn fitted(&self, cx: &App) -> SharedString {
         match self.told {
             true => fit_told(&self.words, self.step, self.wide, self.most, cx),
             false => fit(&self.words, self.step, self.wide, self.most, cx),
@@ -164,6 +172,12 @@ impl Named {
         (step.unwrap_or(steps[1]), room)
     }
 
+    /// As it is set: with the end of each of its lines.
+    pub fn set(&self, cx: &App) -> SharedString {
+        let (step, room) = self.step(cx);
+        fit(&self.name, step, room, Self::LINES, cx)
+    }
+
     pub fn height(&self, cx: &App) -> f32 {
         let (step, room) = self.step(cx);
         let name = high(step, lines(&self.name, step, room, Self::LINES, cx));
@@ -176,25 +190,13 @@ impl Named {
     /// Where its first line ends, and the middle of that.
     pub fn end(&self, cx: &App) -> (f32, f32) {
         let (step, room) = self.step(cx);
-        let count = lines(&self.name, step, room, Self::LINES, cx);
         let own = self.wide - room;
-        // As many words as its first line holds.
-        let mut line = String::new();
-        for word in self.name.split(' ') {
-            let longer = match line.is_empty() {
-                true => word.to_owned(),
-                false => format!("{line} {word}"),
-            };
-            if !line.is_empty() && width(&longer, step, cx) > room {
-                break;
-            }
-            line = longer;
-        }
-        let end = width(&line, step, cx).min(room);
-        let first = f32::from(step.line) / 2.;
-        let middle = match count {
-            1 => self.height(cx) / 2.,
-            _ => first,
+        let name = self.set(cx);
+        let line = name.lines().next().unwrap_or_default();
+        let end = width(line, step, cx).min(room);
+        let middle = match name.contains('\n') {
+            false => self.height(cx) / 2.,
+            true => f32::from(step.line) / 2.,
         };
         (own + end, middle)
     }
@@ -204,8 +206,8 @@ impl RenderOnce for Named {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let (step, room) = self.step(cx);
-        let name = fit(&self.name, step, room, Self::LINES, cx);
+        let (step, _) = self.step(cx);
+        let name = self.set(cx);
         let side = self.crest_side();
         div()
             .size_full()
