@@ -4,7 +4,8 @@ from ctypes import wintypes as w
 from contextlib import contextmanager, ExitStack
 import subprocess
 
-from check_pages import CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Evidence, Host, Top, require
+from check_pages import (CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Disturbed,
+                         Evidence, Host, Top, require)
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
@@ -133,6 +134,7 @@ class Watch:
     def __init__(self, stack, tree, root):
         self.tree, self.root = tree, root
         self.proof = Evidence()
+        self.ready = False
         self.known = {}
         self.error = None
         self.content = (0, 0, 0, 0)
@@ -161,6 +163,12 @@ class Watch:
         require(not shown or result == 0, "window cloak state")
         return Top(shown, bool(window(h, 4)), style(h, -20), bool(cloak.value))
 
+    def outside(self, pid):
+        if not self.proof.case or (self.proof.quitting and not visible(self.proof.main[-1])):
+            return
+        if pid and pid not in self.tree.members():
+            raise Disturbed
+
     def event(self, _, event, h, obj, child, thread, stamp):
         if not h or (event in (CREATE, SHOW, DESTROY) and (obj or child)):
             return
@@ -179,12 +187,17 @@ class Watch:
                     sender = open_thread(0x0800, False, thread)
                     if sender:
                         try:
-                            require(not self.tree.identity(thread_process(sender)), "unresolved window event")
+                            source = thread_process(sender)
+                            require(not self.tree.identity(source), "unresolved window event")
+                            if event == FOREGROUND:
+                                self.outside(source)
                         finally:
                             close(sender)
                 return
             identity = self.tree.identity(pid.value)
             if identity is None:
+                if event == FOREGROUND:
+                    self.outside(pid.value)
                 return
             key = (*identity, h)
             row = None if event in (FOREGROUND, FOCUS) else self.row(h)
@@ -193,7 +206,7 @@ class Watch:
                 self.known[thread, h] = key
             self.proof.event(event, key, row, self.content)
         except Exception as error:
-            self.error = error
+            self.error = self.error or error
 
     def pump(self):
         message = w.MSG()
@@ -207,12 +220,11 @@ class Watch:
     def sample(self):
         self.tree.refresh()
         tops, hosts = {}, {}
-        main = None
-        focus = Gui(c.sizeof(Gui))
+        main = main_thread = None
 
         @visit
         def collect(h, _):
-            nonlocal main
+            nonlocal main, main_thread
             try:
                 pid = dword()
                 thread = owner(h, c.byref(pid))
@@ -226,10 +238,8 @@ class Watch:
                 if isinstance(row, Top):
                     tops[key] = row
                     if identity == self.root and row.visible and name(h) == "GpuiFast::Window":
-                        main = key
+                        main, main_thread = key, thread
                         self.content = rect(h)
-                        if self.proof.case:
-                            require(gui_info(thread, c.byref(focus)), "field focus state")
                 elif row:
                     hosts[key] = row
                 return True
@@ -242,8 +252,17 @@ class Watch:
             children(key[-1], collect, 0)
         if self.error:
             raise self.error
-        focused = main and main == self.proof.main and foreground() == focus.focus == main[-1]
-        self.proof.sample(tops, hosts, self.content, focused)
+        focus = Gui(c.sizeof(Gui))
+        known = main is not None and gui_info(main_thread, c.byref(focus))
+        front = foreground()
+        if self.proof.case and front and front != self.proof.main[-1]:
+            pid = dword()
+            if owner(front, c.byref(pid)):
+                self.outside(pid.value)
+        if self.proof.case and main:
+            require(known, "field focus state")
+        self.ready = bool(known and front == focus.focus == main[-1])
+        self.proof.sample(tops, hosts, self.content, self.ready and main == self.proof.main)
         return tops, hosts, main
 
 

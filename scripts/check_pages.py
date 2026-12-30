@@ -18,6 +18,14 @@ class Failure(Exception):
     """Fixed labels only. Never copy a page or process message to the report."""
 
 
+class NotInFront(Failure):
+    """The check never acquired the keyboard."""
+
+
+class Disturbed(Failure):
+    """Another process took the foreground during a case."""
+
+
 def require(ok, label):
     if not ok:
         raise Failure(label)
@@ -226,6 +234,9 @@ def supervise(app, tree, watch, site):
                 name, reply = site.commands.get_nowait()
             except queue.Empty:
                 continue
+            if name == "pages-not-in-front" and not proof.case:
+                reply.put(b"failed")
+                raise NotInFront
             require(name == expected or (expected == "pages-closed" and name.startswith("pages-closed-")),
                     "unexpected step")
             return name, reply
@@ -245,7 +256,14 @@ def supervise(app, tree, watch, site):
     reply.put(b"ok")
     for case in CASES:
         _, reply = command("pages-" + case)
+        # The shell has focused its field. Wait for the native keyboard too.
+        until = clock() + 4
         tops, hosts, main = poll()
+        while not proof.case and not watch.ready:
+            if clock() >= until:
+                reply.put(b"failed")
+                raise NotInFront
+            tops, hosts, main = poll()
         proof.begin(case, main, tops, hosts)
         site.start(case)
         poll()
@@ -313,6 +331,13 @@ def run(binary, env, site):
                     except (queue.Empty, queue.Full):
                         pass
                 site.idle = tree.empty()
+    except NotInFront:
+        print("SEEN not in front, nothing measured")
+        return 1
+    except Disturbed:
+        print("SEEN foreground went to a process outside our tree")
+        print("FAIL native pages", site.case, "disturbed")
+        return 1
     except Failure as error:
         print("FAIL native pages", site.case or "control", error)
         return 1

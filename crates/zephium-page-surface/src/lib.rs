@@ -35,6 +35,8 @@ pub use platform::{Hung, Piece, Veil};
 pub use reveal::{Presented, Reveal};
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
 pub use zephium_engine::erasure_check;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use zephium_engine::workflow::{check_reads, closed_reads};
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use zephium_engine::{
     check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,
