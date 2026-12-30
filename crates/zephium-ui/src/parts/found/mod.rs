@@ -8,6 +8,7 @@ mod cable;
 mod course;
 mod facts;
 mod fit;
+mod form;
 mod held;
 mod order;
 mod picture;
@@ -23,6 +24,10 @@ pub use cable::{cables, paint_cable, Cable};
 pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
+pub use form::{
+    day_line, Chip, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote, Rate, Seen,
+    SetPage, Social, Standing, Standings, Tile, Words,
+};
 pub use held::{below, cell, Held, HeldName, DRAWN};
 pub use order::Order;
 pub use picture::{ground_for, Pane, Still, Top};
