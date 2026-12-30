@@ -60,6 +60,8 @@ pub struct Hang {
     /// Where the window's own buttons end, where they stand in the canvas's
     /// left or right upper corner.
     pub corners: (Option<Pixels>, Option<Pixels>),
+    /// The left edge of a control that stays beside the open field.
+    pub right_control: Option<Pixels>,
 }
 
 impl Hang {
@@ -73,6 +75,7 @@ impl Hang {
             beside,
             over,
             corners,
+            right_control,
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
@@ -82,9 +85,10 @@ impl Hang {
         let from = corners.0.map_or(well.left() + side, |end| {
             (end + space::s24()).max(well.left() + side)
         });
-        let to = corners.1.map_or(well.right() - side, |end| {
-            (end - space::s24()).min(well.right() - side)
-        });
+        let mut to = well.right() - side;
+        for end in [corners.1, right_control].into_iter().flatten() {
+            to = to.min(end - space::s24());
+        }
         // At rest both sides lie on whole points; on the way they glide.
         let closed = match over {
             Some((left, right)) => (whole.left() + left, whole.left() + right),

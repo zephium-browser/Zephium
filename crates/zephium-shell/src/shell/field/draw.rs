@@ -138,6 +138,7 @@ impl Shell {
             piece: Some(self.piece_wide()),
             beside,
             corners: self.cut_corners(),
+            right_control: self.field_control(),
             over,
         };
         let settled = Hang { open: 1., ..hang };

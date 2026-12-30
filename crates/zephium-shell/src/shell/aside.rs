@@ -23,6 +23,15 @@ fn room() -> Pixels {
     size::agent() + size::rim()
 }
 
+fn face_before(end: Pixels) -> Bounds<Pixels> {
+    let side = size::control_m();
+    let left = end - space::s8() - side;
+    Bounds::new(
+        point(left, size::rim() + (size::field_bar() - side) / 2.),
+        gpui::size(side, side),
+    )
+}
+
 impl Shell {
     /// The agent's card is out, or on its way.
     pub(super) fn aside_out(&self) -> bool {
@@ -116,15 +125,10 @@ impl Shell {
 
     /// The face, always in the same place.
     fn face_at(&self, width: Pixels) -> Bounds<Pixels> {
-        let side = size::control_m();
-        let right = match self.chrome {
-            Chrome::Mac => width - size::rim() - space::s8(),
-            Chrome::Windows => self.captions_at(width) - space::s8(),
-        };
-        Bounds::new(
-            point(right - side, size::rim() + (size::field_bar() - side) / 2.),
-            gpui::size(side, side),
-        )
+        face_before(match self.chrome {
+            Chrome::Mac => width - size::rim(),
+            Chrome::Windows => self.captions_at(width),
+        })
     }
 
     /// The room the face takes from the bar over a page that ends at `right`.
@@ -133,6 +137,12 @@ impl Shell {
             return px(0.);
         }
         (right - self.face_at(width).left()).max(px(0.))
+    }
+
+    /// The face stays on the bar even as the other tools give way.
+    pub(super) fn field_control(&self) -> Option<Pixels> {
+        (self.chrome == Chrome::Windows && !self.store.link.private)
+            .then(|| self.face_at(px(self.size.0)).left())
     }
 
     pub(super) fn render_face(&self, width: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
@@ -217,5 +227,45 @@ impl Shell {
                 .children(passes(&self.tools.aside).then(untouched)),
         );
         Some(pointer_when(self.aside_out(), el))
+    }
+}
+
+#[test]
+fn open_field_clears_the_face_before_the_windows_buttons() {
+    use zephium_ui::parts::{field::Hang, ground::Layout};
+
+    for width in [px(900.), px(1602. / 1.25), px(1920.)] {
+        let captions = width - size::caption_button() * 3.;
+        let face = face_before(captions);
+        for (kept, out) in [(0., 0.), (0., 1.), (1., 1.)] {
+            let layout = Layout {
+                window: gpui::size(width, px(800.)),
+                kept,
+                out,
+                ..Layout::default()
+            };
+            let whole = layout.well();
+            let well = layout.seen();
+            let beside = whole.right() - face.left() + size::control_m() * 2. + space::s24();
+            let right = whole.size.width - beside;
+            let half = whole.size.width / 2.;
+            for over in [None, Some((beside, half)), Some((half, right))] {
+                let hang = Hang {
+                    whole,
+                    well,
+                    beside,
+                    over,
+                    open: 1.,
+                    piece: Some(size::field_piece().0),
+                    corners: (None, Some(captions)),
+                    right_control: Some(face.left()),
+                };
+                let field = hang.bounds();
+                assert!(field.left() >= well.left());
+                assert!(field.right() + space::s24() <= face.left());
+                assert!(field.size.width >= size::field_narrow() / 2.);
+                assert_eq!(hang.shape().right, Some(captions));
+            }
+        }
     }
 }
