@@ -47,16 +47,17 @@ impl Reads {
         now.saturating_duration_since(since)
     }
 
-    fn brings(&mut self, at: usize, now: Instant) {
+    fn brings(&mut self, at: usize, now: Option<Instant>) {
         if at < self.all.len() {
             let read = self.all.remove(at);
             self.all.insert(0, read);
         }
-        (self.since, self.rests, self.old) = (Some(now), false, false);
+        (self.since, self.rests, self.old) = (now, false, false);
     }
 
-    /// What is known of them now, the latest first.
-    pub fn come(&mut self, reads: &[Read], now: Instant) {
+    /// What is known of them now, the latest first. Without a moment it is
+    /// seen from the next step on.
+    pub fn come(&mut self, reads: &[Read], now: Option<Instant>) {
         if reads.is_empty() {
             return;
         }
@@ -77,7 +78,9 @@ impl Reads {
         match told {
             // One that says something, and none that only loads, takes the
             // place of a page while it is being read.
-            Some(at) if !same || bare || self.seen(now) >= LEAST => self.brings(at, now),
+            Some(at) if !same || bare || now.is_none_or(|now| self.seen(now) >= LEAST) => {
+                self.brings(at, now)
+            }
             _ if !same => self.brings(0, now),
             _ => {}
         }
@@ -85,6 +88,7 @@ impl Reads {
 
     /// Whether another one is seen from now on, or none.
     pub fn step(&mut self, now: Instant) -> bool {
+        self.since.get_or_insert(now);
         if self.all.is_empty() || self.rests || self.seen(now) < STANDS {
             return false;
         }
@@ -92,7 +96,7 @@ impl Reads {
         if let Some(at) = self.all.iter().skip(1).position(says) {
             let was = self.all.remove(0);
             self.all.push(was);
-            self.brings(at, now);
+            self.brings(at, Some(now));
             return true;
         }
         match says(&self.all[0]) {
@@ -130,14 +134,14 @@ mod tests {
         let at = |s: f32| start + Duration::from_secs_f32(s);
         let mut reads = Reads::default();
         let front = |reads: &Reads| reads.front().map(|r| r.url.clone());
-        reads.come(&[read("a", "")], at(0.));
+        reads.come(&[read("a", "")], Some(at(0.)));
         assert_eq!(front(&reads).as_deref(), Some("a"));
         // The first line there is takes its place at once.
-        reads.come(&[read("b", "It costs 249 €."), read("a", "")], at(1.));
+        reads.come(&[read("b", "It costs 249 €."), read("a", "")], Some(at(1.)));
         assert_eq!(front(&reads).as_deref(), Some("b"));
         // One that only loads waits beside it.
         let c = [read("c", ""), read("b", "It costs 249 €."), read("a", "")];
-        reads.come(&c, at(1.5));
+        reads.come(&c, Some(at(1.5)));
         assert_eq!(
             (front(&reads).as_deref(), reads.beside().len()),
             (Some("b"), 2)
@@ -152,7 +156,7 @@ mod tests {
             read("b", "It costs 249 €."),
             read("a", ""),
         ];
-        reads.come(&c, at(8.));
+        reads.come(&c, Some(at(8.)));
         assert_eq!(reads.news().map(|r| &*r.url), Some("c"));
         // From then on they take turns, without the one that says nothing.
         for (s, url) in [(13., "b"), (18., "c"), (23., "b")] {
@@ -166,14 +170,14 @@ mod tests {
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
         let mut reads = Reads::default();
-        reads.come(&[read("a", "")], at(0));
+        reads.come(&[read("a", "")], Some(at(0)));
         assert_eq!(reads.next(), Some(at(5)));
         assert!(!reads.step(at(4)) && reads.step(at(5)));
         assert!(reads.front().is_none() && reads.next().is_none());
         // The same again is no news.
-        reads.come(&[read("a", "")], at(6));
+        reads.come(&[read("a", "")], Some(at(6)));
         assert!(reads.front().is_none());
-        reads.come(&[read("a", "It costs 249 €.")], at(7));
+        reads.come(&[read("a", "It costs 249 €.")], Some(at(7)));
         assert_eq!(reads.front().map(|r| &*r.url), Some("a"));
     }
 }

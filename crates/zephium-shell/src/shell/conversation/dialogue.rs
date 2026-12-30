@@ -604,7 +604,7 @@ impl Dialogue {
         turn.about = about;
         (turn.row, turn.wanted) = (Some(row), false);
         let (wrote, pick) = (turn.writes(), turn.about_things().and_then(|t| t.pick));
-        turn.reads.come(&came.reads, now);
+        turn.reads.come(&came.reads, Some(now));
         turn.take(came);
         if !wrote && turn.writes() {
             turn.goes_on_from_told();
@@ -826,6 +826,7 @@ impl Dialogue {
         let turn = turn.or_insert_with(|| Turn::new(asked, page));
         turn.heard(&came.said);
         turn.about = about;
+        turn.reads.come(&came.reads, None);
         turn.take(came);
         if new && !turn.came.live {
             turn.step(Instant::now(), Manner::Now);

@@ -2466,7 +2466,7 @@ async fn a_page_of_the_answer_before_can_be_opened() {
 async fn a_price_that_is_known_is_not_waited_for() {
     let (_dir, _service, mut run, _lead, _) = run(vec![]).await;
     run.state.request.words = "a kettle under 40 €".into();
-    let now = Instant::now();
+    let now = std::time::Instant::now();
     run.turn = None;
     (run.work.since, run.work.opened) = (Some(now), Some(now));
     run.work

@@ -320,7 +320,7 @@ impl Day {
     }
 
     /// What was said last goes along, unless it is still being answered.
-    async fn says(&self, words: &str) -> (Value, Option<(CardId, Selection)>) {
+    async fn says(&self, words: &str, out: PathBuf) -> (Value, Option<(CardId, Selection)>) {
         let began = Instant::now();
         let meter = Arc::new(Meter {
             lead: self.person.lead.clone(),
@@ -413,6 +413,11 @@ impl Day {
         let done = began.elapsed().as_millis() as u64;
         if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
             let doc = service.document(self.person.scope, id).await.unwrap();
+            keep(&out, words, "", None, &doc);
+            let write = |name: &str, is: Vec<u8>| std::fs::write(out.join(name), is).unwrap();
+            write("did.json", serde_json::to_vec(&row.did).unwrap());
+            let read: Vec<_> = row.findings.keys().collect();
+            write("read.json", serde_json::to_vec(&read).unwrap());
             row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
         }
         let mut last = None;
@@ -492,17 +497,18 @@ fn what_one_says_all_day() {
                 let day = Day::new(&lead, web.clone()).await;
                 let mut said = words.split(" / ").enumerate().peekable();
                 while let Some((n, words)) = said.next() {
+                    let to = |n: usize| out.join(format!("{:02}-{n}", index + 1));
                     let at = said.next_if(|(_, words)| words.starts_with("+ "));
                     let meanwhile = async {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                         match at {
-                            Some((n, words)) => Some((n, day.says(&words[2..]).await)),
+                            Some((n, words)) => Some((n, day.says(&words[2..], to(n)).await)),
                             None => None,
                         }
                     };
-                    let (first, second) = tokio::join!(day.says(words), meanwhile);
+                    let (first, second) = tokio::join!(day.says(words, to(n)), meanwhile);
                     for (n, (told, last)) in [Some((n, first)), second].into_iter().flatten() {
-                        let file = out.join(format!("{:02}-{n}.json", index + 1));
+                        let file = to(n).with_extension("json");
                         std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
                         day.last.replace(last);
                     }

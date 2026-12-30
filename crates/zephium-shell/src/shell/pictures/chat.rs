@@ -550,9 +550,21 @@ pub(super) fn told(shots: &mut Shots) -> anyhow::Result<()> {
                     .update(cx, |d, cx| d.show_look(url, look.clone(), cx));
             }
             let asked = kept.view.asked.clone();
+            let of = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default();
+            let did: Vec<Receipt> = serde_json::from_slice(&of("did.json")).unwrap_or_default();
+            let read: Vec<String> = serde_json::from_slice(&of("read.json")).unwrap_or_default();
+            let read = read.into_iter().map(|url| Did {
+                sign: Sign::Page,
+                words: url.clone().into(),
+                url: Some(url),
+                given: false,
+            });
             let came = Came {
                 aside: true,
                 view: Some(Rc::new(kept.view)),
+                made: did.iter().map(|did| s.made(did)).collect(),
+                back: did.iter().any(|did| did.back),
+                did: read.collect(),
                 ..Came::default()
             };
             say(s, ago(1, n as u64), &asked, came, cx);
@@ -560,4 +572,41 @@ pub(super) fn told(shots: &mut Shots) -> anyhow::Result<()> {
         shots.take(&format!("{n:02}"))?;
     }
     Ok(())
+}
+
+/// What is seen while it reads for a while: a page that gives nothing, the
+/// first one that does, the next one after it, and one alone for long.
+pub(super) fn reads(shots: &mut Shots) -> anyhow::Result<()> {
+    fill(shots)?;
+    tell(shots, |s, w, cx| {
+        looks(s, cx);
+        s.toggle_talk(w, cx);
+    })?;
+    let run = ago(0, 1);
+    let price = "WH-1000XM6, black, in stock: €349.00, with you on Friday.";
+    let pads = "With glasses the seal of the pads opens and the engine comes in.";
+    let bare = read(9, "QuietComfort Ultra", "");
+    let first = read(0, "Sony WH-1000XM6 Review", price);
+    let second = read(1, "Bose QuietComfort Ultra review", pads);
+    let mut now = |shots: &mut Shots, name: &str, reads: Vec<Read>, after: f32| {
+        tell(shots, |s, _, cx| {
+            let came = Came {
+                now: "Reading 3 pages".into(),
+                ..works("", reads)
+            };
+            say(s, run, "which headphones under 300 euro", came, cx)
+        })?;
+        // So that it is seen from now on.
+        shots.rest()?;
+        let after = std::time::Duration::from_secs_f32(after);
+        shots.bench.cx.advance_clock(after);
+        shots.take(name)
+    };
+    now(shots, "1-bare", vec![bare.clone()], 1.)?;
+    now(shots, "2-rests", vec![bare.clone()], 5.)?;
+    now(shots, "3-first", vec![first.clone(), bare.clone()], 1.)?;
+    now(shots, "4-old", vec![first.clone(), bare.clone()], 5.)?;
+    let all = vec![second, first, bare];
+    now(shots, "5-second", all.clone(), 1.)?;
+    now(shots, "6-turns", all, 5.)
 }
