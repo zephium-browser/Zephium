@@ -6,7 +6,7 @@ use std::pin::Pin;
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 use w::hands::{Do, Every, Receipt, Step};
-use zephium_core::product::{Destination, Intent, Open, Origin, PlannerEdit, TaskChange};
+use zephium_core::product::{CardKind, Destination, Intent, Open, Origin, PlannerEdit, TaskChange};
 use zephium_core::tasks::{Repeat, RepeatFrom, RepeatUnit};
 use zephium_product::CanvasEdit;
 
@@ -119,6 +119,11 @@ impl Hands {
             let before = back.len();
             // As the step before left it.
             let field = self.field(key).await?;
+            // What stands in front now may have been opened just before.
+            if step.stands && step.to == Some(Is::Front) {
+                let front = self.front(key).await;
+                step.to = front.map(|(card, room, ..)| Is::Card(room, card));
+            }
             let done = if step.with.contains(&Is::Front) {
                 Err("No page is open in front of them".into())
             } else {
@@ -290,7 +295,7 @@ impl Hands {
             }
             Do::Rename => self.rename(key, field, &step, back).await,
             Do::Task => self.plan(key, &step, back).await,
-            Do::Note => self.write(key, &step, back).await,
+            Do::Note => self.write(key, field, &step, back).await,
             Do::Bookmark => self.keep(key, field, &step, back).await,
             Do::Finish | Do::Reopen => {
                 let ids = tasks(&step)?;
@@ -917,8 +922,19 @@ impl Hands {
         Ok(Receipt::done(says, vec![row]))
     }
 
-    async fn write(&self, key: Key, step: &Step, back: &mut Vec<Back>) -> Said<Receipt> {
+    async fn write(
+        &self,
+        key: Key,
+        field: &[FieldEntry],
+        step: &Step,
+        back: &mut Vec<Back>,
+    ) -> Said<Receipt> {
         let text = step.text.trim();
+        if let ([Is::Note(id)], true, true) = (step.with.as_slice(), text.is_empty(), step.stands) {
+            let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
+            let says = self.stand(key, field, step, (*id, &summary.title, &text), back);
+            return Ok(Receipt::done(says.await?, things(step)));
+        }
         if text.is_empty() {
             return Err("There is nothing to write".into());
         }
@@ -936,7 +952,14 @@ impl Hands {
                 format!("{old}{gap}{text}\n")
             };
             self.rewrite(key, *id, add, back).await?;
-            return Ok(Receipt::done("Added", things(step)));
+            let mut says = "Added".to_owned();
+            if step.stands {
+                let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
+                let note = (*id, summary.title.as_str(), text.as_str());
+                let there = self.stand(key, field, step, note, back).await;
+                says = there.unwrap_or(says);
+            }
+            return Ok(Receipt::done(says, things(step)));
         }
         let create = NoteCall::Create {
             request_id: ResourceId::generate().to_string(),
@@ -948,9 +971,125 @@ impl Hands {
         };
         let id = ResourceId::parse(&summary.id).ok_or_else(|| sorry(Error::Unavailable))?;
         back.push(Back::Note(NoteCall::Trash { id: summary.id }));
+        let says = match step.stands {
+            true => {
+                let note = (id, summary.title.as_str(), text);
+                // It is written all the same.
+                let there = self.stand(key, field, step, note, back).await;
+                there.unwrap_or_else(|_| "Note, in Notes".into())
+            }
+            false => "Note".into(),
+        };
         let mut row = thing(Is::Note(id), summary.title, String::new());
         row.text = truncate(&summary.preview, 200).0;
-        Ok(Receipt::done("Note", vec![row]))
+        Ok(Receipt::done(says, vec![row]))
+    }
+
+    /// Puts a note of theirs on the canvas, beside what they named, and says
+    /// where that is.
+    async fn stand(
+        &self,
+        key: Key,
+        field: &[FieldEntry],
+        step: &Step,
+        (id, title, text): (ResourceId, &str, &str),
+        back: &mut Vec<Back>,
+    ) -> Said<String> {
+        let by = self.beside(key, field, step).await;
+        let room = by.as_ref().map_or(key.workspace, |(room, ..)| *room);
+        let there = match room == key.workspace {
+            true => key.scope(),
+            false => self.there(key, field, room)?,
+        };
+        let says = match by.as_ref().map(|(.., name)| name.trim()) {
+            None | Some("") => "Note, on the canvas".to_owned(),
+            Some(name) => format!("Note, beside {name}"),
+        };
+        let by = by.map(|(_, card, _)| card);
+        let now = self.product.snapshot(there).await.map_err(refused)?;
+        let stood = now.canvas.is_some_and(|canvas| {
+            let mut cards = canvas.cards.iter();
+            cards.any(|card| card.kind == CardKind::Note(id))
+        });
+        if stood {
+            return Ok("Note, on the canvas".into());
+        }
+        let note = Open::Note {
+            profile: key.profile,
+            id,
+            title: title.to_owned(),
+        };
+        // The window knows what is free. Without one it lies in its row.
+        let (reply, at) = oneshot::channel();
+        let size = p::note_size(text);
+        let at = match self.desk.in_room(there, Order::Room { size, by, reply }) {
+            true => at.await.ok(),
+            false => None,
+        };
+        let open = Intent::Open {
+            content: Open::Batch(vec![(note, at)]),
+            origin: by.map_or(Origin::Field, Origin::Card),
+        };
+        let before = self.cards(there).await;
+        self.edit(there, open.into_edit()).await?;
+        let new = self.cards(there).await;
+        if let Some(card) = new.into_iter().find(|card| !before.contains(card)) {
+            back.push(Back::Edit(there, CanvasEdit::Remove(vec![card])));
+            self.desk.in_room(there, Order::Stands(room, card));
+        }
+        Ok(says)
+    }
+
+    /// The card a note is to stand beside, and what it is called. One in this
+    /// workspace goes first.
+    async fn beside(
+        &self,
+        key: Key,
+        field: &[FieldEntry],
+        step: &Step,
+    ) -> Option<(WorkspaceId, CardId, String)> {
+        let cards = || {
+            let cards = field.iter().filter_map(|row| match row.target {
+                FieldTarget::Card(_, room, card) => Some((room, card, row)),
+                _ => None,
+            });
+            let here = cards.clone().filter(|(room, ..)| *room == key.workspace);
+            here.chain(cards.filter(|(room, ..)| *room != key.workspace))
+        };
+        let host = |url: &str| site(url).map(|site| site.to_lowercase());
+        let found = match (&step.to, &step.named) {
+            (Some(Is::Card(_, id)), _) => cards().find(|(_, card, _)| card == id),
+            (Some(Is::Page(url) | Is::Bookmark(_, url)), _) => {
+                // It may have led on to another page of the same site.
+                let site = host(url);
+                let mut near = cards().filter(|(room, ..)| *room == key.workspace);
+                (cards().find(|(.., row)| same(&row.address, url)))
+                    .or_else(|| near.find(|(.., row)| site.is_some() && host(&row.address) == site))
+            }
+            (Some(is), _) => {
+                let kind = match is {
+                    Is::Note(id) => CardKind::Note(*id),
+                    Is::Task(id) => CardKind::Task(*id),
+                    Is::Agent(id) => CardKind::AgentSession(*id),
+                    _ => return None,
+                };
+                let canvas = self.product.snapshot(key.scope()).await.ok()?.canvas?;
+                let card = canvas.cards.iter().find(|card| card.kind == kind)?;
+                return Some((key.workspace, card.id, card.title.clone()));
+            }
+            (None, Some(name)) => {
+                let name = name.trim().to_lowercase();
+                let named = |row: &FieldEntry| {
+                    let title = row.title.to_lowercase();
+                    title.contains(&name) || host(&row.address).is_some_and(|h| h.contains(&name))
+                };
+                cards().find(|(room, _, row)| *room == key.workspace && named(row))
+            }
+            (None, None) => None,
+        };
+        let (room, card, row) = found?;
+        let name = site(&row.address).unwrap_or_else(|| row.title.clone());
+        Some((room, card, name))
     }
 
     /// Someone may be writing in it just now, so it is read again where it

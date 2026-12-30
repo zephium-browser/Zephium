@@ -467,7 +467,15 @@ impl Shell {
                     url: None,
                     text: String::new(),
                 };
+                let note = match is {
+                    own::Is::Note(note) => self.note_here(*note),
+                    _ => None,
+                };
                 match is {
+                    // Where it stands, or else in Notes.
+                    _ if note.is_some() => {
+                        note.into_iter().for_each(|c| self.shows_there(c, w, cx))
+                    }
                     own::Is::Page(url) | own::Is::Bookmark(_, url) => {
                         self.open_page(url.clone(), m::Origin::Field)
                     }

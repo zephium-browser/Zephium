@@ -655,6 +655,17 @@ impl Window {
         self.runs.made_up(self.issued.canvas.scope)
     }
 
+    /// What an agent does in the browser, for the same tests.
+    #[cfg(debug_assertions)]
+    pub fn does_here(
+        &self,
+        run: runs::Key,
+        steps: Vec<runs::own::Step>,
+    ) -> Option<impl Future<Output = Option<Vec<runs::own::Receipt>>> + Send + use<>> {
+        let hands = self.runs.hands.get()?.clone();
+        Some(async move { hands.act(run, steps).await.ok() })
+    }
+
     pub fn follow_search(&self, id: ResourceId) -> Option<crate::cards::SearchTicket> {
         let ticket = self.searches.upgrade()?.ticket(id)?;
         let here = ticket.borrow().scope == self.issued.canvas.scope;

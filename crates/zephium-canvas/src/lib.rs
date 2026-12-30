@@ -673,6 +673,13 @@ impl Canvas {
         }
     }
 
+    /// The open card is left for `camera` later, instead of where the view was.
+    pub fn set_home(&mut self, camera: Camera) {
+        if let Some((_, home)) = &mut self.opened {
+            *home = camera;
+        }
+    }
+
     /// Where the view heads for lies this much further along, because what
     /// stands beside the canvas is about to take room from it or give it back.
     pub fn bear(&mut self, by: Point) {

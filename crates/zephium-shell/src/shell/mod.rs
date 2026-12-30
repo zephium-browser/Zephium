@@ -428,6 +428,8 @@ pub struct Shell {
     details_at_rest: Option<gpui::Subscription>,
     details: Vec<CardId>,
     focus_note: Option<CardId>,
+    /// What an agent put on the canvas for them, until it is there.
+    stands: Option<(WorkspaceId, CardId)>,
     /// A note that was just added and never held words.
     fresh_note: Option<CardId>,
     /// The workspace the person just came from.
@@ -877,6 +879,7 @@ impl Shell {
             details_at_rest: None,
             details: Vec::new(),
             focus_note: None,
+            stands: None,
             fresh_note: None,
             left: None,
             updates: None,

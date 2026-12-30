@@ -1129,17 +1129,7 @@ impl Edit<'_> {
         } else {
             title
         };
-        // As high as its words are, so that they can be read where they lie.
-        const ACROSS: usize = 31;
-        const MOST: usize = 18;
-        let rows = body.trim_end().lines().take(MOST).map(|line| {
-            let long = line.chars().take(ACROSS * MOST).count();
-            long.div_ceil(ACROSS).max(1)
-        });
-        let height = match rows.sum::<usize>().min(MOST) as u16 {
-            0 | 1 => 56,
-            rows => 40 + rows * 22,
-        };
+        let (_, height) = zephium_core::product::note_size(&body);
         let node = |kind: &str, content, text| DocumentNode {
             kind: kind.into(),
             content,

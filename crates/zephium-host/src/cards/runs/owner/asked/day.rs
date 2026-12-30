@@ -8,7 +8,7 @@ use w::hands::{Do, Is, Look, Shelf, Step};
 
 /// What is said one after the other has a `/` in between, and a `+` before it
 /// where the one before is still being worked on.
-const DAY: [&str; 49] = [
+const DAY: [&str; 52] = [
     "close everything about the trip",
     "open the github pull request",
     "what did I promise Maya",
@@ -58,6 +58,9 @@ const DAY: [&str; 49] = [
     "what should I do next",
     "is it going to rain in Lisbon when I'm there",
     "how long is the nile / + and the amazon / which headphones should i buy for long flights under 300 euro / remind me on saturday to buy them / what do i have to do this week / open the best one and put it next to a note with the price",
+    "open wikipedia.org and put a note next to it that says read about lisbon",
+    "note that Ana lands at nine",
+    "how long is the nile / + and the amazon",
 ];
 
 const PAGES: [(&str, &str, &str); 6] = [
@@ -499,6 +502,12 @@ fn what_one_says_all_day() {
                 while let Some((n, words)) = said.next() {
                     let to = |n: usize| out.join(format!("{:02}-{n}", index + 1));
                     let at = said.next_if(|(_, words)| words.starts_with("+ "));
+                    // One that is done by then is what they go on from.
+                    let first = async {
+                        let told = day.says(words, to(n)).await;
+                        day.last.replace(told.1.clone());
+                        told
+                    };
                     let meanwhile = async {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                         match at {
@@ -506,7 +515,7 @@ fn what_one_says_all_day() {
                             None => None,
                         }
                     };
-                    let (first, second) = tokio::join!(day.says(words, to(n)), meanwhile);
+                    let (first, second) = tokio::join!(first, meanwhile);
                     for (n, (told, last)) in [Some((n, first)), second].into_iter().flatten() {
                         let file = to(n).with_extension("json");
                         std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();

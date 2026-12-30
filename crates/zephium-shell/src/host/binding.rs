@@ -647,6 +647,7 @@ impl Shell {
         }
         if canvas || rollback {
             self.canvas_changed(&old.canvas, window, cx);
+            self.comes_to_stand(cx);
         }
         let runs = apply(&self.models.runs, &frame.runs, cx);
         if places

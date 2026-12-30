@@ -63,6 +63,8 @@ pub(crate) fn sits(hands: &Arc<Hands>, scope: Scope, pretended: Arc<Mutex<Preten
                         None => Err("There is no such setting".into()),
                     });
                 }
+                // It knows no better place than its row.
+                Order::Room { .. } | Order::Stands(..) => {}
                 Order::Focus(minutes, _, reply) => {
                     let _ = reply.send(Ok(format!("{} minutes", minutes.unwrap_or(25))));
                 }
@@ -244,6 +246,92 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     back().await;
     let said = hands.note(key, id).await.unwrap().0;
     assert!(said.trim_end().ends_with("- the red scarf"), "{said}");
+
+    // One that is to stand beside a page lies on the canvas too, and one
+    // that is to be here does.
+    use zephium_core::product::CardKind;
+    let lies = async |id: ResourceId| {
+        let now = hands.product.snapshot(here).await.unwrap();
+        let cards = now.canvas.unwrap().cards;
+        let mut cards = cards.iter();
+        let card = cards.find(|card| card.kind == CardKind::Note(id))?;
+        Some(card.origin)
+    };
+    let front = pretended.lock().unwrap().front.replace((
+        ferry,
+        key.workspace,
+        "https://ferry.example/".into(),
+        "Ferry times".into(),
+    ));
+    for (to, named, says, origin) in [
+        (
+            Some(card(hotel)),
+            None,
+            "Note, beside hotel.example",
+            Origin::Card(hotel),
+        ),
+        // It led on to another page of the site.
+        (
+            Some(Is::Page("https://www.hotel.example/rooms".into())),
+            None,
+            "Note, beside hotel.example",
+            Origin::Card(hotel),
+        ),
+        (
+            Some(Is::Front),
+            None,
+            "Note, beside ferry.example",
+            Origin::Card(ferry),
+        ),
+        (
+            None,
+            Some("Ferry"),
+            "Note, beside ferry.example",
+            Origin::Card(ferry),
+        ),
+        (None, None, "Note, on the canvas", Origin::Field),
+        (
+            None,
+            Some("the canvas"),
+            "Note, on the canvas",
+            Origin::Field,
+        ),
+    ] {
+        let done = act(Step {
+            to,
+            named: named.map(Into::into),
+            stands: true,
+            ..step(Do::Note, &[], "# Price\n\n89 euro")
+        })
+        .await;
+        assert_eq!(done.says, says);
+        let Some(Is::Note(id)) = done.things[0].is else {
+            panic!("no note")
+        };
+        assert_eq!(lies(id).await, Some(origin));
+        assert_eq!(see(Shelf::Notes, "euro").await, ["Price"]);
+        back().await;
+        assert_eq!(lies(id).await, None);
+        assert!(see(Shelf::Notes, "euro").await.is_empty());
+    }
+    pretended.lock().unwrap().front = front;
+    let kept = act(step(Do::Note, &[], "# Ana lands at nine")).await;
+    let Some(Is::Note(id)) = kept.things[0].is else {
+        panic!("no note")
+    };
+    assert_eq!((kept.says.as_str(), lies(id).await), ("Note", None));
+    // It can come there later, and goes from there alone.
+    let stands = Step {
+        to: Some(card(hotel)),
+        stands: true,
+        ..step(Do::Note, &[Is::Note(id)], "")
+    };
+    act(stands).await;
+    assert_eq!(lies(id).await, Some(Origin::Card(hotel)));
+    back().await;
+    assert_eq!(lies(id).await, None);
+    assert_eq!(see(Shelf::Notes, "Ana").await, ["Ana lands at nine"]);
+    back().await;
 
     // A bookmark in a folder that was not there.
     let keep = Step {
