@@ -23,6 +23,8 @@ const EARLY: Duration = Duration::from_secs(6);
 const READS: usize = 3;
 /// Pages one run opens in a browser because they show themselves to no reader.
 const MAX_OPENED: u8 = 8;
+/// So often it may do something once its time to look is over.
+const MAX_PUTS: u8 = 2;
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -963,6 +965,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 unnamed: self.state.chat.unnamed,
                 memories: !self.state.chat.memories.is_empty(),
                 others: !self.state.chat.others.is_empty(),
+                hands: self.host.has_hands() && self.state.request.typed,
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
@@ -1060,7 +1063,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             body: json!("Done"),
             ..Default::default()
         };
-        if turn.last
+        // What was found may still be put where they wanted it.
+        let puts = call.name == "do_here" && self.puts < MAX_PUTS;
+        if turn.last && !puts
             || turn.replies.len() >= model::MAX_CALLS
             || !safe(&call.id, 256)
             || !safe(&call.name, 64)
@@ -1203,6 +1208,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Tool::AskPerson { .. } => {
                 r.body = json!("They were asked. What they say comes next.");
             }
+            Tool::DoHere { .. } => r.did = Some(self.state.did.len()),
             Tool::PutOnCanvas {} => {
                 r.body = json!("Your answer stands on their canvas, and the chat points to it.");
             }
@@ -1237,6 +1243,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Ok(()) => {
                 if let Some(reason) = self.dropped.take() {
                     r.refuse(&reason);
+                }
+                if let Some(seen) = self.seen_here.take() {
+                    r.body = seen;
                 }
                 if !r.error
                     && let Some(id) = computed
@@ -1484,6 +1493,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let more = turn.gathers
             || turn.refused
             || (!answers && !turn.complete && !turn.replies.is_empty());
+        let deed = more && turn.received == 1 && !answers;
         self.state.chat.pending = turn.replies;
         if self.state.status != TaskState::Running {
             return Ok(());
@@ -1523,6 +1533,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             };
             let ask = vec![WorkModelPart::Text(ask)];
             (self.state.chat.messages).push(WorkModelMessage::User(ask));
+            return Ok(());
+        }
+        if turn.last && deed && self.puts < MAX_PUTS {
+            // The words come after what was done, and know what came of it.
+            self.puts += 1;
             return Ok(());
         }
         if turn.last || !more && (self.has_answer() || second.is_some()) {

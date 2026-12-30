@@ -76,6 +76,7 @@ const SCENES: &[(&str, Play)] = &[
     ("talk", talk::scenes),
     ("chat", chat::scenes),
     ("told", chat::told),
+    ("deeds", chat::deeds_alone),
     #[cfg(debug_assertions)]
     ("beside", talk::beside),
     ("tasks", tools::tasks),

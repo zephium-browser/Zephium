@@ -68,7 +68,7 @@ struct Web {
     plain: reqwest::Client,
     kept: PathBuf,
     #[cfg(target_os = "macos")]
-    pages: Arc<browser::Pages>,
+    pages: Option<Arc<browser::Pages>>,
     #[cfg(target_os = "macos")]
     sites: real::Sites,
 }
@@ -93,7 +93,7 @@ fn found(page: &Value) -> Result<Found> {
     })
 }
 impl Web {
-    fn new(kept: PathBuf, #[cfg(target_os = "macos")] pages: Arc<browser::Pages>) -> Self {
+    fn new(kept: PathBuf, #[cfg(target_os = "macos")] pages: Option<Arc<browser::Pages>>) -> Self {
         let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
         routes.set_app_proxy(None);
         Self {
@@ -109,17 +109,24 @@ impl Web {
     }
     /// Whether an earlier look at it said that a browser may open it.
     fn opens(&self, url: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.pages.is_none() {
+            return false;
+        }
         let kept = std::fs::read(self.file("page", url)).ok();
         let kept = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok());
         kept.is_some_and(|kept| kept["is"]["opens"] == true)
     }
     #[cfg(target_os = "macos")]
     async fn open(&self, key: Key, url: &str) -> Value {
+        let Some(pages) = &self.pages else {
+            return Value::Null;
+        };
         self.kept("real", url, async {
             let real = real::Real {
-                engine: &self.pages.engine,
-                partition: self.pages.partition,
-                native: &self.pages.native,
+                engine: &pages.engine,
+                partition: pages.partition,
+                native: &pages.native,
                 reader: &self.reader,
                 sites: &self.sites,
                 refuses_cookies: true,
@@ -238,6 +245,8 @@ fn results(said: &str) -> Vec<String> {
 }
 
 struct Asked(Product, Arc<Web>, Arc<AtWork>);
+
+mod day;
 impl Checkpoints for Asked {
     async fn load(&self, k: Key) -> Result<Vec<u8>> {
         self.0.load(k).await
@@ -616,6 +625,13 @@ struct Ask {
 impl Person {
     async fn new(lead: &LeadModel, web: Arc<Web>) -> Self {
         let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        Self::at(dir, temp, lead, web).await
+    }
+
+    async fn at<T>(dir: ProfileDirectory, temp: T, lead: &LeadModel, web: Arc<Web>) -> Self
+    where
+        T: std::any::Any + Send + Sync,
+    {
         let profile = Profile::prepare(dir).await.unwrap();
         let (mut link, writer) = Window::connect(&profile).await.unwrap();
         Self {
@@ -872,7 +888,7 @@ where
         .unwrap();
     #[cfg(target_os = "macos")]
     browser::with(&runtime, |pages| async move {
-        it(Arc::new(Web::new(kept, pages)), out, cases).await
+        it(Arc::new(Web::new(kept, Some(pages))), out, cases).await
     });
     #[cfg(not(target_os = "macos"))]
     runtime.block_on(async { it(Arc::new(Web::new(kept)), out, cases).await });
@@ -936,7 +952,7 @@ fn pages() {
     std::fs::create_dir_all(&kept).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     browser::with(&runtime, |pages| async move {
-        let web = Arc::new(Web::new(kept, pages));
+        let web = Arc::new(Web::new(kept, Some(pages)));
         let key = Key {
             profile: zephium_core::ids::ProfileId::generate(),
             space: p::SpaceId::generate(),

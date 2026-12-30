@@ -6,6 +6,8 @@ use std::sync::Arc;
 use gpui::{RenderImage, SharedString};
 use zephium_host::cards::runs::{self, spoken, Place, Section, Span, Stands};
 
+use super::dialogue::Did;
+use crate::media;
 use crate::model::CardId;
 use crate::shell::answer::{self, AnswerView, Cite};
 
@@ -32,6 +34,15 @@ pub(super) enum Begins {
     Even,
     /// So many letters lead.
     Leads(usize),
+    /// It is said in a long sentence. What was marked in it leads, from this
+    /// letter on and so many, and the sentence stays whole.
+    Marked(usize, usize),
+}
+
+impl Begins {
+    pub fn leads(self) -> bool {
+        matches!(self, Self::Leads(_) | Self::Marked(..))
+    }
 }
 
 /// How a part that comes first begins, `over` once nothing is added to it.
@@ -57,11 +68,27 @@ pub(super) fn begins(section: &Section, over: bool) -> Begins {
     let more = end.is_some_and(|end| all.chars().skip(end).any(|c| !c.is_whitespace()));
     match end.filter(|_| more) {
         Some(n) if n <= LEADS => Begins::Leads(n),
-        Some(_) => Begins::Even,
+        Some(end) => marked(words, end),
         None if !over && count <= ALL => Begins::Unknown,
         None if count <= ALL && !all.trim_end().ends_with(':') => Begins::Leads(count),
-        None => Begins::Even,
+        None => marked(words, count),
     }
+}
+
+/// The words that were made to stand out before this letter.
+fn marked(words: &[Span], end: usize) -> Begins {
+    let mut from = 0;
+    for span in words {
+        let long = letters(std::slice::from_ref(span)).chars().count();
+        if from + long > end {
+            break;
+        }
+        if matches!(span, Span::Strong(_)) && (2..=LEADS).contains(&long) {
+            return Begins::Marked(from, long);
+        }
+        from += long;
+    }
+    Begins::Even
 }
 
 /// Whether these words are a figure, and nothing else has to be said.
@@ -82,16 +109,30 @@ fn letters(words: &[Span]) -> String {
 }
 
 /// The words that lead, as far as they are there.
-pub(super) fn lead(section: &Section, many: usize) -> String {
+pub(super) fn lead(section: &Section, begins: Begins) -> String {
+    let (from, many) = match begins {
+        Begins::Leads(many) => (0, many),
+        Begins::Marked(from, many) => (from, many),
+        _ => return String::new(),
+    };
     match section {
         Section::Title { text } => text.clone(),
-        Section::Text { words } => letters(words).chars().take(many).collect(),
+        Section::Text { words } => {
+            let words = letters(words);
+            let mut words = words.chars().skip(from).take(many);
+            let first = words.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(words).collect()
+        }
         _ => String::new(),
     }
 }
 
 /// What follows on them.
-pub(super) fn rest(section: &Section, many: usize) -> Option<Section> {
+pub(super) fn rest(section: &Section, begins: Begins) -> Option<Section> {
+    let many = match begins {
+        Begins::Leads(many) => many,
+        _ => return Some(section.clone()),
+    };
     let Section::Text { words } = section else {
         return None;
     };
@@ -312,6 +353,7 @@ pub(super) fn goes_on(all: &[Thing], asked: &str) -> bool {
 /// A page it rests on, by the name a person knows it by.
 #[derive(Clone)]
 pub(super) struct Mark {
+    /// Nought for one that no word of the answer names.
     pub n: Cite,
     pub name: SharedString,
     /// None for a place on the page in front.
@@ -350,6 +392,27 @@ pub(super) fn marks(view: &AnswerView) -> Vec<Mark> {
     out
 }
 
+/// The pages it read, where it names none of them by itself.
+pub(super) fn read(view: Option<&AnswerView>, did: &[Did]) -> Vec<Mark> {
+    let sources = view.into_iter().flat_map(|view| &view.sources);
+    let sources = sources.filter_map(|source| source.url.clone());
+    let pages = did.iter().filter_map(|did| Some(did.url.clone()?.into()));
+    let mut out: Vec<Mark> = vec![];
+    for url in pages.chain(sources) {
+        let Some(name) = media::site_name(&url) else {
+            continue;
+        };
+        if out.iter().all(|mark| mark.name.as_ref() != name) {
+            out.push(Mark {
+                n: 0,
+                name: name.into(),
+                url: Some(url),
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,8 +427,8 @@ mod tests {
     fn the_first_words_lead_where_they_are_few() {
         let two = text("Then the Bose. Its cushions are softer at the temples, and it holds.");
         assert_eq!(begins(&two, true), Begins::Leads(14));
-        assert_eq!(lead(&two, 14), "Then the Bose.");
-        let Some(Section::Text { words }) = rest(&two, 14) else {
+        assert_eq!(lead(&two, Begins::Leads(14)), "Then the Bose.");
+        let Some(Section::Text { words }) = rest(&two, Begins::Leads(14)) else {
             panic!("nothing follows")
         };
         assert!(matches!(&words[0], Span::Plain(s) if s.starts_with("Its cushions")));
@@ -376,7 +439,7 @@ mod tests {
         let one = text("On 28 March at two, an hour is lost.");
         assert_eq!(begins(&one, true), Begins::Leads(36));
         assert_eq!(begins(&one, false), Begins::Unknown);
-        assert!(rest(&one, 36).is_none());
+        assert!(rest(&one, Begins::Leads(36)).is_none());
         let long =
             text("It takes out the most engine noise of the three and costs a hundred less.");
         assert_eq!(begins(&long, true), Begins::Even);
@@ -445,5 +508,36 @@ mod tests {
             ["The Ritz", "The Savoy"]
         );
         assert_eq!(names(&["Fold One", "Fold City"]), ["Fold One", "Fold City"]);
+    }
+
+    /// A long sentence leads with what was marked in it, and stays whole.
+    #[test]
+    fn what_was_marked_leads_a_long_sentence() {
+        let words = vec![
+            Span::Plain("The Amazon, as most measure it today, is ".into()),
+            Span::Strong("about 6,400 km long".into()),
+            Span::Plain(", a little shorter than the Nile. Some say more.".into()),
+        ];
+        let long = Section::Text { words };
+        let begins = begins(&long, true);
+        assert_eq!(begins, Begins::Marked(41, 19));
+        assert_eq!(lead(&long, begins), "About 6,400 km long");
+        assert_eq!(rest(&long, begins), Some(long));
+    }
+
+    #[test]
+    fn a_page_it_read_is_named_where_the_words_name_none() {
+        let page = |url: &str| Did {
+            sign: zephium_ui::sign::Sign::Page,
+            words: "Nile".into(),
+            url: Some(url.into()),
+        };
+        let did = [
+            page("https://www.britannica.com/place/Nile-River"),
+            page("https://www.britannica.com/place/Africa"),
+        ];
+        let read = read(None, &did);
+        assert_eq!(read.len(), 1);
+        assert_eq!((read[0].n, read[0].url.is_some()), (0, true));
     }
 }

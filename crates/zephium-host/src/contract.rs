@@ -682,7 +682,25 @@ impl Window {
     /// Only drain ready replies here. Run their callbacks after this returns.
     pub fn advance_with(&mut self, poll: impl FnOnce()) -> Arc<Frame> {
         self.issued = self.queue.frame_with(&self.feeds, poll);
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        if let Some(hands) = self.runs.hands.get() {
+            hands.desk.at(window, scope, false);
+        }
         self.issued.clone()
+    }
+    /// What an agent of theirs is told to do in the browser itself. A private
+    /// window takes nothing.
+    pub fn orders(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<runs::desk::Order>> {
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        let hands = self.runs.hands.get().filter(|_| !self.private)?;
+        Some(hands.desk.sits(window, scope))
+    }
+    /// They are in this window now.
+    pub fn in_front(&self) {
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        if let Some(hands) = self.runs.hands.get() {
+            hands.desk.at(window, scope, true);
+        }
     }
     /// The latest values, which this window has not been given yet.
     pub fn latest(&self) -> Arc<Frame> {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use gpui::{Context, SharedString};
 use zephium_host::cards::outside::Reading;
+use zephium_host::cards::runs::own::{self, Do, Is, Receipt};
 use zephium_host::cards::runs::{self, Asks};
 use zephium_ui::sign::Sign;
 
@@ -18,7 +19,7 @@ use super::window::{fill, tell};
 use super::*;
 use crate::media;
 use crate::shell::answer::{self, AnswerView, Block, Part, Source};
-use crate::shell::conversation::dialogue::{Came, Did, Made, Read};
+use crate::shell::conversation::dialogue::{Came, Did, Read};
 
 const THREE: [(&str, &str); 3] = [
     ("sony", "https://www.sony.de/headphones/wh-1000xm6"),
@@ -379,40 +380,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.film("f-hangs", 7)?;
     shots.take("f-the-yes")?;
     tell(shots, |s, _, cx| s.stop_before(None, cx))?;
-    tell(shots, |s, _, cx| {
-        let made = |sign, name: &str, line: Option<&str>, end: &str, done| Made {
-            sign,
-            name: name.to_owned().into(),
-            line: line.map(|l| l.to_owned().into()),
-            end: end.to_owned().into(),
-            card: Some(CardId::generate()),
-            done,
-        };
-        let came = Came {
-            aside: true,
-            made: vec![
-                made(
-                    Sign::Task,
-                    "Call the bank",
-                    None,
-                    "Tomorrow 09:00",
-                    Some(false),
-                ),
-                made(
-                    Sign::Note,
-                    "Headphones",
-                    Some("The Bose was softer."),
-                    "",
-                    None,
-                ),
-            ],
-            ..Came::default()
-        };
-        let asked =
-            "Remind me to call the bank tomorrow at nine, and write down that the Bose was softer";
-        say(s, ago(0, 5), asked, came, cx);
-    })?;
-    shots.take("e-made")?;
+    deeds(shots)?;
     tell(shots, |s, _, cx| {
         let came = Came {
             aside: true,
@@ -442,6 +410,122 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         say(s, ago(0, 8), "And if I stay longer?", said(RENT), cx);
     })?;
     shots.take("l-long")
+}
+
+/// What it did in the browser: one thing, several, one that did not work, and
+/// what it asks before it does it.
+pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
+    let thing = |is: Is, title: &str, facts: &str, text: &str| own::Thing {
+        is: Some(is),
+        title: title.into(),
+        facts: facts.into(),
+        url: None,
+        text: text.into(),
+    };
+    let did = |does, says: &str, things| Receipt {
+        does: Some(does),
+        back: true,
+        ..Receipt::done(says, things)
+    };
+    let page = |(name, url): (&str, &str)| thing(Is::Page(url.into()), name, "", "");
+    let task = |title: &str, when: &str| {
+        thing(
+            Is::Task(crate::model::ResourceId::generate()),
+            title,
+            when,
+            "",
+        )
+    };
+    let note = |title: &str, text: &str| {
+        thing(
+            Is::Note(crate::model::ResourceId::generate()),
+            title,
+            "",
+            text,
+        )
+    };
+    let closed = Receipt {
+        gone: true,
+        ..did(
+            Do::Close,
+            "3 pages closed",
+            THREE.iter().copied().map(page).collect(),
+        )
+    };
+    let bank = did(
+        Do::Task,
+        "Task",
+        vec![task("Call the bank", "tomorrow, 09:00")],
+    );
+    let bose = did(
+        Do::Note,
+        "Note",
+        vec![note("Headphones", "The Bose was softer.")],
+    );
+    let room = thing(Is::Workspace(9.into()), "Lisbon", "", "");
+    let moved = [vec![room], THREE.iter().copied().map(page).collect()].concat();
+    let moved = did(Do::Move, "New workspace", moved);
+    let failed = Receipt::not("Private pages don’t keep history.");
+    let back = Receipt {
+        back: false,
+        undone: true,
+        ..closed.clone()
+    };
+    let show = |shots: &mut Shots, n: u64, asked: &'static str, did: Vec<Receipt>, says| {
+        tell(shots, move |s, _, cx| {
+            let came = Came {
+                aside: true,
+                back: did.iter().any(|did| did.back),
+                made: did.iter().map(|did| s.made(did)).collect(),
+                ..match says {
+                    "" => Came::default(),
+                    says => said(says),
+                }
+            };
+            say(s, ago(0, n), asked, came, cx);
+        })
+    };
+    let one = "Remind me tomorrow at nine to call the bank";
+    show(shots, 100, one, vec![bank.clone()], "")?;
+    shots.take("e1-one")?;
+    let three = "Close the headphones, write down that the Bose was softer and remind me tomorrow at nine to call the bank";
+    show(shots, 101, three, vec![closed, bose, bank], "")?;
+    shots.take("e2-three")?;
+    show(shots, 102, "Undo that", vec![back], "")?;
+    shots.take("e3-back")?;
+    let left = "One stayed. The page of the tax office is about something else.";
+    show(
+        shots,
+        103,
+        "Put the trip in its own workspace",
+        vec![moved, failed],
+        left,
+    )?;
+    shots.take("e4-said")?;
+    tell(shots, |s, _, cx| {
+        let came = Came {
+            aside: true,
+            decide: true,
+            asks: Some(Asks {
+                question: "Clear all of your history?".into(),
+                answers: vec!["Go ahead".into(), "Leave it".into()],
+                said: None,
+            }),
+            ..Came::default()
+        };
+        say(s, ago(0, 104), "Clear my history", came, cx);
+    })?;
+    shots.take("e5-asks")
+}
+
+/// Only what it did, beside a workspace.
+pub(super) fn deeds_alone(shots: &mut Shots) -> anyhow::Result<()> {
+    fill(shots)?;
+    tell(shots, |s, w, cx| {
+        looks(s, cx);
+        s.toggle_talk(w, cx);
+    })?;
+    deeds(shots)
 }
 
 /// Answers it once gave to recorded pages, one after the other.

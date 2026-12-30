@@ -14,7 +14,7 @@ use gpui::{
 
 use super::answer::Scale;
 use super::found::{Pane, Still, Taken};
-use super::{Handler, Held, Pointer, Touch, Typed as _};
+use super::{Button, Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Edge, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth};
@@ -431,6 +431,10 @@ pub struct Made {
     pub line: Option<SharedString>,
     /// When it is due, or how it stands.
     pub end: SharedString,
+    /// The sites of several pages, before that.
+    pub marks: Vec<Arc<RenderImage>>,
+    /// It is not there any more.
+    pub gone: bool,
     pub lit: bool,
     pub over: Option<Over>,
     pub press: Option<Handler>,
@@ -438,15 +442,21 @@ pub struct Made {
 
 impl RenderOnce for Made {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        Deeds {
+            rows: vec![self],
+            undo: None,
+        }
+        .render(window, cx)
+    }
+}
+
+impl Made {
+    fn row(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let warm = touch.warm(window, cx);
         let corner = radius::card();
-        let ground = warm.tone(
-            look.fill.quiet,
-            look.fill.quiet_hover,
-            look.fill.quiet_pressed,
-        );
+        let leads = self.press.is_some();
         let line = self.line.filter(|line| !line.is_empty()).map(|words| {
             div()
                 .lines(3)
@@ -456,7 +466,6 @@ impl RenderOnce for Made {
         });
         let el = div()
             .id(self.id)
-            .role(Role::Button)
             .aria_label(self.name.clone())
             .relative()
             .flex()
@@ -466,9 +475,11 @@ impl RenderOnce for Made {
             .px(space::s12())
             .py(space::s8())
             .rounded(corner)
-            .bg(ground)
-            .lit(corner, look.edge(Relief::Level, Reach::Control))
-            .cursor_pointer()
+            .when(leads, |el| {
+                let clear = look.fill.quiet_hover.alpha(0.);
+                let ground = warm.tone(clear, look.fill.quiet_hover, look.fill.quiet_pressed);
+                el.role(Role::Button).cursor_pointer().bg(ground)
+            })
             .child(self.lead)
             .child(
                 div()
@@ -478,32 +489,94 @@ impl RenderOnce for Made {
                         div()
                             .one_line()
                             .step(text::body())
-                            .text_color(look.ink.primary)
+                            .text_color(match self.gone {
+                                true => look.ink.secondary,
+                                false => look.ink.primary,
+                            })
                             .child(self.name),
                     )
                     .children(line),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .step(text::small())
-                    .figures()
-                    .text_color(look.ink.secondary)
-                    .child(self.end),
-            )
+            .when(!self.marks.is_empty(), |el| el.child(Marks(self.marks)))
+            .when(!self.end.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .step(text::small())
+                        .figures()
+                        .text_color(look.ink.secondary)
+                        .child(self.end),
+                )
+            })
             .when(self.lit, |el| el.child(ring(corner, look.ink.secondary)))
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(corner, &look))
             });
-        let over = self.over;
-        let el = touch.wire(el, self.press);
-        match over {
+        let el = match self.press {
+            Some(press) => touch.wire(el, Some(press)).into_any_element(),
+            None => el.into_any_element(),
+        };
+        match self.over {
             None => el,
             Some(over) => div()
                 .id("hears")
                 .on_hover(move |inside, window, cx| over(*inside, window, cx))
-                .child(el),
+                .child(el)
+                .into_any_element(),
         }
+    }
+}
+
+/// What was done at once, as one piece with one way back.
+#[derive(IntoElement)]
+pub struct Deeds {
+    pub rows: Vec<Made>,
+    pub undo: Option<Button>,
+}
+
+impl RenderOnce for Deeds {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let corner = radius::card();
+        let alone = self.rows.len() == 1;
+        let rows: Vec<_> = (self.rows.into_iter())
+            .map(|made| made.row(window, cx))
+            .collect();
+        let whole = div()
+            .relative()
+            .rounded(corner)
+            .bg(look.fill.quiet)
+            .lit(corner, look.edge(Relief::Level, Reach::Control));
+        // One thing and its way back share a line.
+        let end = self
+            .undo
+            .map(|undo| div().flex_none().pr(space::s6()).child(undo));
+        if alone {
+            let row = rows
+                .into_iter()
+                .map(|row| div().flex_1().min_w_0().child(row));
+            return whole.flex().items_center().children(row).children(end);
+        }
+        whole
+            .flex()
+            .flex_col()
+            .children(rows)
+            .children(end.map(|end| end.pb(space::s6()).flex().justify_end()))
+    }
+}
+
+/// The marks of a few sites, one behind the other.
+#[derive(IntoElement)]
+pub struct Marks(pub Vec<Arc<RenderImage>>);
+
+impl RenderOnce for Marks {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = cx.look().ink.secondary;
+        div().flex().flex_none().gap(space::s4()).children(
+            self.0
+                .into_iter()
+                .map(|icon| mark(Some(icon), "", size::favicon(), ink)),
+        )
     }
 }
 

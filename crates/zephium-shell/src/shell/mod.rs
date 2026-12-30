@@ -23,6 +23,7 @@ mod extension_bar;
 mod extension_pages;
 mod field;
 pub mod flow;
+mod hands;
 mod head;
 mod heard;
 mod hiding;
@@ -432,6 +433,8 @@ pub struct Shell {
     /// The workspace the person just came from.
     left: Option<WorkspaceId>,
     updates: Option<Task<()>>,
+    /// Takes what agents ask of this window.
+    orders: Option<Task<()>>,
     read_limit: std::sync::Arc<tokio::sync::Semaphore>,
     store: Product,
     hiding: Option<hiding::Picking>,
@@ -593,6 +596,9 @@ impl Shell {
                 let active = window.is_window_active();
                 this.account_time(window);
                 this.came_or_went(active);
+                if active {
+                    this.store.link.in_front();
+                }
                 zephium_ui::theme::set_caret_live(active, cx);
                 #[cfg(windows)]
                 if active {
@@ -864,6 +870,7 @@ impl Shell {
             fresh_note: None,
             left: None,
             updates: None,
+            orders: None,
             read_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             store,
             pages,

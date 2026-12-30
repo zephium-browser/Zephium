@@ -425,6 +425,8 @@ impl Shell {
             return place
                 .child(head(days_left(left)))
                 .child(Made {
+                    gone: false,
+                    marks: vec![],
                     id: "talk-next".into(),
                     lead: StandMark::new(Stand::Todo)
                         .size(size::icon_m())

@@ -38,6 +38,18 @@ pub(super) struct Conversation {
     /// What else went on in this workspace when they asked.
     #[serde(default)]
     pub others: Vec<ResourceId>,
+    /// What it looked at of theirs, by its short names.
+    #[serde(default)]
+    pub known: hands::Known,
+}
+
+impl Conversation {
+    pub fn knowing(known: hands::Known) -> Self {
+        Self {
+            known,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -49,6 +61,9 @@ pub(super) struct Reply {
     pub body: Value,
     pub error: bool,
     pub action: bool,
+    /// It asked for something in the browser itself, when so much was done.
+    #[serde(default)]
+    pub did: Option<usize>,
     /// Asked to open pages as the person.
     #[serde(default)]
     pub visit: bool,
@@ -280,6 +295,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut results = vec![];
         let first = self.state.chat.first;
         for mut r in std::mem::take(&mut self.state.chat.pending) {
+            if let Some(at) = r.did.filter(|_| !r.error) {
+                let did = self.state.did.get(at..).unwrap_or_default();
+                let known = &mut self.state.chat.known;
+                r.body = did.iter().map(|receipt| known.told(receipt)).collect();
+                if did.is_empty() {
+                    r.refuse("They said no, so nothing of it was done. Do not ask again.");
+                }
+            }
             if r.action && !r.error {
                 let receipts: Vec<_> = self
                     .state

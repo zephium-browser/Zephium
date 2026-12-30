@@ -648,7 +648,7 @@ impl Profile {
                 ),
             )
         };
-        Ok(Self {
+        let profile = Self {
             private,
             owner: owner.map(Self::id),
             shared_store,
@@ -705,7 +705,12 @@ impl Profile {
             permissions,
             refusals,
             sites,
-        })
+        };
+        if !profile.private {
+            let hands = runs::hands::Hands::new(&profile);
+            let _ = profile.runs.hands.set(Arc::new(hands));
+        }
+        Ok(profile)
     }
     pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
         ensure!(!self.private);

@@ -5,20 +5,24 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, SharedString};
-use zephium_host::cards::runs::{self as runs, Activity, RunView, Section, Span, Stands};
+use zephium_host::cards::runs::own::{self, Do, Is, Receipt};
+use zephium_host::cards::runs::{self as runs, Activity, Asks, RunView, Section, Span, Stands};
 use zephium_host::product as p;
 use zephium_ui::sign::Sign;
 
-use super::dialogue::{Came, Did, Fault, Listed, Read};
+use super::dialogue::{Came, Did, Fault, Listed, Made, Read};
 use crate::media;
 use crate::model::{CardId, ResourceId};
 use crate::shell::answer::{self, AnswerView, Remedy, RunIntent};
 use crate::shell::connect::agent::{doing, said_of};
+use crate::shell::places::TaskState;
 use crate::shell::status::RunLine;
 use crate::shell::Shell;
 
 /// So many steps say how it went.
 const STEPS: usize = 40;
+/// So many of what it did something with are named.
+const TITLES: usize = 6;
 
 type Cards = indexmap::IndexMap<CardId, p::Card>;
 
@@ -148,7 +152,11 @@ impl Shell {
         let named = news.iter().flat_map(|(_, _, (_, came))| {
             let read = came.reads.iter().map(|read| read.url.clone());
             let view = came.view.iter().flat_map(|view| &view.sources);
-            read.chain(view.filter_map(|s| Some(s.url.as_ref()?.to_string())))
+            let made = came.made.iter().flat_map(|made| made.sites.clone());
+            let did = came.did.iter().filter_map(|did| did.url.clone());
+            read.chain(made)
+                .chain(did)
+                .chain(view.filter_map(|s| Some(s.url.as_ref()?.to_string())))
         });
         let named = named.collect();
         self.ask_icons(named);
@@ -236,12 +244,32 @@ impl Shell {
         // What was asked on the canvas is answered there, and only there.
         let aside = page.is_some() || row.aside;
         let short = view.as_ref().filter(|_| aside).and_then(brief);
+        // It was told to do something, and that stands there. One word more
+        // of it says nothing.
+        let deeds = !row.did.is_empty() && row.did.iter().all(|did| did.done);
+        let word = |words: &str| !words.trim().contains(char::is_whitespace);
+        let quiet = deeds && short.as_ref().is_some_and(|s| word(&super::pace::plain(s)));
+        let (view, short) = match quiet {
+            true => (None, None),
+            false => (view, short),
+        };
         let lies = (!aside).then(|| match row.waits_for() {
             Some(_) => Some("It asks you something on the canvas"),
             _ => view.as_ref().map(|_| "On the canvas"),
         });
         let lies = lies.flatten().map(|words| self.tr(words).into());
-        let asks = row.asks.clone().filter(|_| aside);
+        // What is theirs is asked about where they talk, and nowhere else.
+        let here = row.permission.as_deref();
+        let here = here.filter(|q| aside && q.effect == runs::Effect::Here);
+        let decide = here.is_some();
+        let asks = match here {
+            Some(q) => Some(Asks {
+                question: format!("{}?", q.preview),
+                answers: vec!["Go ahead".into(), "Leave it".into()],
+                said: None,
+            }),
+            None => row.asks.clone().filter(|_| aside),
+        };
         let (did, read) = self.did(row);
         let over = !row.live && row.state != p::TaskState::Done;
         Came {
@@ -258,10 +286,14 @@ impl Shell {
                 true => self.reads(row),
                 false => vec![],
             },
-            made: vec![],
+            back: row.did.iter().any(|receipt| receipt.back),
+            made: row.did.iter().map(|receipt| self.made(receipt)).collect(),
+            decide,
+            quiet,
             short,
             lies,
             streaming: match aside {
+                true if deeds && word(&row.streaming) => Arc::default(),
                 true => row.streaming.clone(),
                 false => Arc::default(),
             },
@@ -273,6 +305,90 @@ impl Shell {
             }),
             kept: None,
             view: view.map(Rc::new),
+        }
+    }
+
+    /// What it did with what is theirs: one thing by its own name, several by
+    /// how many they are.
+    pub(in crate::shell) fn made(&self, did: &Receipt) -> Made {
+        let titles = |things: &[own::Thing]| {
+            let all: Vec<_> = things.iter().map(|t| t.title.trim()).collect();
+            let more = all.len().saturating_sub(TITLES);
+            let mut line = all[..all.len() - more].join(", ");
+            if more > 0 {
+                line.push_str(&format!(" and {more} more"));
+            }
+            SharedString::from(line)
+        };
+        let says = SharedString::from(did.says.clone());
+        // What they were put into goes first.
+        let first = did.things.first();
+        let into = matches!(did.does, Some(Do::Move | Do::Workspace));
+        let (name, line, one) = match did.things.as_slice() {
+            [] => (says.clone(), None, None),
+            [one] => {
+                let words = answer::short(one.text.trim(), 200);
+                let line = Some(words).filter(|line| !line.is_empty());
+                (one.title.clone().into(), line.map(Into::into), Some(one))
+            }
+            [to, rest @ ..] if into => (to.title.clone().into(), Some(titles(rest)), Some(to)),
+            all => (says.clone(), Some(titles(all)), None),
+        };
+        let end = match (did.undone, one) {
+            (true, _) => "Taken back".into(),
+            (_, None) => SharedString::default(),
+            (_, Some(one)) if one.facts.is_empty() => says,
+            (_, Some(one)) => one.facts.clone().into(),
+        };
+        let task = |id: &ResourceId| Some(self.places_task(*id)?.state == TaskState::Done);
+        let done = one.and_then(|one| match &one.is {
+            Some(Is::Task(id)) if !did.gone => {
+                Some(task(id).unwrap_or(did.does == Some(Do::Finish) && !did.undone))
+            }
+            _ => None,
+        });
+        let made = matches!(
+            did.does,
+            Some(Do::Task | Do::Note | Do::Workspace | Do::Bookmark | Do::Ask)
+        );
+        // Taken back, what was gone is there, and what was made is not.
+        let gone = !did.done || if did.undone { made } else { did.gone };
+        let here = self.workspace();
+        let sites = did.things.iter().filter_map(|t| match &t.is {
+            Some(Is::Card(_, card)) => t.url.clone().or_else(|| self.card_url(*card)),
+            Some(Is::Page(url) | Is::Bookmark(_, url)) => Some(url.clone()),
+            _ => None,
+        });
+        Made {
+            sign: match (did.does, first.and_then(|thing| thing.is.as_ref())) {
+                _ if !did.done => Sign::Info,
+                (Some(Do::ForgetHistory), _) => Sign::Clock,
+                (Some(Do::Focus), _) => Sign::Clock,
+                (Some(Do::Undo), _) => Sign::Return,
+                (_, Some(Is::Workspace(_))) => Sign::Canvas,
+                (_, Some(Is::Task(_) | Is::Project(_))) => Sign::Done,
+                (_, Some(Is::Note(_))) => Sign::Note,
+                (_, Some(Is::Bookmark(..))) => Sign::Bookmark,
+                (_, Some(Is::Folder(_))) => Sign::Folder,
+                (_, Some(Is::Download(_))) => Sign::Download,
+                (_, Some(Is::Agent(_))) => Sign::Agent,
+                (_, Some(Is::Setting(_))) => Sign::Settings,
+                _ => Sign::Page,
+            },
+            sites: match into {
+                true => vec![],
+                false => sites.take(3).collect(),
+            },
+            to: one.and_then(|one| one.is.clone()),
+            card: one.and_then(|one| match one.is {
+                Some(Is::Card(room, card)) if Some(room) == here && !gone => Some(card),
+                _ => None,
+            }),
+            name,
+            line,
+            end,
+            done,
+            gone,
         }
     }
 
