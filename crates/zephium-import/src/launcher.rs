@@ -1,4 +1,4 @@
-//! Reads what a person exported from Raycast, where that is the launcher they
+//! Reads what a person exported from the launcher they
 //! come from: one file they chose, opened with the password they gave it. Its
 //! own data on this computer is never looked at, and the password is gone when
 //! the file is read.

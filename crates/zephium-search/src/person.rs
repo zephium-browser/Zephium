@@ -429,7 +429,7 @@ mod tests {
         };
         for (asked, told) in [
             ("WH-1000XM6 price in Poland PLN", "WH-1000XM6 price"),
-            ("raycast pro cena w Polsce", "raycast pro cena"),
+            ("figma pro cena w Polsce", "figma pro cena"),
             ("polskie sklepy słuchawki", "sklepy słuchawki"),
             ("Polar H10 pulse", "Polar H10 pulse"),
             ("Polan street", "Polan street"),

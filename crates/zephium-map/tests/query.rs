@@ -247,7 +247,7 @@ fn instant_listing_fresh_and_entity_boundaries() {
                 "safari release notes",
                 "webkit news",
                 "tauri announcements",
-                "raycast latest",
+                "obsidian latest",
                 "firefox releases",
                 "stripe announcement",
             ],

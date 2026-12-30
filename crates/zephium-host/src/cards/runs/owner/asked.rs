@@ -43,7 +43,7 @@ const ASKED: [(&str, &str); 14] = [
         "write a short polite email to my landlord, the heating is broken for three days",
         "",
     ),
-    ("is raycast pro worth it", "I write code all day"),
+    ("is figma pro worth it", "I design all day"),
     (
         "we were 5 people and the bill was 312 zł, add 10% tip, how much each",
         "",

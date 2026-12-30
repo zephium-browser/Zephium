@@ -225,7 +225,7 @@ pub fn host(url: &Url) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
-/// The name of a site without its ending: "raycast" of "www.raycast.com".
+/// The name of a site without its ending: "figma" of "www.figma.com".
 pub fn label(url: &Url) -> &str {
     let host = host(url);
     let mut parts = host.rsplit('.');
