@@ -4,6 +4,7 @@
 use zephium_search::{Home, Person};
 
 /// Tells it to whatever is found from now on.
+#[cfg(not(windows))]
 pub fn read() {
     let usual = Person::of(&sys_locale::get_locale().unwrap_or_default());
     system(usual).set();
@@ -13,7 +14,7 @@ pub fn read() {
 }
 
 /// The two letters of a country.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn two(name: &str) -> Option<[u8; 2]> {
     name.as_bytes().try_into().ok()
 }
@@ -85,112 +86,163 @@ fn home() -> Option<Home> {
     })
 }
 
-/// The country or region chosen in the settings, which is not a part of the
-/// language there.
-#[cfg(windows)]
-fn region() -> Option<String> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetUserDefaultGeoName(name: *mut u16, count: i32) -> i32;
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Settings {
+    geo: Option<String>,
+    format: Option<String>,
+    currency: Option<String>,
+    measure: Option<String>,
+    time: Option<String>,
+    date: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+impl Settings {
+    fn resolve(
+        self,
+        locale: &str,
+        money: impl FnOnce(&str) -> Option<String>,
+    ) -> (Person, Option<Home>) {
+        let letters = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_uppercase());
+        let format = self.format.filter(|s| letters(s, 2));
+        // Windows also gives numeric region codes.
+        let country = self
+            .geo
+            .filter(|s| letters(s, 2))
+            .or_else(|| format.clone());
+        let usual = match &format {
+            Some(country) => {
+                let language = locale.split(['-', '_', '.']).next().unwrap_or_default();
+                Person::of(&format!("{language}-{country}"))
+            }
+            None => Person::of(locale),
+        };
+        let feet = match self.measure.as_deref() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => usual.feet,
+        };
+        let person = Person {
+            fahrenheit: feet && usual.fahrenheit,
+            feet,
+            miles: feet || usual.miles && !usual.feet,
+            twelve: self
+                .time
+                .and_then(|form| form.chars().find(|&c| matches!(c, 'h' | 'H')))
+                .map_or(usual.twelve, |hour| hour == 'h'),
+            month_first: self
+                .date
+                .and_then(|form| form.chars().find(|&c| matches!(c, 'M' | 'd')))
+                .map_or(usual.month_first, |part| part == 'M'),
+            country: country
+                .as_deref()
+                .and_then(two)
+                .or(usual.country)
+                .filter(|code| code.iter().all(u8::is_ascii_uppercase)),
+        };
+        let home = country.and_then(|country| {
+            // Only a local format can change the currency.
+            let currency = self
+                .currency
+                .filter(|s| format.as_ref() == Some(&country) && letters(s, 3))
+                .or_else(|| money(&country).filter(|s| letters(s, 3)))?;
+            Some(Home {
+                country,
+                currency,
+                ..Home::default()
+            })
+        });
+        (person, home)
     }
-    let mut text = [0u16; 16];
-    // SAFETY: the buffer lives through the call, which knows its length.
-    let count = unsafe { GetUserDefaultGeoName(text.as_mut_ptr(), 16) };
-    // The end of the text is counted as well.
-    let count = usize::try_from(count).ok()?.checked_sub(1)?;
-    String::from_utf16(text.get(..count)?).ok()
 }
 
 #[cfg(windows)]
-fn home() -> Option<Home> {
+pub fn read() {
+    use ::windows::core::PCWSTR;
+    use ::windows::Win32::Globalization::*;
+
+    // A null locale includes the person's changes to the format.
+    let told = |kind| {
+        // SAFETY: the call writes at most the length of the slice.
+        text(|to| unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(to)) })
+    };
+    let settings = Settings {
+        // SAFETY: the buffer lives through the call.
+        geo: text(|to| unsafe { GetUserDefaultGeoName(to) }),
+        format: told(LOCALE_SISO3166CTRYNAME),
+        currency: told(LOCALE_SINTLSYMBOL),
+        measure: told(LOCALE_IMEASURE),
+        time: told(LOCALE_SSHORTTIME),
+        date: told(LOCALE_SMONTHDAY),
+    };
+    let locale = sys_locale::get_locale().unwrap_or_default();
+    let (person, mut home) = settings.resolve(&locale, |country| {
+        let place: Vec<_> = country.encode_utf16().chain([0]).collect();
+        // SAFETY: the name ends in zero and both buffers outlive the call.
+        text(|to| unsafe { GetGeoInfoEx(PCWSTR(place.as_ptr()), GEO_CURRENCYCODE, Some(to)) })
+    });
+    if let Some(home) = &mut home {
+        names(home);
+    }
+    let (decimal, group) = zephium_system::figures();
+    person.set_region(home);
+    zephium_search::write_figures_as(decimal, group);
+}
+
+#[cfg(windows)]
+fn text(ask: impl FnOnce(&mut [u16]) -> i32) -> Option<String> {
+    let mut text = [0u16; 128];
+    let count = usize::try_from(ask(&mut text)).ok()?;
+    let (&0, value) = text.get(..count)?.split_last()? else {
+        return None;
+    };
+    String::from_utf16(value).ok()
+}
+
+#[cfg(windows)]
+fn names(home: &mut Home) {
+    use ::windows::core::{BOOL, PCWSTR};
+    use ::windows::Win32::{Foundation::LPARAM, Globalization::*};
     use std::collections::BTreeSet;
 
-    type Each = unsafe extern "system" fn(*const u16, u32, isize) -> i32;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetGeoInfoEx(place: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
-        fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
-        fn EnumSystemLocalesEx(each: Each, which: u32, to: isize, none: *const ()) -> i32;
+    struct Locales {
+        end: Vec<u16>,
+        names: Vec<Vec<u16>>,
     }
-    const CURRENCY: u32 = 15;
-    const SIGN: u32 = 0x14;
-    const THERE: u32 = 0x08;
-    const ENGLISH: u32 = 0x1002;
-    const WINDOWS: u32 = 1;
 
-    unsafe extern "system" fn each(name: *const u16, _: u32, to: isize) -> i32 {
-        // SAFETY: the call hands on the list it was given, which outlives it,
-        // and names that end with a zero.
+    unsafe extern "system" fn each(name: PCWSTR, _: u32, to: LPARAM) -> BOOL {
+        // SAFETY: the list outlives the call. Locale names end in zero.
         unsafe {
-            let names = &mut *(to as *mut Vec<Vec<u16>>);
-            let count = (0..85).take_while(|i| *name.add(*i) != 0).count();
-            names.push(std::slice::from_raw_parts(name, count).to_vec());
+            let locales = &mut *(to.0 as *mut Locales);
+            let count = (0..85).take_while(|i| *name.0.add(*i) != 0).count();
+            let name = std::slice::from_raw_parts(name.0, count);
+            if name.ends_with(&locales.end) {
+                locales.names.push(name.to_vec());
+            }
         }
-        1
+        true.into()
     }
-    let ended = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let told = |ask: &dyn Fn(*mut u16, i32) -> i32| {
-        let mut text = [0u16; 128];
-        // The end of the text is counted as well.
-        let count = usize::try_from(ask(text.as_mut_ptr(), 128)).ok()?;
-        String::from_utf16(text.get(..count.checked_sub(1)?)?).ok()
+    let mut locales = Locales {
+        end: format!("-{}", home.country).encode_utf16().collect(),
+        names: Vec::new(),
     };
-    let country = region()?;
-    let place = ended(&country);
-    // SAFETY: both buffers live through the call, which knows how long the
-    // one it writes to is.
-    let currency = told(&|to, count| unsafe { GetGeoInfoEx(place.as_ptr(), CURRENCY, to, count) })?;
-    let mut names = Vec::<Vec<u16>>::new();
+    let to = LPARAM(&raw mut locales as isize);
     // SAFETY: the list is lent for this call alone.
-    unsafe { EnumSystemLocalesEx(each, WINDOWS, &raw mut names as isize, std::ptr::null()) };
-    let end: Vec<u16> = format!("-{country}").encode_utf16().collect();
+    let _ = unsafe { EnumSystemLocalesEx(Some(each), LOCALE_WINDOWS, to, None) };
     let (mut name, mut there, mut signs) = (None, BTreeSet::new(), BTreeSet::new());
-    for mut locale in names.into_iter().filter(|name| name.ends_with(&end)) {
+    for mut locale in locales.names {
         locale.push(0);
-        // SAFETY: as above.
+        // SAFETY: the name ends in zero and both buffers outlive the call.
         let say =
-            |kind| told(&|to, count| unsafe { GetLocaleInfoEx(locale.as_ptr(), kind, to, count) });
-        name = name.or_else(|| say(ENGLISH));
-        there.extend(say(THERE));
-        signs.extend(say(SIGN));
+            |kind| text(|to| unsafe { GetLocaleInfoEx(PCWSTR(locale.as_ptr()), kind, Some(to)) });
+        name = name.or_else(|| say(LOCALE_SENGCOUNTRY));
+        there.extend(say(LOCALE_SNATIVECTRYNAME));
+        signs.extend(say(LOCALE_SCURRENCY));
     }
-    Some(Home {
-        country,
-        currency,
-        name: name.unwrap_or_default(),
-        there: there.into_iter().collect(),
-        signs: signs.into_iter().collect(),
-    })
-}
-
-#[cfg(windows)]
-fn system(usual: Person) -> Person {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
-    }
-    const MEASURE: u32 = 0x0d;
-    const MONTH_DAY: u32 = 0x78;
-    const SHORT_TIME: u32 = 0x79;
-    let told = |kind: u32| {
-        let mut text = [0u16; 80];
-        // SAFETY: the buffer lives through the call, which knows its length.
-        // No name stands for what the person has chosen.
-        let count = unsafe { GetLocaleInfoEx(std::ptr::null(), kind, text.as_mut_ptr(), 80) };
-        // The end of the text is counted as well.
-        let count = usize::try_from(count).ok()?.checked_sub(1)?;
-        String::from_utf16(text.get(..count)?).ok()
-    };
-    let feet = told(MEASURE).map_or(usual.feet, |system| system == "1");
-    Person {
-        // There is no choice of its own for the temperature.
-        fahrenheit: feet && usual.fahrenheit,
-        feet,
-        miles: feet || usual.miles && !usual.feet,
-        twelve: told(SHORT_TIME).map_or(usual.twelve, |form| form.contains('h')),
-        month_first: told(MONTH_DAY).map_or(usual.month_first, |form| form.starts_with('M')),
-        country: region().map_or(usual.country, |name| two(&name)),
-    }
+    home.name = name.unwrap_or_default();
+    home.there = there.into_iter().collect();
+    home.signs = signs.into_iter().collect();
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -201,4 +253,101 @@ fn home() -> Option<Home> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn system(usual: Person) -> Person {
     usual
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(geo: &str, format: &str, currency: &str) -> Settings {
+        Settings {
+            geo: Some(geo.into()),
+            format: Some(format.into()),
+            currency: Some(currency.into()),
+            ..Settings::default()
+        }
+    }
+
+    fn money(country: &str) -> Option<String> {
+        match country {
+            "PL" => Some("PLN".into()),
+            "GB" => Some("GBP".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn only_a_matching_format_can_choose_the_currency() {
+        for (format, currency, expected) in [
+            ("GB", "GBP", "PLN"),
+            ("US", "USD", "PLN"),
+            ("PL", "EUR", "EUR"),
+            ("PL", "eur", "PLN"),
+            ("PL", "EU1", "PLN"),
+            ("PL", "EU", "PLN"),
+            ("PL", "EURX", "PLN"),
+            ("PL", "€", "PLN"),
+        ] {
+            let (person, home) = settings("PL", format, currency).resolve("en-GB", money);
+            assert_eq!(person.country, Some(*b"PL"));
+            let home = home.unwrap();
+            assert_eq!(home.country, "PL");
+            assert_eq!(home.currency, expected);
+        }
+    }
+
+    #[test]
+    fn an_unusable_region_falls_back_to_the_format() {
+        for geo in ["001", "419", "12", "P1", "é", ""] {
+            let (person, home) = settings(geo, "PL", "").resolve("en-GB", money);
+            assert_eq!(person.country, Some(*b"PL"));
+            assert_eq!(home.unwrap().currency, "PLN");
+        }
+        let (person, home) = settings("001", "12", "GBP").resolve("en-GB", money);
+        assert_eq!(person.country, Some(*b"GB"));
+        assert!(home.is_none());
+    }
+
+    #[test]
+    fn failed_reads_use_the_usual_values() {
+        let (person, home) = Settings::default().resolve("en-GB", money);
+        assert_eq!(person, Person::of("en-GB"));
+        assert!(home.is_none());
+        let missing = Settings {
+            format: Some("PL".into()),
+            ..Settings::default()
+        };
+        let (person, home) = missing.resolve("en-GB", money);
+        assert_eq!(person.country, Some(*b"PL"));
+        assert_eq!(home.unwrap().currency, "PLN");
+        let (person, home) = settings("PL", "GB", "GBP").resolve("en-GB", |_| None);
+        assert_eq!(person.country, Some(*b"PL"));
+        assert!(home.is_none());
+        let (_, home) = settings("PL", "PL", "").resolve("en-GB", |_| Some("123".into()));
+        assert!(home.is_none());
+    }
+
+    #[test]
+    fn a_new_format_changes_the_units_and_clock_with_the_same_language() {
+        let us = Settings {
+            measure: Some("1".into()),
+            time: Some("h:mm tt".into()),
+            date: Some("MMMM d".into()),
+            ..settings("PL", "US", "USD")
+        };
+        let pl = Settings {
+            measure: Some("0".into()),
+            time: Some("HH:mm".into()),
+            date: Some("d MMMM".into()),
+            ..settings("PL", "PL", "EUR")
+        };
+        let (before, _) = us.resolve("pl-PL", money);
+        let (after, _) = pl.resolve("pl-PL", money);
+        assert_eq!(before.degrees(0, false), 32);
+        assert_eq!(after.degrees(0, false), 0);
+        assert_eq!(before.clock("15:00"), "3 PM");
+        assert_eq!(after.clock("15:00"), "15:00");
+        assert!(before.miles && before.feet && before.month_first);
+        assert!(!after.miles && !after.feet && !after.month_first);
+    }
 }
