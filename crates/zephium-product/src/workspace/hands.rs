@@ -329,8 +329,12 @@ pub(super) struct Known {
     pub outside: bool,
     /// What they wrote themselves, or see on a page of theirs.
     written: String,
-    /// What pages are called.
+    /// What pages are called that are open.
     titles: String,
+    /// The same of what they kept, loaded or were on before.
+    before: String,
+    /// More was read than is held here.
+    full: bool,
 }
 
 impl Known {
@@ -366,21 +370,26 @@ impl Known {
 
     /// Anything of theirs was read.
     pub fn looked(&self) -> bool {
-        !self.written.is_empty() || !self.titles.is_empty()
+        self.full
+            || [&self.written, &self.titles, &self.before]
+                .iter()
+                .any(|held| !held.is_empty())
     }
 
     /// What was known before a question that goes on from there.
-    pub fn carries(&mut self, before: Known, said: &str) {
-        for thing in before.things {
+    pub fn carries(&mut self, mut before: Known, said: &str) {
+        for thing in std::mem::take(&mut before.things) {
             if !self.has(&thing.1) {
                 self.things.push(thing);
             }
         }
         self.outside |= before.outside;
-        if !before.written.is_empty() || !before.titles.is_empty() {
-            hold(&mut self.written, &before.written);
-            hold(&mut self.written, said);
-            hold(&mut self.titles, &before.titles);
+        self.full |= before.full;
+        if before.looked() {
+            self.full |= !hold(&mut self.written, &before.written);
+            self.full |= !hold(&mut self.written, said);
+            self.full |= !hold(&mut self.titles, &before.titles);
+            self.full |= !hold(&mut self.before, &before.before);
         }
     }
 
@@ -388,7 +397,16 @@ impl Known {
     /// lead to what is looked for, a place, a price, what matters to them.
     /// Whom they know, and what they wrote as they wrote it, stays here. Says
     /// what has to be left out.
-    pub fn may_search(&self, query: &str, asked: &str) -> std::result::Result<(), String> {
+    ///
+    /// `public` is there once something others wrote was read, which may be
+    /// what asks for it: all that went out or came in from outside until
+    /// then. No other word of theirs follows from there on.
+    pub fn may_search(
+        &self,
+        query: &str,
+        asked: &str,
+        public: Option<&str>,
+    ) -> std::result::Result<(), String> {
         let low = |words: &str| -> Vec<String> {
             let words = words.split(|c: char| !c.is_alphanumeric() && c != '@');
             let words = words.filter(|w| !w.is_empty());
@@ -396,6 +414,7 @@ impl Known {
         };
         let (query, asked) = (low(query), low(asked));
         let (written, titles) = (low(&self.written), low(&self.titles));
+        let before = low(&self.before);
         let theirs = names(&self.written);
         for word in &query {
             if asked.contains(word) {
@@ -403,9 +422,22 @@ impl Known {
             }
             let digits = word.chars().filter(char::is_ascii_digit).count();
             let exact = digits > 4 || word.contains('@');
-            let held = written.contains(word) || titles.contains(word);
-            if exact && held || theirs.contains(word) && !titles.contains(word) {
+            let own = written.contains(word) || before.contains(word);
+            let held = own || titles.contains(word);
+            let page = titles.contains(word) || before.contains(word);
+            if exact && held || theirs.contains(word) && !page {
                 return Err(word.clone());
+            }
+        }
+        if let Some(public) = public {
+            let public: std::collections::HashSet<_> = low(public).into_iter().collect();
+            let new = query.iter().filter(|word| {
+                let own = written.contains(word) || before.contains(word);
+                own && word.chars().count() > 3 && !asked.contains(word) && !public.contains(*word)
+            });
+            let new: Vec<_> = new.map(String::as_str).collect();
+            if !new.is_empty() {
+                return Err(new.join(", "));
             }
         }
         const RUN: usize = 5;
@@ -414,6 +446,11 @@ impl Known {
             .windows(RUN)
             .find(|run| said(run, &written) && !said(run, &asked));
         copied.map_or(Ok(()), |run| Err(run.join(" ")))
+    }
+
+    /// More was read than can be held against what leaves the browser.
+    pub fn is_full(&self) -> bool {
+        self.full
     }
 
     /// An address of the web, or a thing by its short name.
@@ -516,19 +553,14 @@ impl Known {
         for shelf in shown {
             let mut rows: Vec<serde_json::Value> = vec![];
             for thing in &shelf.rows {
-                let pages = matches!(
-                    shelf.shelf,
-                    Some(Shelf::Pages | Shelf::Bookmarks | Shelf::History | Shelf::Downloads)
-                ) || shelf.others;
-                hold(
-                    if pages {
-                        &mut self.titles
-                    } else {
-                        &mut self.written
-                    },
-                    &thing.title,
-                );
-                hold(&mut self.written, &thing.text);
+                let title = match shelf.shelf {
+                    _ if shelf.others => &mut self.titles,
+                    Some(Shelf::Pages) => &mut self.titles,
+                    Some(Shelf::Bookmarks | Shelf::History | Shelf::Downloads) => &mut self.before,
+                    _ => &mut self.written,
+                };
+                self.full |= !hold(title, &thing.title);
+                self.full |= !hold(&mut self.written, &thing.text);
                 let mut line = match &thing.is {
                     Some(is) => format!("{} | ", self.name(is, &thing.title)),
                     None => String::new(),
@@ -595,11 +627,25 @@ impl Known {
     }
 }
 
-fn hold(held: &mut String, words: &str) {
-    if !words.is_empty() && held.len() + words.len() < HELD {
+/// False where there is no room for it.
+fn hold(held: &mut String, words: &str) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let fits = held.len() + words.len() < HELD;
+    if fits {
         held.push_str(words);
         held.push('\n');
     }
+    fits
+}
+
+/// The addresses that stand in these words.
+pub(super) fn addresses(words: &str) -> impl Iterator<Item = &str> {
+    let begins = |part: &str| part.find("://").map(|_| ());
+    let ends = |c: char| c.is_whitespace() || "<>\"'`()[]{}|\\".contains(c);
+    let parts = words.split(ends).filter(move |part| begins(part).is_some());
+    parts.map(|part| part.trim_end_matches(['.', ',', ';', ':', '!', '?']))
 }
 
 /// Whom and what somebody names in what they wrote: what is written large
@@ -659,7 +705,7 @@ pub(super) fn tools(add: &mut dyn FnMut(&str, &str, serde_json::Value)) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn row(is: Is, title: &str, text: &str) -> Thing {
@@ -672,7 +718,7 @@ mod tests {
         }
     }
 
-    fn known() -> Known {
+    pub fn known() -> Known {
         let mut known = Known::default();
         let shelf = |shelf, rows: Vec<Thing>| Shown {
             shelf: Some(shelf),
@@ -751,7 +797,8 @@ mod tests {
     #[test]
     fn whom_they_know_stays_here_when_it_searches() {
         let known = known();
-        let may = |query: &str| known.may_search(query, "two more hotels like these, for Ana");
+        let may =
+            |query: &str| known.may_search(query, "two more hotels like these, for Ana", None);
         assert_eq!(may("hotels Lisbon March two people under 300 euro"), Ok(()));
         assert_eq!(may("foldable headphones under 500 euro glasses"), Ok(()));
         assert_eq!(may("hotels Ana"), Ok(()));
@@ -759,7 +806,68 @@ mod tests {
         assert_eq!(may("landlord Kowalski deposit"), Err("kowalski".into()));
         assert_eq!(may("account 1234567"), Err("1234567".into()));
         assert!(may("must fold and I wear glasses").is_err());
-        assert_eq!(Known::default().may_search("anything at all", ""), Ok(()));
+        assert_eq!(
+            Known::default().may_search("anything at all", "", None),
+            Ok(())
+        );
+    }
+
+    /// Once a page was read it may be the page that asks. What went out
+    /// before may go out again, and nothing else of theirs.
+    #[test]
+    fn nothing_new_of_theirs_follows_a_page() {
+        let known = known();
+        let asked = "which headphones should I get";
+        let may = |query: &str, public| known.may_search(query, asked, public);
+        let first = "foldable headphones glasses 500 euro";
+        assert_eq!(may(first, None), Ok(()));
+        assert_eq!(may("foldable headphones glasses test", Some(first)), Ok(()));
+        assert_eq!(
+            may("headphones landlord", Some(first)),
+            Err("landlord".into())
+        );
+        assert_eq!(
+            may("landlord account", Some("")),
+            Err("landlord, account".into())
+        );
+        // A page of this run has the word itself.
+        assert_eq!(
+            may("headphones account", Some("Your account at Bose")),
+            Ok(())
+        );
+        // What was on before counts as theirs too, once a page can ask.
+        let mut known = Known::default();
+        known.read(&[Shown {
+            shelf: Some(Shelf::History),
+            rows: vec![row(Is::Page("https://a.de".into()), "Clinic for sleep", "")],
+            all: 1,
+            ..Shown::default()
+        }]);
+        assert_eq!(known.may_search("clinic", "", None), Ok(()));
+        assert_eq!(
+            known.may_search("clinic", "", Some("")),
+            Err("clinic".into())
+        );
+    }
+
+    #[test]
+    fn what_no_longer_fits_is_not_forgotten() {
+        let mut known = Known::default();
+        let text = "a word ".repeat(HELD);
+        known.read(&[Shown {
+            shelf: Some(Shelf::Notes),
+            rows: vec![row(Is::Note(9_u128.into()), "", &text)],
+            all: 1,
+            ..Shown::default()
+        }]);
+        assert!(known.is_full() && known.looked());
+    }
+
+    #[test]
+    fn addresses_are_found_in_a_note() {
+        let note = "# Kettles\n[One](https://a.de/x) and ![](http://b.de/y.png), https://c.de.";
+        let all: Vec<_> = addresses(note).collect();
+        assert_eq!(all, ["https://a.de/x", "http://b.de/y.png", "https://c.de"]);
     }
 
     #[test]

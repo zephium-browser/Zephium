@@ -1019,6 +1019,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let model = self.writer(model).clone();
         let (model, request) = self.request(&model, last);
+        self.led = self.state.chat.known.outside
+            || self.state.searches() > 0
+            || !self.state.sources.is_empty();
         let host = self.host.clone();
         if pages > 0
             && matches!(

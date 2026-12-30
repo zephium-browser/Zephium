@@ -396,7 +396,14 @@ pub(super) fn marks(view: &AnswerView) -> Vec<Mark> {
 pub(super) fn read(view: Option<&AnswerView>, did: &[Did]) -> Vec<Mark> {
     let sources = view.into_iter().flat_map(|view| &view.sources);
     let sources = sources.filter_map(|source| source.url.clone());
-    let pages = did.iter().filter_map(|did| Some(did.url.clone()?.into()));
+    // The page in front of them is named only by words that came from it.
+    let given = |url: &str| {
+        let mut given = did.iter().filter(|did| did.given);
+        given.any(|did| did.url.as_deref() == Some(url))
+    };
+    let sources = sources.filter(|url| !given(url));
+    let pages = did.iter().filter(|did| !did.given);
+    let pages = pages.filter_map(|did| Some(did.url.clone()?.into()));
     let mut out: Vec<Mark> = vec![];
     for url in pages.chain(sources) {
         let Some(name) = media::site_name(&url) else {
@@ -531,8 +538,10 @@ mod tests {
             sign: zephium_ui::sign::Sign::Page,
             words: "Nile".into(),
             url: Some(url.into()),
+            given: url.contains("apple"),
         };
         let did = [
+            page("https://www.apple.com/shop"),
             page("https://www.britannica.com/place/Nile-River"),
             page("https://www.britannica.com/place/Africa"),
         ];
