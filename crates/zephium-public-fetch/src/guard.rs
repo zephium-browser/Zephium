@@ -4,6 +4,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
     },
+    time::Duration,
 };
 
 pub const MAX_URL_BYTES: usize = 4096;
@@ -171,7 +172,23 @@ impl ResolverSlots {
             returned: false,
         })
     }
+
+    /// A first search asks for more names at once than there are workers. One
+    /// more waits for its turn, and is refused only when none comes.
+    async fn turn(self: &Arc<Self>) -> Result<ResolverPermit, std::io::Error> {
+        let began = tokio::time::Instant::now();
+        loop {
+            match self.reserve() {
+                Err(_) if began.elapsed() < TURN => tokio::time::sleep(STEP).await,
+                permit => return permit,
+            }
+        }
+    }
 }
+
+/// How long a name waits for a worker, and how often it looks for one.
+const TURN: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 3000 });
+const STEP: Duration = Duration::from_millis(8);
 
 struct ResolverPermit {
     slots: Arc<ResolverSlots>,
@@ -198,7 +215,7 @@ pub(crate) async fn resolve_with(
     slots: Arc<ResolverSlots>,
     resolve: impl FnOnce() -> std::io::Result<reqwest::dns::Addrs> + Send + 'static,
 ) -> std::io::Result<reqwest::dns::Addrs> {
-    let permit = slots.reserve()?;
+    let permit = slots.turn().await?;
     tokio::task::spawn_blocking(move || {
         let result = resolve();
         permit.returned();
@@ -246,7 +263,6 @@ pub(crate) fn vetting_resolver(slots: Arc<ResolverSlots>) -> Arc<dyn reqwest::dn
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn cancelled_dns_waiter_retains_capacity_until_physical_return() {
