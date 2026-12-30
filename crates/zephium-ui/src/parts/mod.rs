@@ -1,6 +1,7 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+pub mod adding;
 mod announce;
 pub mod answer;
 mod ask;
