@@ -630,6 +630,11 @@ impl Shell {
                 }
                 match result {
                     Ok(Reply::Applied { summary, .. }) => {
+                        // Nothing of it stays on the canvas.
+                        let note = ResourceId::parse(&summary.id).filter(|_| summary.trashed);
+                        if let Some(card) = note.and_then(|note| s.note_here(note)) {
+                            drop(s.lets_go(vec![card], w, cx));
+                        }
                         if summary.trashed
                             && s.places.books.note.saving.is_none()
                             && s.places

@@ -650,6 +650,29 @@ impl Hands {
         Ok(Receipt::done(says, all))
     }
 
+    /// The cards of this in every workspace of the space.
+    async fn stands_in(&self, key: Key, kind: CardKind) -> Vec<(WorkspaceId, Vec<CardId>)> {
+        let now = self.product.snapshot(key.scope()).await.ok();
+        let rooms = now.map_or(vec![], |now| now.active.iter().map(|w| w.id).collect());
+        let mut all = vec![];
+        for room in rooms {
+            let there = Scope {
+                workspace: Some(room),
+                ..key.scope()
+            };
+            let now = self.product.snapshot(there).await.ok();
+            let Some(canvas) = now.and_then(|now| now.canvas) else {
+                continue;
+            };
+            let cards = canvas.cards.iter().filter(|card| card.kind == kind);
+            let cards: Vec<_> = cards.map(|card| card.id).collect();
+            if !cards.is_empty() {
+                all.push((room, cards));
+            }
+        }
+        all
+    }
+
     async fn cards(&self, there: Scope) -> Vec<CardId> {
         let now = self.product.snapshot(there).await.ok();
         let canvas = now.and_then(|now| now.canvas);
@@ -1218,6 +1241,10 @@ impl Hands {
                     back.extend(was.map(|was| Back::Tasks(key.scope(), was)));
                 }
                 Is::Note(id) => {
+                    // Nothing stays where it stood.
+                    for (room, cards) in self.stands_in(key, CardKind::Note(*id)).await {
+                        self.take_away(key, field, room, cards, back).await?;
+                    }
                     let id = id.to_string();
                     let gone = Notes::Call(NoteCall::Trash { id: id.clone() });
                     let gone = self.product.book(key.scope(), gone).await;

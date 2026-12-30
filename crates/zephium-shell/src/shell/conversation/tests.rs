@@ -558,3 +558,38 @@ fn the_day_stays_while_one_talks() -> anyhow::Result<()> {
         })
     })
 }
+
+/// A question about what is theirs is asked in the talk, any other hangs from
+/// the field: each of them once.
+#[test]
+fn a_question_stands_in_one_place() -> anyhow::Result<()> {
+    use crate::shell::flow::{Consequence, StopView};
+    run(|b| {
+        open(b)?;
+        for (kind, hangs) in [(Consequence::Here, false), (Consequence::Send, true)] {
+            b.update(|s, _, cx| {
+                s.connected.agent.aside = true;
+                let stop = StopView {
+                    command: "".into(),
+                    step: "Delete “Rent”".into(),
+                    target: None,
+                    kind,
+                    site: "".into(),
+                    page: None,
+                    why: None,
+                    cost: None,
+                    always: None,
+                };
+                s.stop_before(Some(stop), cx);
+            })?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                assert_eq!(s.asked_in_talk(), !hangs);
+                assert_eq!(s.companion.hangs.heads_open(), hangs);
+                assert!(s.waits_here(cx).is_none(), "it is said twice");
+                assert_eq!(s.stop_sheet(cx).is_some(), hangs);
+            })?;
+        }
+        Ok(())
+    })
+}

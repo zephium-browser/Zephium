@@ -35,12 +35,20 @@ impl Shell {
         })
     }
 
+    /// Whether what waits is asked in the conversation, among what was said, and
+    /// so nowhere else.
+    pub(in crate::shell) fn asked_in_talk(&self) -> bool {
+        let stop = self.flow.stop.as_ref();
+        stop.is_some_and(|stop| stop.kind == super::Consequence::Here)
+            && self.connected.agent.aside
+            && self.aside_out()
+    }
+
     /// The question with its answers, as the island holds it.
     pub(in crate::shell) fn stop_sheet(&self, cx: &mut Context<Self>) -> Option<Ask> {
         let serial = self.flow.serial;
         let s = self.flow.stop.clone()?;
-        // It is asked in the conversation, where they talk about it.
-        if s.kind == super::Consequence::Here && self.connected.agent.aside && self.aside_out() {
+        if self.asked_in_talk() {
             return None;
         }
         let manual = self.connected.workflow.manual;

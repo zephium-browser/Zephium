@@ -47,6 +47,10 @@ impl Shell {
     /// What waits for the person here, with its answers. While the agent's
     /// place is open the island leaves this to it.
     pub(in crate::shell) fn waits_here(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // That one hangs from the field or is asked in the talk itself.
+        if self.flow.stop.is_some() {
+            return None;
+        }
         let line = self.run_line()?;
         let says = match &line {
             RunLine::Asking { .. } => line.step(),
@@ -90,7 +94,7 @@ impl Shell {
         }
         let reduce = self.reduce();
         let writes = !self.typed_here(cx).is_empty() || self.picks_beside();
-        let need = self.stop_need();
+        let need = self.stop_need().filter(|_| !self.asked_in_talk());
         let hangs = need.is_some();
         if hangs {
             self.companion.need = need;

@@ -328,6 +328,13 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     };
     act(stands).await;
     assert_eq!(lies(id).await, Some(Origin::Card(hotel)));
+    // Deleted, it leaves nothing behind, and it comes back whole.
+    let gone = act(step(Do::Delete, &[Is::Note(id)], "")).await;
+    assert!(gone.gone && gone.back);
+    assert_eq!(lies(id).await, None);
+    assert!(see(Shelf::Notes, "Ana").await.is_empty());
+    back().await;
+    assert_eq!(lies(id).await, Some(Origin::Card(hotel)));
     back().await;
     assert_eq!(lies(id).await, None);
     assert_eq!(see(Shelf::Notes, "Ana").await, ["Ana lands at nine"]);

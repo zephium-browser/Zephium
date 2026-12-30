@@ -475,13 +475,18 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     } else {
         text::reading()
     };
-    let size = plan.text(title);
-    // At overview scale even the first line can fall outside the card.
-    // Avoid measuring a title that cannot fit or painting over the next row.
-    if room < size || plan.card.top() + pad + title.line * (size / title.size) > foot {
+    let high = plan.card.size.height;
+    // One of a single line is as low as that line. From afar its name stands in
+    // the middle and gives up a little of its size before it goes.
+    let size = plan.text(title).min(high * 0.75);
+    if room < size || size < least_line() {
         return;
     }
-    let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
+    let line = title.line * (size / title.size);
+    let mut y = match pad * 2. + line > high {
+        true => plan.card.center().y,
+        false => plan.card.top() + pad + line / 2.,
+    };
     Words {
         words: face.title.clone(),
         at: (x, y),
