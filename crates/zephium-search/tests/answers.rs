@@ -639,6 +639,24 @@ async fn places_near_by_stand_first_and_are_found_by_name_and_street() {
 }
 
 #[tokio::test]
+async fn a_company_is_not_one_of_its_places() {
+    let pages = fixtures(ROWS);
+    let places = pages["places"].split_once("<!--answers:[").unwrap().1;
+    let html = |about: &str| {
+        format!(
+            "<main><article><h2><a href='https://www.harbour.com/'>Harbour</a></h2>\
+             <p>All of it.</p></article></main><!--answers:[{{\"kind\":\"panel\",\
+             \"name\":\"Harbour\",\"subtitle\":\"{about}\",\"facts\":[]}},{places}"
+        )
+    };
+    let maker = sheet_from("harbour", html("Electric vehicle manufacturer")).await;
+    assert_eq!(maker.panel, Some(PanelKind::Company));
+    assert!(maker.near.is_none() && maker.nearby.len() == 2 && maker.thing);
+    let shop = sheet_from("harbour", html("Pizza restaurant")).await;
+    assert_eq!(shop.near.unwrap().name, "Harbour Pizza");
+}
+
+#[tokio::test]
 async fn what_is_sold_has_a_price_and_was_nobodys_before() {
     let read = answers(&fixtures(ROWS)["goods"]);
     let [Answer::Wares(all)] = &read[..] else {

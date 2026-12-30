@@ -161,9 +161,12 @@ impl Sheet {
     /// of its shops that is near. Whoever asks for a kind of place, or when
     /// they are open, wants the list.
     pub(super) fn know_near(&mut self, query: &str, asks: Option<Asks>) {
+        // A "Tesla Supercharger" is one of many that a company has, and not
+        // the company.
+        let is_house = self.panel == Some(crate::answers::PanelKind::Company);
         let is_its = |place: &Place| {
             let (name, query) = (words::tokens(&place.name), words::tokens(query));
-            name.starts_with(&query)
+            name.starts_with(&query) && (!is_house || name.len() == query.len())
         };
         // The engine knows who that is by exactly this name.
         let is_known = self.is_known(query) && asks.is_none();

@@ -135,6 +135,32 @@ fn sort(id: &str) -> Option<PanelKind> {
     })
 }
 
+/// Without its facts one is known by what stands under its name.
+fn called(subtitle: Option<&str>) -> PanelKind {
+    const HOUSES: [&str; 14] = [
+        "company",
+        "manufacturer",
+        "corporation",
+        "automaker",
+        "conglomerate",
+        "przedsiębiorstwo",
+        "korporacja",
+        "unternehmen",
+        "hersteller",
+        "konzern",
+        "entreprise",
+        "constructeur",
+        "fabricante",
+        "azienda",
+    ];
+    let subtitle = subtitle.unwrap_or_default().to_lowercase();
+    let mut words = subtitle.split(|c: char| !c.is_alphanumeric());
+    match words.any(|word| HOUSES.contains(&word)) {
+        true => PanelKind::Company,
+        false => PanelKind::Other,
+    }
+}
+
 /// "Release date: " is a release date, and "… · See more" leads elsewhere.
 fn named(raw: &str) -> String {
     raw.trim_end_matches([':', ' ', '\u{a0}']).to_owned()
@@ -200,10 +226,11 @@ pub(super) fn read(row: &Value) -> Option<Panel> {
             role: text(item, "role", 96),
         })
     });
+    let subtitle = text(row, "subtitle", 160).map(|s| s.replace(" ‧ ", " · "));
     let panel = Panel {
-        kind: kind.unwrap_or(PanelKind::Other),
+        kind: kind.unwrap_or_else(|| called(subtitle.as_deref())),
         name: text(row, "name", 256)?,
-        subtitle: text(row, "subtitle", 160).map(|s| s.replace(" ‧ ", " · ")),
+        subtitle,
         text: text(row, "text", 2048),
         picture: link(row, "picture"),
         facts: facts.into_iter().map(|(_, fact)| fact).collect(),
