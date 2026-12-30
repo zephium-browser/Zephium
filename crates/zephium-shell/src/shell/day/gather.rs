@@ -154,6 +154,7 @@ fn sentence(
     needs: usize,
     late: usize,
     next: Option<(&str, &str)>,
+    still: usize,
 ) -> String {
     let count = |n, one: &str, many: &str| match n {
         1 => format!("One {one}"),
@@ -170,6 +171,8 @@ fn sentence(
         parts.push(count(late, words[0], words[1]));
     } else if let Some((name, time)) = next {
         parts.push(format!("Next is {name} at {time}."));
+    } else if still > 0 {
+        parts.push(count(still, "thing is for today.", "things are for today."));
     }
     if parts.is_empty() {
         return "Nothing has to be done today.".into();
@@ -249,6 +252,7 @@ impl Shell {
         let (gone, timed): (Vec<_>, Vec<_>) =
             timed.into_iter().partition(|t| t.time < Some(hour.clone()));
         any.splice(0..0, gone);
+        let still = any.len();
         let next = timed.first().cloned();
         let free = next.as_ref().and_then(|t| {
             let (h, m) = t.time.as_deref()?.split_once(':')?;
@@ -283,6 +287,7 @@ impl Shell {
             late,
             next.as_ref()
                 .and_then(|t| Some((t.title.as_ref(), t.time.as_deref()?))),
+            still,
         );
         let mut day = Day {
             name: say_whole_day(today).into(),
@@ -376,5 +381,23 @@ impl Day {
             any,
             left: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sentence;
+
+    #[test]
+    fn the_day_never_says_nothing_while_something_is_left() {
+        let one = "One thing is for today.";
+        assert_eq!(sentence(None, 0, 0, None, 1), one);
+        assert_eq!(sentence(None, 0, 0, None, 3), "3 things are for today.");
+        assert_eq!(
+            sentence(None, 0, 0, None, 0),
+            "Nothing has to be done today."
+        );
+        let next = Some(("Dentist", "09:00"));
+        assert_eq!(sentence(None, 0, 0, next, 2), "Next is Dentist at 09:00.");
     }
 }
