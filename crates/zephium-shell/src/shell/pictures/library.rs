@@ -508,6 +508,22 @@ pub(super) fn downloads(shots: &mut Shots) -> anyhow::Result<()> {
         ),
         ("8", "setup.dmg", "github.com", 42_000_000, Got::Held, 0),
         (
+            "a",
+            "Printing course, part 2.zip",
+            "archive.org",
+            812_000_000,
+            Got::PausedRestart,
+            0,
+        ),
+        (
+            "b",
+            "Statement.pdf",
+            "mail.google.com",
+            3_000_000,
+            Got::NeedsLink,
+            0,
+        ),
+        (
             "7",
             "Proofs, second round.pdf",
             "mail.google.com",

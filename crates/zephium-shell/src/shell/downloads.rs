@@ -193,7 +193,8 @@ impl Got {
 /// How much of it is here, when that is known.
 pub(super) fn part(d: &Downloading) -> Option<f32> {
     let total = d.total.filter(|t| *t > 0)?;
-    matches!(d.got, Got::Coming | Got::Paused | Got::PausedRestart)
+    // What starts over has nothing of it any more.
+    matches!(d.got, Got::Coming | Got::Paused)
         .then(|| (d.received as f32 / total as f32).clamp(0., 1.))
 }
 

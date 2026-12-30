@@ -500,6 +500,7 @@ impl Shell {
             Got::Held => Said::new("This file can harm your computer")
                 .ink(look.status.wait.text)
                 .lines(2),
+            Got::NeedsLink => Said::new("Paused, needs a new link"),
             Got::Stopped => Said::new(from(Some("Stopped,".into()))),
             Got::Failed(why) => Said::new(why.clone()).ink(bad).lines(2),
             _ => Said::new(self.download_said(d)),
