@@ -66,7 +66,11 @@ impl Shell {
                 } else {
                     self.picked_line(cx)
                 };
-                let adding = adds.then(|| self.render_add(true, window, cx));
+                let adding = adds.then(|| {
+                    let adding = self.render_add(true, window, cx);
+                    let days = self.days_over(cx);
+                    div().relative().flex_none().child(adding).children(days)
+                });
                 let body = if self.places.planner.rows().is_empty() {
                     self.no_tasks(cx)
                 } else {
@@ -332,14 +336,15 @@ impl Shell {
         group: &Group,
         count: usize,
         open: bool,
+        whole: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
         let today = self.today();
         let list = self.places.planner.list;
         let name = match group {
-            Group::Done if list == List::Today => "Done today".into(),
-            _ => group.name(today),
+            Group::Done if list == List::Today => SharedString::from("Done today"),
+            _ => group.name(today).into(),
         };
         let arrow = || {
             let sign = if open { Sign::Down } else { Sign::Next };
@@ -357,9 +362,22 @@ impl Shell {
                     .on_press(act(cx, |s, _, cx| s.late_to_today(cx)))
                     .into_any_element(),
             ),
-            _ => group.folds().then(arrow),
+            _ if group.folds() => Some(arrow()),
+            _ if !whole => None,
+            _ => group.takes(list, today).map(|change| {
+                Button::icon(("add-here", i), Sign::Add, "Add one here")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |s, w, cx| s.add_into(change.clone(), w, cx)))
+                    .into_any_element()
+            }),
         };
-        let head = beside::part(name.clone(), count, end, &look);
+        let head = if whole {
+            let end = end.map(|end| div().px(space::s4()).child(end).into_any_element());
+            self.group_band(name.clone(), count, end, cx)
+        } else {
+            beside::part(name.clone(), count, end, &look)
+        };
         if !group.folds() || late {
             return head.into_any_element();
         }
