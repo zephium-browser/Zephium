@@ -17,6 +17,7 @@ enum Event<'a> {
     Started,
     Interrupted,
     CleanQuit,
+    MissedPositions(usize),
     Unsaved,
     Panic,
     Timing(&'a str),
@@ -33,6 +34,7 @@ fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
         .unwrap_or_default()
         .as_secs();
     let line = match event {
+        Event::MissedPositions(count) => format!("{now} Missed positions {count}\n"),
         Event::Timing(timing) => format!("{now} {timing}\n"),
         Event::Misread(what) => format!("{now} {what}\n"),
         Event::Voice(trouble, number) => format!("{now} Voice {trouble:?} {number}\n"),
@@ -65,7 +67,14 @@ fn valid(log: &[u8]) -> bool {
                     && (matches!(
                         event,
                         "Started" | "Interrupted" | "CleanQuit" | "Unsaved" | "Panic"
-                    ) || misreading(event)
+                    ) || event
+                        .strip_prefix("Missed positions ")
+                        .is_some_and(|count| {
+                            count
+                                .parse::<usize>()
+                                .is_ok_and(|n| n > 0 && n.to_string() == count)
+                        })
+                        || misreading(event)
                         || valid_voice(event)
                         || valid_timing(event))
             })
@@ -167,8 +176,11 @@ pub fn interrupted() {
         let _ = record(dir, Event::Interrupted);
     }
 }
-pub fn finish(clean: bool) {
+pub fn finish(clean: bool, missed_positions: usize) {
     if let Some(dir) = log_dir() {
+        if missed_positions > 0 {
+            let _ = record(dir, Event::MissedPositions(missed_positions));
+        }
         let _ = record(
             dir,
             if clean {
@@ -197,6 +209,19 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[test]
+fn missed_positions_are_only_a_count_and_leave_exit_counts_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    record(tmp.path(), Event::Started).unwrap();
+    record(tmp.path(), Event::MissedPositions(3)).unwrap();
+    record(tmp.path(), Event::CleanQuit).unwrap();
+    assert_eq!(counts(tmp.path()), Some((1, 0, 0, 0)));
+    let log = std::fs::read_to_string(tmp.path().join("session.log")).unwrap();
+    assert!(log.lines().nth(1).unwrap().ends_with(" Missed positions 3"));
+    assert!(!valid(b"1 Missed positions 3 page text"));
+    assert!(!valid(b"1 Missed positions -1"));
 }
 
 #[test]

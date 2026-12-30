@@ -15,6 +15,11 @@ use zephium_control::{
 };
 use zephium_core::navigation::{external_target, MAX_EXTERNAL_TARGETS, MAX_URL_BYTES};
 
+/// What a start shows once it has waited for the closing program.
+#[cfg(windows)]
+pub type Notice<'a> =
+    &'a (dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync);
+
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
@@ -127,7 +132,11 @@ const WAIT: Duration = Duration::from_secs(5);
 const LIMIT: usize = 1024 * 1024;
 
 impl Instance {
-    pub async fn start(temporary: bool, version: &'static str) -> Result<Option<Self>> {
+    pub async fn start(
+        temporary: bool,
+        version: &'static str,
+        #[cfg(windows)] notice: Notice<'_>,
+    ) -> Result<Option<Self>> {
         let _ = VERSION.set(version);
         let check = temporary
             .then(|| std::env::var("ZEPHIUM_BUNDLE_CHECK").ok())
@@ -192,14 +201,15 @@ impl Instance {
                 identifier(),
                 check.as_deref().unwrap_or_default()
             ))?;
-            let files = ControlFiles::open(root.join("launch"), true)?;
             let Some(task) = listen(
                 id,
-                files,
+                &root,
                 version,
                 send.clone(),
                 check.is_some(),
                 if quit { None } else { Some(&inputs) },
+                #[cfg(windows)]
+                notice,
             )
             .await?
             else {
@@ -245,6 +255,7 @@ async fn admit(
     id: Identity,
     files: &ControlFiles,
     inputs: Option<&[String]>,
+    #[cfg(windows)] notice: Notice<'_>,
 ) -> Result<Option<Listener>> {
     let end = tokio::time::Instant::now() + crate::cards::MAX_SHUTDOWN + WAIT;
     loop {
@@ -308,9 +319,15 @@ async fn admit(
             Admission::Closing(stream) => stream,
         };
         let mut byte = [0];
-        let released = tokio::time::timeout_at(end, stream.read(&mut byte))
-            .await
-            .context("the previous window did not finish closing")?;
+        let release = tokio::time::timeout_at(end, stream.read(&mut byte));
+        #[cfg(windows)]
+        let Some(released) = while_closing(release, notice).await
+        else {
+            return Ok(None);
+        };
+        #[cfg(not(windows))]
+        let released = release.await;
+        let released = released.context("the previous window did not finish closing")?;
         match released {
             Ok(0) => (),
             #[cfg(windows)]
@@ -326,6 +343,20 @@ async fn admit(
             tokio::time::Instant::now() < end,
             "the previous window did not finish closing"
         );
+    }
+}
+
+// Only a confirmed CLOSING owns a notice. Drop it before attempting to bind
+// or forward, while the request is still ours to cancel without ambiguity.
+#[cfg(windows)]
+async fn while_closing<T>(release: impl Future<Output = T>, notice: Notice<'_>) -> Option<T> {
+    tokio::select! {
+        biased;
+        result = release => Some(result),
+        () = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            notice().await
+        } => None,
     }
 }
 
@@ -347,15 +378,43 @@ async fn hold_launch(
 
 async fn listen(
     id: Identity,
-    files: ControlFiles,
+    root: &Path,
     version: &str,
     send: Sender<Request>,
     check: bool,
     inputs: Option<&[String]>,
+    #[cfg(windows)] notice: Notice<'_>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
-    let Some(mut listener) = admit(id, &files, inputs).await? else {
+    let files = ControlFiles::open(root.join("launch"), true)?;
+    let Some(mut listener) = admit(
+        id,
+        &files,
+        inputs,
+        #[cfg(windows)]
+        notice,
+    )
+    .await?
+    else {
         return Ok(None);
     };
+    #[cfg(windows)]
+    {
+        // On unclean exit the pipe can disappear before the writer handle.
+        // Keep the new endpoint exclusive, but accept nothing and leave page
+        // storage alone until the previous writer releases the directory.
+        let until = tokio::time::Instant::now() + WAIT;
+        loop {
+            match zephium_store::lock_legacy_store(root) {
+                Ok(_) => break,
+                Err(zephium_store::StoreOpenError::AlreadyOpen)
+                    if tokio::time::Instant::now() < until =>
+                {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     // Queue the winner's own addresses before another client can fill the queue.
     if let Some(inputs) = inputs.filter(|items| !items.is_empty()) {
         send.try_send(open(inputs.to_vec()))?;
@@ -465,27 +524,55 @@ pub fn read_file(path: &Path) -> Result<(String, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn listen(
+        id: Identity,
+        root: &Path,
+        version: &str,
+        send: Sender<Request>,
+        check: bool,
+        inputs: Option<&[String]>,
+    ) -> Result<Option<tokio::task::JoinHandle<()>>> {
+        super::listen(
+            id,
+            root,
+            version,
+            send,
+            check,
+            inputs,
+            #[cfg(windows)]
+            &|| Box::pin(std::future::pending()),
+        )
+        .await
+    }
+
     type Owner = (
         tokio::task::JoinHandle<()>,
         async_channel::Receiver<Request>,
     );
 
     struct Launches {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         id: Identity,
+        #[cfg(windows)]
         files: ControlFiles,
+        #[cfg(windows)]
+        notices: tokio::sync::watch::Sender<()>,
     }
 
     impl Launches {
         fn new(case: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
+            #[cfg(windows)]
             let files = ControlFiles::open(dir.path().join("launch"), true).unwrap();
             let id =
                 Identity::parse(&format!("app.zephium.{case}-{}", std::process::id())).unwrap();
             Self {
-                _dir: dir,
+                dir,
                 id,
+                #[cfg(windows)]
                 files,
+                #[cfg(windows)]
+                notices: tokio::sync::watch::channel(()).0,
             }
         }
 
@@ -493,7 +580,7 @@ mod tests {
             let (send, requests) = async_channel::bounded(2);
             let task = listen(
                 self.id.clone(),
-                self.files.clone(),
+                self.dir.path(),
                 "test",
                 send,
                 true,
@@ -509,29 +596,41 @@ mod tests {
 
         fn launch(&self, address: &'static str) -> tokio::task::JoinHandle<Result<Option<Owner>>> {
             let id = self.id.clone();
-            let files = self.files.clone();
+            let root = self.dir.path().to_owned();
+            #[cfg(windows)]
+            let notices = self.notices.clone();
             tokio::spawn(async move {
                 let (send, requests) = async_channel::bounded(4);
                 let inputs = [address.to_owned()];
-                Ok(listen(id, files, "test", send, true, Some(&inputs))
-                    .await?
-                    .map(|task| (task, requests)))
+                Ok(super::listen(
+                    id,
+                    &root,
+                    "test",
+                    send,
+                    true,
+                    Some(&inputs),
+                    #[cfg(windows)]
+                    &|| {
+                        let visible = notices.subscribe();
+                        Box::pin(async move {
+                            let _visible = visible;
+                            std::future::pending().await
+                        })
+                    },
+                )
+                .await?
+                .map(|task| (task, requests)))
             })
         }
 
         async fn quit_check(&self) {
             let (send, _requests) = async_channel::bounded(2);
-            assert!(listen(
-                self.id.clone(),
-                self.files.clone(),
-                "test",
-                send,
-                true,
-                None
-            )
-            .await
-            .unwrap()
-            .is_none());
+            assert!(
+                listen(self.id.clone(), self.dir.path(), "test", send, true, None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 
@@ -542,7 +641,7 @@ mod tests {
         let views = zephium_engine::ViewConstruction::current();
         let owner = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -572,6 +671,10 @@ mod tests {
         }
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
+        #[cfg(windows)]
+        tokio::task::yield_now().await;
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), addresses.len());
         tokio::time::resume();
         assert!(
             waiters.iter().all(|w| !w.is_finished()),
@@ -586,6 +689,8 @@ mod tests {
             }
         }
         let (owner, requests) = winner.unwrap();
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), 0);
         let mut received = Vec::new();
         while let Ok(request) = requests.try_recv() {
             let Request::Show(items) = request else {
@@ -613,7 +718,7 @@ mod tests {
         let (send, requests) = async_channel::bounded(1);
         let old = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -681,13 +786,47 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn a_free_pipe_cannot_admit_a_launch_while_the_store_is_locked() {
+        let launches = Launches::new("writer-exit");
+        let writer = std::fs::File::create_new(launches.dir.path().join(".store-lock")).unwrap();
+        writer.try_lock().unwrap();
+        let (send, requests) = async_channel::bounded(2);
+        let address = "https://waiting.invalid/";
+        let inputs = [address.to_owned()];
+        let start = listen(
+            launches.id.clone(),
+            launches.dir.path(),
+            "test",
+            send,
+            true,
+            Some(&inputs),
+        );
+        tokio::pin!(start);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut start)
+            .await
+            .is_err());
+        assert!(requests.is_empty());
+        assert!(launches.files.discovery().is_err());
+        drop(writer);
+        let owner = start.await.unwrap().unwrap();
+        let Request::Show(items) = requests.try_recv().unwrap() else {
+            panic!("missing pending address");
+        };
+        assert_eq!(items, [target(address).unwrap()]);
+        assert!(requests.is_empty());
+        owner.abort();
+        let _ = owner.await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn an_empty_relaunch_waits_and_opens_its_own_window() {
         let launches = Launches::new("empty-reopen");
         let old = launches.closing().await;
         let (send, requests) = async_channel::bounded(1);
         let start = listen(
             launches.id.clone(),
-            launches.files.clone(),
+            launches.dir.path(),
             "test",
             send,
             true,
@@ -764,8 +903,25 @@ mod tests {
         assert!(!waiter.is_finished());
         tokio::time::advance(Duration::from_secs(6)).await;
         assert!(matches!(waiter.await, Ok(Err(_))));
+        #[cfg(windows)]
+        assert_eq!(launches.notices.receiver_count(), 0);
         owner.abort();
         let _ = owner.await;
+    }
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn a_fast_release_never_shows_and_closing_the_notice_cancels_the_wait() {
+        let short = tokio::time::sleep(Duration::from_millis(1999));
+        assert_eq!(
+            while_closing(short, &|| panic!("early notice")).await,
+            Some(())
+        );
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            while_closing(std::future::pending::<()>(), &|| Box::pin(async {})).await,
+            None
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
     }
 
     #[tokio::test]
@@ -832,22 +988,33 @@ mod tests {
     #[tokio::test]
     async fn second_instance_forwards_to_verified_peer() {
         let tmp = tempfile::tempdir().unwrap();
-        let files = || ControlFiles::open(tmp.path().join("launch"), true).unwrap();
         let id = Identity::parse(&format!("app.zephium.test-{}", std::process::id())).unwrap();
         let (send, rx) = async_channel::bounded(2);
-        let task = listen(id.clone(), files(), "test", send.clone(), false, Some(&[]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            listen(id.clone(), files(), "test", send.clone(), false, Some(&[]))
-                .await
-                .unwrap()
-                .is_none()
-        );
+        let task = listen(
+            id.clone(),
+            tmp.path(),
+            "test",
+            send.clone(),
+            false,
+            Some(&[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(listen(
+            id.clone(),
+            tmp.path(),
+            "test",
+            send.clone(),
+            false,
+            Some(&[])
+        )
+        .await
+        .unwrap()
+        .is_none());
         assert!(matches!(rx.recv().await, Ok(Request::NewWindow)));
         let urls = vec!["https://example.org/".into(), "data:,hi".into()];
-        assert!(listen(id, files(), "test", send, false, Some(&urls))
+        assert!(listen(id, tmp.path(), "test", send, false, Some(&urls))
             .await
             .unwrap()
             .is_none());

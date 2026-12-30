@@ -897,7 +897,8 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1 AND local_pdf IS NULL",
+                        "UPDATE pages SET scroll=CASE WHEN url=?2 THEN scroll ELSE 0 END,
+                         url=?2,title=?3 WHERE id=?1 AND local_pdf IS NULL",
                         params![page.to_string(), url, title,],
                     )? == 1,
                 )?;

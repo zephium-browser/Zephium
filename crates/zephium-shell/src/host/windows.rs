@@ -69,13 +69,15 @@ pub fn stop_after_private_timeout() -> ! {
 }
 
 pub fn runtime_required() {
+    startup_error("Install or update the WebView2 Runtime, then open Zephium again.");
+}
+
+pub fn startup_error(message: &str) {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
     }
-    let text: Vec<_> = "Install or update the WebView2 Runtime, then open Zephium again.\0"
-        .encode_utf16()
-        .collect();
+    let text: Vec<_> = message.encode_utf16().chain([0]).collect();
     let title: Vec<_> = "Zephium\0".encode_utf16().collect();
     // SAFETY: the two NUL-terminated strings stay live for the modal call.
     unsafe {

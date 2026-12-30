@@ -616,6 +616,19 @@ pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
 }
 
+/// Read admission synchronously. A queued library update may still describe
+/// the instant before the person accepted the destination.
+#[cfg(windows)]
+pub(crate) fn running_downloads() -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+    HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        match host.as_ref()?.downloads.as_ref() {
+            Some(downloads) => downloads.running(),
+            None => Some(Vec::new()),
+        }
+    })
+}
+
 /// Snapshot only Rust-owned evidence. Never queue behind a native call or
 /// query a controller during close. Missing evidence leaves only the stop.
 #[cfg(windows)]
@@ -1863,6 +1876,7 @@ pub(crate) fn shutdown(
                     let (process_exit_proven, process_exit_clean) = crate::platform::imp::wait_for_browser_process_shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
+                            process_provenance_valid,
                             || waiting(ShutdownMilestone::Handles),
                         );
                     waiting(ShutdownMilestone::Exited {

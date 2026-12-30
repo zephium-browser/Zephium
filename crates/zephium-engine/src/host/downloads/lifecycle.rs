@@ -16,6 +16,11 @@ impl Downloads {
             self.stopping.set(true);
         }
         self.waiters.borrow_mut().push((profile, done));
+        self.cancel_native_work(profile);
+        self.finish_retirement(profile);
+    }
+
+    fn cancel_native_work(&self, profile: Option<ProfileId>) {
         let ids: Vec<_> = self
             .active
             .borrow()
@@ -46,6 +51,9 @@ impl Downloads {
         self.retries
             .borrow_mut()
             .retain(|(owner, ..)| profile.is_some_and(|id| id != owner.profile()));
+    }
+
+    fn finish_retirement(self: &Rc<Self>, profile: Option<ProfileId>) {
         self.recent
             .borrow_mut()
             .retain(|(owner, _)| profile.is_some_and(|profile| owner.profile() != profile));

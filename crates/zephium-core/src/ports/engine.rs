@@ -1919,6 +1919,12 @@ pub enum EngineEvent {
         /// shows the failure over it until another document commits.
         replaced_page: bool,
     },
+    /// The main document started scrolling, or came to rest at this position.
+    PageScroll {
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        position: Option<crate::product::PagePosition>,
+    },
     /// The exact native zoom invocation settled. `applied_scale` is the
     /// adapter's last successfully applied scale for this view generation, so
     /// the newest event remains authoritative even when intermediate results

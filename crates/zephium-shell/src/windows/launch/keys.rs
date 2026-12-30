@@ -40,6 +40,24 @@ pub(super) fn install(core: &CardHost, launch: Rc<Launch>, panel: Panel, cx: &mu
     let kept = core.profile().own_keys();
     let keymap = core.profile().settings.latest().value.keymap.clone();
     let table = kept.read(&keymap);
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    let table = if let Some(part) = super::super::ready::checking() {
+        let fixture = vec![OwnKey {
+            of: zephium_host::own_keys::LAUNCHER.to_owned(),
+            keys: "Ctrl+Alt+Shift+L".to_owned(),
+            name: "Launcher".to_owned(),
+            url: None,
+            whose: None,
+            gone: false,
+        }];
+        if part != "ready-probe" {
+            zephium_shell::launcher::check_unregistered(cx, fixture, move |all| kept.write(all));
+            return;
+        }
+        fixture
+    } else {
+        table
+    };
     let keys = Rc::new(Keys {
         launch,
         panel,

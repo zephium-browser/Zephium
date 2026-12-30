@@ -65,10 +65,14 @@ pub use crate::shell::over::{
 };
 pub use folders::remember;
 pub(crate) use folders::Stand;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use key::check_unregistered;
 pub(crate) use key::{
     again, all as all_keys, give, hear, key_of, left, look_after, may_give, seen_to_work,
     shown_with, stands, take_away, try_give, unsaved, warns, Has, Hearing, No, REFUSED,
 };
+#[cfg(windows)]
+pub use key::{enabled, saving, when_disabled};
 pub use key::{found as key_found, install, Stands};
 #[cfg(test)]
 pub(crate) use key::{lent, opens_with, pretend, show};
