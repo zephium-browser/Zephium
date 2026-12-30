@@ -6,6 +6,16 @@ pub(super) mod quote;
 pub(super) mod review;
 use zephium_core::work::{context::truncate, model::*};
 
+/// What they say now is to the work that goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ToWork {
+    Changes,
+    Narrows,
+    Corrects,
+    AsksAnother,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Tool {
@@ -79,6 +89,7 @@ pub(super) enum Tool {
     },
     TellWork {
         work: usize,
+        does: ToWork,
     },
     ProposeWatch {
         source: Citation,
@@ -199,8 +210,8 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if offered.others {
         add(
             "tell_work",
-            "Something else they asked is still being worked on (at_work), and nothing of it is done yet. Where what they say now only makes sense about that work, because it changes it, narrows it or adds to it, call this first and alone, with its number: it hears their words as they said them. Where they ask for something of its own, leave it alone and answer them yourself.",
-            json!({"work":integer}),
+            "Something else they asked is still being worked on (at_work), and nothing of it is done yet. Call this first and alone, with its number, only where what they say now changes, narrows or corrects that one: \"rather in June\", \"only direct flights\", \"I meant the river\". It hears their words as they said them. The same asked about another thing, \"and the other one\", \"and in Rome?\", is asks_another: a question of its own, also where only at_work says what is meant by it. Read it with that, leave that work alone and answer it yourself, in full. does: what their words are to that work.",
+            json!({"work":integer,"does":{"enum":["changes","narrows","corrects","asks_another"]}}),
         );
     }
     if request.aside && !request.beside {

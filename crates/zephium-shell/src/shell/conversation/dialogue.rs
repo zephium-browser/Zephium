@@ -369,7 +369,9 @@ impl Turn {
         self.marks = view.map(|view| gist::marks(view)).unwrap_or_default();
         // What was done has no source, unless its words name one.
         if self.marks.is_empty() && self.came.made.is_empty() {
-            self.marks = gist::read(view.map(|view| &**view), &self.came.did);
+            let steps = self.row.as_ref().map(|row| &row.activity[..]);
+            let view = view.map(|view| &**view);
+            self.marks = gist::read(view, steps.unwrap_or_default(), &self.came.did);
         }
         if self.came.reads.first() != self.reads.first() && !self.came.reads.is_empty() {
             self.taken = Instant::now();
