@@ -70,6 +70,9 @@ pub struct AnswerLayer {
     pub(super) looks: Looks,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    /// The size of the way that leads to it.
+    pub(super) way_extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    pub(super) way_measured: std::rc::Rc<std::cell::Cell<f32>>,
     /// The nearness it was measured at.
     pub(super) measured_at: std::rc::Rc<std::cell::Cell<f32>>,
     #[cfg(feature = "check-app")]
@@ -101,7 +104,7 @@ pub struct AnswerLayer {
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
     /// The search as it branches out while it is read.
-    pub(super) reads: super::stands::comes::Reads,
+    pub(super) reads: super::stands::way::Reads,
     /// The note that holds what the answer wrote, while nobody put it
     /// elsewhere, and its words once they are there.
     pub(super) noted: Option<(CardId, Option<SharedString>)>,
@@ -329,6 +332,8 @@ impl AnswerLayer {
             icons: Default::default(),
             looks: Default::default(),
             extent: Default::default(),
+            way_extent: Default::default(),
+            way_measured: Default::default(),
             measured_at: Default::default(),
             #[cfg(feature = "check-app")]
             measured: None,
@@ -376,6 +381,18 @@ impl AnswerLayer {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
+    /// Puts all of it elsewhere.
+    pub(super) fn stand_at(&mut self, at: Point, cx: &mut Context<Self>) {
+        if let Some(q) = &mut self.question {
+            q.at = at;
+        }
+        if let Some((doc, _)) = self.doc.clone() {
+            let end = self.at_its_end(&doc).unwrap_or(at);
+            self.doc = Some((doc, end));
+        }
+        cx.notify();
+    }
+
     /// Where the answer's source cards are, so a figure can point at its own.
     pub fn set_cards(&mut self, cards: HashMap<CardId, Rect>, cx: &mut Context<Self>) {
         self.cards = cards;
@@ -410,6 +427,9 @@ impl AnswerLayer {
                 came: std::mem::take(&mut self.came),
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
+                way_extent: std::mem::take(&mut self.way_extent),
+                reads: std::mem::take(&mut self.reads),
+                landed: std::mem::take(&mut self.landed),
                 wide: self.wide.take(),
                 room: self.room,
                 cards: self.cards.clone(),

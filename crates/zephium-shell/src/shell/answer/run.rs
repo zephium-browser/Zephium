@@ -80,6 +80,9 @@ impl EventEmitter<AnswerIntent> for Shell {}
 
 // Reserve the widest sheet. Parts may grow downwards as controls change or
 // the reader unfolds the way there.
+/// So much of what is left over stands above, and over what is long.
+const ABOVE: f32 = 0.4;
+const OPEN: f32 = 40.;
 /// How far down an answer reaches at least, for what lies beside it.
 const BESIDE: f32 = 900.;
 
@@ -99,7 +102,7 @@ fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
 
 impl Shell {
     pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
-        let mut r = self.answer_bounds(cx)?;
+        let mut r = self.answer_layer.read(cx).paper()?;
         r.size.x = r.size.x.max(sheet::WIDTH);
         Some(r)
     }
@@ -151,16 +154,14 @@ impl Shell {
     }
 
     pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
-        if let Some((card, at)) = self.answer_layer.read(cx).place() {
-            let free = self.answer_place(card, at, cx);
-            if free != at {
-                self.answer_layer.update(cx, |l, cx| {
-                    if let Some((_, pos)) = &mut l.doc {
-                        *pos = free;
-                        cx.notify();
-                    }
-                });
-            }
+        let layer = self.answer_layer.read(cx);
+        let Some((card, at)) = layer.place() else {
+            return;
+        };
+        let at = layer.question.as_ref().map_or(at, |q| q.at);
+        let free = self.answer_place(card, at, cx);
+        if free != at {
+            self.answer_layer.update(cx, |l, cx| l.stand_at(free, cx));
         }
     }
 
@@ -232,23 +233,20 @@ impl Shell {
         let held = self.answer_layer.read(cx).place();
         self.island.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
-            let question = self.answer_layer.read(cx).question.as_ref();
-            let at = held
-                .filter(|(id, _)| *id == v.card)
-                .map(|(_, at)| at)
-                // The answer is said where the question stands.
-                .or_else(|| question.map(|q| q.at))
-                .or_else(|| rects.get(&v.card).map(|r| r.origin))
-                .or_else(|| {
-                    let b = self.run_cards().get(&v.card)?.bounds;
-                    Some(Point::new(b.x as f32, b.y as f32))
-                })
-                .unwrap_or_else(|| self.free_spot());
-            let at = if question.is_some() {
-                at
-            } else {
+            // It stands at the end of the way that leads to it.
+            let at = self.answer_layer.read(cx).at_its_end(&v);
+            let at = at.unwrap_or_else(|| {
+                let at = held
+                    .filter(|(id, _)| *id == v.card)
+                    .map(|(_, at)| at)
+                    .or_else(|| rects.get(&v.card).map(|r| r.origin))
+                    .or_else(|| {
+                        let b = self.run_cards().get(&v.card)?.bounds;
+                        Some(Point::new(b.x as f32, b.y as f32))
+                    })
+                    .unwrap_or_else(|| self.free_spot());
                 self.answer_place(v.card, at, cx)
-            };
+            });
             (v, at)
         });
         self.answer_layer.update(cx, |l, cx| {
@@ -279,11 +277,16 @@ impl Shell {
         self.come_to(Asked::Answer, None, cx);
     }
 
-    /// The view at a question. What comes of it is no wider, so the view can
-    /// stay as it is until the end.
+    /// The view at a question, with the room its pages will need. So it can
+    /// stay as it is until there is an answer.
     pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
-        let wide = sheet::across(self.area().view.size.x);
-        let to = self.view_of_answer(Rect::new(at.x, at.y, wide, 420.), cx);
+        const LEAST: f32 = 0.8;
+        let stand = Stand {
+            whole: AnswerLayer::way_ahead(at),
+            least: LEAST,
+            ends: false,
+        };
+        let to = stand.view(self.area(), |left| (left * ABOVE).min(OPEN));
         self.followed = None;
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
@@ -302,25 +305,39 @@ impl Shell {
         }
     }
 
-    /// The view at an answer, or at the question it will stand in place of.
+    /// The view at an answer: with the pages it is from where both can be
+    /// read, and else with the lines that lead to it from there.
     pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
-        const ABOVE: f32 = 0.4;
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        // One that stands on the canvas began as its question, and stays.
-        const OPEN: f32 = 40.;
         let (area, layer) = (self.area(), self.answer_layer.read(cx));
+        let before = layer.before_it();
+        let both = before.map(|before| {
+            let both = crate::model::union(before, answer);
+            let seen = area.free.size.x / both.size.x >= sheet::BOTH_SEEN - 0.01;
+            let lines = stands::way::ON;
+            match seen {
+                true => both,
+                false => Rect::new(
+                    answer.origin.x - lines,
+                    answer.origin.y,
+                    answer.size.x + lines,
+                    answer.size.y,
+                ),
+            }
+        });
+        let whole = both.unwrap_or(answer);
         let stand = Stand {
-            whole: answer,
+            whole,
             // A little smaller where all of it fits then, once its height is
             // known and no guess.
             least: if layer.is_measured() { LEAST } else { 1. },
             // What they said to it stands at its end.
             ends: layer.has_reply(),
         };
-        stand.view(area, |left| match answer.size.x {
+        stand.view(area, |left| match whole.size.x {
             wide if wide <= sheet::FACT => left * ABOVE,
-            wide if wide >= sheet::across(area.view.size.x) => OPEN,
+            wide if wide >= area.free.size.x => OPEN,
             _ => (left * ABOVE).min(MOST),
         })
     }

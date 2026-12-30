@@ -409,6 +409,7 @@ impl AnswerLayer {
             width,
             free: true,
             led: false,
+            way: false,
         };
         if days.is_empty() {
             return match costs {

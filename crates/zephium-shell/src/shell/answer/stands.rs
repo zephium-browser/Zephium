@@ -31,6 +31,7 @@ mod renewed;
 mod see;
 mod sheets;
 mod waits;
+pub(super) mod way;
 
 pub(super) use by::based_on;
 use glide::Glide;
@@ -40,7 +41,7 @@ pub(super) use renewed::Renewed;
 /// As wide as it stands where there is room, and from where on its things
 /// stand side by side.
 pub(in crate::shell) const BROAD: f32 = 1108.;
-const BOTH: f32 = 720.;
+pub(super) const BOTH: f32 = 720.;
 /// Words are read in lines no longer than this.
 const LINE: f32 = 800.;
 /// Between its regions, and between things of one kind.
@@ -65,6 +66,8 @@ struct On<'a> {
     free: bool,
     /// What it comes to is told above it already.
     led: bool,
+    /// What was asked and the pages read for it stand at its left.
+    way: bool,
 }
 
 impl On<'_> {
@@ -220,8 +223,9 @@ impl AnswerLayer {
             width,
             free: false,
             led,
+            way: false,
         };
-        self.stand(layout, on, None, cx).into_any_element()
+        self.stand(layout, on, cx).into_any_element()
     }
 
     pub(super) fn composed(
@@ -243,12 +247,9 @@ impl AnswerLayer {
             width,
             free: true,
             led: false,
+            way: self.question.is_some(),
         };
-        self.reads.went.clear();
-        let (reads, small) = match layout.stands {
-            Stands::Coming => (self.still_reads(on, cx), None),
-            _ => (None, self.later(layout, on)),
-        };
+        let small = self.later(layout, on);
         // What they moved stands last, and what it changes right under it.
         let again = window.is_some().then(|| self.again(doc, sight, cx));
         let again = again.flatten().map(|again| {
@@ -257,7 +258,6 @@ impl AnswerLayer {
             div().pt(sight.scale.at(NEAR)).child(again)
         });
         let foot = match layout.stands {
-            // Who is at work stands over the pages it reads.
             Stands::Coming => div().into_any_element(),
             Stands::Fact(_) | Stands::Said => {
                 let foot = self.small_foot(on, window, cx);
@@ -266,26 +266,15 @@ impl AnswerLayer {
             }
             _ => self.foot_of(small, on, window, cx),
         };
-        let gone = match layout.stands {
-            Stands::Coming => None,
-            _ => self.reads_gone(width, sight, cx),
-        };
-        self.stand(layout, on, reads, cx)
+        self.stand(layout, on, cx)
             .relative()
             .children(again)
             .child(foot)
-            .children(gone)
             .into_any_element()
     }
 
     /// What it comes to, its things, and what is said after them.
-    fn stand(
-        &mut self,
-        layout: &Layout,
-        on: On,
-        coming: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn stand(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
         let s = on.sight.scale;
         let road = on
             .doc
@@ -337,7 +326,7 @@ impl AnswerLayer {
                 None => (self.verdict(layout, on, cx), None),
             },
             Stands::Said => (self.sentence(&layout.words, on, cx), None),
-            Stands::Coming | Stands::Page => (self.verdict(layout, on, cx), coming),
+            Stands::Coming | Stands::Page => (self.verdict(layout, on, cx), None),
         };
         let (below, after) = match layout.stands {
             Stands::Coming | Stands::Page => (&layout.plain, false),
@@ -401,7 +390,8 @@ impl AnswerLayer {
             true => div().opacity(part).child(el).into_any_element(),
             false => el,
         });
-        let by = self.based(layout, on, cx);
+        // Where what was asked stands beside it, that stands under it.
+        let by = (!on.way).then(|| self.based(layout, on, cx)).flatten();
         let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         // What parts are made from lies right under them.
@@ -472,6 +462,11 @@ impl AnswerLayer {
             (_, true) => text::display(),
             _ => text::heading(),
         };
+        // What was asked stands at its left, and is said once.
+        if on.way && layout.head.is_none() {
+            let words = self.told(layout, on, cx);
+            return div().children(words).into_any_element();
+        }
         let head = layout
             .head
             .clone()

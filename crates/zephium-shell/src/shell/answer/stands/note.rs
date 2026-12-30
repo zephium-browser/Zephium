@@ -124,6 +124,7 @@ impl AnswerLayer {
             width,
             free: self.free,
             led: false,
+            way: false,
         };
         self.note((title, text), on, cx)
     }

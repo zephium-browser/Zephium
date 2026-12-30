@@ -152,6 +152,7 @@ impl AnswerLayer {
             width,
             free: self.free,
             led: false,
+            way: false,
         };
         self.parts(parts, on, cx)
     }

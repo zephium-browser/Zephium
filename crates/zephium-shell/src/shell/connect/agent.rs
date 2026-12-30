@@ -1023,7 +1023,14 @@ impl Shell {
         } else if let Some(id) = row.needs_page {
             Now::NeedsPage(id)
         } else if row.live {
-            Now::Working(doing(row, &self.store))
+            // On the canvas its work is seen where it happens.
+            Now::Working(match self.connected.agent.aside {
+                true => doing(row, &self.store),
+                false => as_you(row, &self.store).unwrap_or_else(|| {
+                    let asked = self.connected.agent.words.lines().next();
+                    answer::short(asked.unwrap_or_default(), 40).into()
+                }),
+            })
         } else if let Some(asks) = asks {
             Now::Asks(asks.question.clone().into())
         } else if row.state == p::TaskState::Done {
@@ -1938,6 +1945,21 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
     })
 }
 
+/// The site it reads signed in as the person. Whose eyes it reads with is said
+/// as long as it reads.
+fn as_you(row: &runs::RunView, store: &Product) -> Option<gpui::SharedString> {
+    let site = row.activity.iter().rev().find_map(|a| match a {
+        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
+        _ => None,
+    });
+    let reads = matches!(
+        row.activity.last(),
+        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
+    );
+    let site = site.filter(|_| reads)?;
+    Some(format!("Reading {site} as you").into())
+}
+
 /// What a run is at, in a few words: what goes on, not what was logged last.
 pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
@@ -1947,17 +1969,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         n => return format!("Reading {n} pages").into(),
     }
     let written = row.answer.is_some();
-    // Whose eyes it reads with is said as long as it reads.
-    let site = row.activity.iter().rev().find_map(|a| match a {
-        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
-        _ => None,
-    });
-    let reads = matches!(
-        row.activity.last(),
-        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
-    );
-    if let Some(site) = site.filter(|_| reads) {
-        return format!("Reading {site} as you").into();
+    if let Some(reads) = as_you(row, store) {
+        return reads;
     }
     let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
     let looked = row.activity.iter().any(looks);

@@ -149,9 +149,12 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
 }
 
 /// What a thing is called, and which one of these it is: what stands behind
-/// that in brackets, or after a comma where it is a size or a year.
+/// that in brackets, or after a comma where it is a size, a year or a shop.
 pub(super) fn named(name: &str) -> (SharedString, SharedString) {
-    let sized = |at: &usize| name[*at..].contains(|c: char| c.is_ascii_digit());
+    let sized = |at: &usize| {
+        let rest = &name[*at..];
+        rest.starts_with(", at ") || rest.contains(|c: char| c.is_ascii_digit())
+    };
     let comma = name.find(", ").filter(sized);
     let at = [name.find(" ("), comma].into_iter().flatten().min();
     let (name, more) = name.split_at(at.unwrap_or(name.len()));
@@ -742,6 +745,7 @@ mod tests {
         assert_eq!(of("Reader, 16GB"), want("Reader", "16GB"));
         assert_eq!(of("Reader, 16GB (2024)"), want("Reader", "16GB (2024)"));
         assert_eq!(of("Valencia, Spain"), want("Valencia, Spain", ""));
+        assert_eq!(of("Reader, at Amazon"), want("Reader", "at Amazon"));
     }
 
     #[test]
