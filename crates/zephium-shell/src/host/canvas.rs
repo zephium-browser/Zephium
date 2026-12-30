@@ -527,10 +527,7 @@ impl Shell {
                                 this.notes.insert(id, (view, sub));
                             }
                             if this.focus_note == Some(id) {
-                                this.focus_note = None;
-                                if let Some((view, _)) = this.notes.get(&id) {
-                                    view.update(cx, |v, cx| v.focus(window, cx));
-                                }
+                                this.take_note(window, cx);
                             }
                             this.canvas
                                 .update(cx, |v, cx| v.refresh_view(canvas_id(id), cx));

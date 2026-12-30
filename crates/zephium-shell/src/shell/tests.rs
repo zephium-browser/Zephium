@@ -744,6 +744,34 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_note_added_out_of_sight_has_the_keyboard_once_it_is_reached() -> anyhow::Result<()> {
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, _, cx| {
+            s.set_travel(motion::open(), cx);
+            let far = Camera::new(Point::new(40_000., 40_000.), 1.);
+            s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
+        })?;
+        b.update(|s, _, _| s.new_note(String::new()))?;
+        b.settle(|_| true, |s| !s.notes.is_empty())?;
+        // The note was read while the view was still on its way to it.
+        for _ in 0..3 {
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            b.cx.advance_clock(Duration::from_secs(1));
+            b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+            b.cx.run_until_parked();
+        }
+        let written = b.update(|s, w, cx| {
+            assert!(!s.canvas.read(cx).travelling());
+            let note = s.notes.values().next().expect("the note was read");
+            note.0.read(cx).is_written(w, cx)
+        })?;
+        assert!(written);
+        Ok(())
+    })
+}
+
+#[test]
 fn a_new_note_left_without_a_word_is_gone_again() -> anyhow::Result<()> {
     run(|b| {
         b.cx.update(bind_keys);
