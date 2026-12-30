@@ -13,6 +13,8 @@ use zephium_core::ports::store::{
 
 pub(crate) const MAX_HISTORY_QUERY_BYTES: usize = 4 * 1024;
 pub(crate) const MAX_HISTORY_RESULTS: u32 = 100;
+/// Pages seen last whose words are kept. Those of bookmarks stay beside them.
+const MAX_PAGES_WITH_WORDS: u32 = 4000;
 const MAX_HISTORY_TOKEN_CHARS: usize = 256;
 const MAX_VISIT_BATCH: usize = 2048;
 pub(crate) const MAX_HISTORY_BYTES: i64 = 64 * 1024 * 1024;
@@ -316,6 +318,7 @@ impl Hub {
                             url: row.get(1)?,
                             title: row.get(2)?,
                             visited_at: row.get(3)?,
+                            ..Default::default()
                         })
                     },
                 )
@@ -354,6 +357,23 @@ impl Hub {
         conn.query_row(all, [], |row| row.get(0)).ok()
     }
 
+    pub(crate) fn visits_between(
+        &mut self,
+        profile: ProfileId,
+        moments: &[i64],
+    ) -> Option<Vec<u32>> {
+        if !self.registry.contains(&profile) || self.recovery_required.is_some() {
+            return None;
+        }
+        let conn = self.profile_conn(profile).ok()?;
+        let count = "SELECT count(*) FROM history WHERE visited_at >= ?1 AND visited_at < ?2";
+        let mut count = conn.prepare_cached(count).ok()?;
+        moments
+            .windows(2)
+            .map(|span| count.query_row([span[0], span[1]], |row| row.get(0)).ok())
+            .collect()
+    }
+
     pub(crate) fn visits_by_time(
         &mut self,
         profile: ProfileId,
@@ -377,16 +397,25 @@ impl Hub {
         let conn = self
             .profile_conn(profile)
             .map_err(|_| HistoryPageError::Failed)?;
-        let (from, matches) = if fts.is_some() {
-            (
-                "history_fts f JOIN history h ON h.id = f.rowid",
-                "history_fts MATCH ?1",
-            )
+        // The words can stand in the page itself, or be what was searched for.
+        let matches = if fts.is_some() {
+            "(h.id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?1)
+              OR h.url IN (SELECT url FROM page_words WHERE id IN
+                (SELECT rowid FROM page_words_fts WHERE page_words_fts MATCH ?1))
+              OR h.id IN (SELECT visit FROM visit_searches WHERE words LIKE ?9 ESCAPE '\\'))"
         } else {
-            ("history h", "?1 = ''")
+            "?1 = '' AND ?9 IS NOT NULL"
         };
+        let like = words
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
         let sql = format!(
-            "SELECT h.id, h.url, h.title, h.visited_at FROM {from}
+            "SELECT h.id, h.url, h.title, h.visited_at,
+                (SELECT words FROM visit_searches WHERE visit = h.id),
+                (SELECT coalesce(f.title, '') FROM bookmarks b
+                    LEFT JOIN bookmarks f ON f.id = b.parent_id WHERE b.url = h.url LIMIT 1)
+             FROM history h
              WHERE {matches} AND h.visited_at >= ?2 AND h.visited_at < ?3
                AND (h.visited_at < ?4 OR (h.visited_at = ?4 AND h.id < ?5))
                AND length(CAST(h.url AS BLOB)) <= ?6
@@ -405,7 +434,8 @@ impl Hub {
                         id,
                         MAX_URL_BYTES as i64,
                         MAX_TITLE_BYTES as i64,
-                        span.limit
+                        span.limit,
+                        format!("%{like}%")
                     ],
                     |row| {
                         Ok(HistoryVisit {
@@ -413,6 +443,9 @@ impl Hub {
                             url: row.get(1)?,
                             title: row.get(2)?,
                             visited_at: row.get(3)?,
+                            search: row.get(4)?,
+                            kept: row.get(5)?,
+                            found: None,
                         })
                     },
                 )?
@@ -421,6 +454,30 @@ impl Hub {
             .map_err(|_| HistoryPageError::Failed)?;
         for visit in &mut visits {
             visit.title = sanitize_page_title(&visit.title);
+        }
+        if !words.is_empty() {
+            let mut read = conn
+                .prepare_cached("SELECT words FROM page_words WHERE url = ?1")
+                .map_err(|_| HistoryPageError::Failed)?;
+            let mut known: HashMap<String, Option<String>> = HashMap::new();
+            for visit in &mut visits {
+                if zephium_core::words::holds(&format!("{} {}", visit.title, visit.url), words) {
+                    continue;
+                }
+                let found = match known.get(&visit.url) {
+                    Some(found) => found.clone(),
+                    None => {
+                        let found = read
+                            .query_row([&visit.url], |row| row.get::<_, String>(0))
+                            .optional()
+                            .map_err(|_| HistoryPageError::Failed)?
+                            .and_then(|text| zephium_core::words::around(&text, words));
+                        known.insert(visit.url.clone(), found.clone());
+                        found
+                    }
+                };
+                visit.found = found;
+            }
         }
         Ok(visits)
     }
@@ -719,9 +776,29 @@ fn enforce_history_budget_to(conn: &Connection, maximum_bytes: i64) -> rusqlite:
     Ok(())
 }
 
+/// Text as it is kept: lines stay, everything else that isn't a letter to read
+/// becomes one space.
+fn clean_words(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    for line in words.lines() {
+        let line = zephium_core::bookmarks::clean_line(line);
+        if line.is_empty() {
+            continue;
+        }
+        if out.len() + line.len() + 1 > zephium_core::words::MAX_PAGE_WORDS {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// Tokenized prefix query; every token is quoted so user input can never be
 /// FTS5 syntax.
-fn fts_query(query: &str) -> Option<String> {
+pub(super) fn fts_query(query: &str) -> Option<String> {
     if query.len() > MAX_HISTORY_QUERY_BYTES {
         return None;
     }
@@ -1499,16 +1576,36 @@ impl Hub {
         {
             return None;
         }
-        if let Record(url) = edit {
+        if let Record(url, search) = edit {
             if url == "about:blank" || !navigation::is_allowed_str(&url) {
                 return None;
             }
             self.record_visits([(profile, url, String::new())]).ok()?;
             // Do not run connection maintenance between the insert and reading
             // the connection-local identity used for the later title.
-            return Some(self.profiles.get(&profile)?.last_insert_rowid());
+            let conn = self.profiles.get(&profile)?;
+            let visit = conn.last_insert_rowid();
+            let words = zephium_core::bookmarks::clean_title(&search.unwrap_or_default());
+            if !words.is_empty() {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO visit_searches(visit, words) VALUES(?1, ?2)",
+                    params![visit, words],
+                );
+            }
+            return Some(visit);
         }
-        if !matches!(edit, Title(..)) {
+        #[cfg(debug_assertions)]
+        if let Seed(visit, words) = &edit {
+            self.import_history(profile, std::slice::from_ref(visit))?;
+            let conn = self.profiles.get(&profile)?;
+            let id = conn.last_insert_rowid();
+            if let Some(words) = words {
+                let add = "INSERT INTO visit_searches(visit, words) VALUES(?1, ?2)";
+                conn.execute(add, params![id, words]).ok()?;
+            }
+            return Some(id);
+        }
+        if !matches!(edit, Title(..) | Words(..)) {
             self.discard_session_backup(profile).ok()?
         }
         let tx = self.profile_conn(profile).ok()?.transaction().ok()?;
@@ -1524,6 +1621,32 @@ impl Hub {
                 enforce_history_budget(&tx).ok()?;
                 n
             }
+            Words(url, words) => {
+                let words = clean_words(&words);
+                let seen = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64);
+                // Only of a page that is remembered anyway.
+                let n = tx
+                    .execute(
+                        "INSERT INTO page_words(url, seen, words) SELECT ?1, ?2, ?3
+                         WHERE ?3 <> '' AND (EXISTS(SELECT 1 FROM history WHERE url = ?1)
+                            OR EXISTS(SELECT 1 FROM bookmarks WHERE url = ?1))
+                         ON CONFLICT(url) DO UPDATE SET seen = ?2, words = ?3",
+                        params![url, seen, words],
+                    )
+                    .ok()?;
+                tx.execute(
+                    "DELETE FROM page_words WHERE id IN (
+                         SELECT id FROM page_words w
+                         WHERE NOT EXISTS(SELECT 1 FROM bookmarks b WHERE b.url = w.url)
+                         ORDER BY seen DESC, id DESC LIMIT -1 OFFSET ?1)",
+                    [MAX_PAGES_WITH_WORDS],
+                )
+                .ok()?;
+                n
+            }
+            ForgetWords => tx.execute("DELETE FROM page_words", []).ok()?,
             Remove(id) => {
                 tx.execute("DELETE FROM page_favicons WHERE page=(SELECT url FROM history WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM history WHERE url=page AND id<>?1)",[id]).ok()?;
                 tx.execute("DELETE FROM history WHERE id=?", [id]).ok()?

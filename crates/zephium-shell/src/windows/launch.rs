@@ -618,13 +618,12 @@ impl Around for Launch {
         }
     }
 
-    fn worked_out(&self, words: String, value: String) {
+    fn was_exchanged(&self, words: String) {
         if self.private() {
             return;
         }
         if let Some(core) = self.core() {
-            let ask = MemoryAsk::WorkedOut { words, value };
-            let _ = core.profile().memory.ask(ask);
+            let _ = core.profile().memory.ask(MemoryAsk::Exchanged(words));
         }
     }
 
@@ -712,6 +711,11 @@ impl Around for Launch {
                 }
                 (doing, _) => Deed::With(of, doing),
             },
+            #[cfg(windows)]
+            Deed::Go(What::Command("window.new")) if self.window().is_none() => {
+                self.open_for(None, Request::NewWindow, cx);
+                return None;
+            }
             Deed::Go(What::Command("window.newPrivate")) if self.window().is_none() => {
                 self.open_for(None, Request::Private(None), cx);
                 return None;
@@ -761,7 +765,12 @@ impl Desktop {
         let session = state.session.as_ref().filter(|_| !owed.is_empty())?;
         let rescues = session.rescues.clone();
         #[cfg(windows)]
-        let window = session.windows.first().map_or(0, |link| link.hwnd);
+        let window = session
+            .windows
+            .first()
+            .map(|link| link.hwnd)
+            .or_else(|| session.ready.as_ref().map(|ready| ready.owner()))
+            .unwrap_or_default();
         Some(Closing::new(async move {
             let left = futures_util::future::join_all(owed).await;
             let mut all = true;

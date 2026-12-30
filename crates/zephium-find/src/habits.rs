@@ -17,10 +17,8 @@ const KEY: usize = 512;
 const TYPED: usize = 24;
 /// A habit is half as strong after two weeks without it.
 const HALF: f32 = 14. * 24.;
-/// The most sums and currencies, and the longest sum.
-const SUMS: usize = 6;
+/// The most currencies.
 const MONEY: usize = 6;
-const SUM: usize = 40;
 /// The day in parts of three hours.
 const PARTS: usize = 8;
 
@@ -81,9 +79,6 @@ pub struct Habits {
     uses: Vec<Use>,
     #[serde(default)]
     words: Vec<Word>,
-    /// Sums as they were typed, each with what it came to, the last one first.
-    #[serde(default)]
-    sums: Vec<(String, String)>,
     /// Currencies they asked for, the last one first.
     #[serde(default)]
     money: Vec<String>,
@@ -94,6 +89,8 @@ pub struct Leaning<'a> {
     by_key: HashMap<&'a str, f32>,
     /// Picked for exactly these words, whatever its name is.
     pub meant: Vec<&'a str>,
+    /// Picked while these words were typed, further or not so far.
+    pub used: Vec<&'a str>,
 }
 
 impl Leaning<'_> {
@@ -217,38 +214,51 @@ impl Habits {
         }
     }
 
+    /// These are at hand from the first day, in this order, until what the
+    /// person really opens is known better.
+    pub fn at_hand(&mut self, keys: &[String], now: Moment) {
+        const SOME: f32 = 3.;
+        let new = keys
+            .iter()
+            .filter(|key| !key.is_empty() && key.len() <= KEY);
+        for (n, key) in new.enumerate() {
+            if self.uses.len() >= USES || self.uses.iter().any(|u| u.key == *key) {
+                continue;
+            }
+            let count = SOME - n as f32 / USES as f32;
+            self.uses.push(Use {
+                key: key.clone(),
+                count,
+                last: now.hour,
+                parts: [count / PARTS as f32; PARTS],
+            });
+        }
+    }
+
     /// How often this is opened, of late more than long ago.
     pub fn often(&self, key: &str, now: Moment) -> f32 {
         let known = self.uses.iter().find(|u| u.key == key);
         known.map_or(0., |u| faded(u.count, u.last, now))
     }
 
-    /// They worked this out here, and it came to that.
-    pub fn worked_out(&mut self, words: &str, value: &str) {
-        let words = words.trim();
-        if let Some((_, from, to)) = zephium_search::money(words) {
-            for code in [from, to] {
-                self.money.retain(|known| *known != code);
-                self.money.insert(0, code);
-            }
-            self.money.truncate(MONEY);
-        } else if words.len() <= SUM {
-            self.sums.retain(|(known, _)| known != words);
-            self.sums.insert(0, (words.to_owned(), value.to_owned()));
-            self.sums.truncate(SUMS);
+    /// They worked this amount out here.
+    pub fn exchanged(&mut self, words: &str) {
+        let Some((_, from, to)) = zephium_search::money(words) else {
+            return;
+        };
+        for code in [from, to] {
+            self.money.retain(|known| *known != code);
+            self.money.insert(0, code);
         }
-    }
-    pub fn sums(&self) -> &[(String, String)] {
-        &self.sums
+        self.money.truncate(MONEY);
     }
     pub fn money(&self) -> &[String] {
         &self.money
     }
 
-    /// What was worked out goes with the rest of their history.
-    pub fn forget_figures(&mut self) -> bool {
-        let any = !self.sums.is_empty() || !self.money.is_empty();
-        self.sums.clear();
+    /// The currencies go with the rest of their history.
+    pub fn forget_money(&mut self) -> bool {
+        let any = !self.money.is_empty();
         self.money.clear();
         any
     }
@@ -265,6 +275,7 @@ impl Habits {
     pub fn leaning(&self, typed: &str, now: Moment) -> Leaning<'_> {
         let mut by_key: HashMap<&str, f32> = HashMap::new();
         let mut meant: Vec<(&str, f32)> = Vec::new();
+        let mut used = Vec::new();
         for known in &self.uses {
             let often = (1. + faded(known.count, known.last, now)).log2() * 9.;
             by_key.insert(&known.key, often.min(35.));
@@ -279,14 +290,18 @@ impl Habits {
             let all = by_key.entry(&word.key).or_default();
             // The best word counts, not every beginning of it.
             *all = all.max(strong + (*all).min(35.));
-            if exact && count > 0.4 {
-                meant.push((&word.key, count));
+            if count > 0.4 {
+                used.push(word.key.as_str());
+                if exact {
+                    meant.push((&word.key, count));
+                }
             }
         }
         meant.sort_by(|a, b| b.1.total_cmp(&a.1));
         Leaning {
             by_key,
             meant: meant.into_iter().map(|(key, _)| key).collect(),
+            used,
         }
     }
 
@@ -350,12 +365,17 @@ mod tests {
         assert_eq!(kept.likely(at(6, 8)), habits.likely(at(6, 8)));
         habits.forget(|key| key.starts_with("app:mu"));
         assert!(!habits.likely(at(6, 8)).contains(&"app:music"));
-        for words in ["2 * 3", "20 usd in eur", "2 * 3", "5 gbp in usd", "7 + 1"] {
-            habits.worked_out(words, "");
+        for words in ["2 * 3", "20 usd in eur", "5 gbp in usd"] {
+            habits.exchanged(words);
         }
-        let sums: Vec<_> = habits.sums().iter().map(|sum| sum.0.as_str()).collect();
-        assert_eq!(sums, ["7 + 1", "2 * 3"]);
         assert_eq!(habits.money(), ["USD", "GBP", "EUR"]);
+        // What was at hand elsewhere is so here, in its order, and not before
+        // what is done every day.
+        let hand = ["app:maps", "app:mail", "app:chess"].map(String::from);
+        habits.at_hand(&hand, at(6, 8));
+        let likely = habits.likely(at(6, 8));
+        assert_eq!(likely[0], "app:mail");
+        assert_eq!(likely[1..], ["app:maps", "app:chess"]);
         // A long text is never kept as a word.
         habits.learn(&"secret ".repeat(9), "app:mail", at(7, 1));
         assert!(!String::from_utf8(habits.write())

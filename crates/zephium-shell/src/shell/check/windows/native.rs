@@ -165,6 +165,58 @@ impl Walk<'_> {
         Ok(())
     }
 
+    pub(super) async fn ready(&mut self, stay: bool) -> Result<()> {
+        use crate::launcher;
+        use zephium_host::own_keys::LAUNCHER;
+        ensure!(self
+            .cx
+            .update(|cx| launcher::stands(LAUNCHER, cx) == launcher::Stands::Refused));
+        if !stay {
+            self.cx.update(|cx| launcher::take_away(LAUNCHER, cx));
+            let start = Instant::now();
+            while self.cx.update(|cx| launcher::saving(cx)) {
+                ensure!(start.elapsed() < Duration::from_secs(5));
+                self.pause(30).await;
+            }
+            ensure!(!self.cx.update(|cx| launcher::enabled(cx)));
+            record("launcher disabled", true);
+            return system::close(self.eyes[0].handle, self.cx);
+        }
+        let url = format!("{}window", self.url);
+        let page = self.at(0).enter(&url).await?;
+        ensure!(
+            self.at(0)
+                .wait("ready page", |s| title(s, page) == "Walking map")
+                .await?
+        );
+        let before = self.frame(0)?;
+        ensure!(self.told("resident-page").await? == "ok");
+        system::close(self.eyes[0].handle, self.cx)?;
+        self.gone(0, "last window gone").await?;
+        ensure!(self.told("resident-open").await? == "ok");
+        let next = self.arrive("resident reopened").await?;
+        let after = self.frame(next)?;
+        ensure!(record(
+            "resident placement",
+            before.iter().zip(after).all(|(a, b)| (a - b).abs() <= 2.)
+        ));
+        ensure!(
+            self.at(next)
+                .wait("resident address", |s| {
+                    s.store
+                        .state
+                        .canvas
+                        .front()
+                        .is_some_and(|id| title(s, id) == "Coastal journal")
+                })
+                .await?
+        );
+        system::close(self.eyes[next].handle, self.cx)?;
+        self.gone(next, "reopened window gone").await?;
+        ensure!(self.told("resident-quit").await? == "ok");
+        Ok(())
+    }
+
     pub(super) async fn extension_limits(&mut self) -> Result<()> {
         self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
         ensure!(

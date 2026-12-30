@@ -217,6 +217,11 @@ pub struct ProductService {
 }
 
 impl ProductService {
+    /// Whether one can work in a copy of its folder.
+    pub fn makes_copies(&self) -> bool {
+        self.shelf.is_some()
+    }
+
     /// Supply the private destination and optionally the offline 1.x directory.
     /// No filesystem work happens on the caller's executor.
     pub async fn open(

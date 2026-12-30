@@ -66,7 +66,20 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
     let (name, why) = named(text)
         .or_else(|| text.split_once(". "))
         .unwrap_or((text, ""));
-    let (name, place) = name.rsplit_once(" @ ").unwrap_or((name, ""));
+    // "Lunch @ Alfama, then back for the bags" goes on after the place.
+    let goes_on = |rest: &str| rest.starts_with(char::is_lowercase);
+    let (name, why) = match name.split_once(", ") {
+        Some((name, rest)) if why.is_empty() && name.contains("@ ") && goes_on(rest) => {
+            (name, rest)
+        }
+        _ => (name, why),
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let (name, place) = match name.strip_prefix("@ ") {
+        // Only where it is was given, and that is what it is called.
+        Some(place) => (place.split(',').next().unwrap_or(place), place),
+        None => name.rsplit_once(" @ ").unwrap_or((name, "")),
+    };
     let words = line(name, pages);
     let url = words.iter().find_map(|s| match s {
         Span::Link { url, .. } => Some(url.clone()),
@@ -180,21 +193,57 @@ impl Day {
     }
 }
 
+/// What stands before and after the first sign of "so many times".
+fn by(text: &str) -> Option<(&str, &str)> {
+    let open = |c: Option<char>| c.is_none_or(|c| !c.is_alphabetic());
+    text.char_indices().find_map(|(at, c)| {
+        let (before, after) = (&text[..at], &text[at + c.len_utf8()..]);
+        let apart = || open(before.chars().next_back()) && open(after.chars().next());
+        (matches!(c, '×' | '*') || c == 'x' && apart()).then_some((before, after))
+    })
+}
+
+/// "2 x 3 days x €7.55 = €45.30" is six times €7.55.
+fn times(said: &str) -> (u32, &str) {
+    let mut each = said.split('=').next().unwrap_or(said).trim();
+    let mut times = 1;
+    while let Some((before, after)) = by(each) {
+        let count = before.split_whitespace().next();
+        let Some(count) = count.and_then(|n| n.parse::<u32>().ok()) else {
+            break;
+        };
+        if !(1..=99).contains(&count) || times * count > 999 {
+            break;
+        }
+        times *= count;
+        each = after.trim();
+    }
+    (times, each)
+}
+
+/// The "852 zł" of "Fare (852 zł each)", where that is not the money counted in.
+pub(super) fn other_money<'a>(name: &'a str, unit: &str) -> Option<&'a str> {
+    let (_, inner) = name.split_once('(')?;
+    let inner = inner.split([')', ';']).next()?.split(", ").next()?;
+    let (_, inner) = times(inner);
+    let amount = Amount::of(inner)?;
+    (amount.unit != unit && super::super::money::currency(&amount.unit)).then_some(inner)
+}
+
 impl Costs {
     /// "Flights: 2 x €119 [3]", a line each. Amounts in several currencies
     /// have no sum, so there is nothing to draw of them.
     pub(super) fn read(limit: &str, body: &str, pages: &Pages) -> Option<Self> {
         let limit = Amount::of(limit);
         let mut unit = limit.as_ref().map(|l| l.unit.clone());
-        let mut items = vec![];
+        let mut items: Vec<Cost> = vec![];
+        // The sum is worked out here. One that was written as well, and what
+        // is left after it, would count twice.
+        let mut summed = false;
         for (label, value) in body.lines().filter_map(|l| named(unmarked(l))) {
             let words = line(value, pages);
             let said = spoken(&words);
-            let (times, each) = said
-                .split_once(['x', '×', '*'])
-                .and_then(|(n, each)| Some((n.trim().parse::<u8>().ok()?, each.trim())))
-                .filter(|(n, _)| (2..=99).contains(n))
-                .map_or((None, said.as_str()), |(n, each)| (Some(n), each));
+            let (times, each) = times(&said);
             let Some(amount) = Amount::of(each) else {
                 continue;
             };
@@ -203,13 +252,31 @@ impl Costs {
             }
             let mut own: Words = vec![Span::Plain(each.to_owned())];
             own.extend(words.iter().filter_map(Span::page).map(Span::Cite));
-            let page = match pages.place(&own, 0) {
+            let found = |words: &Words| match pages.place(words, 0) {
                 Place::Known(known) => known.page().unwrap_or(0),
                 _ => 0,
             };
-            let value = amount.value * i128::from(times.unwrap_or(1));
+            let mut page = found(&own);
+            // The page has it in another money, and that is what the name says.
+            if page == 0
+                && let Some(other) = other_money(label, &amount.unit)
+            {
+                own[0] = Span::Plain(other.to_owned());
+                page = found(&own);
+            }
+            let value = amount.value * i128::from(times);
+            let times = u8::try_from(times).ok().filter(|n| (2..=99).contains(n));
+            let sum: i128 = items.iter().map(|i| i128::from(i.value)).sum();
+            let left = limit.as_ref().map(|l| l.value - sum);
+            if times.is_none() && (items.len() > 1 && value == sum || summed && Some(value) == left)
+            {
+                summed = true;
+                continue;
+            }
+            let mut name = spoken(&line(label, pages));
+            super::short(&mut name, 96);
             items.push(Cost {
-                name: truncate(&spoken(&line(label, pages)), 64).0,
+                name,
                 value: i64::try_from(value).ok().filter(|v| *v > 0)?,
                 times,
                 page,
@@ -337,12 +404,35 @@ mod tests {
             ("Late afternoon", "Alfama")
         );
 
+        let named = read("Friday\n18:30 @ Starka, Józefa 14: dinner", &of);
+        let starka = &named[0].stops[0];
+        assert_eq!(
+            (&starka.name[..], &starka.place[..]),
+            ("Starka", "Starka, Józefa 14")
+        );
+        let on = read(
+            "Saturday\nLunch @ Alfama, then back for the bags.\nDinner @ Time Out Market.",
+            &of,
+        );
+        let [lunch, dinner] = &on[0].stops[..] else {
+            panic!("{on:?}")
+        };
+        assert_eq!((&lunch.name[..], &lunch.place[..]), ("Alfama", "Alfama"));
+        assert_eq!(spoken(&lunch.why), "then back for the bags.");
+        assert_eq!(dinner.name, "Time Out Market");
+
         let costs = Costs::read(
             "€900",
             "Flights: 2 x €119 [1]\nFood: €290\nRoom: €250 [2]",
             &of,
         );
         let costs = costs.unwrap();
+        let twice = "Flights: €320\nRoom: €240\nFood: €290\nTotal: €850\nUnspent: €50";
+        let twice = Costs::read("€900", twice, &of).unwrap();
+        assert_eq!(
+            (twice.items.len(), twice.left()),
+            (3, Some(50 * ONE as i64))
+        );
         let got: Vec<_> = costs
             .items
             .iter()
@@ -352,5 +442,26 @@ mod tests {
         assert_eq!(costs.left().map(|l| costs.say(l)), Some("€122".into()));
         assert_eq!(costs.say(1_234_500_000), "€1,234.50");
         assert!(Costs::read("€900", "Flights: $119", &of).is_none());
+
+        // The page has złoty, and the sum is in euro.
+        let fare = [page(
+            "https://air.example/lisbon",
+            "Warsaw to Lisbon, 4 to 8 March, from 852 PLN",
+            false,
+        )];
+        let of = Pages::new(&fare, "");
+        let kept = |name: &str| {
+            let costs = Costs::read("€900", &format!("{name}: 2 x €200 [1]"), &of);
+            costs.unwrap().items[0].page
+        };
+        assert_eq!(kept("Fare (852 zł each), 4 to 8 March"), 1);
+        assert_eq!(kept("Fare for two (2 x 852 PLN)"), 1);
+        assert_eq!(kept("Fare (850 zł each)"), 0);
+        assert_eq!(kept("Fare (4 March)"), 0);
+
+        assert_eq!(times("2 × 3 days × €7.55 = €45.30"), (6, "€7.55"));
+        assert_eq!(times("2 x €119"), (2, "€119"));
+        assert_eq!(times("2 extra beds €30"), (1, "2 extra beds €30"));
+        assert_eq!(times("about €228 for two"), (1, "about €228 for two"));
     }
 }

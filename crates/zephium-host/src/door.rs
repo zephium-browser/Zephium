@@ -138,11 +138,13 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 && c.run_cards
                     .values()
                     .any(|v| v.kind == CardKind::AgentSession(k.run))
-                && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
-                    t.run
-                        && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
-                        && t.context.workspace == c.scope.workspace
-                })
+                // What is said in the chat is no work and stands in no list of it.
+                && (c.talks.contains(&k.run)
+                    || frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
+                        t.run
+                            && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
+                            && t.context.workspace == c.scope.workspace
+                    }))
         }),
         Ask::Edit(Intent::Open {
             origin: Origin::Card(id),
@@ -408,6 +410,43 @@ impl Native {
             return Err(RunError::Stale);
         }
         self.act(page, read, proposal).await
+    }
+
+    /// A plain refusal of cookies on a page that a run opened for itself, that
+    /// nobody sees and that is gone once it was read. Nothing else is pressed
+    /// there, and nothing any more once `there` is dropped.
+    pub(crate) async fn unseen(
+        &self,
+        key: Key,
+        tab: zephium_core::ids::ItemId,
+        there: watch::Receiver<bool>,
+        read: &PageRead,
+        refusal: steps::PlannedStep,
+    ) -> Result<(), RunError> {
+        let harmless = matches!(refusal.resolved.effect, StepEffect::Read);
+        let allowed = Profile::admit(
+            Caller::Agent(key),
+            &authority::Ask::Act {
+                owner: key.run,
+                effect: Effect::Local,
+                approved: false,
+            },
+        ) == Decision::Allowed;
+        let epoch = read.epoch();
+        let valid = move || there.has_changed().is_ok() && page_reader::same_document(tab, epoch);
+        if !harmless || !allowed {
+            return Err(RunError::Invalid);
+        }
+        if !valid() || !read.guard_action(valid) {
+            return Err(RunError::Stale);
+        }
+        let page = Page {
+            item: tab,
+            epoch,
+            serial: 0,
+            anonymous: true,
+        };
+        self.act(page, read, refusal.proposal).await
     }
 
     /// What the person pressed for themselves, on the page before them. It

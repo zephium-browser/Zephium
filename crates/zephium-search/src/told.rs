@@ -1,0 +1,372 @@
+//! What a page says of itself before it is opened: the picture it shares, who
+//! wrote it, and the words that answer. One plain request, no account and no
+//! cookies, and only for what stands large.
+
+use crate::form::Computer;
+use crate::part::Part;
+use crate::words::tokens;
+use crate::{Door, Error, Picture, Pictures, Result};
+use serde::{Deserialize, Serialize};
+use zephium_map::reading::{Block, Reading, Run};
+use zephium_map::{Doc, DocLimits};
+use zephium_map_driver::media;
+
+/// A part of a page as it is read here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Passage {
+    Words(String),
+    /// Several short ones, each on its own line.
+    Points(Vec<String>),
+    Code(String),
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Told {
+    pub picture: Option<Picture>,
+    /// The mark of the site it is on, larger than an engine has it.
+    #[serde(default)]
+    pub mark: Option<url::Url>,
+    pub by: Option<String>,
+    pub when: Option<String>,
+    pub words: Vec<Passage>,
+    /// Where its own site gives it out, by the computer it says it is for.
+    /// `None` is a page for every one.
+    #[serde(default)]
+    pub gets: Vec<(Option<Computer>, url::Url)>,
+}
+
+/// More than this has no room before the page is opened.
+const MOST: usize = 1400;
+const PARTS: usize = 7;
+/// Shorter is a label.
+const SHORTEST: usize = 40;
+
+impl Pictures {
+    /// Reads what stands behind `door`. `title` and `passage` are what the
+    /// engine showed of it.
+    pub async fn told(&self, door: &Door, title: &str, passage: Option<&str>) -> Result<Told> {
+        if !self.has_films() {
+            return Err(Error::Refused);
+        }
+        let limits = DocLimits {
+            reading_runs: false,
+            ..DocLimits::ARTICLE
+        };
+        let (title, passage) = (title.to_owned(), passage.map(str::to_owned));
+        let of = door.clone();
+        media::read_destination(&self.io, &self.robots, &door.url, limits, move |doc| {
+            let read = zephium_map::reading::reading_with_glance(doc);
+            let glance = zephium_map::glance::result(doc);
+            let reading = read.and_then(|(reading, _)| reading);
+            let named = glance.title.iter().chain(reading.iter().map(|r| &r.title));
+            if !of.is_sure && !named.into_iter().any(|said| of.is(&title, said)) {
+                return Err(zephium_map::session::Failure::Unreadable);
+            }
+            Ok(Told {
+                picture: glance.picture.map(|url| Picture {
+                    url,
+                    width: None,
+                    height: None,
+                    shape: None,
+                }),
+                mark: glance.icon.map(|url| *url),
+                by: glance.author,
+                when: glance
+                    .published
+                    .and_then(|day| crate::words::when(day.as_str())),
+                gets: gets(doc),
+                words: reading
+                    .map(|reading| begins(&reading, passage.as_deref()))
+                    .unwrap_or_default(),
+            })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)
+    }
+}
+
+/// The pages of its own site that say they give it out for a computer. A link
+/// that names none is for those that a short line of the page names, as
+/// "Available for macOS and Windows" under a button does. A site that asks the
+/// browser which computer it is on names the wrong one to a reader without
+/// one, and then leads to a page for all of them.
+fn gets(doc: &Doc) -> Vec<(Option<Computer>, url::Url)> {
+    const FILES: [&str; 6] = [".dmg", ".pkg", ".zip", ".exe", ".msi", ".msix"];
+    const LINE: usize = 160;
+    let bare = |url: &url::Url| {
+        let host = url.host_str()?;
+        Some(host.trim_start_matches("www.").to_owned())
+    };
+    let Some(home) = bare(doc.page()) else {
+        return Vec::new();
+    };
+    let links = doc.nodes().iter().filter(|n| !n.hidden);
+    let links = links.filter_map(|n| {
+        let url = n
+            .destination
+            .as_ref()
+            .filter(|url| url.scheme() == "https")?;
+        let is_own = bare(url)? == home || bare(url)?.ends_with(&format!(".{home}"));
+        let path = url.path().to_lowercase();
+        let is_page = !FILES.iter().any(|end| path.ends_with(end)) && path != "/";
+        let name = n.accessible_name();
+        let says = Part::of(name, "") == Some(Part::Download)
+            || path
+                .split('/')
+                .any(|part| matches!(part, "download" | "downloads"));
+        (is_own && is_page && says && name.chars().count() < LINE).then_some((name, path, url))
+    });
+    let links: Vec<_> = links.take(24).collect();
+    let named = |on: Computer| {
+        let mut lines = doc.nodes().iter().map(|n| n.accessible_name());
+        lines.any(|line| line.chars().count() < LINE && on.is_named(line))
+    };
+    let every = [Computer::Mac, Computer::Windows].into_iter();
+    let every = every.filter_map(|on| {
+        let own =
+            |(name, path, _): &&(&str, String, &url::Url)| on.is_named(name) || on.is_named(path);
+        let other = |(name, path, _): &&(&str, String, &url::Url)| {
+            Computer::says_any(name) || Computer::says_any(path)
+        };
+        let link = links.iter().find(own);
+        let link = link.or_else(|| links.iter().find(|l| !other(l)).filter(|_| named(on)));
+        link.map(|(.., url)| (Some(on), (*url).clone()))
+    });
+    let all = links.iter().find(|(name, path, _)| {
+        let is_named = Computer::Mac.is_named(name) || Computer::Windows.is_named(name);
+        is_named && !Computer::says_any(path)
+    });
+    let all = all.map(|(.., url)| (None, (*url).clone()));
+    every.chain(all).collect()
+}
+
+impl Passage {
+    /// The few words an engine has of a page. Code and steps that ran
+    /// together in them stand apart again.
+    pub fn of(text: &str) -> Vec<Self> {
+        if let Some(parts) = rules(text) {
+            return parts;
+        }
+        let steps: Vec<&str> = text.split(" · ").map(str::trim).collect();
+        let long: usize = steps.iter().map(|step| step.chars().count()).sum();
+        if steps.len() > 2 && long > steps.len() * 16 {
+            let steps = steps.into_iter().map(str::to_owned);
+            return vec![Self::Points(steps.collect())];
+        }
+        // What is only headings that ran together is not read either.
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let loud = words
+            .iter()
+            .filter(|word| word.starts_with(char::is_uppercase));
+        match words.len() > 11 && loud.count() * 100 > words.len() * 42 {
+            true => Vec::new(),
+            false => vec![Self::Words(text.to_owned())],
+        }
+    }
+}
+
+/// ".box { display: flex; }" in the middle of a sentence.
+fn rules(text: &str) -> Option<Vec<Passage>> {
+    let open = text.find('{')?;
+    let close = open + text[open..].find('}')?;
+    let inside = &text[open + 1..close];
+    let lines: Vec<&str> = inside
+        .split(';')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_rule = |line: &&str| {
+        let name = line.split_once(':').map(|(name, _)| name.trim());
+        let is_name = |c: char| c.is_ascii_lowercase() || c == '-';
+        name.is_some_and(|name| !name.is_empty() && name.chars().all(is_name))
+    };
+    if lines.is_empty() || !lines.iter().all(is_rule) {
+        return None;
+    }
+    let before = text[..open].trim_end();
+    let from = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    // "flexbox:.center" is the end of one sentence and the begin of a rule.
+    let from = match before[from..].rfind(":.") {
+        Some(at) => from + at + 1,
+        None => from,
+    };
+    let mut code = format!("{} {{\n", before[from..].trim());
+    for line in lines {
+        code.push_str(&format!("  {line};\n"));
+    }
+    code.push('}');
+    let words = |text: &str| {
+        let text = text.trim();
+        (text.chars().count() > 12).then(|| Passage::Words(text.to_owned()))
+    };
+    let all = [
+        words(&before[..from]),
+        Some(Passage::Code(code)),
+        words(&text[close + 1..]),
+    ];
+    Some(all.into_iter().flatten().collect())
+}
+
+fn said(runs: &[Run]) -> String {
+    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Headings and buttons that ran together are not something to read, and
+/// neither is what a page has to say of its own links.
+fn is_told(words: &str) -> bool {
+    if words.contains("affiliate") && words.len() < 240 {
+        return false;
+    }
+    let all: Vec<&str> = words.split_whitespace().collect();
+    // They often stand before what the page says, as one piece with it.
+    let first = &all[..all.len().min(48)];
+    let begins = |word: &&&str| word.starts_with(char::is_uppercase);
+    let loud = first.iter().filter(begins).count();
+    let ends = |word: &&&str| word.ends_with(['.', '!', '?', ':', '…', '。', '”', '"', ')']);
+    let ends = all.iter().filter(ends).count();
+    ends > 0 && ends * 45 >= all.len() && (all.len() < 12 || loud * 100 < first.len() * 42)
+}
+
+fn part(block: &Block) -> Option<Passage> {
+    match block {
+        Block::Paragraph(runs) | Block::Quote(runs) => {
+            let words = said(runs);
+            let is_told = words.chars().count() >= SHORTEST && is_told(&words);
+            is_told.then_some(Passage::Words(words))
+        }
+        Block::List { items, .. } => {
+            let items: Vec<String> = items.iter().map(|runs| said(runs)).collect();
+            let items: Vec<String> = items.into_iter().filter(|w| !w.is_empty()).collect();
+            (items.len() > 1).then_some(Passage::Points(items))
+        }
+        Block::Code { text, .. } => {
+            let text = text.trim_matches('\n').trim_end();
+            (!text.is_empty()).then(|| Passage::Code(text.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn length(part: &Passage) -> usize {
+    match part {
+        Passage::Words(words) | Passage::Code(words) => words.len(),
+        Passage::Points(all) => all.iter().map(String::len).sum(),
+    }
+}
+
+/// The part of it that the engine found, and what follows. Where that is not
+/// to be found again, its first words.
+fn begins(reading: &Reading, passage: Option<&str>) -> Vec<Passage> {
+    let parts: Vec<Passage> = reading.blocks.iter().filter_map(part).collect();
+    let asked = passage.map(tokens).unwrap_or_default();
+    let holds = |part: &Passage| {
+        let words = match part {
+            Passage::Words(words) => tokens(words),
+            Passage::Points(all) => all.iter().flat_map(|one| tokens(one)).collect(),
+            Passage::Code(_) => return 0,
+        };
+        asked.iter().filter(|word| words.contains(word)).count()
+    };
+    let best = parts.iter().enumerate().map(|(i, part)| (holds(part), i));
+    let best = best.max_by_key(|(held, i)| (*held, std::cmp::Reverse(*i)));
+    let mut out: Vec<Passage> = Vec::new();
+    let mut all = 0;
+    let from = match best {
+        Some((held, i)) if held * 2 > asked.len() => i,
+        _ => {
+            // Its own summary, which is not a part of the page.
+            let own = passage.filter(|passage| passage.chars().count() >= SHORTEST);
+            out.extend(own.into_iter().flat_map(Passage::of));
+            0
+        }
+    };
+    for part in parts.into_iter().skip(from) {
+        if out.len() == PARTS || all > MOST {
+            break;
+        }
+        all += length(&part);
+        out.push(part);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(html: &str) -> Reading {
+        let url = "https://example.com/guide".parse().unwrap();
+        let limits = DocLimits {
+            reading_runs: false,
+            ..DocLimits::ARTICLE
+        };
+        let doc = zephium_map::Doc::from_html(&url, html.as_bytes(), None, limits).unwrap();
+        zephium_map::reading::reading(&doc).unwrap()
+    }
+
+    #[test]
+    fn headings_that_ran_together_are_not_read() {
+        assert!(is_told(
+            "Homemade pierogi are tasty pockets of dough filled with cheese."
+        ));
+        assert!(is_told(
+            "Zum Einrichten braucht man einen Schlüssel und ein Konto."
+        ));
+        let loud = "I Can’t Get Enough Of These Pierogi Because… What Are Pierogi? Ingredient \
+                    Notes How to Make Pierogi Tips for The Best Pierogi How to Cook Pierogi.";
+        assert!(!is_told(loud));
+        assert!(!is_told(
+            "Sign in Create an account Help and support Contact us About this site"
+        ));
+    }
+
+    #[test]
+    fn code_and_steps_stand_apart_again() {
+        let code = Passage::of(
+            "Center a div element using flexbox:.center { display: flex; align-items: center; }",
+        );
+        assert_eq!(
+            code,
+            [
+                Passage::Words("Center a div element using flexbox:".into()),
+                Passage::Code(".center {\n  display: flex;\n  align-items: center;\n}".into()),
+            ]
+        );
+        let steps =
+            Passage::of("Turn it off at the wall · Hold the button for a minute · Turn it on");
+        assert!(matches!(&steps[..], [Passage::Points(all)] if all.len() == 3));
+        for plain in [
+            "A set {1, 2} of numbers",
+            "4.5 · 12 · yes",
+            "One { two: three four",
+        ] {
+            assert_eq!(Passage::of(plain), [Passage::Words(plain.into())]);
+        }
+    }
+
+    #[test]
+    fn it_begins_where_the_answer_is() {
+        let long = "Nothing of this has to do with what was looked for, but it is here. ".repeat(9);
+        let html = format!(
+            "<html><head><title>A guide to boxes</title></head><body><article><h1>A guide to boxes</h1>\
+             <p>{long}</p><h2>The middle</h2><p>To center a box within another box, first turn the \
+             outer box into a flex container.</p><pre><code>.box {{\n  display: flex;\n}}</code></pre>\
+             <p>{long}</p></article></body></html>"
+        );
+        let reading = reading(&html);
+        let found = begins(
+            &reading,
+            Some("To center a box within another box, first turn"),
+        );
+        assert!(matches!(&found[0], Passage::Words(w) if w.starts_with("To center a box")));
+        assert_eq!(
+            found[1],
+            Passage::Code(".box {\n  display: flex;\n}".into())
+        );
+        let own = "A summary with quite other thoughts than any paragraph.";
+        let first = begins(&reading, Some(own));
+        assert_eq!(first[0], Passage::Words(own.into()));
+        assert!(matches!(&first[1], Passage::Words(w) if w.starts_with("Nothing of this")));
+    }
+}

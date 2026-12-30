@@ -71,6 +71,8 @@ pub enum Pick {
     Record,
     Talk,
     Agent(String),
+    /// Something is handed to an agent that works on files.
+    Hand(super::sessions::Handed),
 }
 
 /// One thing Return or a press does.
@@ -659,7 +661,7 @@ impl Shell {
         let plain = !(key.modifiers.platform || key.modifiers.control || key.modifiers.alt);
         if plain
             && let Some(text) = &key.key_char
-            && self.session_answers(text, cx)
+            && self.session_answers(text, window, cx)
         {
             return true;
         }
@@ -749,6 +751,20 @@ impl Shell {
         }
         if everywhere && !self.store.link.private {
             self.local_choices(words, here, &mut rows, cx);
+        }
+        if everywhere && let Some(handed) = self.hands_on(words) {
+            let (maker, who) = super::sessions::known(&handed.to);
+            let row = Row {
+                lead: Lead::Maker(maker),
+                name: match handed.this {
+                    true => format!("Give this to {who}").into(),
+                    false => format!("Start {who}").into(),
+                },
+                detail: handed.words.clone().into(),
+                tag: None,
+                pick: Pick::Hand(handed),
+            };
+            rows.insert(0, row);
         }
         self.field.rows = rows;
         self.field.highlight = 0;
@@ -1134,7 +1150,7 @@ impl Shell {
                     self.field.attached = self.comes_along();
                 }
                 let about = self.attached();
-                self.begin_agent(words, None, (about, true), window, cx)
+                self.begin_agent(words, None, (about, true, false), window, cx)
             }
             (Pick::Beside(id), _) => {
                 self.search.update(cx, |l, cx| l.compare(id, cx));
@@ -1170,6 +1186,7 @@ impl Shell {
                 self.flow_intent(super::flow::FlowIntent::Run(id), cx);
             }
             (Pick::Talk, _) => self.open_talk(window, cx),
+            (Pick::Hand(handed), _) => self.give_over(handed, window, cx),
             (Pick::Calendar, _) => self.open_calendar(false, window, cx),
             (Pick::Morning, _) => {
                 self.new_field(window, cx);

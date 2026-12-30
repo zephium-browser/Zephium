@@ -73,10 +73,10 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, name, secondary, tertiary, faint, on_ink, }
+    Ink { primary, name, secondary, tertiary, hint, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
-        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
+        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, launcher, plate,
         rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
@@ -88,11 +88,19 @@ colours! {
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
     }
+    /// Places where people write, in the colours of their own marks.
+    Posts { discord, facebook, instagram, linkedin, reddit, telegram, }
     /// The makers of models, in the colours of their own marks.
     Makers {
         anthropic, google_blue, google_green, google_red, google_yellow,
         mistral_gold, mistral_amber, mistral_orange, mistral_flame, mistral_red,
         deepseek, groq, cerebras,
+    }
+}
+
+impl Posts {
+    pub fn marks() -> &'static Self {
+        &now().posts
     }
 }
 
@@ -220,6 +228,7 @@ pub struct Casts {
     pub card: [Cast; 2],
     pub field: [Cast; 2],
     pub overlay: [Cast; 2],
+    pub alone: [Cast; 2],
 }
 
 /// How the app tiles of the sidebar, or its chosen row, look.
@@ -392,6 +401,7 @@ impl Look {
             Depth::Card => &self.shadow.card,
             Depth::Field => &self.shadow.field,
             Depth::Overlay => &self.shadow.overlay,
+            Depth::Alone => &self.shadow.alone,
         };
         let shadows = casts.iter().map(|cast| BoxShadow {
             color: gpui::hsla(0., 0., 0., cast.dark),
@@ -415,6 +425,8 @@ pub enum Depth {
     /// The field at rest.
     Field,
     Overlay,
+    /// In a window of its own, which ends where the shadow does.
+    Alone,
 }
 
 pub trait ActiveLook {
@@ -660,9 +672,11 @@ numbers! {
         display: Step,
         lead: Step,
         typed: Step,
-        called: Step,
         about: Step,
+        named: Step,
         figure: Step,
+        grand: Step,
+        tale: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -749,6 +763,8 @@ numbers! {
         tool_step: Pixels,
         tool_icon: Pixels,
         card: Pixels,
+        card_least: Pixels,
+        card_most: Pixels,
         agent: Pixels,
         corner: Pixels,
         rim: Pixels,
@@ -773,15 +789,15 @@ numbers! {
         launcher_gap: Pixels,
         launcher_piece: Pixels,
         launcher_air: (Pixels, Pixels, Pixels),
+        launcher_in: Pixels,
         launcher_edge: Pixels,
         launcher_words: Pixels,
         launcher_face: (Pixels, Pixels),
-        launcher_beside: Pixels,
         launcher_row: Pixels,
         launcher_lead: Pixels,
-        launcher_icon: Pixels,
         launcher_mark: Pixels,
         launcher_app: Pixels,
+        launcher_place: (Pixels, Pixels),
         launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
         thinking: Pixels,
@@ -806,6 +822,7 @@ numbers! {
         trail: Duration,
         open: Duration,
         close: Duration,
+        foot: Duration,
         menu_open: Duration,
         menu_seen: Duration,
         to_rest: Duration,
@@ -888,6 +905,7 @@ pub struct File {
     opacity: Opacities,
     people: People,
     makers: Makers,
+    posts: Posts,
 }
 
 const CLOSEST_DOTS: Pixels = px(4.);

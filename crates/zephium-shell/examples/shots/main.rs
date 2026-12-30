@@ -1654,7 +1654,9 @@ fn render(
                             ],
                             cx,
                         );
-                        s.show_downloads(shot == Shot::Downloads, cx);
+                        if shot == Shot::Downloads {
+                            s.show_downloads(cx);
+                        }
                     } else if shot == Shot::Recorder {
                         s.recording(
                             Some(flow::RecorderView {

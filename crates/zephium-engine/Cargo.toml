@@ -246,3 +246,8 @@ harness = false
 name = "page_escape"
 path = "tests/page_escape.rs"
 harness = false
+
+[[test]]
+name = "page_keys"
+path = "tests/page_keys.rs"
+harness = false

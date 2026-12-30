@@ -1,7 +1,7 @@
 //! The pictures of a search and the marks of its sites. They come from the
-//! page of results itself or from the engine that made it, never from the
-//! pages it names: nobody new learns what is searched for. Only the still of
-//! a film is asked for where the film is, as `sharpen` says.
+//! page of results itself or from the engine that made it. Who else is asked,
+//! and for what, is said in two places: `sharpen` for the still of a film, and
+//! `told` for the few pages that stand large.
 
 use super::place::Beside;
 use super::*;
@@ -24,6 +24,8 @@ const LARGE: u32 = 1280;
 const STILL: u32 = 480;
 /// How large the mark of a site is read.
 pub(in crate::shell) const ICON: u32 = 64;
+/// One that stands beside a name.
+pub(super) const CREST: u32 = 192;
 /// A picture this small would only be blown up. A tall or a wide one may be
 /// slim, as a thing photographed alone often is.
 const SMALLEST: i32 = 72;
@@ -36,7 +38,7 @@ pub(in crate::shell) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
     /// When it came into a place that was kept for it.
-    since: Option<Instant>,
+    pub(super) since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -55,12 +57,17 @@ pub(super) struct Reads {
 }
 
 impl Ready {
-    fn new(image: Arc<RenderImage>) -> Self {
+    pub(super) fn new(image: Arc<RenderImage>) -> Self {
         Self {
             ground: ground(&image),
             image,
             since: None,
         }
+    }
+
+    /// How wide it is over how high.
+    pub(super) fn shape(&self) -> f32 {
+        crate::media::aspect(&self.image)
     }
 
     /// One that was taken as a page shows it.
@@ -122,7 +129,7 @@ impl Reads {
         prepared.subject
     }
 
-    fn keep(&mut self, url: Url, ready: Ready, cx: &mut Context<SearchLayer>) {
+    pub(super) fn keep(&mut self, url: Url, ready: Ready, cx: &mut Context<SearchLayer>) {
         self.failed.remove(&url);
         let size = bytes(&ready.image);
         let (used, captured) = (&self.used, &self.captured);
@@ -195,6 +202,21 @@ impl Reads {
         }
     }
 
+    /// Lets go of these at once.
+    pub(super) fn forget(
+        &mut self,
+        urls: impl Iterator<Item = Url>,
+        cx: &mut Context<SearchLayer>,
+    ) {
+        for url in urls {
+            self.release(std::iter::once(&url));
+            self.used.remove(&url);
+            if let Some(old) = self.ready.remove(&url) {
+                cx.drop_image(old.image, None);
+            }
+        }
+    }
+
     pub(super) fn leave(&mut self, card: Option<CardId>, cx: &mut Context<SearchLayer>) {
         if let Some(id) = card {
             self.previous
@@ -252,6 +274,11 @@ impl Reads {
     /// It is there or on its way.
     pub fn awaits(&self, url: &Url) -> bool {
         self.ready.get(url).is_some() || self.coming.contains_key(url)
+    }
+
+    /// It is there, or it can be asked for and nobody said no.
+    pub fn may_come(&self, url: &Url) -> bool {
+        self.awaits(url) || self.reader.is_some() && !self.failed.contains(url)
     }
 
     /// A picture that is there.
@@ -383,6 +410,7 @@ impl SearchLayer {
         if self.both().is_some() {
             return self.ask_for_both(cx);
         }
+        self.ask_for_told(cx);
         let Some(now) = &self.now else { return };
         let sheet = now.row.sheet.clone();
         let first = sheet.first_pages().max(zephium_search::FIRST_PAGES);
@@ -397,11 +425,13 @@ impl SearchLayer {
         self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
-            .chain(sheet.wares.iter().map(|ware| &ware.picture))
             .chain(sheet.brought.iter().map(|it| &it.page.picture))
             .chain(sheet.clips.iter().map(|c| &c.picture));
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
+        }
+        for ware in sheet.wares.iter().filter_map(|w| w.picture.as_ref()) {
+            self.load(&ware.url, 400, cx);
         }
     }
 
@@ -477,7 +507,8 @@ impl SearchLayer {
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
-                    if side > ICON && !is_large_enough(size.width.0, size.height.0) {
+                    let is_mark = side <= ICON || side == CREST;
+                    if !is_mark && !is_large_enough(size.width.0, size.height.0) {
                         return None;
                     }
                     Some(Ready::new(Arc::new(image)))
@@ -491,6 +522,7 @@ impl SearchLayer {
                 match image {
                     Some(mut ready) => {
                         ready.since = Some(Instant::now());
+                        this.walls.knows(&url);
                         this.reads.keep(url, ready, cx);
                         if this.laid.awaited {
                             this.lay(cx);

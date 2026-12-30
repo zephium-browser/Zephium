@@ -37,6 +37,8 @@ def quit_ok(result, remaining):
 def fixtures(site, world):
     class Local(check_windows.pages(site, world)):
         def told(self, what, query):
+            if what in ("resident-page", "resident-open", "resident-quit") and hasattr(world, "resident"):
+                return self.page(b"ok" if world.resident(what) else b"failed")
             if what == "notify":
                 world.release.set()
                 return self.page(b"ready")
@@ -95,7 +97,7 @@ def reopen_site(site):
     return Local
 
 
-def stopped(root, out):
+def stopped(root, out, restart=None):
     from contextlib import closing
     import sqlite3
 
@@ -104,13 +106,18 @@ def stopped(root, out):
         return False
     with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         rows = db.execute("""
-            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity')
+            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity'),
+                   json_extract(payload, '$.restart')
             FROM downloads WHERE json_extract(payload, '$.filename') = 'journal.txt'
         """).fetchall()
-    return rows in ([(1, "cancelled", None)], [(1, "interrupted", None)])
+        if db.execute("SELECT 1 FROM download_cleanup WHERE json_type(payload, '$.restart') IS NOT NULL LIMIT 1").fetchone():
+            return False
+    if restart is not None:
+        return rows == [(1, "paused_restart", None, restart)]
+    return rows in ([(1, "cancelled", None, None)], [(1, "interrupted", None, None)])
 
 
-def reopen(binary, out, env, root):
+def reopen(binary, out, env, root, paused=False):
     from concurrent.futures import ThreadPoolExecutor
     import threading
     import quit_windows
@@ -119,6 +126,8 @@ def reopen(binary, out, env, root):
     address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/window"
     wake = threading.Event()
     lock = root / ".store-lock"
+    if paused:
+        env = dict(env, ZEPHIUM_CHECK_PAUSE="1")
     first_env = dict(env, ZEPHIUM_CHECK_REOPEN="first")
     second_env = dict(env, ZEPHIUM_CHECK_REOPEN="second", ZEPHIUM_QUIT_WITH="reopen")
 
@@ -172,7 +181,8 @@ def reopen(binary, out, env, root):
                       and all("PASS " + step in old.log.splitlines() for step in required)
                       and "PASS previous session closed" in new.log.splitlines()
                       and "PASS address visible" in new.log.splitlines()
-                      and "PASS partial stopped" in new.log.splitlines() and stopped(root, out))
+                      and ("PASS partial paused" if paused else "PASS partial stopped") in new.log.splitlines()
+                      and stopped(root, out, f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/journal.txt" if paused else None))
             print(old.summary(), "PASS native reopen" if passed else "FAIL native reopen")
             return int(not passed)
 
@@ -453,27 +463,98 @@ def erase(binary, env, world, fault):
     return 0
 
 
+def ready(binary, env, world):
+    """Observe the original process and its entire job across two last closes."""
+    import subprocess
+    import threading
+    import quit_windows
+
+    command = [binary, "--temporary", "--check-app"]
+    address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/link"
+    expected = ["resident-page", "resident-open", "resident-quit"]
+    for part in ("ready", "ready-off"):
+        evidence = set()
+        failures = []
+        with quit_windows.tree(command, dict(env, ZEPHIUM_CHECK_PART=part)) as (app, active):
+            def observe(what):
+                if part != "ready" or not expected or expected[0] != what:
+                    return False
+                if what == "resident-page":
+                    if not any(row.lower().endswith(" msedgewebview2.exe")
+                               for row in quit_windows.children(app.pid).splitlines()):
+                        return False
+                else:
+                    deadline = time.monotonic() + 10
+                    while active() != 1 and time.monotonic() < deadline and app.poll() is None:
+                        time.sleep(0.1)
+                    if (app.poll() is not None or active() != 1
+                            or quit_windows.launch_window(app.pid) is not None):
+                        return False
+                    print("PASS resident alone", what, flush=True)
+                    if what == "resident-open":
+                        with quit_windows.tree([binary, "--temporary", address], env) as (peer, _):
+                            peer.communicate(timeout=6)
+                            if peer.returncode != 0:
+                                return False
+                expected.pop(0)
+                return True
+
+            world.resident = observe
+
+            def read():
+                for raw in iter(lambda: app.stdout.readline(1024), b""):
+                    if raw.startswith(b"FAIL ") and not failures:
+                        failures.append("journey failed")
+                    if raw.startswith(b"PASS ") and len(evidence) < 100:
+                        evidence.add(raw[5:].decode(errors="replace").strip())
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            try:
+                status = app.wait(timeout=175)
+            except subprocess.TimeoutExpired:
+                print("FAIL", part, "did not exit")
+                return 1
+            remaining = active()
+            reader.join(timeout=3)
+            needed = {"clean quit", "first window"}
+            if part == "ready":
+                needed.update(("ready page", "last window gone", "resident reopened",
+                               "resident placement", "resident address", "reopened window gone", "icon quit"))
+            else:
+                needed.add("launcher disabled")
+            missing = needed - evidence
+            if status or remaining or reader.is_alive() or missing or failures or expected:
+                print("FAIL", part, "exit", status, "remaining", remaining, "missing", sorted(missing), expected)
+                return 1
+            print("PASS", part, "clean exit with no child processes")
+    return 0
+
+
 def run(binary, out, part, environment, site):
     erasing = part.startswith("erase-") and part[6:] in ERASURE
-    if not erasing and part not in (*QUIT, *STEPS, "reopen"):
+    reopening = part in ("reopen", "paused")
+    if not erasing and part not in (*QUIT, *STEPS, "ready") and not reopening:
         raise SystemExit("Unknown native check")
     with tempfile.TemporaryDirectory(prefix="zn-") as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
         world.root.mkdir()
-        quitting = part in QUIT or part == "reopen"
-        kind = "download" if part == "reopen" else part
+        quitting = part in QUIT or reopening
+        kind = "download" if reopening else part
         local = site if quitting else fixtures(site, world)
-        if part == "reopen":
+        if reopening:
             local = reopen_site(site)
         with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
                        ZEPHIUM_CHECK_MARK=world.mark)
             if erasing:
                 return erase(binary, env, world, part[6:])
-            if part == "reopen":
-                return reopen(binary, out, env, world.root)
+            if part == "ready":
+                return ready(binary, env, world)
+            if reopening:
+                return reopen(binary, out, env, world.root, paused=part == "paused")
             if quitting:
                 import quit_windows
                 began = time.monotonic()

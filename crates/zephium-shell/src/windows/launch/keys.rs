@@ -23,9 +23,41 @@ struct Keys {
 }
 
 pub(super) fn install(core: &CardHost, launch: Rc<Launch>, panel: Panel, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        let kept = core.profile().folders();
+        // For a Mac every build that no team signed is another app, and it
+        // would ask for that one while somebody types: what was answered to it
+        // counts until it quits.
+        let lasts = zephium_system::signed();
+        let answers = if lasts {
+            kept.read()
+        } else {
+            Default::default()
+        };
+        let keep = move |all: &_| !lasts || kept.write(all);
+        zephium_shell::launcher::remember(cx, std::env::home_dir(), answers, keep);
+    }
     let kept = core.profile().own_keys();
     let keymap = core.profile().settings.latest().value.keymap.clone();
     let table = kept.read(&keymap);
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    let table = if let Some(part) = super::super::ready::checking() {
+        let fixture = vec![OwnKey {
+            of: zephium_host::own_keys::LAUNCHER.to_owned(),
+            keys: "Ctrl+Alt+Shift+L".to_owned(),
+            name: "Launcher".to_owned(),
+            url: None,
+            whose: None,
+            gone: false,
+        }];
+        if part != "ready-probe" {
+            zephium_shell::launcher::check_unregistered(cx, fixture, move |all| kept.write(all));
+            return;
+        }
+        fixture
+    } else {
+        table
+    };
     let keys = Rc::new(Keys {
         launch,
         panel,

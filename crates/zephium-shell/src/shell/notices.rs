@@ -12,6 +12,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::ask::measured;
+use super::conversation::ask::PassageNotice;
 use super::Shell;
 
 /// Long enough to read twice.
@@ -28,6 +29,7 @@ pub(super) struct Notices {
     pub(super) message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
     pub(super) undo_space: Option<crate::model::SpaceId>,
     pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
+    pub(super) passage: Option<PassageNotice>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
@@ -62,9 +64,11 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
+        self.unsay(cx);
         self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
+        self.notices.passage = None;
         self.heard.announcer.say(&message);
         self.notices.message = Some((message, sign, leaves));
         cx.notify();
@@ -81,8 +85,24 @@ impl Shell {
         self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
+        self.notices.passage = None;
         self.notices.message = None;
         cx.notify();
+    }
+
+    /// The room of the lines that stay while something is wrong. What is said
+    /// for a moment stands over them.
+    pub(super) fn lasting_notices(&self) -> Pixels {
+        let unsaved = self.store.state.pending.warning.is_some();
+        let board = self.board.borrow();
+        let stays = unsaved
+            || self
+                .shown_card()
+                .is_some_and(|card| board.interruptions.contains_key(&card));
+        if !stays {
+            return Pixels::ZERO;
+        }
+        px(self.notices.height.get()).max(size::control_l()) + space::s8()
     }
 
     /// Both lines in the middle of the content's foot, over a bar that may
@@ -165,6 +185,19 @@ impl Shell {
             }))
             .children(said.map(|(words, sign)| {
                 let notice = Notice::new("said", sign, words).width(width);
+                if let Some(passage) = &self.notices.passage {
+                    let PassageNotice::Open(passage) = passage else {
+                        return notice;
+                    };
+                    let passage = passage.clone();
+                    return notice.action(
+                        Button::new("open-passage", "Open it")
+                            .size(ButtonSize::Small)
+                            .on_press(self.on_shell(cx, move |s, w, cx| {
+                                s.open_passage(&passage, w, cx);
+                            })),
+                    );
+                }
                 if let Some(offer) = &self.notices.link {
                     return self.link_actions(notice, offer, cx);
                 }

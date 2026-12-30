@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, svg, App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
     Window,
@@ -27,6 +28,8 @@ pub enum Maker {
     OpenRouter,
     /// A server the person connected.
     Own,
+    /// Another program, by the first letter of its name.
+    Letter(char),
 }
 
 /// A layer: its ink, or the ink around it.
@@ -63,6 +66,7 @@ impl Maker {
             Self::Cerebras => "Cerebras",
             Self::OpenRouter => "OpenRouter",
             Self::Own => "Your own",
+            Self::Letter(_) => "Another program",
         }
     }
 
@@ -95,7 +99,7 @@ impl Maker {
             Self::Groq => ("groq", &[Some(|m| m.groq)]),
             Self::Cerebras => ("cerebras", &[Some(|m| m.cerebras), None]),
             Self::OpenRouter => ("openrouter", &[None]),
-            Self::Own => ("", &[]),
+            Self::Own | Self::Letter(_) => ("", &[]),
         }
     }
 }
@@ -112,6 +116,7 @@ pub struct MakerMark {
     maker: Maker,
     size: Pixels,
     ink: Option<Hsla>,
+    bare: bool,
 }
 
 impl MakerMark {
@@ -120,7 +125,13 @@ impl MakerMark {
             maker,
             size: size::icon_m(),
             ink: None,
+            bare: false,
         }
+    }
+    /// A letter has no plate of its own where the mark stands on one.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
@@ -138,6 +149,21 @@ impl RenderOnce for MakerMark {
         let ink = self.ink.unwrap_or(cx.look().ink.primary);
         let (name, layers) = self.maker.layers();
         let mark = div().relative().flex_none().size(self.size);
+        if let Maker::Letter(letter) = self.maker {
+            let look = cx.look();
+            return mark
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!self.bare, |el| {
+                    el.rounded(self.size * 0.3).bg(look.fill.quiet_on)
+                })
+                .text_size(self.size * if self.bare { 0.85 } else { 0.62 })
+                .line_height(self.size)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(SharedString::from(letter.to_string()));
+        }
         if layers.is_empty() {
             return mark.child(Glyph::new(Sign::Server).size(self.size).color(ink));
         }

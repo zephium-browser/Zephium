@@ -37,6 +37,8 @@ pub struct Month {
     pick: Changed<i32>,
     /// Only the one week, as wide as there is room.
     week_only: bool,
+    /// All the weeks, each day as wide as there is room.
+    wide: bool,
 }
 
 impl Month {
@@ -56,7 +58,14 @@ impl Month {
             turn: std::rc::Rc::new(turn),
             pick: std::rc::Rc::new(pick),
             week_only: false,
+            wide: false,
         }
+    }
+
+    /// As wide as the place it is in.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     /// The days are those of one week, and stand alone.
@@ -83,9 +92,10 @@ impl RenderOnce for Month {
         let look = cx.look();
         let cell = Self::cell();
         let alone = self.week_only;
+        let grows = alone || self.wide;
         let place = move || {
             let place = div().flex().items_center().justify_center();
-            if alone {
+            if grows {
                 place.flex_1()
             } else {
                 place.w(cell).flex_none()
@@ -188,10 +198,11 @@ impl RenderOnce for Month {
         div()
             .flex()
             .flex_col()
-            .when(alone, |el| el.w_full())
-            .when(!alone, |el| {
-                el.w(Self::width()).h(Self::height()).child(head)
+            .map(|el| match grows {
+                true => el.w_full(),
+                false => el.w(Self::width()),
             })
+            .when(!alone, |el| el.h(Self::height()).child(head))
             .child(names)
             .child(weeks)
     }

@@ -97,7 +97,7 @@ impl AnswerLayer {
                         let still = self.page_look(source.as_ref(), cx);
                         let shape = match &still {
                             Still::None => continue,
-                            Still::Coming => 0.,
+                            Still::Coming | Still::Away => 0.,
                             Still::Ready { image, .. } => crate::media::aspect(image).min(1.8),
                         };
                         if best.as_ref().is_none_or(|b| shape > b.0) {

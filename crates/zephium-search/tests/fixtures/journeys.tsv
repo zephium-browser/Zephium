@@ -1,9 +1,9 @@
 Query	Expected	Before	After	Evidence
-apple	Apple, then search	Web search	Apple + search	Local field
-notion	Notion, then search	Web search	Notion + search	Local field
-linear	Linear, then search	Web search	Linear + search	Local field
-amazon	Amazon	Web search	Amazon	Local field
-stripe	Stripe	Web search	Stripe	Local field
+apple	search, then Apple	Web search	Search + Apple	Local field
+notion	search, then Notion	Web search	Search + Notion	Local field
+linear	search, then Linear	Web search	Search + Linear	Local field
+amazon	search, then Amazon	Web search	Search + Amazon	Local field
+stripe	search, then Stripe	Web search	Search + Stripe	Local field
 github	GitHub app	GitHub app	GitHub app	Local field
 youtube	YouTube	Web search	YouTube	Local field
 figma	Figma history	Web search	Figma	Local field

@@ -474,6 +474,36 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
         "translate.google.com" => mark!("translate.png"),
         "twitch.tv" => mark!("twitch.png"),
         "wolframalpha.com" => mark!("wolframalpha.png"),
+        "tv.apple.com" => small!("appletv.rgba"),
+        "max.com" | "hbomax.com" => small!("hbomax.rgba"),
+        "disneyplus.com" => small!("disneyplus.rgba"),
+        "netflix.com" => small!("netflix.rgba"),
+        "skyshowtime.com" => small!("skyshowtime.rgba"),
+        "paramountplus.com" => small!("paramountplus.rgba"),
+        "canalplus.com" => small!("canalplus.rgba"),
+        "play.google.com" => small!("google-play.rgba"),
+        "music.apple.com" => small!("apple-music.rgba"),
+        "deezer.com" => small!("deezer.rgba"),
+        "soundcloud.com" => small!("soundcloud.rgba"),
+        "bandcamp.com" => small!("bandcamp.rgba"),
+        "store.steampowered.com" => small!("steam.rgba"),
+        "playstation.com" => small!("playstation.rgba"),
+        "xbox.com" => small!("xbox.rgba"),
+        "gog.com" => small!("gog.rgba"),
+        "vimeo.com" => small!("vimeo.rgba"),
+        "rottentomatoes.com" => small!("rottentomatoes.rgba"),
+        "metacritic.com" => small!("metacritic.rgba"),
+        "filmweb.pl" => small!("filmweb.rgba"),
+        "goodreads.com" => small!("goodreads.rgba"),
+        "apps.microsoft.com" => small!("microsoft-store.rgba"),
+        "primevideo.com" => small!("primevideo.rgba"),
+        "imdb.com" => small!("imdb.rgba"),
+        "nintendo.com" => small!("nintendo.rgba"),
+        "tripadvisor.com" => small!("tripadvisor.rgba"),
+        "crunchyroll.com" => small!("crunchyroll.rgba"),
+        "letterboxd.com" => small!("letterboxd.rgba"),
+        "tidal.com" => small!("tidal.rgba"),
+        "businessinsider.com" => small!("businessinsider.rgba"),
         _ => return None,
     };
     decode(bytes, 96)
@@ -752,4 +782,15 @@ fn what_is_held_stays_while_the_oldest_beside_it_goes() {
     assert!(cache.get(&0).is_some() && cache.get(&3).is_some() && gone == 1);
     cache.trim(|id| *id == 3, |()| gone += 1);
     assert!(cache.bytes <= 1000 && cache.get(&3).is_some() && gone == 2);
+}
+
+#[cfg(test)]
+impl Media {
+    /// A page that was seen, as it looked.
+    pub(crate) fn pretend_seen(&mut self, id: CardId, image: RenderImage) {
+        let image = Arc::new(image);
+        self.small
+            .insert_beside(id, image.clone(), bytes(&image), |_| true, drop);
+        self.clear.insert(id);
+    }
 }

@@ -349,9 +349,9 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         cx.listener(|s, _: &StopPage, w, cx| s.command(crate::shell::Command::StopLoading, w, cx)),
     )
     .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.turn_to(Panel::Settings, cx)))
-    .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
-    .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
-    .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
+    .on_action(cx.listener(|s, _: &OpenHistory, w, cx| s.turn_tool(Panel::History, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenBookmarks, w, cx| s.turn_tool(Panel::Bookmarks, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenDownloads, w, cx| s.turn_tool(Panel::Downloads, w, cx)))
     .on_action(
         cx.listener(|this, _: &About, _, cx| this.show_settings(super::SettingsGroup::About, cx)),
     )
@@ -393,7 +393,12 @@ impl Shell {
     }
 
     /// Brings a tool with the keyboard in it, or leaves it when it has it.
-    fn turn_tool(&mut self, panel: Panel, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn turn_tool(
+        &mut self,
+        panel: Panel,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.places.open == Some(panel) {
             self.previous_panel(cx);
         } else if self.card_shows(panel) && self.card_writes(window, cx) {

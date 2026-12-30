@@ -643,6 +643,9 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
         "INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO work_memories_fts(work_memories_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO desk_fts(desk_fts, rank) VALUES('secure-delete', 1);
+         DELETE FROM visit_searches;
+         DELETE FROM kept_pages;
+         DELETE FROM page_words;
          DELETE FROM agent_session_items;
          DELETE FROM agent_links;
          DELETE FROM agent_sessions;
@@ -1096,6 +1099,7 @@ mod tests {
             "history_usage",
             "inbox_items",
             "items",
+            "kept_pages",
             "map_glance",
             "map_picture",
             "map_robots",
@@ -1106,6 +1110,12 @@ mod tests {
             "page_frames",
             "page_permission_catalog",
             "page_permission_grants",
+            "page_words",
+            "page_words_fts",
+            "page_words_fts_config",
+            "page_words_fts_data",
+            "page_words_fts_docsize",
+            "page_words_fts_idx",
             "popup_sites",
             "project_receipts",
             "projects",
@@ -1130,6 +1140,7 @@ mod tests {
             "user_resources",
             "userscript_catalog",
             "userscripts",
+            "visit_searches",
             "work_authoring_commands",
             "work_commands",
             "work_context_consent",
@@ -1177,6 +1188,9 @@ mod tests {
             "time_spent",
             "time_batch_receipts",
             "bookmarks",
+            "kept_pages",
+            "page_words",
+            "visit_searches",
             "chats",
             "download_cleanup",
             "download_preferences",

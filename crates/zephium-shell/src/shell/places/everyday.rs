@@ -6,23 +6,20 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    div, uniform_list, AnyElement, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    div, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 use zephium_host::contract::{Ask, Frame, Outcome, Refusal};
 use zephium_host::owner;
-use zephium_host::{bookmarks::BookmarkAsk, history::HistoryAsk, settings::SettingChange};
-use zephium_ui::parts::place::{Compose, Empty};
-use zephium_ui::parts::{Button, ButtonSize, KeyHint, Lead, Notice, Typed as _};
+use zephium_host::settings::SettingChange;
+use zephium_ui::parts::{Button, ButtonSize, Lead, Notice, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::hands::At;
 use super::{act, Panel};
 use crate::model::{Intent, Open, Origin};
-use crate::shell::typing::From;
 use crate::shell::{Place, Shell};
 
 /// Long enough to read and to reach.
@@ -45,15 +42,9 @@ pub(in crate::shell) struct Everyday {
     /// What the last frame brought. `view` runs ahead of it once a change is
     /// answered, and still has to be told as news.
     told: Option<std::sync::Arc<Frame>>,
-    /// What the open list was last asked for.
-    pub(super) asked: Option<String>,
-    /// The next part of a long list is on its way.
-    pub(super) more: bool,
-    pub(super) address: bool,
-    pub(super) at: Option<usize>,
-    /// The one folder all bookmarks are in: the place opens inside it.
-    pub(super) sole: Option<i64>,
-    pub(super) editing: Option<(i64, Entity<InputState>, gpui::Subscription)>,
+    pub(super) lists: [super::listed::Listed; 4],
+    pub(super) kept: super::bookmarks::Kept,
+    pub(super) got: Vec<super::downloads::Line>,
     /// Asking whether all of history should go.
     pub(super) sure: bool,
     said: Option<Said>,
@@ -69,17 +60,7 @@ pub(in crate::shell) struct Everyday {
     /// Taken off the list, and forgotten once it can't be taken back.
     pub(super) cleared: std::collections::BTreeSet<SharedString>,
     pub(super) people: super::people::State,
-    pub(super) passwords: super::passwords::State,
-}
-
-/// What a place with a list is made of.
-pub(super) struct ListPlace {
-    pub name: &'static str,
-    pub wide: Pixels,
-    pub head: AnyElement,
-    pub rows: usize,
-    /// Said in place of the rows.
-    pub none: Option<Empty>,
+    pub(in crate::shell) passwords: super::passwords::State,
 }
 
 /// What a screen reader calls a place.
@@ -94,11 +75,12 @@ pub(super) fn called(panel: Panel) -> &'static str {
         Panel::Bookmarks => "Bookmarks",
         Panel::Downloads => "Downloads",
         Panel::Extensions => "Extensions",
+        Panel::Passwords => "Passwords",
     }
 }
 
 /// What became of something asked, in the words of who was asked.
-fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
+pub(super) fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
     match outcome {
         Some(Outcome::Done(_)) => Ok(()),
         Some(Outcome::Refused(Refusal::Said(words))) => Err(words),
@@ -209,6 +191,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.settle_cleared(cx);
+        // Both stand in one place, and the newer takes it.
+        self.quiet(cx);
         let leaves = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.unsay(cx));
@@ -254,6 +238,12 @@ impl Shell {
         Some(said)
     }
 
+    #[cfg(test)]
+    pub(in crate::shell) fn says(&self, words: &str) -> bool {
+        self.current_notice()
+            .is_some_and(|said| said.words == words)
+    }
+
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(("Undo", run)) = self.current_notice().and_then(|s| s.action.clone()) else {
@@ -272,18 +262,10 @@ impl Shell {
     /// A place of the everyday browser was opened or left.
     pub(super) fn everyday_turned(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         let day = &mut self.everyday;
-        day.asked = None;
-        day.more = false;
-        day.address = false;
-        day.at = None;
-        day.sole = None;
-        day.editing = None;
         day.sure = false;
         day.people.leave();
         day.passwords.leave();
         day.settings.turn();
-        *day.lines.get_mut() = Default::default();
-        self.leave_library(cx);
         self.unsay(cx);
         // It keeps nothing, and its settings are its owner's.
         if self.store.link.private {
@@ -292,314 +274,29 @@ impl Shell {
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
-        if panel == Some(Panel::Extensions) {
-            self.arrive_extensions(cx);
-        }
-        if panel != Some(Panel::History) && self.holds_history() {
-            // The visits read so far need not stay in memory.
-            self.browse(Ask::History(HistoryAsk::Close), cx);
-        }
-    }
-
-    fn holds_history(&self) -> bool {
-        self.everyday
-            .view
-            .as_ref()
-            .is_some_and(|v| v.history.value.loaded)
     }
 
     /// True when Escape had something to leave inside the place.
     pub(super) fn everyday_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.everyday.address {
-            self.dismiss_address(window, cx);
-            return true;
-        }
         if self.leave_setting(window, cx) {
             self.focus_place(window, cx);
             return true;
         }
-        if self.library_escape(cx) {
-            cx.notify();
-            return true;
-        }
-        let extension = self.places.open == Some(Panel::Extensions)
-            && self.everyday.added.open.take().is_some();
-        if extension
-            || self.everyday.people.leave()
-            || std::mem::take(&mut self.everyday.sure)
-            || self.everyday.editing.take().is_some()
-        {
+        if self.everyday.people.leave() || std::mem::take(&mut self.everyday.sure) {
             self.focus_place(window, cx);
             return true;
         }
-        false
-    }
-
-    pub(in crate::shell) fn prompt_address(
-        &mut self,
-        download: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.places.open
-            != Some(if download {
-                Panel::Downloads
-            } else {
-                Panel::Bookmarks
-            })
-        {
-            return;
-        }
-        self.everyday.address = true;
-        self.places.hands.middle.line = None;
-        self.everyday.at = None;
-        self.line(At::Middle, "Address", Self::save_address, w, cx);
-        self.focus_line(At::Middle, w, cx);
-        cx.notify()
-    }
-    fn dismiss_address(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.everyday.address = false;
-        self.places.hands.middle.line = None;
-        self.focus_place(w, cx);
-        cx.notify()
-    }
-    fn save_address(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.everyday.address {
-            return;
-        }
-        let Some(address) = self
-            .places
-            .hands
-            .middle
-            .line
-            .as_ref()
-            .and_then(|(input, _)| {
-                zephium_core::navigation::web_address(input.read(cx).value().trim())
-            })
-        else {
-            return self.notice("Enter a web address", cx);
-        };
-        let title = address.host_str().unwrap_or_default().to_owned();
-        let url = address.to_string();
-        self.dismiss_address(w, cx);
-        match self.places.open {
-            Some(Panel::Downloads) => self.open_from_place(url, title, w, cx),
-            Some(Panel::Bookmarks) => {
-                let parent = self
-                    .everyday
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.bookmarks.value.parent);
-                self.browse(Ask::Bookmarks(BookmarkAsk::Add { parent, title, url }), cx);
-            }
-            _ => {}
-        }
-    }
-    /// The line a place is searched on.
-    pub(super) fn find_line(
-        &mut self,
-        rows: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, String) {
-        if self.everyday.address {
-            let download = self.places.open == Some(Panel::Downloads);
-            let line = self.line(At::Middle, "Address", Self::save_address, window, cx);
-            let help = if download {
-                "Paste a fresh download link"
-            } else {
-                "Bookmark address"
-            };
-            let editor = div()
-                .flex()
-                .items_center()
-                .gap(space::s6())
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(Compose::new(&line, help).sign(Sign::Link)),
-                )
-                .child(
-                    Button::new("save-address", if download { "Try again" } else { "Save" })
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, |s, w, cx| s.save_address(false, w, cx))),
-                )
-                .child(
-                    Button::icon("close-address", Sign::Close, "Cancel")
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, |s, w, cx| s.dismiss_address(w, cx))),
-                );
-            return (editor.into_any_element(), String::new());
-        }
-        let placeholder = self.places.open.map_or("", super::library::placeholder);
-        let line = self.line(At::Middle, placeholder, Self::open_at_cursor, window, cx);
-        let words = line.read(cx).value().trim().to_owned();
-        let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
-        let empty = line.read(cx).value().is_empty();
-        if !words.is_empty() && rows > 0 {
-            compose = compose.end(KeyHint("↩".into()));
-        }
-        let el = div()
-            .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() && rows > 0 {
-                    this.focus_place(window, cx);
-                    this.step(1, cx);
-                    cx.stop_propagation();
+        match self.places.open.map(At::of) {
+            Some(At::List(of)) => self.list_escape(of, window, cx),
+            Some(At::Extensions) => {
+                let some = self.everyday.added.open.take().is_some();
+                if some {
+                    self.focus_place(window, cx);
                 }
-                // What narrows the list stands before the words.
-                if e.keystroke.key == "backspace" && empty && this.library_escape(cx) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(compose)
-            .into_any_element();
-        (el, words)
-    }
-
-    /// Moves the list's cursor over its rows. Heads are stepped over.
-    pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = self.rows_to_choose(cx);
-        let Some(last) = rows.len().checked_sub(1) else {
-            return;
-        };
-        let now = self
-            .everyday
-            .at
-            .and_then(|at| rows.iter().position(|r| *r == at));
-        let next = match now {
-            Some(now) => now.saturating_add_signed(by).min(last),
-            None => 0,
-        };
-        self.everyday.at = Some(rows[next]);
-        let across = self.everyday.library.across.max(1);
-        self.places
-            .hands
-            .middle
-            .list
-            .scroll_to_item(rows[next] / across, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    fn rows_to_choose(&self, cx: &Context<Self>) -> Vec<usize> {
-        match self.places.open {
-            Some(Panel::History) => self.history_rows(),
-            Some(Panel::Bookmarks) => self.bookmark_rows(),
-            Some(Panel::Downloads) => self.download_rows(cx),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Return on the search line opens the first thing found.
-    pub(super) fn open_at_cursor(
-        &mut self,
-        new: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.everyday.at.is_none() {
-            self.everyday.at = self.rows_to_choose(cx).first().copied();
-        }
-        self.open_row_here(new, window, cx);
-    }
-
-    fn open_row_here(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.everyday.at else { return };
-        match self.places.open {
-            Some(Panel::History) => self.open_visit(at, new, window, cx),
-            Some(Panel::Bookmarks) => self.open_bookmark(at, new, window, cx),
-            Some(Panel::Downloads) => self.open_download(at, cx),
-            _ => {}
-        }
-    }
-
-    /// The start screen's trial or a list of pages, whichever stands, takes
-    /// what is typed while no line of its own has the keyboard.
-    pub(in crate::shell) fn place_takes_typing(&self) -> Option<(gpui::FocusHandle, From)> {
-        let focus = self.places.hands.middle.focus.clone()?;
-        if self.starting() {
-            return self.at_the_field().then_some((focus, From::Trial));
-        }
-        let list = matches!(
-            self.places.open,
-            Some(Panel::History | Panel::Bookmarks | Panel::Downloads)
-        );
-        (list && !self.everyday.sure).then_some((focus, From::List))
-    }
-
-    /// The search line, as the first letter typed at a list reaches it.
-    pub(in crate::shell) fn list_writing(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<InputState>> {
-        let line = self.places.hands.middle.line.as_ref()?.0.clone();
-        self.focus_line(At::Middle, window, cx);
-        self.everyday.at = None;
-        Some(line)
-    }
-
-    /// The list's keys, when nothing is being written.
-    pub(super) fn list_key(
-        &mut self,
-        e: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let typing = !self
-            .places
-            .hands
-            .middle
-            .focus
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window));
-        if typing || self.everyday.sure {
-            return;
-        }
-        let k = &e.keystroke;
-        let across = self.everyday.library.across.max(1);
-        match k.key.as_str() {
-            "up" | "down" | "left" | "right" if k.modifiers.alt => {
-                let back = matches!(k.key.as_str(), "up" | "left");
-                self.shift_bookmark(if back { -1 } else { 1 }, cx);
+                some
             }
-            "left" if across > 1 => self.step(-1, cx),
-            "right" if across > 1 => self.step(1, cx),
-            "down" => self.step(across as isize, cx),
-            "up" => {
-                let rows = self.rows_to_choose(cx);
-                if self
-                    .everyday
-                    .at
-                    .is_none_or(|at| rows.iter().take(across).any(|r| *r == at))
-                {
-                    self.focus_line(At::Middle, window, cx);
-                    self.everyday.at = None;
-                } else {
-                    self.step(-(across as isize), cx);
-                }
-            }
-            "enter" => self.open_row_here(k.modifiers.secondary(cx), window, cx),
-            "backspace" | "delete" => {
-                let Some(at) = self.everyday.at else { return };
-                match self.places.open {
-                    Some(Panel::History) => self.remove_visit(at, cx),
-                    Some(Panel::Bookmarks) => self.remove_bookmark(at, cx),
-                    Some(Panel::Downloads) => self.clear_download(at, cx),
-                    _ => return,
-                }
-            }
-            // Letters belong to the search line, wherever the cursor is: the
-            // system's text input brings them there.
-            _ if !(k.modifiers.platform || k.modifiers.control) => {
-                self.typing.taken = false;
-                return;
-            }
-            _ => return,
+            _ => false,
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     /// Opens an address from one of these places and leaves the place.
@@ -646,60 +343,6 @@ impl Shell {
         }
     }
 
-    /// A place with a list: its head, the rows or why there are none, and
-    /// what was just done.
-    pub(super) fn list_place(
-        &mut self,
-        place: ListPlace,
-        row: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ListPlace {
-            name,
-            wide,
-            head,
-            rows,
-            none,
-        } = place;
-        let body =
-            match none {
-                Some(none) => div().w(wide).mx_auto().child(none).into_any_element(),
-                None => uniform_list(
-                    name,
-                    rows,
-                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                        range
-                            .map(|n| {
-                                div().w_full().flex().justify_center().child(
-                                    div().w(wide).flex_none().child(row(this, n, window, cx)),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.places.hands.middle.list)
-                .size_full()
-                .pb(space::s32())
-                .into_any_element(),
-            };
-        let said = self.render_said(gpui::px(0.), cx);
-        self.place_frame(At::Middle, name, cx)
-            .on_key_down(cx.listener(Self::list_key))
-            .gap(space::s4())
-            .child(div().flex_none().w(wide).mx_auto().child(head))
-            .child(
-                div()
-                    .id((name, 1usize))
-                    .role(gpui::Role::List)
-                    .aria_label(name)
-                    .flex_1()
-                    .min_h_0()
-                    .child(body),
-            )
-            .children(said)
-            .into_any_element()
-    }
-
     /// The whole room of a place, holding the keyboard.
     pub(in crate::shell) fn place_frame(
         &mut self,
@@ -708,10 +351,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let focus = self.places.hands.at_mut(at).focus(cx);
-        let name = match at {
-            At::Tasks => "Tasks",
-            _ => self.places.open.map_or("Places", called),
-        };
+        let panel = at.panel().or(self.places.open);
+        let name = panel.map_or("Places", called);
         div()
             .id(id)
             // Where the keyboard is, when the place itself holds it.
@@ -746,6 +387,7 @@ impl Shell {
                 .size(ButtonSize::Small)
                 .on_press(act(cx, |this, _, cx| this.unsay(cx))),
         );
+        let over = over + self.lasting_notices();
         Some(
             div()
                 .absolute()

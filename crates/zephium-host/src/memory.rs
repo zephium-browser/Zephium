@@ -5,7 +5,11 @@
 use crate::{door::Product, owner::Owner};
 use std::{sync::Arc, time::Duration};
 use zephium_core::{bookmarks::*, notes::*, ports::store::Store, product::*};
-use zephium_find::{habits::Moment, pages::Reading, Habits, Named, Thing, What};
+use zephium_find::{
+    habits::{Given, Moment},
+    pages::Reading,
+    Habits, Named, Thing, What,
+};
 use zephium_product::Book;
 use zephium_store::{SqliteStore, VisitSpan};
 
@@ -35,9 +39,14 @@ pub enum MemoryAsk {
         key: String,
         name: String,
     },
-    /// They worked this out, and it came to that. Never sent from a private
-    /// window.
-    WorkedOut { words: String, value: String },
+    /// What they had elsewhere: their own words for things, and what was at
+    /// hand there, first things first.
+    Bring {
+        given: Vec<Given>,
+        at_hand: Vec<String>,
+    },
+    /// They worked this amount out. Never sent from a private window.
+    Exchanged(String),
     /// Their history is gone, and what they picked from it goes with it.
     Forget,
 }
@@ -338,12 +347,12 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
-            MemoryAsk::WorkedOut { words, value } if !private => {
-                known.worked_out(&words, &value);
+            MemoryAsk::Exchanged(words) if !private => {
+                known.exchanged(&words);
                 save = true;
                 old.clone()
             }
-            MemoryAsk::Picked { .. } | MemoryAsk::WorkedOut { .. } => old.clone(),
+            MemoryAsk::Picked { .. } | MemoryAsk::Exchanged(_) => old.clone(),
             MemoryAsk::Give { word, key, name } => {
                 if private || !known.give(&word, &key, &name) {
                     return Err("This word can’t be kept.");
@@ -351,8 +360,22 @@ pub(crate) fn new(
                 save = true;
                 old.clone()
             }
+            MemoryAsk::Bring { given, at_hand } => {
+                let mut next = known.clone();
+                if private
+                    || !given
+                        .iter()
+                        .all(|one| next.give(&one.word, &one.key, &one.name))
+                {
+                    return Err("These words can’t be kept.");
+                }
+                next.at_hand(&at_hand, Moment::now());
+                *known = next;
+                save = true;
+                old.clone()
+            }
             MemoryAsk::Forget => {
-                save = known.forget(is_page) | known.forget_figures();
+                save = known.forget(is_page) | known.forget_money();
                 old.clone()
             }
         };

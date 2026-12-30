@@ -157,7 +157,7 @@ impl Sidebar {
         }
         let gap = space::s6();
         let side = space::s8();
-        let room = size::card() - side * 2.;
+        let room = self.model.width.unwrap_or(size::card()) - side * 2.;
         // Buttons of one size, in columns, so a few don't grow into bars.
         let n = self.model.apps.len();
         let columns = match n {
@@ -785,7 +785,8 @@ impl RenderOnce for Sidebar {
         if let Some(actions) = actions {
             self.actions = actions;
         }
-        let (width, offset, fade) = (size::card(), self.offset, self.fade);
+        let width = self.model.width.unwrap_or(size::card());
+        let (offset, fade) = (self.offset, self.fade);
         let part = (offset.abs() / width).min(1.);
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();

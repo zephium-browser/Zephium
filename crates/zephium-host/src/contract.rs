@@ -2,7 +2,11 @@
 use crate::cards::{runs, Profile};
 use crate::door::Product;
 use indexmap::IndexMap;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
@@ -23,7 +27,9 @@ pub use zephium_webext_macos::SystemNotice;
 #[cfg(windows)]
 mod toast;
 pub(crate) use pages::AppViews;
-pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
+pub use pages::{
+    Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+};
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]
 pub use toast::SystemNotice;
@@ -187,6 +193,8 @@ pub struct CanvasView {
     // The existing run and search owners still consume these in move 6.
     pub bindings: Arc<runs::Window>,
     pub run_cards: Arc<IndexMap<CardId, Card>>,
+    /// The runs among them that were asked in the chat and are answered there.
+    pub talks: Arc<BTreeSet<ResourceId>>,
     pub boards: Arc<IndexMap<CardId, ResultBoard>>,
     pub pieces: Arc<IndexMap<CardId, Piece>>,
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
@@ -647,6 +655,17 @@ impl Window {
         self.runs.made_up(self.issued.canvas.scope)
     }
 
+    /// What an agent does in the browser, for the same tests.
+    #[cfg(debug_assertions)]
+    pub fn does_here(
+        &self,
+        run: runs::Key,
+        steps: Vec<runs::own::Step>,
+    ) -> Option<impl Future<Output = Option<Vec<runs::own::Receipt>>> + Send + use<>> {
+        let hands = self.runs.hands.get()?.clone();
+        Some(async move { hands.act(run, steps).await.ok() })
+    }
+
     pub fn follow_search(&self, id: ResourceId) -> Option<crate::cards::SearchTicket> {
         let ticket = self.searches.upgrade()?.ticket(id)?;
         let here = ticket.borrow().scope == self.issued.canvas.scope;
@@ -674,7 +693,25 @@ impl Window {
     /// Only drain ready replies here. Run their callbacks after this returns.
     pub fn advance_with(&mut self, poll: impl FnOnce()) -> Arc<Frame> {
         self.issued = self.queue.frame_with(&self.feeds, poll);
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        if let Some(hands) = self.runs.hands.get() {
+            hands.desk.at(window, scope, false);
+        }
         self.issued.clone()
+    }
+    /// What an agent of theirs is told to do in the browser itself. A private
+    /// window takes nothing.
+    pub fn orders(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<runs::desk::Order>> {
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        let hands = self.runs.hands.get().filter(|_| !self.private)?;
+        Some(hands.desk.sits(window, scope))
+    }
+    /// They are in this window now.
+    pub fn in_front(&self) {
+        let (window, scope) = (self.issued.window, self.issued.canvas.scope);
+        if let Some(hands) = self.runs.hands.get() {
+            hands.desk.at(window, scope, true);
+        }
     }
     /// The latest values, which this window has not been given yet.
     pub fn latest(&self) -> Arc<Frame> {
@@ -927,6 +964,7 @@ impl Window {
                     | Query::TaskList(..)
                     | Query::Calendar(_)
                     | Query::TaskProjects
+                    | Query::TaskCounts
                     | Query::TaskDetail(_) => !self.private,
                     Query::Card(id) => c.bindings.cards.contains_key(&id),
                     Query::Page(id) => c.positions.values().any(|(page, _)| *page == id),
@@ -1111,6 +1149,7 @@ impl Window {
     ) {
         use crate::voice::live::{Failure, Service, Session};
         use zephium_agentic::lead::keys;
+        crate::diagnostics::hear_voice();
         let (private, temporary, store) = (self.private, self.temporary, self.export_store.clone());
         Session::start(
             async move {

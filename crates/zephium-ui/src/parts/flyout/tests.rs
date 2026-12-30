@@ -971,3 +971,29 @@ fn the_model_list_answers_as_a_menu_does(cx: &mut TestAppContext) {
     }
     assert!(kept, "the star was never met");
 }
+
+gpui::actions!(flyout_tests, [Elsewhere]);
+gpui::actions!(input, [Within]);
+
+/// A key that does something elsewhere takes the menu away. One that only
+/// edits what is written in it, or does nothing, leaves it.
+#[gpui::test]
+fn a_key_that_leads_elsewhere_closes_it(cx: &mut TestAppContext) {
+    let told = Told::default();
+    let cx = opener(cx, &told, Set::default());
+    cx.update(|_, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("alt-j", Elsewhere, None),
+            gpui::KeyBinding::new("alt-k", Within, None),
+        ]);
+        cx.on_action(|_: &Elsewhere, _| ());
+        cx.on_action(|_: &Within, _| ());
+    });
+    click(cx, on((40., 40.)));
+    for stays in ["alt-k", "alt-l"] {
+        key(cx, stays, false);
+        assert!(told.open.get(), "{stays}");
+    }
+    key(cx, "alt-j", false);
+    assert!(!told.open.get());
+}

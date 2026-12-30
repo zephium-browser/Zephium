@@ -6,15 +6,27 @@ use super::*;
 
 use zephium_core::bookmarks::{
     clean_title, BookmarkChange, BookmarkEntry, BookmarkFailure, BookmarkNode, BookmarkReply,
-    BookmarkRequest, ImportNode, MAX_BOOKMARKS, MAX_DEPTH, MAX_ENTRIES, MAX_LISTING,
-    MAX_QUERY_BYTES, MAX_SEARCH_RESULTS, MAX_SUBTREE, MAX_URL_BYTES,
+    BookmarkRequest, ImportNode, KeptChange, KeptPage, MAX_BOOKMARKS, MAX_DEPTH, MAX_ENTRIES,
+    MAX_KEPT_PICTURE_BYTES, MAX_LISTING, MAX_QUERY_BYTES, MAX_SEARCH_RESULTS, MAX_SUBTREE,
+    MAX_URL_BYTES, MAX_WHY_BYTES,
 };
 
 /// Words of a search that count; the rest are ignored.
 const MAX_QUERY_WORDS: usize = 8;
 
 const NODE_COLUMNS: &str = "b.id, b.parent_id, b.url, b.title,
-     (SELECT count(*) FROM bookmarks c WHERE c.parent_id = b.id)";
+     (SELECT count(*) FROM bookmarks c WHERE c.parent_id = b.id), b.added_at,
+     k.why, k.later, k.checked, k.offline, k.looked, k.picture IS NOT NULL,
+     CASE WHEN b.url IS NULL THEN (WITH RECURSIVE d(id) AS (
+         SELECT b.id UNION ALL SELECT c.id FROM bookmarks c JOIN d ON c.parent_id = d.id)
+         SELECT count(*) FROM d JOIN bookmarks x ON x.id = d.id WHERE x.url IS NOT NULL)
+     ELSE 0 END";
+const NODES: &str = "bookmarks b LEFT JOIN kept_pages k ON k.bookmark = b.id";
+const DETAILS: &str = "k.why, k.later, k.checked, k.offline, k.looked, k.picture IS NOT NULL";
+/// The rows of one search that show the words found inside the page.
+const EXCERPTS: usize = 60;
+/// Pictures of removed pages held together to bring them back.
+const MAX_TAKEN_PICTURES: usize = 8 << 20;
 
 /// An entry's place among its siblings, counted rather than stored: positions
 /// keep gaps where bookmarks were removed.
@@ -49,7 +61,94 @@ fn node(row: &rusqlite::Row<'_>) -> rusqlite::Result<BookmarkNode> {
         url: row.get(2)?,
         title: row.get(3)?,
         children: row.get(4)?,
+        added_at: row.get(5)?,
+        kept: details(row, 6)?,
+        pages: row.get(12)?,
+        found: None,
     })
+}
+
+fn details(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<KeptPage> {
+    Ok(KeptPage {
+        why: row.get::<_, Option<String>>(at)?.unwrap_or_default(),
+        later: row.get(at + 1)?,
+        checked: row.get(at + 2)?,
+        offline: row.get(at + 3)?,
+        looked: row.get(at + 4)?,
+        pictured: row.get(at + 5)?,
+    })
+}
+
+fn nodes(
+    conn: &Connection,
+    rest: &str,
+    values: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<BookmarkNode>> {
+    conn.prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM {NODES} {rest}"))?
+        .query_map(values, node)?
+        .collect()
+}
+
+fn keep(conn: &Connection, id: i64, change: KeptChange) -> Outcome<BookmarkReply> {
+    let picture_fits = |picture: &Option<Vec<u8>>| {
+        picture
+            .as_ref()
+            .is_none_or(|p| (1..=MAX_KEPT_PICTURE_BYTES).contains(&p.len()))
+    };
+    let fits = match &change {
+        KeptChange::Why(why) => why.len() <= MAX_WHY_BYTES,
+        KeptChange::Later(at) => at.is_none_or(|at| at >= 0),
+        KeptChange::Checked { at, .. } => *at >= 0,
+        KeptChange::Picture { at, picture } => *at >= 0 && picture_fits(picture),
+        KeptChange::All(page, picture) => page.why.len() <= MAX_WHY_BYTES && picture_fits(picture),
+    };
+    if !fits {
+        return Ok(Err(Refused(BookmarkFailure::Invalid)));
+    }
+    let Some(current) = entry(conn, id)? else {
+        return Ok(Err(Refused(BookmarkFailure::Missing)));
+    };
+    if current.url.is_none() && !matches!(change, KeptChange::Why(_)) {
+        return Ok(Err(Refused(BookmarkFailure::Invalid)));
+    }
+    conn.execute(
+        "INSERT INTO kept_pages(bookmark) VALUES(?1) ON CONFLICT DO NOTHING",
+        [id],
+    )?;
+    match change {
+        KeptChange::Why(why) => conn.execute(
+            "UPDATE kept_pages SET why=?2 WHERE bookmark=?1",
+            params![id, why.trim()],
+        ),
+        KeptChange::Later(at) => conn.execute(
+            "UPDATE kept_pages SET later=?2 WHERE bookmark=?1",
+            params![id, at],
+        ),
+        KeptChange::Checked { at, online } => conn.execute(
+            "UPDATE kept_pages SET checked=?2,
+                offline=CASE WHEN ?3 THEN NULL ELSE coalesce(offline,?2) END WHERE bookmark=?1",
+            params![id, at, online],
+        ),
+        // A page that names no picture any more keeps the one it had.
+        KeptChange::Picture { at, picture } => conn.execute(
+            "UPDATE kept_pages SET looked=?2,picture=coalesce(?3,picture) WHERE bookmark=?1",
+            params![id, at, picture],
+        ),
+        KeptChange::All(page, picture) => conn.execute(
+            "UPDATE kept_pages SET why=?2,later=?3,checked=?4,offline=?5,looked=?6,picture=?7
+             WHERE bookmark=?1",
+            params![
+                id,
+                page.why,
+                page.later,
+                page.checked,
+                page.offline,
+                page.looked.filter(|_| picture.is_some()),
+                picture
+            ],
+        ),
+    }?;
+    Ok(Ok(BookmarkReply::Done))
 }
 
 /// A failure the request caused, as opposed to one SQLite reported.
@@ -188,15 +287,14 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                     Err(refused) => return Ok(Err(refused)),
                 }
             }
-            let mut rows = conn.prepare_cached(&format!(
-                "SELECT {NODE_COLUMNS} FROM bookmarks b WHERE b.parent_id IS ?1
+            let nodes = nodes(
+                conn,
+                "WHERE b.parent_id IS ?1
                  ORDER BY b.url IS NOT NULL, b.position, b.id
                  LIMIT max(?2, (SELECT count(*) FROM bookmarks
-                                WHERE parent_id IS ?1 AND url IS NULL))"
-            ))?;
-            let nodes = rows
-                .query_map(params![parent, MAX_LISTING], node)?
-                .collect::<rusqlite::Result<_>>()?;
+                                WHERE parent_id IS ?1 AND url IS NULL))",
+                params![parent, MAX_LISTING],
+            )?;
             Ok(Ok(BookmarkReply::Nodes(nodes)))
         }
         BookmarkRequest::Path { id } => {
@@ -207,7 +305,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                      SELECT b.parent_id, up.depth + 1 FROM bookmarks b JOIN up ON b.id = up.id
                      WHERE b.parent_id IS NOT NULL AND up.depth < ?2
                  )
-                 SELECT {NODE_COLUMNS} FROM bookmarks b JOIN up ON b.id = up.id
+                 SELECT {NODE_COLUMNS} FROM {NODES} JOIN up ON b.id = up.id
                  ORDER BY up.depth DESC"
             ))?;
             let path: Vec<BookmarkNode> = rows
@@ -223,41 +321,72 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             if query.is_empty() || query.len() > MAX_QUERY_BYTES {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
-            // Every word must appear in the title or the address, in any
-            // order, as the launcher scores a match.
-            let patterns: Vec<String> = query
-                .split_whitespace()
-                .take(MAX_QUERY_WORDS)
-                .map(|word| {
-                    format!(
-                        "%{}%",
-                        word.replace('\\', "\\\\")
-                            .replace('%', "\\%")
-                            .replace('_', "\\_")
-                    )
-                })
-                .collect();
-            let matches = (1..=patterns.len())
-                .map(|at| {
-                    format!(" AND (b.title LIKE ?{at} ESCAPE '\\' OR b.url LIKE ?{at} ESCAPE '\\')")
-                })
-                .collect::<String>();
+            // Every word must appear in the title, the address, the reason, the
+            // folder's name or the page itself, in any order.
+            let words: Vec<&str> = query.split_whitespace().take(MAX_QUERY_WORDS).collect();
+            let mut patterns: Vec<String> = Vec::new();
+            let mut matches = String::new();
+            let mut named = String::from("1");
+            for word in &words {
+                let like = word
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                patterns.push(format!("%{like}%"));
+                let at = patterns.len();
+                let name =
+                    format!("(b.title LIKE ?{at} ESCAPE '\\' OR b.url LIKE ?{at} ESCAPE '\\')");
+                named.push_str(&format!(" AND {name}"));
+                matches.push_str(&format!(
+                    " AND ({name} OR k.why LIKE ?{at} ESCAPE '\\'
+                         OR p.title LIKE ?{at} ESCAPE '\\'"
+                ));
+                if let Some(inside) = super::history::fts_query(word) {
+                    patterns.push(inside);
+                    matches.push_str(&format!(
+                        " OR b.url IN (SELECT url FROM page_words WHERE id IN
+                            (SELECT rowid FROM page_words_fts WHERE page_words_fts MATCH ?{}))",
+                        patterns.len()
+                    ));
+                }
+                matches.push(')');
+            }
             let limit = MAX_SEARCH_RESULTS;
-            let mut rows = conn.prepare_cached(&format!(
-                "SELECT {NODE_COLUMNS} FROM bookmarks b
-                 WHERE b.url IS NOT NULL{matches}
-                 ORDER BY b.added_at DESC, b.id DESC LIMIT {limit}"
-            ))?;
-            let nodes = rows
-                .query_map(rusqlite::params_from_iter(&patterns), node)?
-                .collect::<rusqlite::Result<_>>()?;
+            let mut nodes = nodes(
+                conn,
+                &format!(
+                    "LEFT JOIN bookmarks p ON p.id = b.parent_id
+                     WHERE b.url IS NOT NULL{matches}
+                     ORDER BY ({named}) DESC, b.added_at DESC, b.id DESC LIMIT {limit}"
+                ),
+                rusqlite::params_from_iter(&patterns),
+            )?;
+            let mut inside = conn.prepare_cached("SELECT words FROM page_words WHERE url=?1")?;
+            let mut folder = conn.prepare_cached("SELECT title FROM bookmarks WHERE id=?1")?;
+            for node in nodes.iter_mut().take(EXCERPTS) {
+                let url = node.url.as_deref().unwrap_or_default();
+                let within: String = match node.parent {
+                    Some(parent) => folder.query_row([parent], |row| row.get(0))?,
+                    None => String::new(),
+                };
+                if zephium_core::words::holds(
+                    &format!("{} {url} {} {within}", node.title, node.kept.why),
+                    query,
+                ) {
+                    continue;
+                }
+                node.found = inside
+                    .query_row([url], |row| row.get::<_, String>(0))
+                    .optional()?
+                    .and_then(|words| zephium_core::words::around(&words, query));
+            }
             Ok(Ok(BookmarkReply::Nodes(nodes)))
         }
         BookmarkRequest::All => {
-            let mut rows = conn.prepare_cached(
-                "SELECT b.id, b.parent_id, b.url, b.title, 0 FROM bookmarks b
-                 ORDER BY b.parent_id, b.position, b.id LIMIT ?1",
-            )?;
+            let mut rows = conn.prepare_cached(&format!(
+                "SELECT b.id, b.parent_id, b.url, b.title, 0, b.added_at, {DETAILS}, 0
+                 FROM {NODES} ORDER BY b.parent_id, b.position, b.id LIMIT ?1"
+            ))?;
             let nodes = rows
                 .query_map(params![MAX_BOOKMARKS], node)?
                 .collect::<rusqlite::Result<_>>()?;
@@ -610,6 +739,73 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             tx.commit()?;
             Ok(Ok(BookmarkReply::Entries(moved.into_iter().collect())))
         }
+        BookmarkRequest::Keep { id, change } => {
+            let tx = conn.transaction()?;
+            let done = keep(&tx, id, change)?;
+            if done.is_ok() {
+                tx.commit()?;
+            }
+            Ok(done)
+        }
+        BookmarkRequest::Details { root } => {
+            let mut rows = conn.prepare_cached(&format!(
+                "WITH RECURSIVE down(id) AS (
+                     SELECT ?1 UNION ALL
+                     SELECT b.id FROM bookmarks b JOIN down ON b.parent_id = down.id)
+                 SELECT k.bookmark, {DETAILS} FROM kept_pages k JOIN down ON down.id = k.bookmark
+                 LIMIT ?2"
+            ))?;
+            let known: Vec<(i64, KeptPage)> = rows
+                .query_map(params![root, MAX_SUBTREE], |row| {
+                    Ok((row.get(0)?, details(row, 1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut picture =
+                conn.prepare_cached("SELECT picture FROM kept_pages WHERE bookmark=?1")?;
+            let mut room = MAX_TAKEN_PICTURES;
+            let mut all = Vec::with_capacity(known.len());
+            for (id, page) in known {
+                let body = match page.pictured && room >= MAX_KEPT_PICTURE_BYTES {
+                    true => picture.query_row([id], |r| r.get::<_, Option<Vec<u8>>>(0))?,
+                    false => None,
+                };
+                room -= body.as_ref().map_or(0, Vec::len);
+                all.push((id, page, body));
+            }
+            Ok(Ok(BookmarkReply::Details(all)))
+        }
+        BookmarkRequest::Picture { url } => {
+            let picture = conn
+                .prepare_cached(
+                    "SELECT k.picture FROM bookmarks b JOIN kept_pages k ON k.bookmark = b.id
+                     WHERE b.url = ?1 AND k.picture IS NOT NULL ORDER BY k.looked DESC LIMIT 1",
+                )?
+                .query_row([url], |row| row.get(0))
+                .optional()?;
+            Ok(Ok(BookmarkReply::Picture(picture)))
+        }
+        BookmarkRequest::Later => Ok(Ok(BookmarkReply::Nodes(nodes(
+            conn,
+            "WHERE k.later IS NOT NULL AND b.url IS NOT NULL
+             ORDER BY k.later DESC, b.id DESC LIMIT ?1",
+            [MAX_LISTING],
+        )?))),
+        BookmarkRequest::Newest { limit } => Ok(Ok(BookmarkReply::Nodes(nodes(
+            conn,
+            "WHERE b.url IS NOT NULL ORDER BY b.added_at DESC, b.id DESC LIMIT ?1",
+            [limit.min(MAX_LISTING)],
+        )?))),
+        BookmarkRequest::Offline => Ok(Ok(BookmarkReply::Nodes(nodes(
+            conn,
+            "WHERE k.offline IS NOT NULL ORDER BY k.offline DESC, b.id DESC LIMIT ?1",
+            [MAX_LISTING],
+        )?))),
+        BookmarkRequest::Unchecked { before, limit } => Ok(Ok(BookmarkReply::Nodes(nodes(
+            conn,
+            "WHERE b.url IS NOT NULL AND (k.checked IS NULL OR k.checked < ?1)
+             ORDER BY k.checked, b.id LIMIT ?2",
+            params![before, limit.min(MAX_LISTING)],
+        )?))),
         BookmarkRequest::Delete { id, recursive } => {
             let holds: i64 = conn.query_row(
                 "SELECT count(*) FROM bookmarks WHERE parent_id = ?1",
@@ -935,6 +1131,127 @@ mod tests {
         })
         .unwrap();
         (hub, profile)
+    }
+
+    #[test]
+    fn a_page_is_found_by_what_it_says_and_why_it_was_kept() {
+        use crate::{VisitEdit, VisitSpan};
+        let (mut hub, profile) = hub();
+        let url = "https://museum.example/tower";
+        hub.edit_visit(
+            profile,
+            VisitEdit::Record(url.into(), Some("tickets belém".into())),
+        )
+        .unwrap();
+        let says = "Open from ten\nThe tower is closed on Mondays and on the first of May";
+        // Nothing holds this one, so nothing of it is kept.
+        let other = VisitEdit::Words("https://else.example/".into(), says.into());
+        assert_eq!(hub.edit_visit(profile, other), Some(0));
+        assert_eq!(
+            hub.edit_visit(profile, VisitEdit::Words(url.into(), says.into())),
+            Some(1)
+        );
+        let trip = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Lisbon".into(),
+            },
+        ));
+        let page = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddLink {
+                parent: Some(trip),
+                title: "Tower".into(),
+                url: url.into(),
+                if_absent: true,
+            },
+        ));
+        let mut keep = |change| {
+            let done = hub.bookmarks(profile, BookmarkRequest::Keep { id: page, change });
+            assert_eq!(done, BookmarkReply::Done);
+        };
+        keep(KeptChange::Why("Go early".into()));
+        keep(KeptChange::Later(Some(5)));
+        keep(KeptChange::Checked {
+            at: 9,
+            online: false,
+        });
+        keep(KeptChange::Picture {
+            at: 9,
+            picture: Some(vec![1, 2]),
+        });
+        for (query, found) in [
+            ("monday", Some("The tower is closed on Mondays")),
+            ("early", None),
+            ("lisbon tower", None),
+        ] {
+            let BookmarkReply::Nodes(rows) = hub.bookmarks(
+                profile,
+                BookmarkRequest::Search {
+                    query: query.into(),
+                },
+            ) else {
+                panic!()
+            };
+            assert_eq!(rows.len(), 1, "{query}");
+            assert_eq!(rows[0].kept.why, "Go early");
+            assert_eq!(rows[0].kept.offline, Some(9));
+            match found {
+                Some(found) => assert!(rows[0].found.as_deref().unwrap().starts_with(found)),
+                None => assert_eq!(rows[0].found, None, "{query}"),
+            }
+        }
+        let visits = |hub: &mut Hub, query: &str| {
+            hub.visits_by_time(
+                profile,
+                &VisitSpan {
+                    query: query.into(),
+                    start: 0,
+                    end: i64::MAX,
+                    before: None,
+                    limit: 10,
+                },
+            )
+            .unwrap()
+        };
+        let read = visits(&mut hub, "mondays tower");
+        assert_eq!(read[0].kept.as_deref(), Some("Lisbon"));
+        assert_eq!(read[0].search.as_deref(), Some("tickets belém"));
+        assert!(read[0].found.is_some());
+        assert_eq!(visits(&mut hub, "tickets").len(), 1);
+        let day = read[0].visited_at;
+        let full = hub.visits_between(profile, &[day - 9, day, day + 1, day + 9]);
+        assert_eq!(full, Some(vec![0, 1, 0]));
+
+        let BookmarkReply::Details(kept) =
+            hub.bookmarks(profile, BookmarkRequest::Details { root: trip })
+        else {
+            panic!()
+        };
+        let (_, details, picture) = kept.into_iter().next().unwrap();
+        assert_eq!(picture, Some(vec![1, 2]));
+        hub.bookmarks(profile, BookmarkRequest::Remove { id: trip });
+        assert!(titles(hub.bookmarks(profile, BookmarkRequest::Later)).is_empty());
+        let again = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddLink {
+                parent: None,
+                title: "Tower".into(),
+                url: url.into(),
+                if_absent: true,
+            },
+        ));
+        let change = KeptChange::All(details, picture);
+        hub.bookmarks(profile, BookmarkRequest::Keep { id: again, change });
+        assert_eq!(
+            hub.bookmarks(profile, BookmarkRequest::Picture { url: url.into() }),
+            BookmarkReply::Picture(Some(vec![1, 2]))
+        );
+        assert_eq!(
+            titles(hub.bookmarks(profile, BookmarkRequest::Later)),
+            ["Tower"]
+        );
     }
 
     fn added(reply: BookmarkReply) -> i64 {

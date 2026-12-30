@@ -92,12 +92,12 @@ impl AnswerView {
         let told = self.stands.iter().flat_map(|layout| &layout.words);
         let sections = self.blocks.iter().filter_map(section);
         let written = sections.flat_map(|section| match section {
-            Section::Text { words } | Section::Turned { words } => std::slice::from_ref(words),
+            Section::Text { words } => std::slice::from_ref(words),
             Section::List { items, .. } => items,
             _ => &[],
         });
         told.chain(written).flatten().find_map(|span| match span {
-            Span::Says { page, words } if *page == n => Some(words.as_str()),
+            Span::Says { page, words } if *page == n && !words.is_empty() => Some(words.as_str()),
             _ => None,
         })
     }
@@ -204,8 +204,9 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
         | Section::Video { .. }
         | Section::Code { .. }
         | Section::Note { .. }
+        | Section::By { .. }
         | Section::Next { .. } => vec![],
-        Section::Text { words } | Section::Turned { words } => of(words),
+        Section::Text { words } => of(words),
         Section::List { items, .. } => items.iter().flat_map(of).collect(),
         Section::Facts { items } => items.iter().flat_map(|i| of(&i.value)).collect(),
         Section::Grid { rows, heads, .. } => rows
@@ -257,7 +258,8 @@ fn opening(section: &Section) -> Vec<Item> {
 pub(super) fn letters(section: &Section) -> usize {
     match section {
         Section::Title { text } | Section::Heading { text } => text.chars().count(),
-        Section::Text { words } | Section::Turned { words } => spoken(words).chars().count(),
+        Section::Text { words } => spoken(words).chars().count(),
+        Section::By { parts } => parts.iter().map(|p| p.chars().count() + 2).sum(),
         Section::List { items, .. } => items.iter().map(|w| spoken(w).chars().count()).sum(),
         _ => 0,
     }
@@ -269,7 +271,7 @@ pub(super) fn high(section: &Section) -> f32 {
     match section {
         Section::Title { text } => (text.chars().count() as f32 / 46.).ceil().max(1.) * 28.,
         Section::Heading { .. } | Section::Next { .. } => 26.,
-        Section::Text { .. } | Section::Turned { .. } => lines(letters(section)),
+        Section::Text { .. } | Section::By { .. } => lines(letters(section)),
         Section::List { items, .. } => {
             let each = items.iter().map(|w| lines(spoken(w).chars().count()) + 8.);
             each.sum()
@@ -318,7 +320,8 @@ pub(super) fn face(section: &Section) -> Option<Cite> {
 pub(super) fn kept(section: &Section) -> Option<String> {
     let lines: Vec<String> = match section {
         Section::Title { text } | Section::Heading { text } => vec![text.clone()],
-        Section::Text { words } | Section::Turned { words } => vec![spoken(words)],
+        Section::Text { words } => vec![spoken(words)],
+        Section::By { parts } => vec![super::stands::based_on(parts)],
         Section::List { style, items } => items
             .iter()
             .enumerate()
@@ -440,7 +443,9 @@ impl AnswerLayer {
                             page: doc.apart(*n),
                             icon: self.tuned(&source.icon, &sight.look),
                             says: match span {
-                                Span::Says { words, .. } => Some(words.clone().into()),
+                                Span::Says { words, .. } if !words.is_empty() => {
+                                    Some(words.clone().into())
+                                }
                                 _ => None,
                             },
                             shy: false,
@@ -653,7 +658,11 @@ impl AnswerLayer {
                 };
                 self.open_to(doc, place, drawn, (step, ink), sight, cx)
             }
-            Section::Text { words } | Section::Turned { words } => {
+            Section::By { parts } => {
+                let words = super::stands::based_on(parts);
+                look::words(words, text::small(), 3, look.ink.secondary, s).into_any_element()
+            }
+            Section::Text { words } => {
                 let step = match voice {
                     Voice::Glance => Step {
                         weight: text::label().weight,

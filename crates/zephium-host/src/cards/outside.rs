@@ -1,7 +1,12 @@
 //! One event owner per profile that is not private. No command, launch path or grant
 //! comes from a page. A dropped or expired sheet always means cancel.
 use super::{emit, runs, workflows, Event, Profile};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
@@ -16,8 +21,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, named, words::Reading, Attachment, Conversation, Entry, Feed, Message,
-    Registration, ResultItem, Review, Selected, Session, Settlement, TurnChanges,
+    asks, handed, made_here, named, place_in, words::Reading, Attachment, Begins, Conversation,
+    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
+    TurnChanges, Visited,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -34,6 +40,10 @@ pub struct Launch {
     pub selected: Vec<Selected>,
     pub share_library: bool,
     pub access: Option<Access>,
+    /// Where no copy of the folder can be made, it works in the folder itself.
+    pub or_there: bool,
+    /// The person said for this one how much it may do.
+    pub chosen: bool,
 }
 
 /// A coding agent that is on this machine.
@@ -139,6 +149,12 @@ mod copies;
 pub use copies::*;
 enum Command {
     Copy(Box<copies::Request>),
+    OpenMade(
+        Session,
+        String,
+        String,
+        oneshot::Sender<Result<CardId, Error>>,
+    ),
     Busy(
         std::path::PathBuf,
         oneshot::Sender<Result<Vec<Busy>, Error>>,
@@ -207,9 +223,17 @@ pub struct Outside {
     control: WorkspaceControl,
     listener: Arc<listener::Local>,
     commands: mpsc::Sender<Command>,
+    guests: Arc<runs::Guests>,
+    /// Where a folder is made for what begins without one.
+    homes: Arc<std::path::Path>,
+    /// Those that were made so, until something began there.
+    fresh: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// The folders whose pages are shown, each while its session is known.
+    made: Arc<tokio::sync::Mutex<HashMap<ResourceId, made::Made>>>,
 }
 
 mod listener;
+mod made;
 impl Outside {
     /// Task or run in the current space, including work shown in Today.
     pub async fn question(
@@ -248,6 +272,9 @@ impl Outside {
         scope: Scope,
     ) -> Result<Vec<(Session, agent::Provider, Conversation)>, Error> {
         self.product.conversations(scope).await
+    }
+    pub async fn visits(&self, scope: Scope) -> Result<Vec<Visited>, Error> {
+        self.product.visits(scope).await
     }
     pub async fn entry(&self, key: Session, seq: u64) -> Result<Entry, Error> {
         self.product.entry(key, seq).await
@@ -316,6 +343,121 @@ impl Outside {
         self.call(|tx| Command::OpenPreview(key, verified, tx))
             .await
     }
+    /// An empty folder for something new, called by the first words about it.
+    pub async fn new_folder(&self, words: &str) -> Result<PathBuf, Error> {
+        let name = made::called(words);
+        let homes = self.homes.clone();
+        let folder = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&homes)?;
+            for n in 1..1000 {
+                let folder = match n {
+                    1 => homes.join(&name),
+                    n => homes.join(format!("{name}-{n}")),
+                };
+                match std::fs::create_dir(&folder) {
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    done => return done.map(|()| folder),
+                }
+            }
+            Err::<PathBuf, std::io::Error>(std::io::ErrorKind::AlreadyExists.into())
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?;
+        if let Ok(mut fresh) = self.fresh.lock() {
+            fresh.insert(folder.clone());
+        }
+        Ok(folder)
+    }
+    /// Whether this folder was made for the next one that starts in it.
+    fn is_fresh(&self, folder: &std::path::Path) -> bool {
+        self.fresh.lock().is_ok_and(|all| all.contains(folder))
+    }
+    /// How one would begin there: in a copy, in the folder itself, or as it
+    /// does by itself where nobody chose.
+    pub async fn begins(
+        &self,
+        provider: agent::Provider,
+        folder: PathBuf,
+        place: Option<Place>,
+    ) -> Begins {
+        let place = match place {
+            Some(place) => place,
+            None => place_in(folder.clone()).await,
+        };
+        let made = self.is_fresh(&folder);
+        let copies = place == Place::OwnCopy && self.product.makes_copies();
+        zephium_product::outside::begins(provider, folder, made, copies).await
+    }
+    /// Shows the page it made in `file` from the folder it works in. None if
+    /// that is no page to look at as it lies there.
+    pub async fn open_made(&self, key: Session, file: PathBuf) -> Result<Option<CardId>, Error> {
+        let folder = self.product.workplace(key).await?;
+        let looked = tokio::task::spawn_blocking(move || {
+            let root = folder.canonicalize().ok()?;
+            let file = if file.is_absolute() {
+                file
+            } else {
+                root.join(file)
+            };
+            Some((made::whole(&root, &file)?, root))
+        });
+        let Some((file, root)) = looked.await.map_err(|_| Error::Unavailable)? else {
+            return Ok(None);
+        };
+        let mut shown = self.made.lock().await;
+        let url = match shown.get(&key.run).filter(|m| m.root() == root) {
+            Some(made) => made.address(&file),
+            None => {
+                let made = made::Made::start(root).await;
+                let made = made.map_err(|_| Error::Unavailable)?;
+                let url = made.address(&file);
+                shown.insert(key.run, made);
+                url
+            }
+        };
+        drop(shown);
+        let url = url.ok_or(Error::Invalid)?;
+        let title = file.file_name().unwrap_or_default().to_string_lossy();
+        let title = title.into_owned();
+        self.call(|tx| Command::OpenMade(key, url, title, tx))
+            .await
+            .map(Some)
+    }
+    /// What these pages say to anyone, without the person's session. A page
+    /// that is not here goes along with its name alone.
+    pub async fn page_words(&self, scope: Scope, cards: Vec<CardId>) -> HashMap<CardId, Arc<str>> {
+        use zephium_product::{CardKind, Query, View};
+        let mut reads = JoinSet::new();
+        for card in cards.into_iter().take(16) {
+            let (product, guests) = (self.product.clone(), self.guests.clone());
+            reads.spawn(async move {
+                let Ok(View::Card(Some(found))) = product.read(scope, Query::Card(card)).await
+                else {
+                    return None;
+                };
+                let CardKind::Page(page) = found.kind else {
+                    return None;
+                };
+                let Ok(View::Page { url, title, .. }) =
+                    product.read(scope, Query::Page(page)).await
+                else {
+                    return None;
+                };
+                Some((card, guests.plain(scope, &url, &title).await?.into()))
+            });
+        }
+        let mut words = HashMap::new();
+        while let Some(read) = reads.join_next().await {
+            words.extend(read.ok().flatten());
+        }
+        words
+    }
+    /// What a page on their screen says, for the one press that lets an agent
+    /// read it. None once it is on another site than the press named.
+    pub async fn shown_words(&self, scope: Scope, card: CardId, site: &str) -> Option<Arc<str>> {
+        Some(self.guests.on_screen(scope, card, site).await?.into())
+    }
     pub async fn feed(&self, key: Session) -> Result<Feed, Error> {
         self.call(|tx| Command::Feed(key, tx)).await
     }
@@ -382,10 +524,20 @@ impl Outside {
         let initial = Message {
             attachments,
             review,
+            or_there: launch.or_there,
+            chosen: launch.chosen,
+            made: self.is_fresh(&launch.spec.folder),
             ..Default::default()
         };
-        self.call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
-            .await
+        let folder = launch.spec.folder.clone();
+        let begun = self
+            .call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
+            .await?;
+        // The next one there finds something of this one.
+        if let Ok(mut fresh) = self.fresh.lock() {
+            fresh.remove(&folder);
+        }
+        Ok(begun)
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.control.grant_changes()
@@ -480,6 +632,7 @@ impl Outside {
         folder: std::path::PathBuf,
     ) -> Result<ResourceId, Error> {
         let provider = Self::named(name).await?;
+        let place = place_in(folder.clone()).await;
         let spec = agent::StartSpec {
             id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
             provider,
@@ -490,7 +643,7 @@ impl Outside {
             mode: agent::ModeId("ask".into()),
             mcp: None,
             own_setup: false,
-            place: Default::default(),
+            place,
             copy_of: None,
             attachments_dir: Default::default(),
             #[cfg(target_os = "macos")]
@@ -503,6 +656,8 @@ impl Outside {
             selected: vec![],
             share_library: false,
             access: None,
+            or_there: true,
+            chosen: false,
         })
         .await
         .map(|s| s.run)
@@ -636,6 +791,7 @@ fn describe(request: &agent::Request) -> (String, Option<String>) {
             command,
             cwd,
             reason,
+            ..
         } if !command.is_empty() => format!(
             "Run in {cwd}\n{command}\n{}",
             reason.as_deref().unwrap_or_default()
@@ -711,6 +867,12 @@ impl Owner {
                 }
             }
         }));
+        let homes = std::env::home_dir().filter(|_| !profile.dir.temporary);
+        let homes = match homes {
+            Some(home) => home.join("Zephium"),
+            None => profile.dir.path.join("New folders"),
+        };
+        let homes = homes.into();
         let (commands, rx) = mpsc::channel(16);
         let driver = product.sessions();
         let discovery = driver.library();
@@ -765,6 +927,10 @@ impl Owner {
                 control,
                 commands,
                 listener,
+                guests,
+                homes,
+                fresh: Default::default(),
+                made: Default::default(),
             },
             server,
             sessions,
@@ -970,6 +1136,9 @@ async fn pump(
                 };
                 let _ = tx.send(result);
             }
+            Ok(Err(Input::Command(Command::OpenMade(key, url, title, tx)))) => {
+                let _ = tx.send(sessions.open_made(key, url, title).await);
+            }
             Ok(Err(Input::Command(Command::Listeners(key, tx)))) => {
                 let _ = tx.send(sessions.listeners(key));
             }
@@ -1018,9 +1187,14 @@ async fn pump(
                     selected,
                     share_library,
                     access,
+                    or_there: _,
+                    chosen: _,
                 } = *launch;
                 sessions.own_setups(listener.own_setups());
-                if !visible.active_scope(scope) || selected.iter().any(|s| s.quote.is_some()) {
+                // What goes on is spoken to as before, also with what was pointed at.
+                let begins = !matches!(spec.launch, agent::Launch::Continue(_));
+                let quotes = begins && selected.iter().any(|s| s.quote.is_some());
+                if !visible.active_scope(scope) || quotes {
                     let _ = tx.send(Err(Error::Invalid));
                     continue;
                 }

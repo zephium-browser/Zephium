@@ -72,6 +72,7 @@ impl Shell {
         let corner = self.tools.corner;
         Layout {
             window: gpui::size(gpui::px(w), gpui::px(h)),
+            card: self.tools.width(),
             corner: (corner > gpui::px(0.)).then_some(corner),
             out: self.tools.out.part(),
             kept: self.tools.kept.part(),
@@ -95,6 +96,7 @@ impl Shell {
         Layout {
             kept: self.tools.kept.goal(),
             agent: self.aside_goal(),
+            card: self.tools.settled_width(),
             ..self.layout()
         }
         .well()
@@ -686,31 +688,30 @@ impl Shell {
         });
     }
 
-    /// Whether the open page can be seen from the view it was opened from.
-    pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
-        self.card(id).is_some_and(|card| {
-            matches!(card.kind, crate::model::CardKind::Page(_))
-                && self
-                    .canvas
-                    .read(cx)
-                    .home()
-                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
-        })
-    }
-
-    /// Leaves the open card for a view that shows it among its neighbours,
-    /// or beside the day when it is the first one there.
-    pub(super) fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let area = self.area();
-        let alone = self.cards().len() == 1;
-        let target = self.surroundings(id).and_then(|(card, near)| {
-            let before = self.canvas.read(cx).home()?;
-            let beside = self.beside_day(card).filter(|_| alone);
-            Some(beside.unwrap_or_else(|| camera::landing(before, card, near, area)))
-        });
-        self.canvas.update(cx, |c, cx| match target {
-            Some(to) => c.back_to(to, cx),
-            None => c.back(cx),
-        });
+    /// Whoever leaves the open card comes back to what they saw before it.
+    /// Where nothing is there any more, this is the view of the last thing
+    /// that is somewhere.
+    pub(super) fn view_without(&self, open: CardId, cx: &gpui::App) -> Option<Camera> {
+        let (home, area) = (self.canvas.read(cx).home()?, self.area());
+        let gone = self.remove_after.filter(|id| *id == open);
+        let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
+        let laid = cards().filter(|card| self.laid(card));
+        let mut there = (laid.map(|card| card.bounds.rect()))
+            .chain(self.answer_layer.read(cx).span(cx))
+            .chain(self.connected.workflow.rect)
+            .chain(self.search.read(cx).taken())
+            .chain(self.day_rect());
+        if there.any(|world| camera::sees(home, world, area)) {
+            return None;
+        }
+        let last = cards().max_by_key(|card| card.changed);
+        let of_card = last
+            .filter(|card| self.laid(card))
+            .and_then(|card| self.surroundings(card.id))
+            .map(|(card, near)| camera::landing(home, card, near, area));
+        of_card
+            .or_else(|| self.stands(Asked::Search, cx))
+            .or_else(|| self.stands(Asked::Answer, cx))
+            .or_else(|| self.day_view())
     }
 }

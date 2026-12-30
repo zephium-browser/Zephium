@@ -36,11 +36,14 @@ mod destinations;
 mod everywhere;
 mod general;
 mod languages;
+mod launcher;
 mod making;
 mod permissions;
 mod shortcuts;
 mod sites;
 pub(in crate::shell) mod themes;
+pub(super) use destinations::custom as own_search;
+
 use super::hands::At;
 use super::keys::{pressed, shown, KNOWN};
 use super::settings_owned::Row;
@@ -954,7 +957,7 @@ impl Shell {
             self.settings_index(group, words.is_empty(), &find, find_hint, cx)
         };
         let sure = self
-            .render_sure(cx)
+            .render_sure(wide, cx)
             .or_else(|| self.render_profile_sheet(cx));
         let said = self.render_said(gpui::px(0.), cx);
         self.place_frame(At::Middle, "settings", cx)
@@ -1231,6 +1234,9 @@ impl Shell {
                 }));
             page = page.child(
                 div()
+                    // Sites and Agent both show "The agent reads". Keep each
+                    // group's row and control IDs local when search joins them.
+                    .id(("settings-results", group as usize))
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -1271,4 +1277,54 @@ impl Shell {
             cx.notify();
         }
     }
+}
+
+#[test]
+fn shortcut_page_and_search_keep_both_site_controls_accessible() -> anyhow::Result<()> {
+    use crate::shell::{bench, Chrome};
+
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            b.cx.simulate_accessibility_activation(b.window);
+            b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+            b.settle(|_| true, |s| s.everyday.view.is_some())?;
+            let query = "launcher";
+            let prefixes = (0..=query.len()).map(|end| &query[..end]);
+            let singles = "abcdefghijklmnopqrstuvwxyz0123456789";
+            for words in prefixes.chain((0..singles.len()).map(|i| &singles[i..i + 1])) {
+                if !words.is_empty() {
+                    b.update(|s, w, cx| s.find_setting(words, w, cx))?;
+                }
+                b.cx.run_until_parked();
+                let tree = b.cx.update_window(b.window, |_, w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    w.debug_a11y_tree_json()
+                        .expect("settings accessibility tree")
+                })?;
+                let tree: serde_json::Value = serde_json::from_str(&tree)?;
+                let nodes = tree["nodes"].as_object().unwrap();
+                let mut ids = std::collections::HashSet::new();
+                for node in nodes.values() {
+                    let id = node["accesskit_id"].as_str().unwrap();
+                    assert!(ids.insert(id), "duplicate {id} for {words:?} on {chrome:?}");
+                }
+                let rows = |name: &str| {
+                    nodes
+                        .values()
+                        .filter(|n| n["aria"]["role"] == "Group" && n["aria"]["label"] == name)
+                        .count()
+                };
+                if query.starts_with(words) {
+                    assert_eq!(rows("Launcher"), 1, "{words:?} on {chrome:?}");
+                }
+                if words == "l" {
+                    assert_eq!(rows("The agent reads"), 2);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }

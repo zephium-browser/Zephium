@@ -48,6 +48,7 @@ impl Shell {
             Now::Done(_) => "The answer is ready".to_owned(),
             Now::Failed { what, .. } => what.to_string(),
             Now::NeedsPage(_) => "Needs you: a page is waiting".to_owned(),
+            Now::Asks(question) => question.to_string(),
             Now::Stopped(what) => format!("Stopped. {what}"),
             _ => return,
         };

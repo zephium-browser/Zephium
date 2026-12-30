@@ -18,6 +18,8 @@ pub enum TaskList {
     /// what was finished today.
     #[default]
     Today,
+    /// Written down, and not yet given a day or a list.
+    Inbox,
     Upcoming,
     Anytime,
     Someday,
@@ -35,6 +37,32 @@ pub struct TaskProject {
     pub title: String,
     pub notes: String,
     pub headings: Vec<String>,
+    /// The colour it is told by.
+    pub ink: u8,
+}
+
+impl TaskProject {
+    /// The colours a list can have. The first is for one that chose none.
+    pub const INKS: u8 = 10;
+
+    /// The colour the fewest of these have, for the next one.
+    pub fn next_ink(all: &[Self]) -> u8 {
+        let used = |ink: &u8| all.iter().filter(|p| p.ink == *ink).count();
+        (1..Self::INKS).min_by_key(used).unwrap_or(1)
+    }
+}
+
+/// How many tasks are open in each list, and on each of the days ahead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub inbox: usize,
+    /// Due today or before.
+    pub today: usize,
+    pub upcoming: usize,
+    pub someday: usize,
+    pub projects: Vec<(ResourceId, usize)>,
+    /// From today on.
+    pub days: Vec<(Date, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +123,9 @@ pub enum TaskChange {
     /// A day, the time it starts and how many minutes, all at once.
     Span(Date, String, u32),
     Deadline(Option<Date>),
+    /// How many minutes before its time it is brought to mind. Without a
+    /// number it is said when it is time.
+    Remind(Option<u16>),
     Someday,
     Priority(TaskPriority),
     /// Puts a label on it, or takes it off.
@@ -398,7 +429,8 @@ pub enum Drive {
     Failed(ResourceId, String),
     Report(ResourceId, WorkState, String),
     Take(ResourceId, ResourceId),
-    Announce(ResourceId, String),
+    /// Who, what it is at, and the run it is at it in, where it has begun.
+    Announce(ResourceId, String, Option<ResourceId>),
     Say {
         client: ResourceId,
         run: ResourceId,

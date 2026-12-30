@@ -1,6 +1,7 @@
 //! The passwords a person keeps: where they see and remove them, and how one
 //! gets into a page. What is secret stays in the host until it is needed, and
 //! is shown only after the system has said who is here.
+mod beside;
 mod files;
 mod list;
 use super::everyday::Run;
@@ -39,6 +40,7 @@ impl gpui::Global for Copied {}
 pub(in crate::shell) struct State {
     pub(super) files: files::Files,
     list: Option<list::List>,
+    beside: beside::Stands,
     generation: u64,
     /// The one in sight, until its time is over.
     shown: Option<(u64, Secret, gpui::Task<()>)>,
@@ -53,7 +55,12 @@ impl State {
         self.shown = None;
         self.files = Default::default();
         self.list = None;
+        self.beside = Default::default();
         self.generation += 1;
+    }
+    /// The system asks who is here. The card waits for the answer.
+    pub(in crate::shell) fn asks(&self) -> bool {
+        self.proving
     }
 }
 
@@ -289,10 +296,7 @@ impl Shell {
             copy.push(
                 MenuItem::new(("password-name", n), "Copy name")
                     .sign(Sign::Copy)
-                    .on_press(act(cx, move |this, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
-                        this.say(Sign::Copy, "Name copied", None, cx);
-                    })),
+                    .on_press(act(cx, move |this, _, cx| this.copy_name(name.clone(), cx))),
             );
         }
         let remove = MenuItem::new(("password-remove", n), "Remove")
@@ -425,7 +429,7 @@ impl Shell {
     }
     fn show_secret(&mut self, id: u64, secret: Secret, cx: &mut Context<Self>) {
         // The place may have been left while the system asked.
-        if self.places.open != Some(Panel::Settings) {
+        if self.places.open != Some(Panel::Settings) && !self.in_sight(Panel::Passwords) {
             return;
         }
         let hides = cx.spawn(async move |this, cx| {

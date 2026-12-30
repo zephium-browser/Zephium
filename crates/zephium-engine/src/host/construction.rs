@@ -66,6 +66,19 @@ fn admit_native_url_refusal(
     true
 }
 
+fn refuse_initial_navigation(permit: &EventPermit, sink: &super::Sink, id: ItemId) {
+    // The terminal event retires this generation. Give the page its load
+    // failure first, as for a refusal before the first navigation commits.
+    permit.emit(
+        sink,
+        EngineEvent::NativeNavigationRefused {
+            id,
+            embedded: false,
+        },
+    );
+    permit.emit(sink, EngineEvent::ViewCreationFailed { id });
+}
+
 pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
@@ -883,9 +896,15 @@ impl EngineHost {
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let local_pdf = event_permit.document.is_some();
+        // What lies in a folder is shown there and goes nowhere else.
+        let local: Option<Rc<str>> = crate::Local::of(url).map(Into::into);
+        let is_local = local.is_some();
         let public_target = move |target: &str| {
             if local_pdf {
                 return crate::document::observed(target);
+            }
+            if let Some(local) = &local {
+                return target == "about:blank" || target.starts_with(&**local);
             }
             #[cfg(feature = "agentic-browser")]
             if public_card {
@@ -899,7 +918,7 @@ impl EngineHost {
             true
         };
         if !public_target(url) {
-            event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+            refuse_initial_navigation(&event_permit, &self.sink, id.get());
             return None;
         }
         #[cfg(target_os = "macos")]
@@ -1546,6 +1565,7 @@ impl EngineHost {
         let voice_check = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice");
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
+        let may_show = public_target.clone();
         let mut builder = builder
             .with_bounds(to_wry(bounds))
             // Construction itself may enter a native message loop. On
@@ -1581,7 +1601,7 @@ impl EngineHost {
             // policy. Wry currently ignores this setting on WebKit platforms.
             .with_general_autofill_enabled(false)
             .with_navigation_handler(move |target| {
-                if !public_target(&target)
+                if !may_show(&target)
                     || (workflow && !zephium_core::navigation::is_allowed_str(&target))
                 {
                     return false;
@@ -1869,6 +1889,11 @@ impl EngineHost {
                     )
                 });
             }
+        }
+        // Windows PDF requests must spend input in native event order.
+        // Installing the generic popup handler would defer them.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !(cfg!(windows) && local_pdf) {
             let source = id.clone();
             let permit = event_permit.clone();
             let tracker = navigation.clone();
@@ -1879,8 +1904,10 @@ impl EngineHost {
             let popup_policy = popup_policy.clone();
             #[cfg(target_os = "macos")]
             let from_extension = extension.clone();
+            #[cfg(target_os = "macos")]
             let popup_visible = presentation_permit.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                #[cfg(target_os = "macos")]
                 if local_pdf {
                     if features.user_initiated
                         && popup_visible.load(Ordering::Acquire)
@@ -1897,7 +1924,7 @@ impl EngineHost {
                     return wry::NewWindowResponse::Deny;
                 }
 
-                if workflow || public_card {
+                if workflow || public_card || is_local {
                     return wry::NewWindowResponse::Deny;
                 }
                 #[cfg(target_os = "macos")]
@@ -1990,6 +2017,10 @@ impl EngineHost {
                 #[cfg(feature = "agentic-browser")]
                 super::page_reader::attempt(&attempt_reader, &target);
             });
+        }
+        if !workflow && !local_pdf {
+            builder =
+                builder.with_initialization_script_for_main_only(include_str!("scroll.js"), true);
         }
         if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
             builder = builder
@@ -3594,10 +3625,13 @@ impl EngineHost {
             let sink = self.sink.clone();
             let visible = presentation_permit.clone();
             let item = id.get();
-            let link = move |target: String| {
-                if visible.load(Ordering::Acquire)
-                    && let Some(url) = zephium_core::navigation::external_target(&target)
-                {
+            let take = self.chrome.pdf_press(item);
+            let link = move |loaded_at, target: Option<&str>| {
+                if let Some(url) = crate::platform::imp::document::link_target(
+                    take(loaded_at),
+                    visible.load(Ordering::Acquire),
+                    target,
+                ) {
                     permit.emit(
                         &sink,
                         EngineEvent::NewWindowRequested {
@@ -3654,6 +3688,8 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            #[cfg(any(target_os = "macos", windows))]
+            position_read: Cell::new(false),
             restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),

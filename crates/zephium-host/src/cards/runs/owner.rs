@@ -3,7 +3,7 @@ use super::*;
 use crate::cards::schedules::{Playback, WorkflowAsk, WorkflowView};
 use crate::contract::Refusal;
 use indexmap::IndexMap;
-use p::{TaskState, WorkspaceId};
+use p::TaskState;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
@@ -16,7 +16,7 @@ pub enum RunAsk {
     Continue(Key),
     Inspect(Key),
     Steer(Key, String),
-    /// They reply to what a finished answer asked. It changes in place.
+    /// They answer what it asked, or change something about a finished answer.
     Reply(Key, String),
     Pause(Key),
     Stop(Key),
@@ -25,6 +25,8 @@ pub enum RunAsk {
     Adjust(Key, u16, i64),
     /// The person changes something in the answer themselves.
     Hand(Key, Hand),
+    /// Takes back what it did in the browser itself.
+    TakeBack(Key),
     /// They change the way there, or start it.
     Road(Key, Travel),
     /// Put an answer into the page's own field, for the person to send: the
@@ -49,6 +51,7 @@ impl RunAsk {
             | Self::Refuse(k, _)
             | Self::Adjust(k, ..)
             | Self::Hand(k, _)
+            | Self::TakeBack(k)
             | Self::Road(k, _) => Some(*k),
         }
     }
@@ -75,6 +78,15 @@ pub struct DecisionView {
     /// What the agent wants it for, in its own words.
     pub why: String,
 }
+/// What a program from outside said, or the person to it.
+#[derive(Clone, PartialEq)]
+pub struct Line {
+    /// So many of its steps came before.
+    pub after: usize,
+    pub yours: bool,
+    pub words: String,
+}
+
 #[derive(Clone)]
 pub struct RunView {
     pub key: Key,
@@ -83,9 +95,13 @@ pub struct RunView {
     pub said: Vec<String>,
     /// It was asked beside a page, and not of what lies on the canvas.
     pub beside: bool,
+    /// It was asked in the chat, and is answered there and nowhere else.
+    pub aside: bool,
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
     pub client: Option<ResourceId>,
+    /// What was said between that program and the person, in its order.
+    pub told: Vec<Line>,
     pub state: TaskState,
     pub live: bool,
     /// Live, with nothing asked of it: a program from outside between two
@@ -96,15 +112,15 @@ pub struct RunView {
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub findings: IndexMap<String, (CardId, String, String)>,
-    /// What a result says outright, with its address and its name, until
-    /// the answer stands.
-    pub early: Option<(String, String, String)>,
-    /// Which way it leans and why, until the answer stands.
-    pub leans: Option<String>,
-    /// What it asks them while it goes on.
-    pub asks: Option<String>,
+    /// What it asked them before it began. Until they say it nothing runs.
+    pub asks: Option<w::Asks>,
+    /// What it did in the browser itself, as the window said it.
+    pub did: Vec<w::hands::Receipt>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
+    /// Pages being read that show themselves only to a browser, and are open
+    /// in one where nobody looks.
+    pub opening: Vec<String>,
     /// The step of the plan each search serves, counted from 0.
     pub serves: HashMap<CardId, usize>,
     pub reading: Option<CardId>,
@@ -201,13 +217,50 @@ struct Driver {
     approval: Option<ResourceId>,
     workflow: Option<(ResourceId, workflows::Pause)>,
 }
+/// Who works for the person now: what each was asked, and its ear.
+#[derive(Default)]
+pub(in crate::cards) struct AtWork(Mutex<Vec<(Key, String, w::Control)>>);
+
+impl AtWork {
+    pub fn begins(&self, key: Key, asked: &str, control: w::Control) {
+        if let Ok(mut all) = self.0.lock() {
+            all.retain(|(at, ..)| *at != key);
+            all.push((key, asked.to_owned(), control));
+        }
+    }
+    pub fn ended(&self, key: Key) {
+        if let Ok(mut all) = self.0.lock() {
+            all.retain(|(at, ..)| *at != key);
+        }
+    }
+    /// The others in the workspace of this one, the first begun first.
+    pub fn beside(&self, key: Key) -> Vec<(ResourceId, String)> {
+        let all = self.0.lock();
+        let all = all.iter().flat_map(|all| all.iter());
+        let beside = |at: &Key| *at != key && at.scope() == key.scope();
+        all.filter(|(at, _, control)| beside(at) && !control.stopping())
+            .map(|(at, asked, _)| (at.run, asked.clone()))
+            .collect()
+    }
+    pub fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        let all = self.0.lock().map_err(|_| Error::Unavailable)?;
+        let other = all
+            .iter()
+            .find(|(at, ..)| at.run == run && at.scope() == key.scope() && *at != key);
+        other.ok_or(Error::Stale)?.2.correct(words)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Book {
     pub(in crate::cards) playback: Playback,
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
-    starting: Mutex<HashSet<WorkspaceId>>,
+    /// What an agent they talk to may look at and change for them.
+    pub hands: OnceLock<Arc<super::hands::Hands>>,
+    /// Going on from where they stopped. Each does so once at a time.
+    starting: Mutex<HashSet<ResourceId>>,
 }
 type Admission<T> = std::result::Result<T, Refusal>;
 fn refusal(error: Error) -> Refusal {
@@ -219,7 +272,8 @@ fn refusal(error: Error) -> Refusal {
     }
 }
 impl Book {
-    pub(crate) fn install(&self, runs: Runs, ready: Arc<AtomicBool>) {
+    pub(crate) fn install(&self, mut runs: Runs, ready: Arc<AtomicBool>) {
+        runs.hands = self.hands.get().cloned();
         let _ = self.services.set((runs, ready));
     }
     pub(super) fn template(&self) -> Result<Runs> {
@@ -321,6 +375,12 @@ impl Book {
             true
         });
     }
+    /// A run that asked them something and rests until they answer.
+    fn waits_for(&self, key: Key) -> Option<Arc<RunView>> {
+        let views = self.views.borrow();
+        let row = views.entries.get(&key.run)?;
+        row.waits_for().map(|_| row.clone())
+    }
     pub(crate) async fn apply(
         self: Arc<Self>,
         scope: Scope,
@@ -348,7 +408,20 @@ impl Book {
         if let Some(token) = token {
             runs.product = runs.product.assigned(token);
         }
-        let workspace = scope.workspace.ok_or(Refusal::Scope)?;
+        scope.workspace.ok_or(Refusal::Scope)?;
+        let asked = ask.key().and_then(|k| self.waits_for(k));
+        let ask = match (ask, asked) {
+            // Whatever they say to a question is their answer to it.
+            (Steer(k, words), Some(_)) => Reply(k, words),
+            (Stop(k) | Pause(k), Some(row)) => {
+                runs.drop_question(k).await.map_err(refusal)?;
+                let mut row = Arc::unwrap_or_clone(row);
+                (row.asks, row.state) = (None, TaskState::Cancelled);
+                self.publish(row);
+                return Ok(Some(k));
+            }
+            (ask, _) => ask,
+        };
         match ask {
             Workflow(WorkflowAsk::Start(flow)) => {
                 if !ready.load(Ordering::Acquire) {
@@ -401,6 +474,11 @@ impl Book {
                 runs.on_road(k, change).await.map_err(refusal)?;
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
+            }
+            TakeBack(k) => {
+                let hands = self.hands.get().cloned().ok_or(Refusal::Scope)?;
+                let back = hands.take_back(k, Some(k.run)).await;
+                return back.map(|()| Some(k)).map_err(Refusal::Said);
             }
             Hand(k, hand) => {
                 runs.by_hand(k, &hand).await.map_err(refusal)?;
@@ -457,15 +535,7 @@ impl Book {
                 return result.map(|()| Some(k)).map_err(refusal);
             }
         }
-        if !self
-            .starting
-            .lock()
-            .map_err(|_| Refusal::Busy)?
-            .insert(workspace)
-        {
-            return Err(Refusal::Busy);
-        }
-        struct Starting<'a>(&'a Book, WorkspaceId);
+        struct Starting<'a>(&'a Book, ResourceId);
         impl Drop for Starting<'_> {
             fn drop(&mut self) {
                 if let Ok(mut busy) = self.0.starting.lock() {
@@ -473,7 +543,16 @@ impl Book {
                 }
             }
         }
-        let _starting = Starting(&self, workspace);
+        let _starting = match ask.key().map(|key| key.run) {
+            Some(run) => {
+                let mut starting = self.starting.lock().map_err(|_| Refusal::Busy)?;
+                if !starting.insert(run) {
+                    return Err(Refusal::Busy);
+                }
+                Some(Starting(&self, run))
+            }
+            None => None,
+        };
         if !ready.load(Ordering::Acquire)
             || self
                 .views
@@ -495,8 +574,8 @@ impl Book {
                 return Err(refusal(error));
             }
             let open = match ask {
-                Reply(..) => old.state == TaskState::Done,
-                _ => !old.state.closed(),
+                Reply(..) => old.state == TaskState::Done || old.waits_for().is_some(),
+                _ => !old.state.closed() && old.waits_for().is_none(),
             };
             if !open {
                 return Err(Refusal::Stale);
@@ -512,11 +591,11 @@ impl Book {
             }
         })
         .map_err(|_| Refusal::Busy)?;
-        let beside = match &ask {
-            Start(request) => request.beside,
+        let (beside, aside) = match &ask {
+            Start(request) => (request.beside, request.aside),
             #[cfg(debug_assertions)]
-            Script(_, request, _) => request.beside,
-            _ => false,
+            Script(_, request, _) => (request.beside, request.aside),
+            _ => (false, false),
         };
         let (words, session) = match ask {
             Start(request) => (
@@ -543,6 +622,7 @@ impl Book {
             .take()
             .unwrap_or_else(|| RunView::new(session.key, words));
         row.beside |= beside;
+        row.aside |= aside;
         row.state = TaskState::Running;
         row.live = true;
         let driver = Driver {
@@ -555,10 +635,27 @@ impl Book {
             .lock()
             .map_err(|_| Refusal::Busy)?
             .insert(row.key.run, driver);
+        let at_work = &runs.jobs.at_work;
+        at_work.begins(row.key, &row.words, session.control.clone());
         self.publish(row.clone());
         let key = session.key;
         send.send((session, row)).map_err(|_| Refusal::Busy)?;
         Ok(Some(key))
+    }
+    /// What this run did for them was taken back.
+    /// The last so many things a run did were taken back.
+    pub(super) async fn undone(&self, key: Key, many: usize) {
+        if let Some((runs, _)) = self.services.get() {
+            // One that is at work writes that down itself.
+            let _ = runs.undone(key, many).await;
+        }
+        self.views.send_modify(|old| {
+            let v = Arc::make_mut(old);
+            if let Some(row) = v.entries.get_mut(&key.run) {
+                w::hands::undone(&mut Arc::make_mut(row).did, many);
+                v.revision += 1;
+            }
+        });
     }
     async fn refresh(&self, runs: &Runs, key: Key) -> Admission<()> {
         let id = self
@@ -613,7 +710,8 @@ impl Book {
                 }
                 _ => None,
             };
-            if let Some((state, line)) = progress
+            // A program from outside says itself how far it is.
+            if let Some((state, line)) = progress.filter(|_| row.by.is_none())
                 && !line.contains("://")
                 && !zephium_agents::contains_recognized_secret(&line)
             {
@@ -690,6 +788,7 @@ impl Book {
                 if let Ok(mut d) = self.drivers.lock() {
                     d.remove(&row.key.run);
                 }
+                runs.jobs.at_work.ended(row.key);
                 self.publish(row);
                 return;
             }
@@ -698,6 +797,18 @@ impl Book {
     }
 }
 impl RunView {
+    /// What it cost so far by itself, in millionths of a dollar.
+    pub fn spent(&self) -> u64 {
+        let cost = |step: &Activity| match step {
+            Activity::Model(usage) => u64::from(usage.cost_micro_usd),
+            _ => 0,
+        };
+        self.activity.iter().map(cost).sum()
+    }
+    /// What it waits for them to say.
+    pub fn waits_for(&self) -> Option<&w::Asks> {
+        self.asks.as_ref().filter(|asks| !self.live && asks.waits())
+    }
     /// Whether anything differs from `before` but the words still streaming
     /// in. Taken apart whole, so that a new field has to be placed here.
     pub fn differs_besides_words(&self, before: &Self) -> bool {
@@ -706,8 +817,10 @@ impl RunView {
             words,
             said,
             beside,
+            aside,
             by,
             client,
+            told,
             state,
             live,
             rests,
@@ -716,11 +829,11 @@ impl RunView {
             activity,
             pages,
             findings,
-            early,
-            leans,
             asks,
+            did,
             read,
             results,
+            opening,
             serves,
             reading,
             needs_page,
@@ -746,23 +859,25 @@ impl RunView {
             || *words != before.words
             || *said != before.said
             || *beside != before.beside
+            || *aside != before.aside
             || *by != before.by
             || *client != before.client
+            || *told != before.told
             || *reading != before.reading
             || *needs_page != before.needs_page
             || *waiting != before.waiting
             || *show != before.show
             || *acts != before.acts
             || *answer != before.answer
-            || *early != before.early
-            || *leans != before.leans
             || *asks != before.asks
+            || *did != before.did
             || *plan != before.plan
             || *activity != before.activity
             || *pages != before.pages
             || !findings.iter().eq(&before.findings)
             || *read != before.read
             || *results != before.results
+            || *opening != before.opening
             || *serves != before.serves
     }
     // Charge checkpoint payload once, outside the watch lock. Count bytes
@@ -865,14 +980,16 @@ impl RunView {
     pub fn pages_read(&self) -> usize {
         self.read.len()
     }
-    fn new(key: Key, words: String) -> Self {
+    pub fn new(key: Key, words: String) -> Self {
         Self {
             key,
             words,
             said: vec![],
             beside: false,
+            aside: false,
             by: None,
             client: None,
+            told: vec![],
             state: TaskState::Running,
             live: false,
             rests: false,
@@ -881,14 +998,14 @@ impl RunView {
             activity: vec![],
             pages: vec![],
             findings: IndexMap::new(),
-            early: None,
-            leans: None,
             asks: None,
+            did: vec![],
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
             reading: None,
             needs_page: None,
+            opening: vec![],
             waiting: vec![],
             show: None,
             permission: None,
@@ -946,7 +1063,16 @@ impl RunView {
             let doc = runs.document(id).await?;
             row.document = Some(Arc::new(doc));
         }
-        (row.words, row.beside, row.said) = runs.said(key).await?;
+        let talk = runs.talk(key).await?;
+        (row.words, row.said, row.did) = (talk.words, talk.said, talk.did);
+        // What is not held any more, as after a restart, stays as it is.
+        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
+        row.did.iter_mut().for_each(|receipt| receipt.back &= held);
+        (row.beside, row.aside) = (talk.beside, talk.aside);
+        row.asks = (talk.asks).filter(|asks| !(asks.waits() && task.state.closed()));
+        if row.waits_for().is_some() {
+            row.state = TaskState::NeedsYou;
+        }
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
@@ -1002,6 +1128,17 @@ impl RunView {
     fn holds(&self) -> bool {
         self.permission.is_some() || self.acts
     }
+    fn line(&mut self, words: String, yours: bool) {
+        let last = self.told.last();
+        let again = last.is_some_and(|l| l.yours == yours && l.words == words);
+        if !again && self.told.len() < 64 {
+            self.told.push(Line {
+                after: self.activity.len(),
+                yours,
+                words,
+            });
+        }
+    }
     fn fold(&mut self, update: Update) {
         self.rests = match &update {
             Update::Resting(still) => *still,
@@ -1044,25 +1181,17 @@ impl RunView {
                 (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
-            Update::Agent(Event::Early(words, url, title)) => {
-                self.early = Some((words, url, title));
-            }
-            Update::Agent(Event::Leans(words)) => {
-                self.leans = Some(words).filter(|words| !words.is_empty());
-            }
+            Update::Agent(Event::Heard(words)) if self.by.is_some() => self.line(words, true),
             Update::Agent(Event::Heard(words)) => self.said.push(words),
-            Update::Agent(Event::Asks(words)) => {
-                self.asks = Some(words).filter(|words| !words.is_empty());
-            }
+            Update::Agent(Event::Did(receipt)) => self.did.push(receipt),
+            Update::Agent(Event::Asks(asks)) => self.asks = Some(asks),
+            Update::Agent(Event::Placed) => self.aside = false,
+            Update::Agent(Event::Text(line)) if self.by.is_some() => self.line(line, false),
             Update::Agent(Event::Text(text)) => {
                 if !text.is_empty() {
                     self.status = "Writing the answer".into();
                 }
                 self.streaming = text.into();
-            }
-            Update::Agent(Event::Unwritten) => {
-                self.document = None;
-                self.streaming = Default::default();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
@@ -1115,16 +1244,21 @@ impl RunView {
                     }
                     Approved | Declined | Corrected | Paused | Stopped => {
                         let asked = self.permission.take();
-                        self.acts =
-                            step == Approved && asked.is_some_and(|q| q.effect != Effect::Enter);
+                        self.acts = step == Approved
+                            && asked
+                                .is_some_and(|q| !matches!(q.effect, Effect::Enter | Effect::Here));
                         self.state = TaskState::Running;
                     }
                     _ => {}
                 }
             }
             Update::Agent(Event::Result(id, url, fetch)) => {
+                self.opening.retain(|open| *open != url);
+                if matches!(fetch, Fetch::Opening) {
+                    self.opening.push(url.clone());
+                }
                 let fate = match fetch {
-                    Fetch::Reading => Fate::Reading,
+                    Fetch::Reading | Fetch::Opening => Fate::Reading,
                     Fetch::Read(_) => Fate::Read,
                     Fetch::Failed => Fate::Failed,
                 };
@@ -1150,13 +1284,13 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
-                (self.early, self.leans) = (None, None);
                 self.live = false;
                 self.permission = None;
                 self.acts = false;
                 self.needs_page = None;
                 self.waiting.clear();
                 self.reading = None;
+                self.opening.clear();
                 self.show = None;
                 self.error = result.err();
                 self.state = result.unwrap_or(TaskState::Waiting);
@@ -1188,7 +1322,25 @@ pub(in crate::cards) async fn recover(
             let Some(last) = tasks.last() else { break };
             after = Some(last.id);
             for task in tasks {
+                let workspace = task.context.workspace;
+                let asked = async || {
+                    let workspace = workspace?;
+                    let key = Key {
+                        profile,
+                        space: space.id,
+                        workspace,
+                        run: task.id,
+                    };
+                    let kept = w::Checkpoints::load(service, key).await.ok()?;
+                    w::asks(&kept).then_some(())
+                };
                 let state = match task.context.owner {
+                    // What it asked them it still wants to know.
+                    p::Owner::Agent
+                        if task.state == TaskState::NeedsYou && asked().await.is_some() =>
+                    {
+                        continue
+                    }
                     p::Owner::Agent => TaskState::Waiting,
                     // Its program is gone. It begins anew when it comes back.
                     p::Owner::OutsideAgent(_) => TaskState::Cancelled,
@@ -1221,5 +1373,7 @@ pub(in crate::cards) async fn recover(
     Ok(())
 }
 
+#[cfg(test)]
+mod asked;
 #[cfg(test)]
 mod tests;

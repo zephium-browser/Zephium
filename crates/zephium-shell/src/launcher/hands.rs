@@ -48,6 +48,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = &stroke.modifiers;
+        self.foot.stays();
         // Every key is for the thing that gets one, also those that would
         // go to the text or to the system below.
         if self.gives.is_some() && !self.input.read(cx).is_composing() {
@@ -130,7 +131,7 @@ impl Launcher {
         }
         match key {
             "escape" if !self.typed.is_empty() => {
-                self.keep_figure();
+                self.keep_money();
                 self.write("", window, cx);
                 self.answer(cx);
             }
@@ -172,11 +173,8 @@ impl Launcher {
                 let Some(i) = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
                     return !in_words(digit);
                 };
-                let found = if self.with.is_some() {
+                let found = if some || self.is_listed() {
                     self.row(i)
-                } else if self.is_turned() || some {
-                    // The first one stands large, and Return is for it.
-                    self.row(i + usize::from(!self.is_turned()))
                 } else {
                     self.likely.get(i)
                 };
@@ -339,21 +337,20 @@ impl Launcher {
     fn lie(&self) -> Vec<Vec<At>> {
         let next = 0..self.next.len();
         let coming = |i: &usize| !matches!(self.next[*i], super::first::Next::Coming);
-        let next = next.filter(coming).map(At::Next);
+        let next = next.filter(coming).map(|i| vec![At::Next(i)]);
         let mut lines = Vec::with_capacity(4);
         if !self.waits.is_empty() {
             let answers = self.answers().len().max(1);
             lines.push((0..answers).map(At::Answer).collect());
-            lines.extend(next.map(|next| vec![next]));
+            lines.extend(next);
             return lines;
         }
         if self.is_first_day() {
             lines.push(vec![At::Begin(0), At::Begin(1)]);
         }
         lines.push((0..self.places.len()).map(At::Place).collect());
-        let likely: Vec<_> = (0..self.likely.len()).map(At::Likely).collect();
-        lines.extend(likely.chunks(super::LIKELY).map(<[At]>::to_vec));
-        lines.push(next.collect());
+        lines.push((0..self.likely.len()).map(At::Likely).collect());
+        lines.extend(next);
         lines.retain(|line| !line.is_empty());
         lines
     }

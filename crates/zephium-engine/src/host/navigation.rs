@@ -588,6 +588,8 @@ impl EngineHost {
         let Some(view) = self.views.get_mut(&id) else {
             return;
         };
+        #[cfg(any(target_os = "macos", windows))]
+        let watch_scroll = !view.presentable && view.event_permit.document.is_none();
         view.presentable = true;
         view.nonpresentable_bootstrap = None;
         // Publish only after every stage retained the exact readiness fact.
@@ -613,6 +615,10 @@ impl EngineHost {
             // than trusting or replaying an earlier callback payload.
             self.emit_title_observation(id, source_permit, source_navigation, epoch);
             self.refresh_generic_styles(id);
+            #[cfg(any(target_os = "macos", windows))]
+            if watch_scroll {
+                super::scroll::watch(self, id, epoch, source_permit);
+            }
         }
     }
 

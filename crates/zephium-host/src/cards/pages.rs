@@ -80,9 +80,54 @@ fn stopping_overrides_a_saved_yes_but_never_a_refusal() {
     assert_eq!(saved_answer(Deny, true), Some(Deny));
 }
 
+/// Which search a card's pages belong to. It ends where the person goes on to
+/// another site by themselves.
+#[derive(Default)]
+struct Trail {
+    last: Option<url::Url>,
+    found: Option<crate::history::Found>,
+}
+impl Trail {
+    fn next(&mut self, url: &str) -> crate::history::Found {
+        use crate::history::Found;
+        use zephium_core::search::SearchEngine;
+        let now = url::Url::parse(url).ok();
+        let results = now.as_ref().and_then(SearchEngine::searched);
+        let left = self.last.as_ref().and_then(SearchEngine::searched);
+        let same = |last: &url::Url| {
+            now.as_ref()
+                .is_some_and(|n| n.host_str() == last.host_str())
+        };
+        let found = match (results, left, &self.last) {
+            (Some(words), _, _) | (None, Some(words), _) => Found::By(words),
+            (None, None, None) => Found::ByCard,
+            (None, None, Some(last)) if same(last) => self.found.clone().unwrap_or_default(),
+            _ => Found::Otherwise,
+        };
+        self.last = now;
+        self.found = Some(found.clone());
+        found
+    }
+}
+
+#[test]
+fn a_page_belongs_to_the_search_it_was_found_with_while_its_site_stays() {
+    use crate::history::Found;
+    let mut trail = Trail::default();
+    let google = "https://www.google.com/search?q=quiet+headphones";
+    let by = || Found::By("quiet headphones".into());
+    assert_eq!(trail.next("https://a.example/"), Found::ByCard);
+    assert_eq!(trail.next("https://b.example/"), Found::Otherwise);
+    assert_eq!(trail.next(google), by());
+    assert_eq!(trail.next("https://c.example/1"), by());
+    assert_eq!(trail.next("https://c.example/2"), by());
+    assert_eq!(trail.next("https://d.example/"), Found::Otherwise);
+}
+
 struct Resident {
     tools: crate::page_tools::Tools,
     visit: Option<crate::history::Visit>,
+    trail: Trail,
     hidden_since: Instant,
     /// Wanted on the next resting frame. Hiding another page must not
     /// suspend this load or make it a candidate for eviction.
@@ -143,6 +188,7 @@ impl Resident {
         Self {
             tools: crate::page_tools::Tools::new(item, zoom, settings),
             visit: None,
+            trail: Trail::default(),
             hidden_since: Instant::now(),
             starting: false,
             item,
@@ -922,10 +968,16 @@ impl CardPages {
         if super::search::check_results(self.partition).is_some() {
             return None;
         }
-        // Nobody else learns what is looked at in a private window.
-        let films = !self.private && !matches!(self.partition, Partition::Ephemeral(_));
+        // Nobody else learns what is looked at in a private window. A profile
+        // that is thrown away at the end is no such window.
         self.ready()
-            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(films))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(!self.private))
+    }
+
+    /// Asks sites whether a kept page is still there, without an account.
+    pub fn page_check(&self) -> Option<PageCheck> {
+        (self.ready() && !self.private && !matches!(self.partition, Partition::Ephemeral(_)))
+            .then(|| PageCheck(self.icons.reader.clone()))
     }
 
     pub fn downloads(
@@ -936,6 +988,30 @@ impl CardPages {
         self.downloads
             .upgrade()
             .is_some_and(|library| library.submit(call, Some(done)).is_ok())
+    }
+}
+
+#[derive(Clone)]
+pub struct PageCheck(PublicReader);
+impl PageCheck {
+    /// None where the answer says neither: a site that is down for an hour,
+    /// asks for a password or refuses everything that isn't a browser.
+    pub async fn is_there(&self, url: String) -> Option<bool> {
+        use zephium_public_fetch::{ReadRefusal::Status, StatusRefusal::Missing};
+        let answer = self
+            .0
+            .read(ReadRequest {
+                url: Url::parse(&url).ok()?,
+                expect: Expect::Html,
+                max_bytes: 4 * 1024,
+                deadline: Instant::now() + Duration::from_secs(12),
+            })
+            .await;
+        match answer {
+            Ok(_) => Some(true),
+            Err(Status(Missing)) => Some(false),
+            Err(_) => None,
+        }
     }
 }
 

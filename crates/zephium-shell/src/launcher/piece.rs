@@ -1,5 +1,5 @@
-//! What was copied, as it is drawn: the chosen thing itself large, the others
-//! below it, and the few words before it is turned on.
+//! What was copied, as it is drawn: all of it by how it looks, the chosen thing
+//! itself beside it, and the few words before it is turned on.
 
 use std::time::Duration;
 
@@ -11,14 +11,13 @@ use zephium_find::{Found, Thing, What};
 use zephium_host::clipboard::{colour, Entry, Kind, Stand, ALWAYS, DAYS};
 use zephium_system::clipboard::May;
 use zephium_ui::material::edge_layer;
-use zephium_ui::parts::launcher::{Choice, Do, Face, PieceLook, Row, Stage};
+use zephium_ui::parts::launcher::{Choice, Do, PieceLook, Row, Says};
 use zephium_ui::parts::{ButtonKind, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::copied::{own_title, when, SORTS};
-use super::draw::keys;
-use super::large::Does;
+use super::draw::Page;
 use super::{At, Launcher};
 use crate::clips::Clips;
 
@@ -57,13 +56,6 @@ pub(crate) fn said_size(bytes: u64) -> String {
     }
 }
 
-fn many(n: usize, one: &str) -> String {
-    match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {one}s"),
-    }
-}
-
 /// How much longer something is held.
 fn left(until: i64) -> String {
     let left = (until - jiff::Timestamp::now().as_millisecond()).max(0);
@@ -71,10 +63,6 @@ fn left(until: i64) -> String {
         0 | 1 => "less than a minute".into(),
         minutes => format!("{minutes} minutes"),
     }
-}
-
-fn is_written(kind: Kind) -> bool {
-    matches!(kind, Kind::Text | Kind::Code | Kind::Table)
 }
 
 impl Launcher {
@@ -127,10 +115,7 @@ impl Launcher {
             }
             _ => {}
         }
-        Glyph::new(sign(entry.kind))
-            .size(size::icon_m())
-            .color(look.ink.secondary)
-            .into_any_element()
+        self.sign_lead(sign(entry.kind), cx)
     }
 
     /// It among other things.
@@ -140,16 +125,19 @@ impl Launcher {
         Some(Found::from(&row.detail("Just copied")))
     }
 
-    /// One of the list. A press shows it large, two paste it.
+    /// One of the list. A press shows it, two paste it.
     fn kept(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
         let look = cx.look();
-        let row = self.rows.get(i)?;
-        let (What::Copied(id), name) = (row.what.clone(), row.name.clone()) else {
+        let row = self.rows.get(i)?.clone();
+        let What::Copied(id) = row.what else {
             return None;
         };
-        let from = row.detail.clone();
         let entry = self.entry(id)?;
-        let (pinned, at) = (entry.pinned, entry.at);
+        let pinned = entry.pinned;
+        let said = match &entry.called {
+            Some((_, short)) => short.clone(),
+            None => when(entry.at),
+        };
         let taken = self.taken().iter().position(|taken| *taken == id);
         let end = match taken {
             Some(n) => div()
@@ -172,24 +160,27 @@ impl Launcher {
                         .size(size::icon_s())
                         .color(look.ink.tertiary)
                 }))
-                .child(when(at)),
+                .child(said),
         };
         let press = cx.weak_entity();
         let more = self.press(cx, move |this, window, cx| {
             this.at = At::Row(i);
             this.more(window, cx);
         });
-        let from = match from {
-            from if from.is_empty() || name.ends_with(&from) => from,
-            from => format!("from {from}"),
+        // Where it is from is said beside it.
+        let chosen = self.at == At::Row(i);
+        let does = if chosen && taken.is_none() {
+            self.deeds(&row, false, cx)
+        } else {
+            Vec::new()
         };
         Some(
-            Row::new(("copied", i), name)
-                .about(from)
+            Row::new(("copied", i), row.name)
                 .lead(self.piece_mark(id, cx))
                 .end(Some(end.into_any_element()))
                 .keys(self.nth(i + 1))
-                .chosen(self.at == At::Row(i))
+                .chosen(chosen)
+                .does(does)
                 .on_more(more)
                 .on_press(move |click, window, cx| {
                     let twice = click.click_count() > 1;
@@ -239,8 +230,12 @@ impl Launcher {
     }
 
     /// The chosen one itself.
-    fn piece_look(&mut self, entry: &Entry, cx: &mut Context<Self>) -> PieceLook {
+    pub(super) fn piece_look(&mut self, entry: &Entry, cx: &mut Context<Self>) -> PieceLook {
         let id = entry.id;
+        if entry.kind == Kind::Picture {
+            let sides = entry.sides.unwrap_or([1, 1]);
+            return PieceLook::Picture(self.picture_of(id, true, cx), sides);
+        }
         let whole = self.whole_of(entry, cx);
         let words = || SharedString::from(whole.trim_end().to_owned());
         match entry.kind {
@@ -271,10 +266,7 @@ impl Launcher {
                 };
                 PieceLook::Table(rows.take(ROWS).map(cells).collect())
             }
-            Kind::Picture => {
-                PieceLook::Picture(self.picture_of(id, true, cx), entry.sides.unwrap_or([1, 1]))
-            }
-            Kind::Link => {
+            Kind::Link | Kind::Picture => {
                 PieceLook::Words([SharedString::default(), words(), SharedString::default()])
             }
             Kind::Files => {
@@ -297,22 +289,6 @@ impl Launcher {
         }
     }
 
-    /// What it is, in a word or two.
-    fn called(&self, entry: &Entry) -> String {
-        match entry.kind {
-            Kind::Link => self.name_of(entry.id),
-            Kind::Colour => entry.head.trim().to_owned(),
-            Kind::Picture if entry.shot => "Screenshot".into(),
-            Kind::Picture => "Picture".into(),
-            Kind::Files if entry.many > 1 => many(entry.many as usize, "file"),
-            Kind::Files => self.name_of(entry.id),
-            Kind::Table => "Table".into(),
-            Kind::Secret => "A secret".into(),
-            Kind::Text => "Text".into(),
-            Kind::Code => "Code".into(),
-        }
-    }
-
     fn came_from(&self, entry: &Entry) -> Option<String> {
         match (&entry.page, &entry.app) {
             _ if entry.shot => None,
@@ -324,143 +300,36 @@ impl Launcher {
         }
     }
 
-    /// What isn't seen on it, where it is from, and when, as far as there is
-    /// room.
-    fn origin(&self, entry: &Entry) -> Vec<SharedString> {
-        let mut lines = Vec::new();
-        lines.extend(entry.until.map(|until| format!("Gone in {}", left(until))));
+    /// What isn't seen on it, where it is from, and when.
+    pub(super) fn origin(&self, entry: &Entry) -> SharedString {
+        let mut said = Vec::with_capacity(3);
+        said.extend(entry.until.map(|until| format!("Gone in {}", left(until))));
         match entry.kind {
-            Kind::Link => lines.extend(zephium_find::pages::address(entry.head.trim())),
-            Kind::Colour => lines.extend(self.ways(entry.id).pop()),
-            Kind::Secret => lines.push(match entry.head.as_str() {
-                "" => "It is written nowhere.".to_owned(),
-                site => format!("A link to {site} with a secret in it. It is written nowhere."),
-            }),
+            Kind::Colour => said.extend(self.ways(entry.id).pop()),
+            Kind::Secret => said.push("written nowhere".to_owned()),
             _ => {}
         }
-        lines.extend(self.came_from(entry).filter(|_| !is_written(entry.kind)));
-        lines.push(when(entry.at));
-        lines.truncate(2);
-        lines.into_iter().map(SharedString::from).collect()
-    }
-
-    /// One of them as it stands large.
-    pub(super) fn large_piece(&mut self, id: u64, cx: &mut Context<Self>) -> Stage {
-        let Some(entry) = self.entry(id).cloned() else {
-            return Stage::default();
-        };
-        // What is written is read beside: it is called by where it is from.
-        let from = self.came_from(&entry).filter(|_| is_written(entry.kind));
-        let title = from.unwrap_or_else(|| self.called(&entry));
-        let face = if entry.kind == Kind::Link {
-            let url = entry.head.trim().to_owned();
-            let known = self.sources(|s| s.place(&url));
-            let page = known.unwrap_or_else(|| {
-                let page = Thing::new(What::Page(url.clone()), title.clone(), 0.);
-                Found {
-                    url: Some(url),
-                    ..Found::from(&page)
-                }
-            });
-            self.page_face(&page, cx)
-        } else {
-            Face::Piece(self.piece_look(&entry, cx), self.copied.reading.clone())
-        };
-        Stage {
-            face: Some(face),
-            title: title.into(),
-            lines: self.origin(&entry),
-            held: self.held,
-            ..Stage::default()
-        }
-    }
-
-    /// What can be done with it.
-    pub(super) fn piece_deeds(&self, id: u64, found: &Found, cx: &Context<Self>) -> Does {
-        use zephium_find::doing::Doing;
-        let Some(entry) = self.entry(id) else {
-            return Does::default();
-        };
-        let taken = self.taken().len();
-        let name = match taken {
-            0 | 1 => "Paste".to_owned(),
-            many => format!("Paste {many}"),
-        };
-        let main = Do {
-            kind: ButtonKind::Main,
-            ..self.deed_for("do-main", name, "↩", cx, move |this, window, cx| {
-                this.paste(id, false, window, cx);
-            })
-        };
-        let secret = |name: &'static str, words: &'static str, doing: Doing| {
-            self.deed_for(name, words, "", cx, move |this, window, cx| {
-                this.with_piece(id, doing.clone(), window, cx);
-            })
-        };
-        let mut does = vec![main];
-        if entry.kind == Kind::Secret {
-            does.push(secret("piece-show", "Show", Doing::Show));
-            does.push(secret("piece-keep", "Keep", Doing::Keep));
-        } else if entry.kind == Kind::Link {
-            let (keys, does_it) = (keys("⌘O", "Ctrl O"), "piece-open");
-            does.push(
-                self.deed_for(does_it, "Open it", keys, cx, move |this, window, cx| {
-                    this.follow(id, window, cx);
-                }),
-            );
-        } else if entry.dressed {
-            let name = "As plain text";
-            let keys = keys("⇧↩", "Shift ↩");
-            does.push(
-                self.deed_for("piece-plain", name, keys, cx, move |this, window, cx| {
-                    this.paste(id, true, window, cx);
-                }),
-            );
-        } else if entry.page.is_some() {
-            let name = if entry.spot.is_some() {
-                "Back to the place"
-            } else {
-                "Back to the page"
-            };
-            let keys = keys("⌘B", "Ctrl B");
-            does.push(
-                self.deed_for("piece-back", name, keys, cx, move |this, window, cx| {
-                    this.back_there(id, window, cx);
-                }),
-            );
-        }
-        let mut more = Vec::with_capacity(2);
-        if self.copied.level.is_some() {
-            let is_taken = self.taken().contains(&id);
-            let name = if is_taken {
-                "Leave it out"
-            } else {
-                "Take it with others"
-            };
-            let sign = if is_taken { Sign::Tick } else { Sign::Add };
-            let take = self.deed_for(
-                "piece-take",
-                name,
-                keys("⌘↩", "Ctrl ↩"),
-                cx,
-                |this, _, cx| this.take(cx),
-            );
-            more.push((sign, take));
-        }
-        more.extend(self.more_deed(found, cx));
-        (does, more)
+        said.extend(self.came_from(entry));
+        said.push(match (&entry.called, said.is_empty()) {
+            (Some(_), _) => "Kept for good".to_owned(),
+            (None, true) => when(entry.at),
+            (None, false) => super::in_words(&when(entry.at)),
+        });
+        said.truncate(2);
+        said.join(", ").into()
     }
 
     /// All that was copied, or why there is none.
-    pub(super) fn copied_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn copied_page(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> Page {
         if !self.keeps_copies(cx) {
-            return self.begins(cx);
+            return self.begins_to_keep(window, cx);
         }
-        let Some(found) = self.chosen().or(self.rows.first()).cloned() else {
-            return self.nothing(self.none_fits(cx).unwrap_or_default());
-        };
-        let mut stage = self.large(&found, cx);
-        (stage.does, stage.more) = self.does_for(&found, cx);
+        if self.rows.is_empty() {
+            self.beside(None, cx);
+            return self.nothing(self.none_fits(cx).unwrap_or_default(), cx);
+        }
+        let chosen = self.chosen().cloned();
+        let beside = self.beside(chosen, cx);
         let list = uniform_list(
             "copied-list",
             self.rows.len(),
@@ -479,25 +348,15 @@ impl Launcher {
             }),
         )
         .track_scroll(&self.copied.list)
-        .size_full();
-        let list = div().flex_1().min_h_0().pb(space::s8()).child(list);
-        self.page(stage, list.into_any_element())
-    }
-
-    /// A question or a beginning: only its words, and what can be answered.
-    fn alone(&self, sign: Sign, stage: Stage, cx: &Context<Self>) -> AnyElement {
-        let stage = Stage {
-            lead: Some(self.sign_lead(sign, cx)),
-            held: self.held,
-            ..stage
-        };
-        self.page(stage, div().into_any_element())
+        .size_full()
+        .p(size::launcher_in());
+        self.page(list, self.rows.len(), beside, cx)
     }
 
     /// One plain sentence and the days, before anything is kept.
-    fn begins(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn begins_to_keep(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> Page {
         let Some(clips) = Clips::of(cx) else {
-            return self.nothing("This copy of Zephium doesn’t keep what you copy.");
+            return self.nothing("This copy of Zephium doesn’t keep what you copy.", cx);
         };
         let days = DAYS[self.copied.days];
         let (stand, may) = (clips.stand(), clips.may());
@@ -556,18 +415,23 @@ impl Launcher {
                 this.turn_on_copied(window, cx);
             })
         };
-        let stage = Stage {
+        let says = Says {
+            lead: Some(self.sign_lead(Sign::Copy, cx)),
             title: title.into(),
             lines,
             inside: choice,
             does: vec![on],
-            ..Stage::default()
+            ..Says::default()
         };
-        self.alone(Sign::Copy, stage, cx)
+        self.says(says, Vec::new(), window)
     }
 
     /// Whether Zephium may press the keys, in our words before the system's.
-    pub(super) fn asks_paste(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn asks_paste(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Page> {
         let yes = self.pastes.as_ref()?.yes;
         let answer = |id: &'static str, words: &'static str, says: bool| Do {
             kind: if yes == says {
@@ -579,7 +443,8 @@ impl Launcher {
                 this.answer_paste(says, window, cx);
             })
         };
-        let stage = Stage {
+        let says = Says {
+            lead: Some(self.sign_lead(Sign::Done, cx)),
             title: "Should Zephium paste for you?".into(),
             lines: vec![
                 "It would press ⌘V in the app you came from, only when you choose something here."
@@ -591,9 +456,9 @@ impl Launcher {
                 answer("paste-no", "I’ll paste it myself", false),
                 answer("paste-yes", "Let it paste", true),
             ],
-            ..Stage::default()
+            ..Says::default()
         };
-        Some(self.alone(Sign::Done, stage, cx))
+        Some(self.says(says, Vec::new(), window))
     }
 
     pub(super) fn answer_paste(

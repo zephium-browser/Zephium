@@ -44,13 +44,18 @@ impl Shell {
         known.map_or_else(|| "The program".into(), |(_, name)| name)
     }
 
-    pub(in crate::shell) fn set_program_questions(&mut self, asked: Vec<TaskQuestion>) {
+    pub(in crate::shell) fn set_program_questions(
+        &mut self,
+        asked: Vec<TaskQuestion>,
+        cx: &mut Context<Self>,
+    ) {
         let programs = &mut self.working.programs;
         let open = |id: &ResourceId| asked.iter().any(|q| q.id == *id && !q.answered);
         if programs.own.as_ref().is_some_and(|(id, ..)| !open(id)) {
             programs.own = None;
         }
         programs.asked = asked;
+        self.tell_visits(cx);
     }
 
     /// The words of an answer are being written now.
@@ -213,8 +218,14 @@ impl Shell {
                             q.answered = true;
                         }
                     }
-                    Err(why) => s.notice(why.message(), cx),
+                    Err(why) => {
+                        if let Some(card) = s.working.card_of(run) {
+                            s.visit_answered(card, false, cx);
+                        }
+                        s.notice(why.message(), cx);
+                    }
                 }
+                s.tell_visits(cx);
                 cx.notify();
             });
         });

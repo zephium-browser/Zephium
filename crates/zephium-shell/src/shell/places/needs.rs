@@ -78,6 +78,7 @@ impl Act {
 }
 
 /// One line of the bell.
+#[derive(Clone)]
 pub(in crate::shell) struct Need {
     pub key: SharedString,
     pub sign: Sign,
@@ -286,7 +287,7 @@ impl Shell {
     }
 
     /// The step the person's own agent stopped before.
-    pub(super) fn stop_need(&self) -> Option<Need> {
+    pub(in crate::shell) fn stop_need(&self) -> Option<Need> {
         let stop = self.flow.stop.as_ref()?;
         let manual = self.connected.workflow.manual;
         let mut answers = vec![];

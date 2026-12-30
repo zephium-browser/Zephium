@@ -84,6 +84,14 @@ impl SearchEngine {
             })
     }
 
+    /// What was searched for on the results page `url` of a built-in engine.
+    pub fn searched(url: &Url) -> Option<String> {
+        Self::of_results_url(url)?;
+        let words = url.query_pairs().find(|(key, _)| key == "q")?.1;
+        let words = words.trim();
+        (!words.is_empty() && words.len() <= 512).then(|| words.to_owned())
+    }
+
     /// `url` is this engine's results page for `query`: the engine's own
     /// results address, asking the words this engine's builder sends for it.
     pub fn shows_results_for(self, url: &Url, query: &str) -> bool {

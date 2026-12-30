@@ -11,15 +11,25 @@ use zephium_host::cards::outside::protocol::{
 };
 
 /// Tells one piece of work, one thing after the other.
-struct Teller {
-    work: Work,
+pub(super) struct Teller {
+    pub work: Work,
     seq: u64,
     turn: u32,
 }
 
 impl Teller {
     fn new(card: CardId, provider: agent::Provider, title: &str, model: &str) -> Self {
-        let mut work = Work::new(card, &provider, title, "opening-site");
+        Self::within(card, provider, title, model, "opening-site")
+    }
+
+    pub fn within(
+        card: CardId,
+        provider: agent::Provider,
+        title: &str,
+        model: &str,
+        folder: &str,
+    ) -> Self {
+        let mut work = Work::new(card, &provider, title, folder);
         let named = |all: &[&str]| {
             let each = all.iter();
             each.map(|m| agent::ModelChoice {
@@ -52,16 +62,16 @@ impl Teller {
         }
     }
 
-    fn turn(&self) -> TurnId {
+    pub fn turn(&self) -> TurnId {
         TurnId(self.turn.to_string())
     }
 
-    fn state(&mut self, state: State) -> &mut Self {
+    pub fn state(&mut self, state: State) -> &mut Self {
         self.work.take(&SessionEvent::State(state));
         self
     }
 
-    fn put(&mut self, status: ItemStatus, body: ItemBody) -> &mut Self {
+    pub fn put(&mut self, status: ItemStatus, body: ItemBody) -> &mut Self {
         self.seq += 1;
         self.work.take(&SessionEvent::Item(Item {
             id: ItemId(self.seq.to_string()),
@@ -74,11 +84,11 @@ impl Teller {
         self
     }
 
-    fn done(&mut self, body: ItemBody) -> &mut Self {
+    pub fn done(&mut self, body: ItemBody) -> &mut Self {
         self.put(ItemStatus::Done, body)
     }
 
-    fn asks(&mut self, words: &str, given: &[(&str, AttachmentKind)]) -> &mut Self {
+    pub fn asks(&mut self, words: &str, given: &[(&str, AttachmentKind)]) -> &mut Self {
         self.turn += 1;
         let turn = self.turn();
         self.work
@@ -98,13 +108,13 @@ impl Teller {
         })
     }
 
-    fn says(&mut self, words: &str) -> &mut Self {
+    pub fn says(&mut self, words: &str) -> &mut Self {
         self.done(ItemBody::Agent {
             markdown: words.into(),
         })
     }
 
-    fn writes(&mut self, words: &str) -> &mut Self {
+    pub fn writes(&mut self, words: &str) -> &mut Self {
         self.put(
             ItemStatus::Running,
             ItemBody::Agent {
@@ -113,7 +123,7 @@ impl Teller {
         )
     }
 
-    fn reads(&mut self, files: &[&str]) -> &mut Self {
+    pub fn reads(&mut self, files: &[&str]) -> &mut Self {
         for file in files {
             self.done(ItemBody::Tool {
                 server: None,
@@ -126,7 +136,7 @@ impl Teller {
         self
     }
 
-    fn runs(&mut self, status: ItemStatus, command: &str, out: &str, ms: u64) -> &mut Self {
+    pub fn runs(&mut self, status: ItemStatus, command: &str, out: &str, ms: u64) -> &mut Self {
         let over = status != ItemStatus::Running;
         self.put(
             status,
@@ -140,7 +150,7 @@ impl Teller {
         )
     }
 
-    fn changes(&mut self, files: &[(&str, FileChangeKind, &str)]) -> &mut Self {
+    pub fn changes(&mut self, files: &[(&str, FileChangeKind, &str)]) -> &mut Self {
         let files = files.iter().map(|(path, kind, diff)| {
             let count = |mark: char| {
                 let lines = diff.lines().filter(|l| l.starts_with(mark));
@@ -159,7 +169,7 @@ impl Teller {
         })
     }
 
-    fn ends(&mut self) -> &mut Self {
+    pub fn ends(&mut self) -> &mut Self {
         let turn = self.turn();
         self.work.take(&SessionEvent::TurnEnded {
             turn,
@@ -168,7 +178,7 @@ impl Teller {
         self.state(State::Ready { awake: true })
     }
 
-    fn wants(&mut self, kind: RequestKind, options: &[(&str, OptionKind)]) -> &mut Self {
+    pub fn wants(&mut self, kind: RequestKind, options: &[(&str, OptionKind)]) -> &mut Self {
         let turn = Some(self.turn());
         self.state(State::NeedsYou { turn });
         self.work.asks(
@@ -343,6 +353,7 @@ fn mail(card: CardId) -> Teller {
             command: "pnpm mail:send --to ada@example.org --template booked".into(),
             cwd: "/Users/ada/code/opening-site".into(),
             reason: Some("It sends one mail, to you and nobody else.".into()),
+            alone: true,
         },
         &[
             ("Allow once", OptionKind::AllowOnce),
@@ -367,7 +378,7 @@ fn review(card: CardId) -> Teller {
     t
 }
 
-fn look(shots: &mut Shots, camera: Camera) -> anyhow::Result<()> {
+pub(super) fn look(shots: &mut Shots, camera: Camera) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| {
         s.canvas
             .update(cx, |c, cx| c.frame_view(camera, Duration::ZERO, cx));
@@ -375,7 +386,7 @@ fn look(shots: &mut Shots, camera: Camera) -> anyhow::Result<()> {
 }
 
 /// Puts a card on the canvas and says which it is.
-fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
+pub(super) fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
     use std::cell::Cell;
     let made: Rc<Cell<Option<CardId>>> = Rc::default();
     let note = made.clone();
@@ -409,7 +420,17 @@ fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
 }
 
 /// A session card as the host makes it, without an agent behind it.
-fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<CardId> {
+pub(super) fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<CardId> {
+    session_on(shots, title, &[], x, y)
+}
+
+pub(super) fn session_on(
+    shots: &mut Shots,
+    title: &str,
+    given: &[CardId],
+    x: i32,
+    y: i32,
+) -> anyhow::Result<CardId> {
     use zephium_core::product::{CardKind, Owner};
     let product = shots.bench.product.clone();
     let product = product.ok_or_else(|| anyhow::anyhow!("no product"))?;
@@ -425,7 +446,7 @@ fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<Car
         let start = zephium_host::product::CanvasEdit::Intent(Intent::StartRun {
             owner: Owner::Agent,
             title: title.clone(),
-            cards: vec![],
+            cards: given.to_vec(),
         });
         let op = product.edit(scope, revision, start).await.map_err(told)?;
         let run = op.changes.iter().find_map(|c| match c {
@@ -465,11 +486,11 @@ fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<Car
     Ok(card)
 }
 
-fn told(e: impl std::fmt::Debug) -> anyhow::Error {
+pub(super) fn told(e: impl std::fmt::Debug) -> anyhow::Error {
     anyhow::anyhow!("{e:?}")
 }
 
-fn rect(x: i32, y: i32, width: u16, height: u16) -> Bounds {
+pub(super) fn rect(x: i32, y: i32, width: u16, height: u16) -> Bounds {
     Bounds {
         x,
         y,

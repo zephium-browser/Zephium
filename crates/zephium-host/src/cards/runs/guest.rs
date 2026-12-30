@@ -41,10 +41,109 @@ impl Guests {
         runs.current()?;
         Ok(runs)
     }
+    /// For what the person hands on themselves. No program from outside has to
+    /// be let in for that.
+    fn hands(&self, scope: Scope) -> Result<Runs> {
+        let mut runs = self.book.template()?;
+        runs.scope = scope;
+        let gone = *runs.jobs.stopping.borrow();
+        if gone || scope.profile != runs.partition.profile() {
+            return Err(Error::Stale);
+        }
+        Ok(runs)
+    }
+    /// What anyone can read at an address, for an agent that can't go there.
+    /// None where a site shows it to the person alone, or shows something else
+    /// than the page they mean.
+    pub async fn plain(&self, scope: Scope, url: &str, title: &str) -> Option<String> {
+        const LITTLE: usize = 200;
+        let runs = self.hands(scope).ok()?;
+        let url = url::Url::parse(url).ok()?;
+        if !pages::public_page(&url) || !runs.allowed_site(url.as_str()) {
+            return None;
+        }
+        let web = pages::Web::by(runs.search.routes.clone(), Default::default());
+        if let Some(file) = pages::file_behind(&url)
+            && let Ok(text) = web.file(file, &runs).await
+        {
+            return Some(text).filter(|t| !t.trim().is_empty());
+        }
+        let found = web.words(url, None, &runs).await.ok()?;
+        if !alike(title, &found.title) {
+            return None;
+        }
+        let text = p::connected::written(&found);
+        (text.len() >= LITTLE).then_some(text)
+    }
+    /// What stands on a page that is on the person's screen. Only for their
+    /// own press about this page, and only while it is still on `site`.
+    pub async fn on_screen(&self, scope: Scope, card: CardId, site: &str) -> Option<String> {
+        const PATIENCE: Duration = Duration::from_secs(12);
+        let runs = self.hands(scope).ok()?;
+        let started = Instant::now();
+        loop {
+            if let Some(text) = self.reads_now(&runs, scope, card, site).await {
+                return Some(text);
+            }
+            if started.elapsed() > PATIENCE {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    async fn reads_now(
+        &self,
+        runs: &Runs,
+        scope: Scope,
+        card: CardId,
+        site: &str,
+    ) -> Option<String> {
+        use zephium_engine::page_reader::{self, PageRole};
+        let page = self.visible.page(scope, card, None)?;
+        let View::Card(Some(found)) = runs.product.read(scope, Query::Card(card)).await.ok()?
+        else {
+            return None;
+        };
+        let p::CardKind::Page(resource) = found.kind else {
+            return None;
+        };
+        let View::Page { url, .. } = runs.product.read(scope, Query::Page(resource)).await.ok()?
+        else {
+            return None;
+        };
+        let here = p::sites::site_of(&url).as_deref() == Some(site);
+        if !here || page.anonymous || !runs.allowed_site(&url) || self.address(&url).is_none() {
+            return None;
+        }
+        let valid = || page_reader::matches_document(page.item, page.epoch, &url);
+        let _reading = self.visible.reading(page).ok()?;
+        let read = runs.observe(page).await.ok().filter(|_| valid())?;
+        let passages = read.passages.iter().filter(|p| !p.text.trim().is_empty());
+        let passages = passages.filter(|p| !matches!(p.role, PageRole::Field(_)));
+        let passages = passages.map(|p| w::Passage {
+            heading: matches!(p.role, PageRole::Heading(_)),
+            text: p.text.clone(),
+        });
+        let text = p::connected::written_out(passages);
+        (!text.trim().is_empty()).then_some(text)
+    }
     fn guest(&self, run: ResourceId) -> Result<Guest> {
         let live = self.live.lock().map_err(|_| Error::Unavailable)?;
         live.get(&run).cloned().ok_or(Error::Stale)
     }
+}
+
+/// Whether two titles can be those of one page. What a site shows a stranger
+/// in place of it is called something else.
+fn alike(one: &str, other: &str) -> bool {
+    let words = |t: &str| -> std::collections::HashSet<String> {
+        t.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 2)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (one, other) = (words(one), words(other));
+    one.is_empty() || other.is_empty() || !one.is_disjoint(&other)
 }
 
 #[async_trait::async_trait]
@@ -246,5 +345,38 @@ impl Web for Guests {
         if let Some(keep) = self.on_site.get() {
             keep(client, site);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stranger_is_not_shown_the_page_they_mean() {
+        assert!(alike(
+            "Don't! becomes don-t · Issue #80",
+            "Contractions become don-t · Issue #80 · slugify"
+        ));
+        assert!(alike("", "Anything"));
+        assert!(!alike("Inbox (3)", "Private email that protects you"));
+    }
+
+    #[test]
+    fn a_file_of_code_is_read_where_it_lies() {
+        let behind = |url: &str| {
+            let url = url::Url::parse(url).unwrap();
+            pages::file_behind(&url).map(String::from)
+        };
+        assert_eq!(
+            behind("https://github.com/a/b/blob/main/src/index.js?plain=1#L3").as_deref(),
+            Some("https://raw.githubusercontent.com/a/b/main/src/index.js")
+        );
+        assert_eq!(
+            behind("https://gitlab.com/a/b/c/-/blob/main/x.py").as_deref(),
+            Some("https://gitlab.com/a/b/c/-/raw/main/x.py")
+        );
+        assert!(behind("https://github.com/a/b/issues/80").is_none());
+        assert!(behind("https://example.org/a/b/blob/main/x").is_none());
     }
 }

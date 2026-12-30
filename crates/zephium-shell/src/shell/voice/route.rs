@@ -201,9 +201,10 @@ impl Destination {
                 let before = s.question_serial;
                 if self.talk.is_some() {
                     s.submit_talk(Some(words), w, cx);
-                } else {
+                } else if !s.replies(&words, w, cx) {
                     s.show_panel(None, cx);
-                    s.begin_agent(words, None, (self.selected, false), w, cx);
+                    let about = (self.selected, false, s.aside_out());
+                    s.begin_agent(words, None, about, w, cx);
                 }
                 if s.question_serial != before
                     && s.store

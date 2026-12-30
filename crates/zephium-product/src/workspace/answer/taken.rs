@@ -208,7 +208,7 @@ mod tests {
         });
         let taken = taken(sections);
         assert_eq!(taken[&1], "Costs: $0, Counts: 100K");
-        assert_eq!(taken[&2], "“does not use cookies”");
+        assert_eq!(taken[&2], "“It does not use cookies at all.”");
         assert_eq!(taken[&3], "It opens in 4.6 seconds");
     }
 }

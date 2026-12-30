@@ -130,6 +130,10 @@ pub struct Entry {
     /// When it goes, for what is only held for a moment.
     #[serde(skip)]
     pub until: Option<i64>,
+    /// What the person calls it, and the short word they had for it, where
+    /// they keep it to paste it again and again.
+    #[serde(default)]
+    pub called: Option<(String, String)>,
     /// Tells whether the same was copied before.
     same: [u8; 32],
 }
@@ -510,32 +514,50 @@ impl History {
             entry.page = entry.page.or(old.page);
             entry.shot |= old.shot;
             entry.words = old.words;
+            entry.called = old.called;
         } else {
-            entry.id = kept.number();
-            let id = entry.id;
-            let body = packed(&content, &dress);
-            let long = body.iter().map(|part| 4 + part.len()).sum();
-            let body = safe::seal_with(&key, id, Part::Body, long, |out| {
-                for part in &body {
-                    out.extend_from_slice(&(part.len() as u32).to_le_bytes());
-                    out.extend_from_slice(part);
-                }
-            });
-            let done = kept.place.set_part(id, Part::Body, body)
-                && small.is_none_or(|(small, _)| {
-                    let small = safe::seal(&key, id, Part::Small, &small);
-                    kept.place.set_part(id, Part::Small, small)
-                });
-            if !done {
-                kept.place.forget(id);
-                return None;
-            }
+            entry.id = kept.seal(&key, &content, &dress, small)?;
             kept.unread |= entry.kind == Kind::Picture;
         }
         let id = entry.id;
         all.push(entry);
         self.trim(&kept, &key, all, vec![id], now);
         Some(id)
+    }
+
+    /// Keeps these for good, each with its name, the short word for it and
+    /// what it says. Nobody copied them just now, so they come after what was.
+    /// It says how many there are.
+    pub fn bring(&self, all: Vec<(String, String, String)>) -> Option<usize> {
+        let (mut kept, key) = self.open()?;
+        let mut there = kept.entries(&key);
+        let mut changed = Vec::with_capacity(all.len());
+        // The last thing is listed first.
+        for (name, short, text) in all.into_iter().rev() {
+            let kind = kind_of(&text);
+            if kind == Kind::Secret {
+                continue;
+            }
+            let content = Content::Text(text);
+            let mut entry = entry(&New::of(content.clone()), kind, 0);
+            let called = Some((name, short));
+            if let Some(old) = there.iter_mut().find(|old| old.same == entry.same) {
+                old.pinned = true;
+                old.called = called;
+                changed.push(old.id);
+                continue;
+            }
+            let Some(id) = kept.seal(&key, &content, &[], None) else {
+                break;
+            };
+            entry.id = id;
+            entry.pinned = true;
+            entry.called = called;
+            there.insert(0, entry);
+            changed.push(id);
+        }
+        let many = changed.len();
+        kept.set_entries(&key, &there, &changed).then_some(many)
     }
 
     /// Lets go of what is too old or too much, and writes that and what else
@@ -719,6 +741,35 @@ impl Kept {
         self.next
     }
 
+    /// Seals a new thing itself, and says what it is known by.
+    fn seal(
+        &mut self,
+        key: &Key,
+        content: &Content,
+        dress: &[Dress],
+        small: Option<(Vec<u8>, [u32; 2])>,
+    ) -> Option<u64> {
+        let id = self.number();
+        let body = packed(content, dress);
+        let long = body.iter().map(|part| 4 + part.len()).sum();
+        let body = safe::seal_with(key, id, Part::Body, long, |out| {
+            for part in &body {
+                out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                out.extend_from_slice(part);
+            }
+        });
+        let done = self.place.set_part(id, Part::Body, body)
+            && small.is_none_or(|(small, _)| {
+                let small = safe::seal(key, id, Part::Small, &small);
+                self.place.set_part(id, Part::Small, small)
+            });
+        if !done {
+            self.place.forget(id);
+            return None;
+        }
+        Some(id)
+    }
+
     /// What was copied last is the last one.
     fn entries(&mut self, key: &Key) -> Vec<Entry> {
         let heads = self.place.heads(key);
@@ -791,6 +842,7 @@ fn entry(new: &New, kind: Kind, now: i64) -> Entry {
         shot: new.shot,
         far: new.far,
         words: None,
+        called: None,
         until: None,
         same: digest(&SHA256, bytes)
             .as_ref()

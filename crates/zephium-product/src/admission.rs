@@ -29,6 +29,14 @@ pub fn folder(path: &Path) -> Result<PathBuf, Error> {
     Ok(canonical)
 }
 
+/// Whether anything lies in it that could be harmed.
+pub fn holds_work(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        let named = entries.flatten().map(|e| e.file_name());
+        named.into_iter().any(|n| n != ".DS_Store" && n != ".git")
+    })
+}
+
 /// A folder nobody edits freely in: a disk, the home folder or one around it,
 /// and one with somebody's keys in it. What cannot be read counts as one.
 pub fn guarded(folder: &Path) -> bool {
@@ -59,29 +67,30 @@ fn guarded_from(folder: &Path, home: Option<PathBuf>) -> bool {
     };
     for (n, entry) in entries.enumerate() {
         let Ok(entry) = entry else { return true };
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let ends = |end: &&str| name.ends_with(end);
-        if n >= 20_000
-            || [".ssh", ".gnupg", ".aws", ".kube", "keychains"].contains(&&*name)
-            || (name.starts_with("id_") && !name.contains('.'))
-            || [
-                ".pem",
-                ".key",
-                ".p8",
-                ".p12",
-                ".pfx",
-                ".ppk",
-                ".jks",
-                ".keystore",
-                ".kdbx",
-            ]
-            .iter()
-            .any(ends)
-        {
+        if n >= 20_000 || keys(&entry.file_name().to_string_lossy()) {
             return true;
         }
     }
     false
+}
+
+/// Whether somebody's keys lie under this name.
+pub fn keys(name: &str) -> bool {
+    const KEYS: [&str; 9] = [
+        ".pem",
+        ".key",
+        ".p8",
+        ".p12",
+        ".pfx",
+        ".ppk",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+    ];
+    let name = name.to_lowercase();
+    [".ssh", ".gnupg", ".aws", ".kube", "keychains"].contains(&&*name)
+        || (name.starts_with("id_") && !name.contains('.'))
+        || KEYS.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether another disk begins here.

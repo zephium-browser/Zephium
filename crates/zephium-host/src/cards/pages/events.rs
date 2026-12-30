@@ -1,4 +1,8 @@
 use super::*;
+fn can_be_kept(url: &str) -> bool {
+    url.len() <= 8 * 1024 && url != "about:blank" && navigation::is_allowed_str(url)
+}
+
 impl CardPages {
     /// Retire the exact discarded view without sending a second close.
     pub fn observe(&mut self, event: &EngineEvent) -> Option<CardId> {
@@ -162,13 +166,9 @@ impl CardPages {
                 _ => {}
             }
         }
-        let record = |url: &str| {
-            if anonymous
-                || matches!(self.partition, Partition::Ephemeral(_))
-                || url.len() > 8 * 1024
-                || !navigation::is_allowed_str(url)
-                || url == "about:blank"
-            {
+        let record = |url: &str, trail: &mut Trail| {
+            let found = trail.next(url);
+            if anonymous || self.private || !can_be_kept(url) {
                 return None;
             }
             let scope = if self.active {
@@ -180,7 +180,7 @@ impl CardPages {
             };
             self.history
                 .upgrade()?
-                .record(scope, card, url.to_owned())
+                .record(scope, card, url.to_owned(), found)
                 .ok()
         };
         let q = match event {
@@ -200,7 +200,7 @@ impl CardPages {
                     self.visible.stopped(card);
                 }
                 p.document = None;
-                p.visit = record(url);
+                p.visit = record(url, &mut p.trail);
                 None
             }
             TitleChanged { title, .. } => {
@@ -224,7 +224,7 @@ impl CardPages {
                 }
                 if p.document.is_some() {
                     // A reload can commit a new document at the identical address.
-                    p.visit = record(url);
+                    p.visit = record(url, &mut p.trail);
                 }
                 if p.capture_document != Some(*navigation) {
                     p.capturing = false;
@@ -250,6 +250,12 @@ impl CardPages {
                     );
                 }
                 p.tools.document(&self.engine, navigation.into_raw(), url);
+                p.tools.remembers(
+                    p.visit
+                        .clone()
+                        .filter(|_| !crate::cards::sensitive_page(url))
+                        .map(|visit| (self.history.clone(), visit)),
+                );
                 None
             }
             MediaCaptureChanged {

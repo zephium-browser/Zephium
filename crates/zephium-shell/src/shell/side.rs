@@ -310,28 +310,6 @@ impl Shell {
         row
     }
 
-    /// Whether a card holds the work of a program from outside, and that work
-    /// while it goes on.
-    fn guest(&self, card: &m::Card) -> Option<Option<&zephium_host::cards::runs::RunView>> {
-        // A coding agent of the person's own stands here whether it works or not.
-        if self.working.rows.contains_key(&card.id) {
-            return None;
-        }
-        let state = &self.store.state;
-        let CardKind::AgentSession(run) = card.kind else {
-            return None;
-        };
-        let row = state.runs.entries.get(&run);
-        let outside = row.is_some_and(|row| row.by.is_some())
-            || state.attention.tasks.get(&run).is_some_and(|task| {
-                matches!(
-                    task.0.context.owner,
-                    zephium_core::product::Owner::OutsideAgent(_)
-                )
-            });
-        outside.then(|| row.filter(|row| row.live).map(AsRef::as_ref))
-    }
-
     /// Everything the workspace in front holds, in its order. A program from
     /// outside is here while it works; what it left stands for itself. An agent
     /// that was put away, or that another went on from, is not here.
@@ -343,11 +321,15 @@ impl Shell {
             .filter(|id| !self.working.away.contains(id))
             .filter_map(|&id| {
                 let card = canvas.run_cards.get(&id);
+                if card.is_some_and(|card| self.is_of_chat(card)) {
+                    return None;
+                }
                 let card = card.or_else(|| cards.get(&id).copied())?;
-                let guest = match self.guest(card) {
-                    Some(None) => return None,
-                    guest => guest.flatten(),
-                };
+                // A program that only looked has nothing to show. What it left
+                // stands for itself.
+                if self.is_visit(id) && !self.working.rows.contains_key(&id) {
+                    return None;
+                }
                 let mut row = self.card_row(card);
                 row.moves = true;
                 if let Some(told) = self.working.rows.get(&id) {
@@ -358,26 +340,6 @@ impl Shell {
                     row.run = told.run;
                     row.end = told.end.clone();
                     row.chosen = self.working.chosen == Some(id);
-                } else if let Some(guest) = guest
-                    && let Some(by) = &guest.by
-                {
-                    row.kind = "agent";
-                    row.name = by.clone().into();
-                    row.end = Some(match guest.rests {
-                        true => guest.status.clone().into(),
-                        false => super::connect::agent::doing(guest, &self.store),
-                    });
-                    let state = if guest.permission.is_some() || guest.needs_page.is_some() {
-                        super::creature::State::Asks
-                    } else if guest.rests {
-                        super::creature::State::Found
-                    } else {
-                        super::creature::State::Reads
-                    };
-                    let kin = super::creature::Kin::guest(guest.client.unwrap_or(guest.key.run));
-                    if let Some(face) = super::creature::face(kin, state) {
-                        row.lead = Lead::Picture(face);
-                    }
                 } else if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
                     let state = self
@@ -433,7 +395,7 @@ impl Shell {
                 .icon(id, site.as_deref())
                 .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
         };
-        let name = if self.store.unsaved(card) {
+        let name = if self.store.unsaved_edits(card) {
             format!("Unsaved · {title}")
         } else {
             title
@@ -513,6 +475,7 @@ impl Shell {
         let current = self.workspace();
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
         let mut model = SidebarModel {
+            width: Some(self.tools.width()),
             // The person's apps stay with the person.
             apps: if self.store.link.private {
                 Vec::new()
@@ -701,8 +664,11 @@ impl Shell {
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space(self.store.state.places.space), cx);
-        let download = self
-            .downloads_line(cx)
+        // The list says it all where it is open.
+        let listed = self.places.open == Some(super::places::Panel::Downloads);
+        let download = (!listed)
+            .then(|| self.downloads_line(cx))
+            .flatten()
             .map(|line| line.set_in().into_any_element());
         let marks = self.space_marks(cx);
         let over_apps = (download.is_some() || marks.is_some()).then(|| {
@@ -1032,7 +998,7 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
-            RowKey::Item(OutlineKey::Record(id)) if self.working.live.contains_key(&id.into()) => {
+            RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.put_away(id.into(), cx);
             }
             RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
@@ -1109,8 +1075,8 @@ pub(super) fn run_state(now: &super::answer::Now) -> RunState {
         Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
         Now::Stopped(_) => RunState::Stopped,
         Now::Failed { .. } => RunState::Failed,
-        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
-        Now::Done(_) | Now::Rests(_) => RunState::Done,
+        Now::NotSetUp | Now::NeedsPage(_) | Now::Asks(_) => RunState::Waiting,
+        Now::Done(_) => RunState::Done,
     }
 }
 

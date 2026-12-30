@@ -51,7 +51,64 @@ pub(crate) struct Page {
     _slot: SemaphorePermit<'static>,
     pub doc: Document,
 }
+/// A public page open for one read, signed out and out of sight. It is gone
+/// with this.
+pub struct Opened {
+    browser: Browser,
+    visit: Visit,
+    _slot: SemaphorePermit<'static>,
+}
+impl Opened {
+    /// The page as it stands now, if it has anything to read, and whether all
+    /// of it came. A check for robots, a door to sign in at and a refusal are
+    /// errors: none of them is waited out.
+    pub async fn stands(&self) -> Result<Option<(Document, bool)>, Error> {
+        use Reason::*;
+        let (tx, rx) = oneshot::channel();
+        self.visit.document(move |d| {
+            let _ = tx.send(d);
+        });
+        let Some(doc) = receive(rx).await? else {
+            return Ok(None);
+        };
+        if !zephium_engine::page_reader::readable(doc.tab) {
+            return Ok(None);
+        }
+        match self.browser.request(&doc, Request::Ready).await {
+            Ok(Reply::Ready) => Ok(Some((doc, true))),
+            Err(e @ Error::Refused(SignIn | Challenge | HttpError | PageError)) => Err(e),
+            // Still on its way, or too much on it to look through.
+            Err(Error::Refused(NotReady | TimeLimit)) => Ok(Some((doc, false))),
+            _ => Ok(None),
+        }
+    }
+}
+
 impl Browser {
+    /// Opens a public page to be read.
+    pub async fn open(
+        engine: Arc<WebviewEngine>,
+        partition: Partition,
+        url: &str,
+    ) -> Result<Opened, Error> {
+        let url = address(url)?;
+        let slot = VISITS.acquire().await.map_err(|_| Error::Unavailable)?;
+        let (tx, rx) = oneshot::channel();
+        engine.workflow_visit(partition, url, move |v| {
+            let _ = tx.send(v);
+        });
+        let visit = receive(rx).await?.ok_or(Reason::VisitRefused)?;
+        Ok(Opened {
+            browser: Self {
+                engine,
+                partition,
+                actions: None,
+            },
+            visit,
+            _slot: slot,
+        })
+    }
+
     pub fn new(engine: Arc<WebviewEngine>, partition: Partition) -> Result<Self, Error> {
         if !zephium_engine::workflow::workflow_allowed(partition, None) {
             return Err(Reason::PrivateWindow.into());

@@ -173,6 +173,7 @@ mod tests {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            aside: false,
             after: None,
         }
     }

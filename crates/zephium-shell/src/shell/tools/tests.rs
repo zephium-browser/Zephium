@@ -265,3 +265,62 @@ fn a_press_on_the_card_reaches_nothing_of_the_page_under_it() -> anyhow::Result<
         Ok(())
     })
 }
+
+fn drag_edge(b: &mut Bench, by: f32) -> anyhow::Result<()> {
+    let edge = b.read(|s| f32::from(size::tools() + s.tools.width()) + 2.);
+    let tall = f32::from(size::card());
+    let at = |x: f32| gpui::point(px(x), px(tall));
+    let press = |click_count| gpui::MouseDownEvent {
+        position: at(edge),
+        click_count,
+        ..Default::default()
+    };
+    b.cx.update_window(b.window, |_, w, cx| {
+        w.dispatch_event(PlatformInput::MouseDown(press(1)), cx);
+    })?;
+    pass(b, 16)?;
+    b.cx.update_window(b.window, |_, w, cx| {
+        let position = at(edge + by);
+        let moved = MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui::MouseButton::Left),
+            ..Default::default()
+        };
+        w.dispatch_event(PlatformInput::MouseMove(moved), cx);
+        let up = gpui::MouseUpEvent {
+            position,
+            ..Default::default()
+        };
+        w.dispatch_event(PlatformInput::MouseUp(up), cx);
+    })?;
+    pass(b, 400)
+}
+
+#[test]
+fn the_card_is_as_wide_as_it_was_pulled_for_every_tool_and_the_next_time() -> anyhow::Result<()> {
+    run(|b| {
+        let card = |b: &mut Bench| f32::from(b.read(|s| s.tools.width()));
+        let well = |b: &mut Bench| f32::from(b.read(|s| s.settled_well().size.width));
+        let (wide, room) = (card(b), well(b));
+        drag_edge(b, 60.)?;
+        assert_eq!(card(b), wide + 60.);
+        assert_eq!(well(b), room - 60.);
+        b.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
+        pass(b, 400)?;
+        assert_eq!(card(b), wide + 60.);
+        drag_edge(b, 900.)?;
+        assert_eq!(card(b), f32::from(size::card_most()));
+        drag_edge(b, -900.)?;
+        assert_eq!(card(b), f32::from(size::card_least()));
+        b.settle(|_| true, |s| s.tools.pull.settled())?;
+        let kept = b.read(|s| {
+            let view = s.everyday.view.clone();
+            view.map(|v| v.settings.value.value(Preference::Width))
+        });
+        assert_eq!(
+            kept.map(|kept| pull::saved(&kept)),
+            Some(f32::from(size::card_least()))
+        );
+        Ok(())
+    })
+}

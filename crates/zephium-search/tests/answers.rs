@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use zephium_core::search::SearchEngine::Google;
+use zephium_search::form::{Computer, Form, Sort};
 use zephium_search::{
     answers::{read_answers, Answer, ConversionKind, PanelKind, TemperatureUnit},
     inspect_results, Access, Error, HiddenPage, Mode, PageFailure, Reading, Request, ResultsPage,
@@ -636,6 +637,35 @@ async fn places_near_by_stand_first_and_are_found_by_name_and_street() {
     assert_eq!(sheet.pages[0].rated().as_deref(), Some("4.6 (1.3K)"));
     let about = "Pizza · $10–20 · 1 Pier Street, Harbour City";
     assert_eq!(sheet.pages[0].text.as_deref(), Some(about));
+}
+
+#[tokio::test]
+async fn a_company_is_not_one_of_its_places() {
+    let pages = fixtures(ROWS);
+    let places = pages["places"].split_once("<!--answers:[").unwrap().1;
+    let html = |about: &str| {
+        format!(
+            "<main><article><h2><a href='https://www.harbour.com/'>Harbour</a></h2>\
+             <p>All of it.</p></article></main><!--answers:[{{\"kind\":\"panel\",\
+             \"name\":\"Harbour\",\"subtitle\":\"{about}\",\"facts\":[]}},{places}"
+        )
+    };
+    let maker = sheet_from("harbour", html("Electric vehicle manufacturer")).await;
+    assert_eq!(maker.panel, Some(PanelKind::Company));
+    assert!(maker.near.is_none() && maker.nearby.len() == 2 && maker.thing);
+    let shop = sheet_from("harbour", html("Pizza restaurant")).await;
+    assert_eq!(shop.near.unwrap().name, "Harbour Pizza");
+    // The engine says nothing of it, and only its places are found.
+    let only = format!(
+        "<main><article><h2><a href='https://www.tesla.com/'>Tesla</a></h2>\
+         <p>All of it.</p></article></main><!--answers:[{}",
+        places.replace("Harbour Pizza", "Tesla Supercharger")
+    );
+    let tesla = sheet_from("tesla", only).await;
+    assert!(tesla.near.is_none() && tesla.nearby.len() == 2);
+    let form = Form::of(&tesla, Computer::Mac);
+    assert_eq!(form.sort, Sort::Company);
+    assert_eq!(form.crest(), Some(0));
 }
 
 #[tokio::test]

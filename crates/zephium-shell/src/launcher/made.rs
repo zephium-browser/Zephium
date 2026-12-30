@@ -430,15 +430,8 @@ impl Made {
         let programs = tempfile::tempdir().unwrap();
         let mut habits = Habits::default();
         if !bare {
-            for (words, value) in [
-                ("18 * 24", "432"),
-                ("1200 / 7", "171.43"),
-                ("139.95 + 119 + 12.99", "271.94"),
-                ("250 gbp in usd", ""),
-                ("90 chf in pln", ""),
-                ("20 usd in eur", ""),
-            ] {
-                habits.worked_out(words, value);
+            for words in ["250 gbp in usd", "90 chf in pln", "20 usd in eur"] {
+                habits.exchanged(words);
             }
             let now = Moment::now();
             #[cfg(windows)]
@@ -820,7 +813,7 @@ impl Around for Made {
         Some(Task::ready(true))
     }
     fn give(&self, _: String, _: String, _: String) {}
-    fn worked_out(&self, _: String, _: String) {}
+    fn was_exchanged(&self, _: String) {}
     fn find_picture(&self, _: &str, _: &mut App) -> Task<bool> {
         Task::ready(false)
     }
@@ -1106,6 +1099,7 @@ fn made_files(words: &str) -> zephium_system::files::Read {
         ("Documents/Work/Tasks for March.pdf", false, 2),
         ("Documents/Coast/Calendar of the tides.pdf", false, 2),
         ("Developer/ferry/clipboard", true, 1),
+        ("Boat/Lease for the boat.pdf", false, 3),
         (
             "Downloads/Annual report of the committee for the protection of historic tramways and funiculars, second revised edition with appendices.pdf",
             false,
@@ -1163,6 +1157,25 @@ impl Made {
                 .map(made_app)
                 .into()
         };
-        Computer::new(apps, running, Arc::new(made_files))
+        let mut computer = Computer::new(apps, running, Arc::new(made_files));
+        computer.document = made_document;
+        computer.home = Some("/Users/maya".into());
+        computer
     }
+}
+
+/// The upper part of a page on the desk stands for what is in a document, or
+/// an empty one where there is no desk.
+fn made_document(path: &std::path::Path, _: u32) -> Option<image::RgbaImage> {
+    if path.extension()? != "pdf" {
+        return None;
+    }
+    let Ok(desk) = std::env::var("ZEPHIUM_DESK") else {
+        return Some(image::RgbaImage::new(300, 400));
+    };
+    let desk = std::path::PathBuf::from(desk);
+    let page = image::open(desk.join("docs.png")).ok()?.to_rgba8();
+    let (wide, high) = (page.height() * 3 / 4, page.height());
+    let from = page.width() * 7 / 32;
+    Some(image::imageops::crop_imm(&page, from, 0, wide, high).to_image())
 }

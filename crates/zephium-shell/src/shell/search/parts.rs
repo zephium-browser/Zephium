@@ -13,7 +13,7 @@ use zephium_ui::parts::found::{
 use zephium_ui::sign::Sign;
 
 /// The least width of a mark that stands beside a name.
-const OWN: i32 = 56;
+pub(super) const OWN: i32 = 56;
 
 impl SearchLayer {
     pub(super) fn wall(&self) -> Option<&'static str> {
@@ -137,7 +137,8 @@ impl SearchLayer {
             note: figure.note.clone().into(),
             whose: Whose {
                 name: figure.note.clone().into(),
-                icon: figure.of.as_ref().and_then(|url| self.site_icon(url, None)),
+                icon: (figure.of.as_ref().and_then(|url| self.site_icon(url, None)))
+                    .or_else(|| self.named_icon(&figure.note)),
             },
             shelf: Shelf::default(),
             scale,
@@ -399,6 +400,7 @@ impl SearchLayer {
             Below::More(n) => (format!("{n} more"), Some(Sign::Down)),
             Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
             Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
+            Below::Rest => (String::new(), Some(Sign::More)),
             Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
             Below::Compare => {
                 let with = self.partner(self.card()).and_then(|with| {
@@ -516,8 +518,6 @@ impl SearchLayer {
         shelf: Shelf,
         scale: Scale,
     ) -> ClipCard {
-        let icon = self.site_icon(&clip.url, clip.icon.as_ref());
-        let known = (clip.site == "YouTube").then(|| self.icons.bundled("youtube.com"));
         ClipCard {
             title: clip.title.clone().into(),
             by: [Some(&clip.by), clip.when.as_ref()]
@@ -527,7 +527,7 @@ impl SearchLayer {
                 .collect(),
             length: clip.length.clone().unwrap_or_default().into(),
             picture,
-            icon: icon.or_else(|| known.flatten()),
+            icon: self.place_icon(&clip.site, &clip.url, clip.icon.as_ref()),
             site: clip.site.clone().into(),
             wide: 0.,
             shelf,
@@ -578,9 +578,12 @@ impl SearchLayer {
                 let offer = sheet.offers.get(i)?;
                 (offer.shop.clone(), regional(&offer.price))
             }
-            Beside::Added(_) | Beside::Wares | Beside::Clips | Beside::Voices | Beside::About => {
-                return None
-            }
+            Beside::Added(_)
+            | Beside::Wares
+            | Beside::Clips
+            | Beside::Voices
+            | Beside::About
+            | Beside::Near => return None,
         };
         Some(Short {
             words: words.into(),

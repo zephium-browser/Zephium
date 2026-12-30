@@ -334,3 +334,27 @@ fn a_change_among_many_leaves_the_others() {
         .iter()
         .all(|entry| entry.pinned == (entry.id == ids[20])));
 }
+
+#[test]
+fn what_is_brought_has_a_name_stays_and_comes_after_what_was_copied() {
+    let folder = tempfile::tempdir().unwrap();
+    let history = History::at(folder.path(), Arc::new(MadeUp::default()));
+    assert!(history.turn_on());
+    history.keep_at(text("just now"), now());
+    let own = |name: &str, short: &str, words: &str| (name.into(), short.into(), words.into());
+    let all = vec![
+        own("Address", ";a", "Harbour Street 12"),
+        own("Greeting", "", "just now"),
+        own("Key", "", "sk-proj-4fKq9ZtX2mVb7LsP0dRwYc1N8hUeJ3aG"),
+    ];
+    assert_eq!(history.bring(all), Some(2));
+    let list = history.list();
+    assert_eq!(heads(&list), ["just now", "Harbour Street 12"]);
+    assert!(list.iter().all(|one| one.pinned));
+    assert_eq!(list[1].called, Some(("Address".into(), ";a".into())));
+    // Copied again, it is still the same one and keeps its name.
+    history.keep_at(text("Harbour Street 12"), now() + 1);
+    let list = history.list();
+    assert_eq!(list[0].called, Some(("Address".into(), ";a".into())));
+    assert_eq!(list.len(), 2);
+}

@@ -26,7 +26,8 @@ use crate::shell::search::Mode;
 use crate::shell::{creature, view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
-const PRIVATE_HINT: &str = "Search or open";
+/// Where nobody is asked here: in a private window, and beside the open chat.
+const OPEN_HINT: &str = "Search or open";
 const ASK_HINT: &str = "Ask or hand over anything";
 const OFFLINE: &str = "The last search couldn’t connect. Check your connection.";
 const GOES_ON: &str = "Your search goes on once you answer";
@@ -83,7 +84,7 @@ impl Shell {
     fn shows(&self, cx: &gpui::App) -> Shows {
         if !self.field.open || self.field.folded {
             Shows::Nothing
-        } else if self.field.models.open {
+        } else if self.field.models.open && !self.field.models.beside {
             Shows::Models
         } else if matches!(
             self.field.rows.first().map(|r| &r.pick),
@@ -565,8 +566,8 @@ impl Shell {
             "what else?".into()
         } else if writes && self.agent_first() {
             ASK_HINT.into()
-        } else if self.store.link.private {
-            PRIVATE_HINT.into()
+        } else if self.store.link.private || self.aside_out() {
+            OPEN_HINT.into()
         } else {
             HINT.into()
         }
@@ -625,7 +626,7 @@ impl Shell {
             this.field.focus(window, cx);
             this.toggle_voice(window, cx);
         }));
-        let mut piece = piece.left(self.model_choice(short, cx));
+        let mut piece = piece.left(self.model_choice(false, short, cx));
         for along in self.along(short, cx) {
             piece = piece.right(along);
         }

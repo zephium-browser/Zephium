@@ -49,7 +49,7 @@ impl WorkModelClient for Script {
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
             // The first look at what was found is beside the conversation.
-            let looks = request.tools.is_empty() && request.max_output_tokens <= 256;
+            let looks = request.tools.is_empty() && request.max_output_tokens <= 640;
             let i = match looks {
                 true => 0,
                 false => self.0.fetch_add(1, Ordering::SeqCst),
@@ -327,6 +327,7 @@ async fn compare(runs: Runs) -> Result<()> {
         workspace: false,
         workflows: vec![],
         before: vec![],
+        aside: false,
         after: None,
     };
     let mut session = runs

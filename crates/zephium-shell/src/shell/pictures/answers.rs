@@ -1,8 +1,9 @@
 //! Answers to recorded pages, drawn by the product as it draws its own.
 //!
 //! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
-//! `asked.txt` and what they `said.txt`, which way it `leans.txt` on the way
-//! and what it `asks.txt` at the end, `answer.json` (its blocks) and `pages.json` (what was read),
+//! `asked.txt` and what they `said.txt`, what it `asks.txt` before it begins,
+//! with an answer on each line after the first, `answer.json` (its blocks) and
+//! `pages.json` (what was read),
 //! `N.img` for what page N looks like and, for the way to it, `run.json`: what
 //! was looked for and what was taken from each page. `ZEPHIUM_ANSWER` keeps those whose
 //! name contains it, and `film:writing` draws one while it is made.
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use zephium_canvas::model::Point;
-use zephium_host::cards::runs::{Block, Fate, Layout, Output, Part, Section, Source};
+use zephium_host::cards::runs::{Asks, Block, Fate, Layout, Output, Part, Section, Source};
 
 use zephium_ui::parts::Stand;
 
@@ -23,24 +24,23 @@ use super::Shots;
 use crate::media;
 use gpui::SharedString;
 
-struct Kept {
+pub(super) struct Kept {
     name: String,
-    view: AnswerView,
+    pub view: AnswerView,
     threads: Vec<SharedString>,
     hits: Vec<Hit>,
-    looks: Vec<(String, Arc<gpui::RenderImage>)>,
+    pub looks: Vec<(String, Arc<gpui::RenderImage>)>,
     blocks: Vec<Block>,
     pages: Vec<Source>,
     /// What they asked, and what they said on the way.
     theirs: String,
-    /// Which way it leaned before it wrote.
-    leans: Option<SharedString>,
+    asks: Option<Asks>,
 }
 
 /// How many of its blocks there are while it is written.
 const WRITTEN: usize = 3;
 
-fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
+pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     let read = |name: &str| std::fs::read(dir.join(name));
     let blocks: Vec<Block> = serde_json::from_slice(&read("answer.json")?)?;
     let pages: Vec<Source> = serde_json::from_slice(&read("pages.json")?)?;
@@ -137,14 +137,18 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             .and_then(|line| String::from_utf8(line).ok())
     };
     let mut layout = Layout::of(&blocks, &pages, &theirs);
-    if let Some(asks) = line("asks.txt") {
-        let asks = vec![zephium_host::cards::runs::Span::Plain(
-            asks.trim().to_owned(),
-        )];
-        layout.asks.get_or_insert(asks);
-    }
+    let asks = line("asks.txt").and_then(|asks| {
+        let mut lines = asks.lines().map(ToOwned::to_owned);
+        Some(Asks {
+            question: lines.next()?,
+            answers: lines.collect(),
+            said: None,
+        })
+    });
+    let told = asks.as_ref().map(|asks: &Asks| asks.question.clone());
+    layout.told = told.zip(line("said.txt").map(|said| said.trim().to_owned()));
     Ok(Kept {
-        leans: line("leans.txt").map(|line| line.trim().to_owned().into()),
+        asks,
         name: dir
             .file_name()
             .unwrap_or_default()
@@ -274,6 +278,8 @@ enum At {
     Reading,
     /// It asks before it opens a site as the person.
     Asking,
+    /// It has to know something from them first.
+    Asks,
     Writing,
     Done,
     /// The way there has been started.
@@ -295,14 +301,13 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     }
     let read = hits.iter().find(|h| h.fate == Fate::Reading);
     let read = format!("Reading {}", read.map_or("the pages", |h| h.site.as_ref()));
-    if at == At::Asking {
+    if matches!(at, At::Asking | At::Asks) {
         hits.clear();
     }
     let question = QuestionCard {
         hits,
-        early: None,
-        leans: None,
-        asks: None,
+        asks: kept.asks.clone().filter(|_| at == At::Asks),
+        given: None,
         threads: kept.threads.clone(),
         pages: vec![],
         shows: None,
@@ -323,6 +328,9 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
             remedies: vec![answer::Remedy::Continue],
         },
         At::Stopped | At::Cut => Now::Stopped("It stopped here.".into()),
+        At::Asks => Now::Asks(
+            (kept.asks.as_ref()).map_or_else(SharedString::default, |a| a.question.clone().into()),
+        ),
         _ => Now::Working(doing.clone()),
     };
     let mut view = kept.view.clone();
@@ -336,7 +344,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
         view.stands = answer::stands_as(match at {
             At::Cut => Layout::of(there, &kept.pages, &kept.theirs),
-            _ => Layout::so_far(there, &kept.pages, &kept.theirs, false),
+            _ => Layout::so_far(there, &kept.pages, &kept.theirs),
         });
     }
     s.answer_layer.update(cx, |l, cx| {
@@ -421,13 +429,11 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
         }
         let threads = kept.threads.clone();
         let words = kept.view.asked.clone();
-        let leans = kept.leans.clone().filter(|_| n == 1);
         shots.bench.update(|s, _, cx| {
             let question = QuestionCard {
                 hits,
-                early: None,
-                leans,
                 asks: None,
+                given: None,
                 threads,
                 pages: vec![],
                 shows: None,
@@ -445,7 +451,7 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
     view.blocks.truncate(WRITTEN);
     view.next = Some("Writing the answer".into());
     let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
-    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs, false));
+    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &kept.theirs));
     shots.bench.update(|s, w, cx| {
         let run = RunView {
             id: 1 + At::Writing as u64,
@@ -470,7 +476,7 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
 fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
     let name = kept.name.clone();
     let steps = std::fs::read(dir.join("steps.json"))?;
-    let steps: Vec<(bool, Vec<Block>)> = serde_json::from_slice(&steps)?;
+    let steps: Vec<Vec<Block>> = serde_json::from_slice(&steps)?;
     shots
         .bench
         .update(|s, w, cx| put(s, kept, At::Reading, w, cx))?;
@@ -481,17 +487,12 @@ fn fills(shots: &mut Shots, dir: &Path, kept: &mut Kept) -> anyhow::Result<()> {
         .update(|s, _, cx| s.face_question(Point::new(0., 0.), cx))?;
     shots.rest()?;
     let done = kept.view.clone();
-    for (n, (written, blocks)) in steps.iter().enumerate() {
+    for (n, blocks) in steps.iter().enumerate() {
         let mut view = kept.view.clone();
         view.blocks = drawn(blocks);
         view.road = None;
-        let layout = Layout::so_far(blocks, &kept.pages, &kept.theirs, *written);
-        let due = crate::shell::connect::agent::still_due(&layout);
-        view.next = Some(match (written, due) {
-            (false, _) => "Writing the answer".into(),
-            (true, Some(due)) => due,
-            (true, None) => "Checking the answer".into(),
-        });
+        view.next = Some("Writing the answer".into());
+        let layout = Layout::so_far(blocks, &kept.pages, &kept.theirs);
         view.stands = answer::stands_as(layout);
         shots.bench.update(|s, w, cx| {
             let run = RunView {
@@ -562,6 +563,7 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
         let states = [
             (At::Reading, "reading"),
             (At::Asking, "asking"),
+            (At::Asks, "asks"),
             (At::Writing, "writing"),
             (At::Failed, "failed"),
             (At::Stopped, "stopped"),
@@ -582,7 +584,9 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
                 .update(|s, w, cx| put(s, &mut kept, at, w, cx))?;
             shots.bench.settle(|_| true, |_| true)?;
             shots.rest()?;
-            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            if at != At::Asks {
+                shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            }
             // The agent's place is opened beside it, as a person does.
             if std::env::var_os("ZEPHIUM_ASIDE").is_some() {
                 shots.rest()?;

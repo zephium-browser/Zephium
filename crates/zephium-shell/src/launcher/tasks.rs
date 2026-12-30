@@ -1,4 +1,4 @@
-//! The person's tasks: the chosen one large, the others below it by day, one
+//! The person's tasks by day, with the week of the chosen one beside them: one
 //! more in ordinary words, ticked where it stands. They are the app's own,
 //! changed where it keeps them.
 
@@ -14,11 +14,11 @@ use zephium_core::product::{
 };
 use zephium_core::tasks::Date;
 use zephium_find::{Found, Named, Sources, Thing, What};
-use zephium_ui::parts::launcher::{Do, Row, Stage};
-use zephium_ui::parts::{ButtonKind, StandButton};
-use zephium_ui::tokens::{space, ActiveLook as _};
+use zephium_ui::parts::launcher::Row;
+use zephium_ui::parts::StandButton;
+use zephium_ui::tokens::{size, ActiveLook as _};
 
-use super::draw::keys;
+use super::draw::Page;
 use super::{today, At, Deed, Launcher, Was};
 use crate::shell::places::books::Desk as _;
 use crate::shell::places::planner::{day, stand, understood, Days};
@@ -46,7 +46,7 @@ pub(super) struct Tasks {
     level: Option<Level>,
     ticks: HashMap<ResourceId, Tick>,
     pub list: UniformListScrollHandle,
-    /// The one that was just written. It stands large, and no key means it.
+    /// The one that was just written. Its week is seen, and no key means it.
     fresh: Option<ResourceId>,
     /// The day that was pressed for the one that is still written.
     pub day: Option<Date>,
@@ -370,7 +370,7 @@ impl Launcher {
         .detach();
     }
 
-    /// It stands large at once. No key means it: Return pressed twice never
+    /// Its week is seen at once. No key means it: Return pressed twice never
     /// ticks what was only just written.
     fn added(&mut self, new: TaskSummary, cx: &mut Context<Self>) {
         let what = What::Task(new.id);
@@ -517,12 +517,19 @@ impl Launcher {
             this.more(window, cx);
         });
         let ticked = matches!(found.what, What::Task(id) if self.is_ticked(id));
+        let chosen = self.at == At::Row(i);
+        let does = if chosen {
+            self.deeds(&found, false, cx)
+        } else {
+            Vec::new()
+        };
         let row = Row::new(("task", i), found.name.clone())
             .lead(self.mark(&found, cx))
             .end(end)
             .keys(self.nth(i + 1))
             .over(ticked)
-            .chosen(self.at == At::Row(i))
+            .chosen(chosen)
+            .does(does)
             .on_more(more)
             .on_press(move |click, window, cx| {
                 let twice = click.click_count() > 1;
@@ -538,53 +545,21 @@ impl Launcher {
         Some(row.into_any_element())
     }
 
-    /// What stands large among them.
-    fn chosen_task(&mut self, cx: &mut Context<Self>) -> Stage {
-        if let Some(found) = self.chosen().cloned() {
-            let mut stage = self.large(&found, cx);
-            (stage.does, stage.more) = self.does_for(&found, cx);
-            if let What::Task(id) = found.what {
-                // Half of what is due is only put off, so that is a key too.
-                let later = self.deed_for(
-                    "do-later",
-                    "Tomorrow",
-                    keys("⇧↩", "Shift ↩"),
-                    cx,
-                    move |this, _, cx| this.put_off(id, cx),
-                );
-                stage.does.insert(1, later);
-            }
-            return stage;
-        }
-        let fresh = self.tasks.fresh;
-        let fresh = fresh.and_then(|id| self.rows.iter().find(|row| row.what == What::Task(id)));
-        if let Some(found) = fresh.cloned() {
-            let mut stage = self.large(&found, cx);
-            (stage.does, stage.more) = self.does_for(&found, cx);
-            // Return is for the next one, so none of them is filled.
-            for does in &mut stage.does {
-                *does = Do {
-                    kind: ButtonKind::Soft,
-                    keys: SharedString::default(),
-                    ..std::mem::replace(does, self.deed_for("", "", "", cx, |_, _, _| {}))
-                };
-            }
-            return stage;
-        }
-        let mut stage = self.large(
-            &Found::from(&Thing::new(What::NewTask(String::new()), "", 0.)),
-            cx,
-        );
-        stage.title = "New task".into();
-        stage
-    }
-
     /// All of them, or why there is none.
-    pub(super) fn tasks_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(none) = self.none_fits(cx).filter(|_| !self.tasks.is_new()) {
-            return self.nothing(none);
+    pub(super) fn tasks_page(&mut self, cx: &mut Context<Self>) -> Page {
+        if self.rows.is_empty() {
+            self.beside(None, cx);
+            let none = self.none_fits(cx).unwrap_or_default();
+            return self.nothing(none, cx);
         }
-        let stage = self.chosen_task(cx);
+        let fresh = self.tasks.fresh.map(What::Task);
+        let fresh = || {
+            self.rows
+                .iter()
+                .find(|row| Some(&row.what) == fresh.as_ref())
+        };
+        let looks = self.chosen().or_else(fresh).cloned();
+        let beside = self.beside(looks, cx);
         let list = uniform_list(
             "launcher-tasks",
             self.rows.len(),
@@ -595,9 +570,9 @@ impl Launcher {
             }),
         )
         .track_scroll(&self.tasks.list)
-        .size_full();
-        let list = div().flex_1().min_h_0().pb(space::s8()).child(list);
-        self.page(stage, list.into_any_element())
+        .size_full()
+        .p(size::launcher_in());
+        self.page(list, self.rows.len(), beside, cx)
     }
 
     /// Opens a note or a task large, in the window.

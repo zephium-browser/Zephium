@@ -364,7 +364,7 @@ impl OneStep {
     fn picture_size(&self, wide: f32, high: f32) -> Option<(f32, f32)> {
         let image = match &self.picture {
             Still::None => return None,
-            Still::Coming => return Some((wide, wide.min(high) * 0.75)),
+            Still::Coming | Still::Away => return Some((wide, wide.min(high) * 0.75)),
             Still::Ready { image, .. } => image.size(0),
         };
         let (w, h) = (image.width.0.max(1) as f32, image.height.0.max(1) as f32);
@@ -459,7 +459,7 @@ impl OneStep {
         // As wide as it is, and no wider than most are.
         let shape = match still {
             Still::None => None,
-            Still::Coming => Some(4. / 3.),
+            Still::Coming | Still::Away => Some(4. / 3.),
             Still::Ready { image, .. } => {
                 let size = image.size(0);
                 let shape = size.width.0.max(1) as f32 / size.height.0.max(1) as f32;

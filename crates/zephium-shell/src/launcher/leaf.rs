@@ -1,9 +1,9 @@
-//! The notes as they are drawn here: the chosen one large with how it begins,
-//! or one note with all the room to write in.
+//! The notes as they are drawn here: all of them with the words of the chosen
+//! one beside them, or one note with all the room to write in.
 
 use gpui::{
-    div, uniform_list, AnyElement, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _,
+    div, uniform_list, Context, InteractiveElement as _, IntoElement, ListState,
+    ParentElement as _, Pixels, Styled as _,
 };
 use zephium_find::What;
 use zephium_ui::parts::launcher::{buttons, Do, Row};
@@ -11,22 +11,39 @@ use zephium_ui::parts::{ButtonKind, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::copied::when;
-use super::draw::keys;
+use super::draw::{keys, Page};
 use super::{At, Launcher};
 use crate::shell::places::books::{note_width, Draws as _};
 
+/// A new note has room for so many lines before it grows.
+const LINES: f32 = 5.;
+
+/// How high the lines are with the room below them, once they were drawn.
+fn tall(list: &ListState) -> Option<Pixels> {
+    let last = list.item_count().checked_sub(1)?;
+    let seen = list.viewport_bounds();
+    if seen.size.height <= Pixels::ZERO {
+        return None;
+    }
+    // One that wasn't measured lies further down than there is room.
+    let Some(last) = list.bounds_for_item(last) else {
+        return Some(size::launcher_piece());
+    };
+    Some(last.bottom() - seen.top() - list.scroll_px_offset_for_scrollbar().y)
+}
+
 impl Launcher {
     /// All of them, one with all the room, or why there is none.
-    pub(super) fn notes_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn notes_page(&mut self, cx: &mut Context<Self>) -> Page {
         if self.notes.is_wide() {
             self.know_pages(cx);
             return self.leaf(cx);
         }
-        let Some(found) = self.chosen().or(self.rows.first()).cloned() else {
-            return self.nothing(self.none_fits(cx).unwrap_or_default());
-        };
-        let mut stage = self.large(&found, cx);
-        (stage.does, stage.more) = self.does_for(&found, cx);
+        if self.rows.is_empty() {
+            return self.nothing(self.none_fits(cx).unwrap_or_default(), cx);
+        }
+        let chosen = self.chosen().cloned();
+        let beside = self.beside(chosen, cx);
         let list = uniform_list(
             "launcher-notes",
             self.rows.len(),
@@ -37,9 +54,9 @@ impl Launcher {
             }),
         )
         .track_scroll(&self.notes.list)
-        .size_full();
-        let list = div().flex_1().min_h_0().pb(space::s8()).child(list);
-        self.page(stage, list.into_any_element())
+        .size_full()
+        .p(size::launcher_in());
+        self.page(list, self.rows.len(), beside, cx)
     }
 
     /// Words with all the room, on the line where every word here begins.
@@ -55,20 +72,31 @@ impl Launcher {
     }
 
     /// The note itself. A press below its last line goes on writing.
-    fn leaf(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn leaf(&mut self, cx: &mut Context<Self>) -> Page {
         let look = cx.look();
         let list = self.notes.note.list();
         let last = list.as_ref().map_or(0, |list| list.item_count());
+        let own = list.as_ref().and_then(tall);
+        let (this, measured) = (cx.weak_entity(), list.clone());
         let words = div()
             .flex_1()
             .min_h_0()
             .children(self.note_lines(gpui::px(0.), cx))
+            .on_children_prepainted(move |_, _, cx| {
+                let now = measured.as_ref().and_then(tall);
+                if now != own {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, press: &gpui::MouseDownEvent, window, cx| {
                     let end = list.as_ref().and_then(|list| {
                         let last = list.bounds_for_item(last.checked_sub(1)?)?;
-                        Some(last.bottom())
+                        Some(last.bottom() + size::launcher_edge())
                     });
                     if end.is_some_and(|end| press.position.y >= end) {
                         // The press itself would take the keys away again.
@@ -112,11 +140,18 @@ impl Launcher {
                         .child("Saved as you write"),
                 ),
         };
-        div()
+        // As high as its lines are, and never too small to begin one.
+        let around = size::launcher_edge() * 2. + space::s12() + size::control_l();
+        let high = match own {
+            Some(own) => own.max(text::reading().line * LINES) + around,
+            None => self.foot.told().max(text::reading().line * LINES + around),
+        };
+        let high = high.min(size::launcher_piece());
+        let page = div()
             .flex()
             .flex_col()
-            .size_full()
-            .pt(size::launcher_edge())
+            .w_full()
+            .h(high)
             .pb(size::launcher_edge())
             .gap(space::s12())
             .step(text::body())
@@ -132,11 +167,11 @@ impl Launcher {
                     .gap(space::s16())
                     .pl(size::launcher_words())
                     .pr(size::launcher_edge()),
-            )
-            .into_any_element()
+            );
+        (page.into_any_element(), high)
     }
 
-    /// One of the list. A press shows it large, two write in it.
+    /// One of the list. A press shows it, two write in it.
     fn note_row(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
         let found = self.rows.get(i)?.clone();
         let (name, about, end) = match &found.what {
@@ -154,13 +189,20 @@ impl Launcher {
             this.more(window, cx);
         });
         let mark = self.mark(&found, cx);
+        let chosen = self.at == At::Row(i);
+        let does = if chosen {
+            self.deeds(&found, false, cx)
+        } else {
+            Vec::new()
+        };
         Some(
             Row::new(("note", i), name)
-                .about(about.unwrap_or_default())
+                .about(about.filter(|_| !chosen).unwrap_or_default())
                 .lead(mark)
                 .end(end.map(IntoElement::into_any_element))
                 .keys(self.nth(i + 1))
-                .chosen(self.at == At::Row(i))
+                .chosen(chosen)
+                .does(does)
                 .on_more(more)
                 .on_press(move |click, window, cx| {
                     let twice = click.click_count() > 1;

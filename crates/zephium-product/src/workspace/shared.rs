@@ -34,8 +34,20 @@ const SAME: &[(&str, Name)] = &[
 ];
 const ONLY_OURS: &[(&str, &str)] = &[
     (
+        "look_here",
+        "their history, notes and tasks go to no other program at once",
+    ),
+    (
+        "do_here",
+        "only what the person says in the app itself moves and deletes what is theirs",
+    ),
+    (
         "ask_person",
         "another program asks where the person talks to it",
+    ),
+    (
+        "tell_work",
+        "what the person says to another program never reaches our agent",
     ),
     ("aim", "what it sets out for itself"),
     ("lean", "it speaks to the person about its own answer"),
@@ -101,14 +113,15 @@ fn both_sides_have_each_ability_or_a_reason() {
         },
     };
     let everything = model::Offered {
+        hands: true,
         pages: 1,
         results: true,
         unnamed: true,
         memories: true,
+        others: true,
         acts: true,
         last: false,
         stronger: false,
-        unasked: true,
     };
     let request = Request {
         words: "Buy it".into(),
@@ -119,9 +132,17 @@ fn both_sides_have_each_ability_or_a_reason() {
         workflows: vec![zephium_core::ids::ResourceId::generate()],
         before: vec![],
         after: None,
+        aside: false,
     };
     let (_, turn) = model::turn(&lead, vec![], &everything, &request);
-    let ours: Vec<_> = turn.tools.iter().map(|t| t.name.as_str()).collect();
+    // Without their things in hand a note is a tool of its own.
+    let without = model::Offered {
+        hands: false,
+        ..everything
+    };
+    let (_, apart) = model::turn(&lead, vec![], &without, &request);
+    let all = turn.tools.iter().chain(&apart.tools);
+    let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
     for tool in &ours {
         assert!(
             SAME.iter().any(|(name, _)| name == tool)

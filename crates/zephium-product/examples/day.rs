@@ -347,6 +347,7 @@ async fn main() -> Result<(), Error> {
             spec,
             "Animate a short intro".into(),
             vec![Selected {
+                words: None,
                 card: note,
                 changed: script.changed,
                 quote: None,

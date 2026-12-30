@@ -11,9 +11,11 @@ use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
 /// Where the parts of a window stand. What the window draws and what the
 /// system draws for it are both fed from here.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub window: Size<Pixels>,
+    /// How wide the sidebar is.
+    pub card: Pixels,
     /// Where the system's buttons end, where they stand at the left.
     pub corner: Option<Pixels>,
     /// How far the sidebar has come out, and how much room it keeps for
@@ -23,6 +25,20 @@ pub struct Layout {
     /// How much room the agent has, and how far its place has come out.
     pub agent: f32,
     pub aside: f32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            window: Size::default(),
+            card: size::card(),
+            corner: None,
+            out: 0.,
+            kept: 0.,
+            agent: 0.,
+            aside: 0.,
+        }
+    }
 }
 
 impl Layout {
@@ -39,7 +55,7 @@ impl Layout {
     }
 
     fn between(&self, side: f32, agent: f32) -> Bounds<Pixels> {
-        let left = size::tools() + (size::card() + size::rim()) * side;
+        let left = size::tools() + (self.card + size::rim()) * side;
         let right = size::rim() + (size::agent() + size::rim()) * agent;
         Bounds::from_corners(
             point(left.round(), size::rim()),

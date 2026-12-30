@@ -1,7 +1,7 @@
 //! What a card looks like on the canvas: the library's cards, drawn straight
 //! onto the window so that hundreds of them move as one.
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{
     div, fill, point, px, size as area, AnyElement, App, Bounds, Context, Corners, FontWeight,
@@ -43,8 +43,52 @@ const LINES: usize = 6;
 pub struct NotePreview {
     heading: bool,
     lines: Arc<[SharedString]>,
+    /// Its lines in the rows they need, for the width they were broken at.
+    rows: Rc<RefCell<Option<(Pixels, Rows)>>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub text: SharedString,
+}
+
+/// Each row, and whether something of its own begins with it.
+type Rows = Rc<[(SharedString, bool)]>;
+
+impl NotePreview {
+    /// They break at the same words from near and from far, and are measured
+    /// once.
+    fn rows(&self, room: Pixels, cx: &App) -> Rows {
+        const MOST: usize = 24;
+        let mut kept = self.rows.borrow_mut();
+        if let Some((at, rows)) = kept.as_ref()
+            && (*at - room).abs() < px(1.)
+        {
+            return rows.clone();
+        }
+        let body = text::reading();
+        let mut font = gpui::font(text::family());
+        font.weight = FontWeight(body.weight);
+        let mut wrapper = cx.text_system().line_wrapper(font, body.size);
+        let mut rows = vec![];
+        let mut long = false;
+        for line in self.lines.iter() {
+            let whole = [gpui::LineFragment::text(line)];
+            let ends = wrapper.wrap_line(&whole, room, Default::default());
+            let ends: Vec<_> = ends.map(|end| end.ix).take(MOST).collect();
+            let apart = !rows.is_empty() && (long || !ends.is_empty());
+            long = !ends.is_empty();
+            let mut from = 0;
+            for end in ends.into_iter().chain([line.len()]) {
+                let words = line[from..end].trim().to_owned();
+                rows.push((words.into(), apart && from == 0));
+                from = end;
+            }
+            if rows.len() >= MOST {
+                break;
+            }
+        }
+        let rows = Rows::from(rows);
+        *kept = Some((room, rows.clone()));
+        rows
+    }
 }
 
 impl From<&SharedString> for NotePreview {
@@ -68,6 +112,7 @@ impl From<&SharedString> for NotePreview {
         Self {
             heading: text.starts_with("# "),
             lines,
+            rows: Rc::default(),
             #[cfg(all(debug_assertions, feature = "check-app"))]
             text: text.clone(),
         }
@@ -167,6 +212,58 @@ impl Plan {
     }
     fn mark(&self) -> Pixels {
         (size::mark() * self.near).clamp(least_text(), size::mark())
+    }
+}
+
+/// A page as its card shows it, for the way there and back.
+#[derive(Clone)]
+pub(in crate::shell) struct Seen {
+    title: SharedString,
+    unseen: Unseen,
+    loads: bool,
+    pub picture: Option<Arc<RenderImage>>,
+}
+
+impl Seen {
+    pub fn of(id: CardId, board: &Board) -> Option<Self> {
+        let face = board.faces.get(&id)?;
+        Some(Self {
+            title: face.title.clone(),
+            unseen: Unseen::of(board, id, face),
+            loads: board.loading.contains(&id),
+            picture: board.media.picture(id),
+        })
+    }
+
+    /// The same as its card, in a place of any size.
+    pub fn paint(self, at: Bounds<Pixels>, near: f32, look: &Look, w: &mut Window, cx: &mut App) {
+        let plan = Plan::at(at, near, 0., 1. / w.scale_factor());
+        if plan.named {
+            let (x, middle, side) = (plan.card.left() + plan.ends(), plan.middle(), plan.mark());
+            let place = Bounds::new(point(x, middle - side / 2.), area(side, side));
+            match self.unseen.icon.clone() {
+                // Its card says that it loads, which is not told on the way.
+                _ if self.loads => {}
+                Some(icon) => site_mark(icon, place, w),
+                None => Sign::Page.paint(x, middle, side, look.ink.secondary, w, cx),
+            }
+            let x = x + side + space::s8() * near.max(0.7);
+            Words {
+                words: self.title,
+                at: (x, middle),
+                size: plan.text(text::small()),
+                weight: FontWeight::NORMAL,
+                ink: look.ink.primary,
+                room: (plan.card.right() - plan.ends() - x).max(px(0.)),
+            }
+            .paint(w, cx);
+        }
+        match self.picture {
+            Some(picture) => {
+                paint::cover(w, plan.pane, Corners::all(plan.pane_corner), picture);
+            }
+            None => (self.unseen).paint(plan.pane, plan.pane_corner, near, look, w, cx),
+        }
     }
 }
 
@@ -310,6 +407,7 @@ fn name(
 
 /// A page of which there is no picture yet: its site's icon on the site's
 /// colour, or the first letter of the site.
+#[derive(Clone)]
 pub(super) struct Unseen {
     pdf: bool,
     icon: Option<Arc<RenderImage>>,
@@ -377,13 +475,18 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     } else {
         text::reading()
     };
-    let size = plan.text(title);
-    // At overview scale even the first line can fall outside the card.
-    // Avoid measuring a title that cannot fit or painting over the next row.
-    if room < size || plan.card.top() + pad + title.line * (size / title.size) > foot {
+    let high = plan.card.size.height;
+    // One of a single line is as low as that line. From afar its name stands in
+    // the middle and gives up a little of its size before it goes.
+    let size = plan.text(title).min(high * 0.75);
+    if room < size || size < least_line() {
         return;
     }
-    let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
+    let line = title.line * (size / title.size);
+    let mut y = match pad * 2. + line > high {
+        true => plan.card.center().y,
+        false => plan.card.top() + pad + line / 2.,
+    };
     Words {
         words: face.title.clone(),
         at: (x, y),
@@ -396,14 +499,32 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     y += title.line * (size / title.size) / 2. + space::s6() * plan.near;
     let body = text::reading();
     let (size, high) = (body.size * plan.near, body.line * plan.near);
-    for words in face.body.iter().flat_map(|preview| preview.lines.iter()) {
+    // A little less than there is, for letters are not the same width at
+    // every size.
+    let across = room / plan.near.max(0.01) * 0.97;
+    let rows = face.body.as_ref().map(|body| body.rows(across, cx));
+    let rows = rows.as_deref().unwrap_or_default();
+    let gap = space::s6() * plan.near;
+    for (i, (words, apart)) in rows.iter().enumerate() {
+        if *apart {
+            y += gap;
+        }
         if y + high > foot {
             break;
         }
         let middle = y + high / 2.;
+        let next = rows.get(i + 1);
+        let last = next.is_some_and(|(_, apart)| {
+            let gap = if *apart { gap } else { px(0.) };
+            y + high + gap + high > foot
+        });
+        let words = match last {
+            true => format!("{}…", words.trim_end_matches(['.', ',', ':', ';'])).into(),
+            false => words.clone(),
+        };
         if size >= least_line() {
             Words {
-                words: words.clone(),
+                words,
                 at: (x, middle),
                 size,
                 weight: FontWeight(body.weight),
@@ -570,9 +691,11 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let loads = face.kind == Kind::Page && board.loading.contains(&id);
     let run = board.runs.get(&id);
     let used = board.in_use == Some(id);
+    // One beside its search is used as it is.
+    let beside = board.seated.iter().any(|(card, _)| *card == id);
     let tools = face.kind == Kind::Page
         && plan.head >= size::badge()
-        && (used || frame.over && run.is_none());
+        && (used && !beside || frame.over && run.is_none());
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
     let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
     let devices = board.devices.get(&id);
@@ -643,7 +766,10 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
             let ground = div().flex_none().bg(look.tone.raised).pl(space::s8());
             ground.child(MakerMark::new(*maker).size(plan.mark()))
         }))
-        .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
+        .children(tools.then(|| {
+            let used = (!beside).then_some(used);
+            tools_for(id, used, plan.head, board, &look)
+        }))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);
             div()
@@ -689,7 +815,13 @@ fn identical_device_marks_on_different_cards_have_distinct_parents() {
 }
 
 /// Using the page where it lies, or opening it whole.
-fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -> impl IntoElement {
+fn tools_for(
+    id: CardId,
+    used: Option<bool>,
+    high: Pixels,
+    board: &Board,
+    look: &Look,
+) -> impl IntoElement {
     let on = |act: fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>)| {
         let shell = board.shell.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -706,15 +838,15 @@ fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -
         // The card's name goes on under it.
         .bg(look.tone.raised)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
+        .children(used.map(|used| {
             Button::new("use", if used { "Done" } else { "Use here" })
                 .kind(ButtonKind::Bare)
                 .size(ButtonSize::Small)
                 .on_press(on(|this, id, window, cx| {
                     let used = this.board.borrow().in_use == Some(id);
                     this.use_here((!used).then_some(id), window, cx)
-                })),
-        )
+                }))
+        }))
         .child(
             Button::icon("open", Sign::Whole, "Open")
                 .size(ButtonSize::Small)

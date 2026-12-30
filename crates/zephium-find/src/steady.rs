@@ -5,7 +5,7 @@ use crate::{Found, What};
 
 /// So much better something has to be to take the first place from what is
 /// there. Less than this is a matter of taste.
-const BETTER: f32 = 14.;
+pub(crate) const BETTER: f32 = 10.;
 
 fn same(a: &Found, b: &Found) -> bool {
     match (&a.what, &b.what) {

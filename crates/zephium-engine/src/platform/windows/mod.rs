@@ -1204,6 +1204,10 @@ impl BrowserProcess {
         if !self.has_exited() || !leftover_processes::children_gone(self.id, &self.handle) {
             return None;
         }
+        self.normal_exit()
+    }
+
+    fn normal_exit(&self) -> Option<bool> {
         let mut code = 0;
         // SAFETY: this is the same retained process handle with query access.
         unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.ok()?;
@@ -1587,7 +1591,9 @@ impl BrowserProcessExitProof {
         let data = self.shared.data.lock().unwrap_or_else(|p| p.into_inner());
         match data.state {
             BrowserProcessExitProofState::Invalid => None,
-            BrowserProcessExitProofState::Exited => Some(!data.failed && !data.forced),
+            BrowserProcessExitProofState::Exited => {
+                Some(!data.failed && !data.forced && data.drained_cleanly != Some(false))
+            }
             BrowserProcessExitProofState::Pending => {
                 data.drained_cleanly.map(|clean| clean && !data.forced)
             }
@@ -2128,7 +2134,7 @@ fn spawn_erasure(
                     completion.deadline,
                     completion.private_window,
                     |deadline| {
-                        obligation.wait_for_group(deadline)
+                        obligation.wait_for_group(deadline, || obligation.poll_group(None))
                             && obligation.process.wait_for_exit(deadline)
                             && (!completion.private_window
                                 || obligation.process.wait_for_children(deadline))
@@ -2326,7 +2332,10 @@ impl BrowserProcessShutdownObligation {
         })
     }
 
-    fn poll_group(&self) -> Option<bool> {
+    fn poll_group(
+        &self,
+        children: Option<&mut leftover_processes::ShutdownChildren>,
+    ) -> Option<bool> {
         let proof = &self.exit_proof;
         {
             let data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
@@ -2339,20 +2348,31 @@ impl BrowserProcessShutdownObligation {
                 BrowserProcessExitProofState::Pending => {}
             }
         }
-        let clean = self.process.drained_without_event()?;
+        let clean = if let Some(children) = children {
+            if !self.process.has_exited() || !children.drained(&self.process) {
+                return None;
+            }
+            self.process.normal_exit()?
+        } else {
+            self.process.drained_without_event()?
+        };
         // The event may have arrived during enumeration. It remains
         // authoritative, including a failed or malformed callback.
         let mut data = proof.shared.data.lock().unwrap_or_else(|p| p.into_inner());
-        if data.state == BrowserProcessExitProofState::Pending {
+        if data.state == BrowserProcessExitProofState::Pending || !clean {
             data.drained_cleanly = Some(clean);
         }
         Some(data.state != BrowserProcessExitProofState::Invalid)
     }
 
-    fn wait_for_group(&self, deadline: std::time::Instant) -> bool {
+    fn wait_for_group(
+        &self,
+        deadline: std::time::Instant,
+        mut poll: impl FnMut() -> Option<bool>,
+    ) -> bool {
         use std::time::{Duration, Instant};
         loop {
-            if let Some(proven) = self.poll_group() {
+            if let Some(proven) = poll() {
                 return proven;
             }
             let now = Instant::now();
@@ -2367,17 +2387,97 @@ impl BrowserProcessShutdownObligation {
     }
 }
 
+/// The desktop owns this until a window returns or quit takes over. The
+/// queued close and the desktop compete for the same one-shot admission.
+pub struct WindowlessRelease {
+    pending: std::sync::atomic::AtomicBool,
+    pub(crate) wait: Option<WindowlessWait>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WindowlessWait(Arc<OwnedHandle>);
+
+impl Default for WindowlessRelease {
+    fn default() -> Self {
+        use windows::Win32::System::Threading::CreateEventW;
+        // SAFETY: unnamed manual-reset event, no inherited handles or pointers.
+        let event = unsafe { CreateEventW(None, true, false, None) }.ok();
+        Self {
+            pending: true.into(),
+            // SAFETY: take unique ownership of the new event before sharing it.
+            wait: event
+                .map(|h| WindowlessWait(Arc::new(unsafe { OwnedHandle::from_raw_handle(h.0) }))),
+        }
+    }
+}
+
+impl WindowlessRelease {
+    pub fn take_pending(&self) -> bool {
+        self.pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+impl Drop for WindowlessRelease {
+    fn drop(&mut self) {
+        if let Some(wait) = &self.wait {
+            // SAFETY: the worker holds its own reference until the wait ends.
+            let _ = unsafe {
+                windows::Win32::System::Threading::SetEvent(HANDLE(wait.0.as_raw_handle()))
+            };
+        }
+    }
+}
+
+impl WindowlessWait {
+    pub(crate) fn cancelled(&self) -> bool {
+        // SAFETY: the event stays owned through this nonblocking check.
+        unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), 0) != WAIT_TIMEOUT }
+    }
+}
+
+/// Closing the last workspace leaves the observers on the STA. This wait
+/// must never manufacture terminal exit evidence for a reusable environment.
+pub(crate) fn wait_while_windowless(
+    groups: Vec<BrowserProcessShutdownObligation>,
+    current: WindowlessWait,
+) {
+    if groups.is_empty() || current.cancelled() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("zephium-idle-pages".into())
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let deadline = start + std::time::Duration::from_secs(20);
+            let watches = leftover_processes::watch_children(&groups);
+            let mut priority =
+                leftover_processes::DrainPriority::new(start, deadline, Some(current));
+            priority.wait(&groups, &watches);
+        });
+}
+
 /// Prove every retained environment's complete runtime group has exited using
 /// one global bound. A shutdown timeout is unclean and must not be followed by
 /// private-UDF deletion in this process.
 pub(crate) fn wait_for_browser_process_shutdown(
     obligations: Vec<BrowserProcessShutdownObligation>,
     timeout: std::time::Duration,
+    controllers_closed: bool,
     waiting_for_handles: impl FnOnce(),
 ) -> (bool, bool) {
-    let deadline = std::time::Instant::now() + timeout;
-    for obligation in &obligations {
-        let proven = obligation.wait_for_group(deadline);
+    let start = std::time::Instant::now();
+    let deadline = start + timeout;
+    let mut watches = leftover_processes::watch_children(&obligations);
+    let mut priority = leftover_processes::DrainPriority::new(start, deadline, None);
+    if !controllers_closed {
+        priority.disable();
+    }
+    for (index, obligation) in obligations.iter().enumerate() {
+        let proven = obligation.wait_for_group(deadline, || {
+            priority.refresh(&obligations, &watches);
+            obligation.poll_group(Some(&mut watches[index]))
+        });
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         cookie_storage_diagnostic::shutdown_wait(
             obligation.process.id(),
@@ -2390,10 +2490,7 @@ pub(crate) fn wait_for_browser_process_shutdown(
         }
     }
     waiting_for_handles();
-    if !obligations
-        .iter()
-        .all(|o| o.process.wait_for_exit(deadline))
-    {
+    if !priority.wait(&obligations, &watches) {
         return (false, false);
     }
     let mut clean = true;
@@ -2934,6 +3031,19 @@ mod process_exit_tests {
     }
 
     #[test]
+    fn a_late_normal_event_cannot_clear_a_failed_exit_code() {
+        let proof = proof(41);
+        proof.shared.data.lock().unwrap().drained_cleanly = Some(false);
+        proof.record(BrowserProcessExitEvent::Exited {
+            expected_process_id: 41,
+            generation: proof.generation(),
+            observed_process_id: 41,
+            failed: false,
+        });
+        assert_eq!(proof.drain_result(), Some(false));
+    }
+
+    #[test]
     fn a_matching_exit_event_cannot_release_an_unsignalled_browser() {
         let id = std::process::id();
         let process = open_browser_process(id).unwrap();
@@ -2946,7 +3056,12 @@ mod process_exit_tests {
         });
         let obligation = BrowserProcessShutdownObligation::new(process, proof).unwrap();
         assert_eq!(
-            wait_for_browser_process_shutdown(vec![obligation], std::time::Duration::ZERO, || {}),
+            wait_for_browser_process_shutdown(
+                vec![obligation],
+                std::time::Duration::ZERO,
+                true,
+                || {}
+            ),
             (false, false)
         );
     }
@@ -2982,7 +3097,12 @@ mod process_exit_tests {
         // Shared ownership does not prove exit or turn a pending Environment5
         // registration into a clean zero-obligation shutdown.
         assert_eq!(
-            wait_for_browser_process_shutdown(vec![shutdown], std::time::Duration::ZERO, || {}),
+            wait_for_browser_process_shutdown(
+                vec![shutdown],
+                std::time::Duration::ZERO,
+                true,
+                || {}
+            ),
             (false, false)
         );
     }

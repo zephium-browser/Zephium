@@ -93,6 +93,7 @@ impl Edit<'_> {
         owner: Owner,
         title: String,
         cards: Vec<CardId>,
+        aside: bool,
     ) -> Result<()> {
         require(owner != Owner::Person && bounded(&title, 1024))?;
         self.validate_owner(owner)?;
@@ -112,10 +113,22 @@ impl Edit<'_> {
         } else {
             None
         };
-        self.db.execute("INSERT INTO runs(id,title,workflow,context,state,started,changed) VALUES(?1,?2,?3,?4,'running',?5,?6)",
-            params![id.to_string(),title,workflow,json(&context)?,self.now,self.next])?;
+        self.db.execute("INSERT INTO runs(id,title,workflow,context,state,started,changed)
+            VALUES(?1,?2,?3,CASE WHEN ?7 THEN json_set(?4,'$.aside',json('true')) ELSE ?4 END,'running',?5,?6)",
+            params![id.to_string(),title,workflow,json(&context)?,self.now,self.next,aside])?;
         self.changes.push(Change::Task(id));
         self.touch(w)
+    }
+
+    pub(super) fn place_talk(&mut self, id: ResourceId) -> Result<()> {
+        found(
+            self.db.execute(
+                "UPDATE runs SET context=json_remove(context,'$.aside'),changed=?2 WHERE id=?1",
+                params![id.to_string(), self.next],
+            )? == 1,
+        )?;
+        self.changes.push(Change::Task(id));
+        Ok(())
     }
 
     pub(super) fn set_run(
@@ -265,7 +278,7 @@ impl Edit<'_> {
         }
         found(
             db.execute(
-                "UPDATE runs SET state=?2,result=?3,finished=?4,review=?5,changed=?6 WHERE id=?1",
+                "UPDATE runs SET state=?2,result=?3,finished=?4,review=?5 AND context ->> '$.aside' IS NULL,changed=?6 WHERE id=?1",
                 params![
                     id.to_string(),
                     tag(state)?,

@@ -283,7 +283,8 @@ impl Shell {
     pub fn save_camera(&self, cx: &gpui::App) {
         let product = &self.store;
         let canvas = self.canvas.read(cx);
-        let camera = canvas.home().unwrap_or_else(|| canvas.camera());
+        // On its way somewhere, that is where they are to find it again.
+        let camera = canvas.heading();
         let value = m::Camera {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
@@ -325,6 +326,7 @@ impl Shell {
                 }
             }
         }));
+        self.take_orders(window, cx);
         let startup = if self.store.launching && !self.store.link.private {
             self.store.state.settings.value.value(Preference::Startup)
         } else {
@@ -464,6 +466,7 @@ impl Shell {
         let waiting = self.finish_tasks(cx);
         let starting = self.starting_task();
         self.updates.take();
+        self.orders.take();
         self._subs.clear();
         self.details_at_rest.take();
         self.captures.clear();
@@ -573,6 +576,9 @@ impl Shell {
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
+            if before.value(Preference::Width) != now.value(Preference::Width) {
+                self.read_width(&now.value(Preference::Width), cx);
+            }
             if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
                 self.follow_kept(cx);
             }
@@ -642,6 +648,7 @@ impl Shell {
         }
         if canvas || rollback {
             self.canvas_changed(&old.canvas, window, cx);
+            self.comes_to_stand(cx);
         }
         let runs = apply(&self.models.runs, &frame.runs, cx);
         if places
@@ -759,10 +766,11 @@ impl Shell {
             }
         }
         if let Some(id) = reveal
-            && let Some(card) = self.card(id)
+            && let Some(card) = self.card(id).cloned()
+            && !self.opened_at_work(&card, cx)
         {
-            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(card));
-            if self.read_for_answer(card) {
+            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(&card));
+            if self.read_for_answer(&card) {
                 // It is read where the question stands, and the view stays.
             } else if of_run {
                 self.follow_card(rect, cx);
@@ -790,6 +798,7 @@ impl Shell {
         } else if self.place == Place::Canvas {
             self.come_in(cx);
         }
+        self.settles(window, cx);
     }
     pub(super) fn result_saved(
         &mut self,

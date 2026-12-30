@@ -1,16 +1,17 @@
+-- What is said in the chat is no work of anyone and stands in none of these.
 -- Keep space-scoped workflow definitions out of the profile-wide rows.
 WITH finished AS (
     SELECT id, changed FROM runs WHERE state='done' AND review=1
     ORDER BY changed DESC,id DESC LIMIT 20
 ), waiting AS (
-    SELECT id, changed FROM runs WHERE state='needs_you'
+    SELECT id, changed FROM runs WHERE state='needs_you' AND context ->> '$.aside' IS NULL
     ORDER BY changed DESC,id DESC LIMIT 20
 ), recent AS (
     SELECT * FROM finished UNION ALL SELECT * FROM waiting
 ), history AS (
     SELECT r.id,r.title,r.state,r.context,1 AS run,r.review
     FROM runs r LEFT JOIN workflows f ON f.id=r.workflow
-    WHERE r.review=0 AND r.state<>'needs_you' AND (r.workflow IS NULL OR f.space=?1)
+    WHERE r.review=0 AND r.state<>'needs_you' AND r.context ->> '$.aside' IS NULL AND (r.workflow IS NULL OR f.space=?1)
     ORDER BY r.id DESC LIMIT 1000
 ), planned AS (
     SELECT id FROM user_resources INDEXED BY planner_today WHERE kind='task' AND task_unreadable=0 AND trashed=0

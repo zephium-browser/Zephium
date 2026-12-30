@@ -181,7 +181,7 @@ impl RenderOnce for Strip {
                                         .flex()
                                         .items_center()
                                         .gap(s.of(space::s6()))
-                                        .child(site_mark(shot.icon, &shot.site, 13., &look, s))
+                                        .child(site_mark(shot.icon, 13., &look, s))
                                         .child(words(
                                             shot.says,
                                             text::small(),

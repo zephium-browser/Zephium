@@ -319,6 +319,31 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
 }
 
 #[tokio::test]
+async fn a_tab_of_films_says_where_each_is_and_who_made_it() {
+    let found = read(
+        Google,
+        "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+        Request::new("coast", Mode::Everything),
+    );
+    let tab = HiddenPage {
+        engine: Google,
+        reader: &Page(
+            "<main><article><h2><a href='/goto?url=CAESone' data-result-duration='24:37' \
+             data-result-kind='video' data-result-line='YouTube · Shore Films · 2 months ago'>\
+             The coast in 24 minutes</a></h2></article></main>",
+        ),
+    };
+    let (all, _) = tab
+        .spread(&found.await.unwrap(), Kind::Video)
+        .await
+        .unwrap();
+    let clip = all.pieces[0].clip.as_ref().unwrap();
+    assert_eq!((&*clip.site, &*clip.by), ("YouTube", "Shore Films"));
+    assert_eq!(clip.when.as_deref(), Some("2 months ago"));
+    assert_eq!(clip.length.as_deref(), Some("24:37"));
+}
+
+#[tokio::test]
 async fn pages_keep_the_engines_order_and_say_when_they_were_written() {
     let found = read(
         Google,

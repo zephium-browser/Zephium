@@ -10,6 +10,7 @@ watch-check = []
 
 [dependencies]
 tempfile.workspace = true
+ignore = "=0.4.35"
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 zephium-core.workspace = true
 zephium-control.workspace = true

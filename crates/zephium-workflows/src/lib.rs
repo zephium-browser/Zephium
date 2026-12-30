@@ -8,7 +8,7 @@ mod run;
 mod schedule;
 
 pub use capture::{Grab, Value};
-pub use native::{Actions, Browser, Shown};
+pub use native::{Actions, Browser, Opened, Shown};
 pub use record::{Draft, PickChange, Picker, Preview, Recording};
 pub use run::{Approval, Decision, Outcome, Pause, Runner};
 pub use schedule::Clock;

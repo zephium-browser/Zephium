@@ -118,7 +118,7 @@ impl Shell {
     }
 
     /// The name of any workspace, as the sidebar says it.
-    fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
+    pub(in crate::shell) fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
         let state = &self.store.state;
         if let Some(row) = state.places.active.iter().find(|row| row.id == id) {
             return Some(self.name_of(row).to_string());
@@ -648,6 +648,8 @@ impl Shell {
             }
             self.connected.place.review = review.then_some(id);
             return self.view_agent(id, w, cx);
+        } else if self.working.card_of(id).is_some() || self.works_outside(id) {
+            self.view_agent(id, w, cx)
         } else if let p::Owner::Workflow(flow) = t.context.owner {
             if self.connected.workflow.busy() {
                 return self.frame_board(cx);

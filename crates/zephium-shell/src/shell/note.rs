@@ -23,6 +23,11 @@ pub(super) fn note_step(source: &str) -> zephium_ui::tokens::Step {
     }
 }
 
+/// Nothing is said in it, not even in its heading.
+pub(super) fn is_blank(text: &str) -> bool {
+    text.trim_start_matches('#').trim().is_empty()
+}
+
 /// The room at its sides, as a part of its width.
 pub(super) const MARGIN: f32 = 0.055;
 
@@ -123,6 +128,11 @@ impl NoteView {
 {body}"
         )
         .into()
+    }
+
+    pub fn is_empty(&self, cx: &gpui::App) -> bool {
+        let text = self.text(cx);
+        text.len() < 64 && is_blank(&text.to_string())
     }
 
     /// Whether the keyboard is in it.

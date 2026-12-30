@@ -18,6 +18,12 @@ pub struct Ware {
     pub url: Url,
 }
 
+/// The engine keeps its shop pictures to its own page and asks others not to
+/// read them. One that would never come is not promised.
+fn may_read(picture: &Url) -> bool {
+    !picture.path().starts_with("/shopping")
+}
+
 pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
     // What somebody else had costs less and says nothing of the price.
     static USED: LazyLock<Regex> = LazyLock::new(|| {
@@ -41,7 +47,7 @@ pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
             raters: raters.map(|by| by.trim_matches(['(', ')']).to_owned()),
             picture: match &still {
                 Some(still) => Some(still.url.clone()),
-                None => super::pictures::kept(one, "picture"),
+                None => super::pictures::kept(one, "picture").filter(may_read),
             },
             still,
             url,
@@ -52,4 +58,17 @@ pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+#[test]
+fn a_picture_that_may_not_be_read_is_not_promised() {
+    let ware = |picture: &str| {
+        let row = serde_json::json!({"all": [{
+            "name": "Coast 2", "price": "$199.00",
+            "picture": format!("https://encrypted-tbn1.gstatic.com/{picture}?q=tbn:coast"),
+        }]});
+        read(&row).unwrap().remove(0).picture
+    };
+    assert!(ware("images").is_some());
+    assert!(ware("shopping").is_none());
 }

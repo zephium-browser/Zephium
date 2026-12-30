@@ -91,7 +91,7 @@ impl RenderOnce for Listing {
                                     .flex_none()
                                     .items_center()
                                     .h(s.of(text::reading().line))
-                                    .child(site_mark(item.icon, &item.site, 16., &look, s)),
+                                    .child(site_mark(item.icon, 16., &look, s)),
                             )
                             .child(
                                 div()

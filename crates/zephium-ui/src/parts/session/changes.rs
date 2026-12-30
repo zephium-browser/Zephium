@@ -5,8 +5,9 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
+    div, AnyElement, App, Div, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
+    Window,
 };
 
 use super::Scale;
@@ -98,10 +99,15 @@ pub struct ChangedFile {
 #[derive(IntoElement)]
 pub struct Changes {
     pub id: SharedString,
+    /// Said over the files where there are many.
     pub title: SharedString,
     pub files: Vec<ChangedFile>,
     /// As many as this are named.
     pub most: usize,
+    /// The part of them that matters most.
+    pub lines: Option<DiffLines>,
+    /// What was checked, and what can be done with them.
+    pub foot: Option<AnyElement>,
     pub open: Option<Handler>,
     pub scale: Scale,
 }
@@ -117,6 +123,10 @@ impl RenderOnce for Changes {
         let more = self.files.len().saturating_sub(self.most);
         let corner = s.of(radius::card());
         let open = self.open.clone();
+        let spoken = match self.title.is_empty() {
+            true => "What was changed".into(),
+            false => self.title.clone(),
+        };
         div()
             .id(self.id.clone())
             .relative()
@@ -125,22 +135,24 @@ impl RenderOnce for Changes {
             .bg(look.tone.raised)
             .shadow(look.shadow(Depth::Card))
             .p(s.of(space::s6()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s.of(space::s8()))
-                    .h(s.of(size::control_m()))
-                    .px(s.of(space::s8()))
-                    .child(div().flex_1().min_w_0().child(words(
-                        self.title.clone(),
-                        text::label(),
-                        1,
-                        look.ink.primary,
-                        s,
-                    )))
-                    .child(all.at(s)),
-            )
+            .when(!self.title.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s.of(space::s8()))
+                        .h(s.of(size::control_m()))
+                        .px(s.of(space::s8()))
+                        .child(div().flex_1().min_w_0().child(words(
+                            self.title.clone(),
+                            text::label(),
+                            1,
+                            look.ink.primary,
+                            s,
+                        )))
+                        .child(all.at(s)),
+                )
+            })
             .children(
                 self.files
                     .into_iter()
@@ -157,10 +169,20 @@ impl RenderOnce for Changes {
                     s,
                 )))
             })
+            .children(self.lines.map(|lines| {
+                div()
+                    .my(s.of(space::s4()))
+                    .mx(s.of(-space::s6()))
+                    .py(s.of(space::s6()))
+                    .border_y_1()
+                    .border_color(look.guide)
+                    .child(lines)
+            }))
+            .children(self.foot)
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
             .when_some(open, |el, open| {
                 el.role(Role::Button)
-                    .aria_label(self.title)
+                    .aria_label(spoken)
                     .tab_index(0)
                     .focus_visible(|el| el.shadow(look.focus_shadow()))
                     .cursor_pointer()
@@ -241,12 +263,17 @@ pub struct DiffLines {
     pub lines: Vec<DiffLine>,
     /// How far they are moved to the left.
     pub across: Pixels,
+    /// A few of them on their own: a long one goes on below, and none has
+    /// its number.
+    pub few: bool,
     pub scale: Scale,
 }
 
 impl DiffLines {
     pub const ROW: f32 = 20.;
     const NUMBER: f32 = 44.;
+    /// As far in as the names of the files over them.
+    const INSET: f32 = 11.;
 
     fn line(&self, at: &DiffLine, look: &Look) -> Div {
         let s = self.scale;
@@ -254,7 +281,10 @@ impl DiffLines {
         let row = div()
             .flex()
             .flex_none()
-            .h(s.at(Self::ROW))
+            .map(|el| match self.few {
+                true => el.min_h(s.at(Self::ROW)),
+                false => el.h(s.at(Self::ROW)),
+            })
             .line_height(s.at(Self::ROW))
             .text_size(step.size)
             .font_family(mono());
@@ -299,33 +329,48 @@ impl DiffLines {
             });
             styles = gpui::combine_highlights(styles, marks).collect();
         }
-        row.when_some(ground, |el, ground| el.bg(ground.wash.opacity(0.75)))
+        let row = row
+            .when_some(ground, |el, ground| el.bg(ground.wash.opacity(0.75)))
             .child(
                 div()
                     .flex_none()
                     .w(s.at(2.5))
-                    .h_full()
+                    .map(|el| match self.few {
+                        true => el.self_stretch(),
+                        false => el.h_full(),
+                    })
                     .when(ground.is_some(), |el| el.bg(edge)),
-            )
-            .child(
+            );
+        if self.few {
+            return row.child(
                 div()
-                    .flex_none()
-                    .w(s.at(Self::NUMBER))
+                    .flex_1()
+                    .min_w_0()
+                    .pl(s.at(Self::INSET))
                     .pr(s.of(space::s12()))
-                    .text_right()
-                    .text_color(look.ink.faint)
-                    .children(at.number.map(|n| n.to_string())),
-            )
-            .child(
-                div().flex_1().min_w_0().overflow_hidden().child(
-                    div()
-                        .relative()
-                        .left(-self.across)
-                        .whitespace_nowrap()
-                        .text_color(look.ink.primary)
-                        .child(StyledText::new(at.words.clone()).with_highlights(styles)),
-                ),
-            )
+                    .text_color(look.ink.primary)
+                    .child(StyledText::new(at.words.clone()).with_highlights(styles)),
+            );
+        }
+        row.child(
+            div()
+                .flex_none()
+                .w(s.at(Self::NUMBER))
+                .pr(s.of(space::s12()))
+                .text_right()
+                .text_color(look.ink.faint)
+                .children(at.number.map(|n| n.to_string())),
+        )
+        .child(
+            div().flex_1().min_w_0().overflow_hidden().child(
+                div()
+                    .relative()
+                    .left(-self.across)
+                    .whitespace_nowrap()
+                    .text_color(look.ink.primary)
+                    .child(StyledText::new(at.words.clone()).with_highlights(styles)),
+            ),
+        )
     }
 }
 

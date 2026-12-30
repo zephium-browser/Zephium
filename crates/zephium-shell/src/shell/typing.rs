@@ -19,7 +19,7 @@ use super::{Place, Shell};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum From {
     Canvas,
-    List,
+    List(super::places::listed::Of),
     Trial,
 }
 
@@ -67,9 +67,7 @@ impl Shell {
         if self.place == Place::Canvas && self.places.open.is_none() && !self.starting() {
             stands.push((self.typing.canvas.clone(), From::Canvas));
         }
-        if let Some((focus, from)) = self.place_takes_typing() {
-            stands.push((focus, from));
-        }
+        stands.extend(self.places_take_typing());
         let shell = cx.weak_entity();
         let lands = self.typing.lands.clone();
         canvas(
@@ -102,7 +100,7 @@ impl Shell {
     ) -> Option<Lands> {
         match from {
             From::Trial => Some(Lands::Line(self.open_trial(window, cx))),
-            From::List => self.list_writing(window, cx).map(Lands::Line),
+            From::List(of) => self.list_writing(of, window, cx).map(Lands::Line),
             From::Canvas => Some(self.canvas_writing(window, cx)),
         }
     }

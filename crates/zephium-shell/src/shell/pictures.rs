@@ -16,12 +16,16 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+mod chat;
+mod coders;
 mod devices;
 mod documents;
+mod drawn;
 mod evening;
 mod extensions;
 mod field;
 mod first;
+pub(super) mod form;
 mod library;
 pub(super) mod search;
 mod sessions;
@@ -71,7 +75,16 @@ const SCENES: &[(&str, Play)] = &[
     ("source-added", field::added),
     ("asking-film", field::film),
     ("talk", talk::scenes),
+    ("chat", chat::scenes),
+    ("told", chat::told),
+    ("reads", chat::reads),
+    ("deeds", chat::deeds_alone),
+    #[cfg(debug_assertions)]
+    ("beside", talk::beside),
+    ("drawn", drawn::scenes),
     ("tasks", tools::tasks),
+    ("tasks-beside", tools::beside),
+    ("tasks-whole", tools::whole),
     ("empty-tasks", tools::empty),
     ("time", tools::time),
     ("empty-time", tools::empty_time),
@@ -86,6 +99,10 @@ const SCENES: &[(&str, Play)] = &[
     ("library-history", library::history),
     ("library-downloads", library::downloads),
     ("library-bookmarks", library::bookmarks),
+    ("library-long", library::long),
+    ("library-moves", library::moves),
+    ("library-passwords", library::passwords),
+    ("library-extensions", extensions::beside),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
@@ -93,17 +110,22 @@ const SCENES: &[(&str, Play)] = &[
     ("weather", search::weather),
     ("handed", search::handed),
     ("arrival", search::arrival),
+    ("opened", search::opened),
+    ("wall", search::wall),
     ("both", search::both),
     ("several", search::several),
     ("guided", search::guided),
     ("first", first::scenes),
+    ("form", form::scenes),
     ("upgrade", first::upgrade),
+    ("exported", first::exported),
     ("faces", settings::faces),
     ("looks", settings::looks),
     ("moves", settings::moves),
     ("settings", settings::scenes),
     ("passwords", settings::passwords),
     ("everywhere", settings::everywhere),
+    ("allowed", settings::allowed),
     ("blank", blank::scenes),
     ("side", side::scenes),
     ("asked", side::asked),
@@ -111,6 +133,9 @@ const SCENES: &[(&str, Play)] = &[
     ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),
+    ("coders-bug", coders::bug),
+    ("coders-film", coders::film),
+    ("coders-guest", coders::guest),
     ("added", extensions::places),
 ];
 

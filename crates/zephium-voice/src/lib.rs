@@ -41,8 +41,10 @@ pub enum Fault {
     MicrophoneDenied,
     /// The person (or a policy) refused speech recognition.
     RecognitionDenied,
-    /// No input device, or it would not start.
+    /// No input device.
     NoMicrophone,
+    /// The input is there and the system would not start it.
+    NotStarted,
     #[cfg(windows)]
     MicrophoneBusy,
     #[cfg(windows)]
@@ -56,6 +58,31 @@ pub enum Fault {
     Recognizer,
     /// Not on this platform or in this build.
     Unsupported,
+}
+
+/// Where the system refused to open the audio.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Trouble {
+    /// The input has no usable format. The number is its channel count.
+    Input,
+    /// Taking our own voice out could not be switched on.
+    Processing,
+    /// The audio engine did not start.
+    Engine,
+}
+
+static REPORT: std::sync::OnceLock<fn(Trouble, i64)> = std::sync::OnceLock::new();
+
+/// Hears the system's own number for what it refused. Never words or names.
+pub fn report_to(hear: fn(Trouble, i64)) {
+    let _ = REPORT.set(hear);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn report(trouble: Trouble, number: i64) {
+    if let Some(hear) = REPORT.get() {
+        hear(trouble, number)
+    }
 }
 
 /// What a running take reports. Called from audio and recognizer threads, so

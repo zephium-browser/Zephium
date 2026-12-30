@@ -170,8 +170,10 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     assert_eq!(objects(&db), 294);
     migrations::apply(&mut db, &migrations::PROFILE[..54]).unwrap();
     assert_eq!(objects(&db), 313);
-    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    migrations::apply(&mut db, &migrations::PROFILE[..55]).unwrap();
     assert_eq!(objects(&db), 317);
+    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    assert_eq!(objects(&db), 334);
     assert!(matches!(
         areas::run(
             &mut db,
@@ -192,7 +194,7 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     ));
     assert_eq!(
         migrations::validate_current(&db, migrations::PROFILE).unwrap(),
-        55
+        56
     );
 }
 #[test]

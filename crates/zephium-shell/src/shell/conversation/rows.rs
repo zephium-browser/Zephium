@@ -16,6 +16,36 @@ impl<K: Copy + PartialEq> Rows<K> {
         Self { keys: vec![], list }
     }
 
+    /// The same with what is newest at the top, where one stays unless one
+    /// went down to read.
+    pub fn newest_first(beyond: Pixels) -> Self {
+        let list = ListState::new(0, ListAlignment::Top, beyond);
+        Self { keys: vec![], list }
+    }
+
+    /// Whether the first of them is where it begins.
+    pub fn at_top(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item <= gpui::px(1.)
+    }
+
+    /// Brings the first such row to the top.
+    pub fn show(&self, is: impl Fn(&K) -> bool) {
+        if let Some(item_ix) = self.keys.iter().position(is) {
+            self.list.scroll_to(gpui::ListOffset {
+                item_ix,
+                offset_in_item: gpui::px(0.),
+            });
+        }
+    }
+
+    pub fn go_to_top(&self) {
+        self.list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: gpui::px(0.),
+        });
+    }
+
     /// What there is now. Rows that stayed keep their place.
     pub fn set(&mut self, keys: Vec<K>) {
         let (old, new) = (self.keys.len(), keys.len());
@@ -49,10 +79,6 @@ impl<K: Copy + PartialEq> Rows<K> {
     /// Something opens where one looks. It stays there.
     pub fn stay(&self) {
         self.list.pause_following_tail();
-    }
-
-    pub fn follows(&self) -> bool {
-        self.list.is_following_tail()
     }
 
     /// How much of `reach` at the top something has gone out of sight over,

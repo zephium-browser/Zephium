@@ -110,6 +110,17 @@ pub(super) fn admits(target: &str) -> bool {
     policy().is_some_and(|policy| !(policy.sensitive)(target))
 }
 
+/// Whether the person may point at something on it, which a page that comes
+/// from this computer and from nowhere else allows as well.
+fn pickable(target: &str) -> bool {
+    let served_here = |target: &str| {
+        url::Url::parse(target).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https") && zephium_core::navigation::is_loopback(&url)
+        })
+    };
+    admits(target) || enabled() && served_here(target)
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn back_forward(slot: &Weak<RefCell<Option<Reader>>>, back_forward: bool) {
     let Some(slot) = slot.upgrade() else {
@@ -127,7 +138,9 @@ pub(super) fn attempt(slot: &Weak<RefCell<Option<Reader>>>, target: &str) {
     let Some(slot) = slot.upgrade() else {
         return;
     };
-    let admitted = admits(target);
+    // What starts with the page lies still until something is asked of it, and
+    // each of those looks at the address again.
+    let admitted = pickable(target);
     if let Ok(reader) = slot.try_borrow()
         && let Some(reader) = reader.as_ref()
     {
@@ -369,6 +382,21 @@ impl EngineHost {
 
     /// The committed address of `id`'s document at `epoch`.
     fn reader_target(&self, id: ItemId, epoch: u64) -> Result<String, PageReadFailure> {
+        self.target_where(id, epoch, admits)
+    }
+
+    /// What the person points at with their own hand, also on a page this
+    /// computer serves itself. Nothing else of such a page is read.
+    fn picks_from(&self, id: ItemId, epoch: u64) -> Result<String, PageReadFailure> {
+        self.target_where(id, epoch, pickable)
+    }
+
+    fn target_where(
+        &self,
+        id: ItemId,
+        epoch: u64,
+        admitted: fn(&str) -> bool,
+    ) -> Result<String, PageReadFailure> {
         let view = self.views.get(&id).ok_or(PageReadFailure::PageChanged)?;
         let (committed, url) = view
             .navigation
@@ -381,10 +409,17 @@ impl EngineHost {
         if view.navigation.shareable() != Some(committed) {
             return Err(PageReadFailure::PageChanged);
         }
-        if !admits(&url) {
+        if !admitted(&url) {
             return Err(PageReadFailure::Unavailable);
         }
         Ok(url)
+    }
+
+    fn pick_recipe(&mut self, id: ItemId, epoch: u64, recipe: PageRecipe, done: RecipeDone) {
+        if self.picks_from(id, epoch).is_err() {
+            return done(None);
+        }
+        self.recipe_in(id, epoch, recipe, done)
     }
 
     pub(crate) fn page_read(&mut self, id: ItemId, epoch: u64, done: ReadDone) {
@@ -413,6 +448,10 @@ impl EngineHost {
         if let Err(_failure) = self.reader_target(id, epoch) {
             return done(None);
         }
+        self.recipe_in(id, epoch, recipe, done)
+    }
+
+    fn recipe_in(&mut self, id: ItemId, epoch: u64, recipe: PageRecipe, done: RecipeDone) {
         let mut done = Some(done);
         let found = self.with_reader(id, |reader| {
             if let Some(done) = done.take() {
@@ -675,7 +714,7 @@ impl EngineHost {
         reduce_motion: bool,
         done: PickDone,
     ) {
-        if let Err(failure) = self.reader_target(id, epoch) {
+        if let Err(failure) = self.picks_from(id, epoch) {
             return done(Err(match failure {
                 PageReadFailure::PageChanged => PagePickFailure::PageChanged,
                 PageReadFailure::NotReady | PageReadFailure::Unavailable => {
@@ -703,7 +742,7 @@ impl EngineHost {
         if let Some(previous) = previous {
             (previous.done)(Err(PagePickFailure::Cancelled));
         }
-        self.page_recipe(
+        self.pick_recipe(
             id,
             epoch,
             recipe,
@@ -727,7 +766,7 @@ impl EngineHost {
         }) else {
             return;
         };
-        self.page_recipe(
+        self.pick_recipe(
             id,
             epoch,
             PageRecipe::picked(),
@@ -741,7 +780,7 @@ impl EngineHost {
         };
         let epoch = session.epoch;
         (session.done)(Err(PagePickFailure::Cancelled));
-        self.page_recipe(id, epoch, PageRecipe::pick_cancel(), Box::new(|_| {}));
+        self.pick_recipe(id, epoch, PageRecipe::pick_cancel(), Box::new(|_| {}));
     }
 
     pub(crate) fn page_pick_read(
@@ -754,7 +793,7 @@ impl EngineHost {
         let Some(recipe) = PageRecipe::pick_read(pick) else {
             return done(None);
         };
-        self.page_recipe(
+        self.pick_recipe(
             id,
             epoch,
             recipe,
@@ -779,7 +818,7 @@ impl EngineHost {
         ) else {
             return;
         };
-        self.page_recipe(id, epoch, recipe, Box::new(|_| {}));
+        self.pick_recipe(id, epoch, recipe, Box::new(|_| {}));
     }
 
     pub(crate) fn page_reader_poll(&mut self, id: ItemId) {

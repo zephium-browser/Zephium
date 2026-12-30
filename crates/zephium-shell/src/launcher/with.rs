@@ -67,7 +67,6 @@ impl Launcher {
             | What::NewTask(_)
             | What::NewNote(_)
             | What::Run(_)
-            | What::Again(_)
             | What::Ask(_)
             | What::Do(_)
             | What::Search { .. } => false,
@@ -143,7 +142,12 @@ impl Launcher {
             }
             let level = self.copied.level.as_ref();
             let only = level.and_then(|level| level.sort).map(|n| SORTS[n].0);
+            let app = match self.at {
+                At::Likely(i) if self.typed.is_empty() => self.likely.get(i),
+                _ => None,
+            };
             return match (level, self.taken().len()) {
+                (None, _) if let Some(app) = app => self.leads_to(app),
                 (None, _) => "Search, open or ask".into(),
                 (_, 0) => match only {
                     Some("Pinned") => "Search what you pinned".into(),
@@ -169,6 +173,15 @@ impl Launcher {
             }
             _ if self.on_site("a").is_some() => "Type to search it, or choose",
             _ => "What to do with it",
+        }
+        .into()
+    }
+
+    /// Its icon says what it is to who knows it, and this to everybody.
+    fn leads_to(&self, app: &Found) -> SharedString {
+        match self.is_open(&app.what) {
+            true => format!("Switch to {}", app.name),
+            false => format!("Open {}", app.name),
         }
         .into()
     }
@@ -283,7 +296,6 @@ impl Launcher {
             What::Note(_) => "Write",
             What::Task(id) if self.is_ticked(*id) => "Not done",
             What::Task(_) => "Done",
-            What::Again(_) => "Use again",
             What::Turn(_, true) if self.is_so(what) => "On already",
             What::Turn(..) if self.is_so(what) => "Off already",
             What::Turn(_, true) => "Turn on",

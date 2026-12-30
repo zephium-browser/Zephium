@@ -44,6 +44,8 @@ enum Line {
 
 pub(in crate::shell) struct Choice {
     pub open: bool,
+    /// Opened from the agent's place, and shown there alone.
+    pub beside: bool,
     list: List,
     /// What the person's own connection is called, when there is one.
     own: Option<String>,
@@ -64,6 +66,7 @@ impl Choice {
         subs.push(cx.subscribe_in(&find, window, Shell::models_event));
         Self {
             open: false,
+            beside: false,
             list: List::Unread,
             own: None,
             shelf: Shelf::Zephium,
@@ -205,7 +208,12 @@ impl Shell {
     }
 
     /// What the field says about who answers.
-    pub(in crate::shell) fn model_choice(&self, small: bool, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn model_choice(
+        &self,
+        beside: bool,
+        small: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let id = self.preference(P::AnswerModel);
         let (mark, name, thinking) = if id == OWN {
             (Maker::Own, "Your own".to_owned(), None)
@@ -221,22 +229,32 @@ impl Shell {
             let name = id.rsplit('/').next().unwrap_or(&id);
             (Maker::Zephium, plan(name), None)
         };
+        let open = self.field.models.open && self.field.models.beside == beside;
         Side::new("choose-model", "Who answers", name)
             .lead(MakerMark::new(mark).size(size::icon_s()))
             .detail(thinking)
             .short(small)
-            .open(self.field.models.open)
-            .on_open(self.on_shell(cx, |this, window, cx| {
-                if this.field.models.open {
+            .open(open)
+            .on_open(self.on_shell(cx, move |this, window, cx| {
+                if this.field.models.open && this.field.models.beside == beside {
                     this.close_models(window, cx)
                 } else {
-                    this.open_models(window, cx)
+                    this.open_models(beside, window, cx)
                 }
             }))
             .into_any_element()
     }
 
-    pub(in crate::shell) fn open_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_models(
+        &mut self,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One menu, at the button pressed: the field over the canvas goes.
+        if beside {
+            self.field.close(window, cx);
+        }
         self.read_models(cx);
         let shelf = match self.chosen_model() {
             Some(model) if model.recommended => Shelf::Zephium,
@@ -246,6 +264,7 @@ impl Shell {
         };
         let choice = &mut self.field.models;
         choice.open = true;
+        choice.beside = beside;
         choice.shelf = shelf;
         choice.by_keys = false;
         choice.find.update(cx, |find, cx| {
@@ -257,16 +276,20 @@ impl Shell {
     }
 
     /// With no models there is nothing to find, so the keys go back to the
-    /// words.
+    /// words the menu was opened from.
     pub(super) fn keep_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let choice = &self.field.models;
         if choice.open
             && choice.find.read(cx).focus_handle(cx).is_focused(window)
             && self.without_models(cx).is_some()
         {
-            self.field
-                .input
-                .update(cx, |input, cx| input.focus(window, cx));
+            if choice.beside {
+                self.speak_here(window, cx);
+            } else {
+                self.field
+                    .input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
         }
     }
 
@@ -294,7 +317,11 @@ impl Shell {
 
     pub(in crate::shell) fn close_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.models.open = false;
-        self.field.focus(window, cx);
+        if !self.field.models.beside {
+            self.field.focus(window, cx);
+        } else if self.aside_out() && self.places.open.is_none() {
+            self.speak_here(window, cx);
+        }
         cx.notify();
     }
 
@@ -571,7 +598,7 @@ impl Shell {
     }
 
     /// Why there are no models yet, and what to do about it.
-    pub(super) fn without_models(&self, cx: &Context<Self>) -> Option<kit::Without> {
+    pub(in crate::shell) fn without_models(&self, cx: &Context<Self>) -> Option<kit::Without> {
         let own = self.field.models.own.is_some();
         let connect = Button::new("own-models", "Use your own key").on_press(self.on_shell(
             cx,
@@ -592,11 +619,14 @@ impl Shell {
                         .kind(ButtonKind::Main)
                         .on_press(self.on_shell(cx, |this, window, cx| {
                             this.field.models.open = false;
-                            this.sign_in(window, cx, |this, window, cx| {
+                            let beside = this.field.models.beside;
+                            this.sign_in(window, cx, move |this, window, cx| {
                                 this.field.models.list = List::Unread;
-                                this.field.agent = Some(true);
-                                this.new_field(window, cx);
-                                this.open_models(window, cx);
+                                if !beside {
+                                    this.field.agent = Some(true);
+                                    this.new_field(window, cx);
+                                }
+                                this.open_models(beside, window, cx);
                             });
                         })),
                 ],

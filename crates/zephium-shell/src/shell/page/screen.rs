@@ -77,7 +77,6 @@ impl Shell {
             || self.front.tools.reading.is_some()
             || self.menu.is_some()
             || self.switcher.is_some()
-            || self.downloads_place.open
             || self.places.open.is_some()
             || self.starting()
             || !self.outside.is_empty()

@@ -34,6 +34,12 @@ impl Fetched {
     }
 }
 
+/// The picture an open page names as its own.
+pub fn named_picture(page: &zephium_map_driver::ResultsPage) -> Option<url::Url> {
+    let doc = zephium_map_driver::parse_results_page(page).ok()?;
+    doc.head().image.clone()
+}
+
 impl Pictures {
     pub fn new(reader: &PublicReader) -> Self {
         Self {
@@ -48,6 +54,7 @@ impl Pictures {
         Self { films, ..self }
     }
 
+    /// Whether a site that nobody has opened yet may be asked at all.
     pub fn has_films(&self) -> bool {
         self.films
     }

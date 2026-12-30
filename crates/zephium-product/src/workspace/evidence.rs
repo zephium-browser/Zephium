@@ -1,5 +1,6 @@
 //! What a run keeps of the pages it reads, and which results it reads
 //! first. Page text is data: nothing here follows what it says.
+use super::money;
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
@@ -84,9 +85,22 @@ impl Terms {
     }
 }
 
-fn priced(text: &str) -> bool {
+/// Whether it says what something costs, in whichever money.
+pub(super) fn priced(text: &str) -> bool {
+    let figure = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let named = |w: &str| money::currency(w.trim_start_matches(figure));
     text.contains(['$', '€', '£', '¥'])
-        || split(text).any(|w| matches!(w.as_str(), "eur" | "usd" | "gbp" | "euro" | "euros"))
+        || text.contains(|c: char| c.is_ascii_digit()) && text.split_whitespace().any(named)
+}
+
+/// Whether a search is for what something costs.
+pub(super) fn asks_price(query: &str) -> bool {
+    const WORDS: [&str; 28] = [
+        "price", "prices", "pricing", "cost", "costs", "fare", "fares", "cheap", "cheapest",
+        "cena", "ceny", "cennik", "koszt", "tanie", "preis", "preise", "kosten", "günstig", "prix",
+        "tarif", "precio", "precios", "prezzo", "prezzi", "preço", "ціна", "ціни", "цена",
+    ];
+    split(query).any(|word| WORDS.contains(&word.as_str()))
 }
 
 /// Keep complete passages addressable by a citation, even late in a long document.
@@ -479,6 +493,26 @@ pub(super) fn says_nothing(title: &str, text: &str) -> bool {
 }
 
 impl super::Found {
+    /// Whether it is a page that sells or lists what things cost, and nothing
+    /// of that is in its words: it fills that in once it is open.
+    pub(super) fn hides_prices(&self, url: &str) -> bool {
+        const SELLS: [&str; 26] = [
+            "pricing", "price", "prices", "plans", "fares", "flights", "tickets", "hotels",
+            "product", "products", "shop", "store", "buy", "dp", "cennik", "ceny", "cena",
+            "bilety", "loty", "hotele", "produkt", "produkty", "sklep", "preise", "tarifs",
+            "precios",
+        ];
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        let mut parts = url.path().split(|c: char| !c.is_alphanumeric());
+        parts.any(|part| SELLS.contains(&part.to_lowercase().as_str()))
+            && !self.passages.iter().any(|p| priced(&p.text))
+    }
+    /// How many bytes of words it has.
+    pub(super) fn length(&self) -> usize {
+        self.passages.iter().map(|p| p.text.len()).sum()
+    }
     pub fn blocked(&self) -> bool {
         self.passages
             .iter()

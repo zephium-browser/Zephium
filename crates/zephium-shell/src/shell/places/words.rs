@@ -4,6 +4,7 @@
 use super::lexicon::{canonical, duration};
 use std::ops::Range;
 
+use crate::model::ResourceId;
 use zephium_core::tasks::{Date, Repeat, RepeatFrom, RepeatUnit, TaskPriority};
 
 mod past;
@@ -25,6 +26,8 @@ pub struct Written {
     pub repeat: Option<Repeat>,
     /// Put off without a day.
     pub later: bool,
+    /// The list it was written for, by its name.
+    pub list: Option<ResourceId>,
 }
 
 const DAYS: [&str; 7] = [
@@ -63,6 +66,102 @@ struct Found {
     later: Option<Range<usize>>,
 }
 
+/// How much it matters, in a word that could also be of its name.
+fn weight(word: &str) -> Option<TaskPriority> {
+    Some(match word {
+        "urgent" => TaskPriority::Urgent,
+        "high" | "important" => TaskPriority::High,
+        "medium" => TaskPriority::Medium,
+        "low" => TaskPriority::Low,
+        _ => return None,
+    })
+}
+
+impl Found {
+    fn holds(&self, word: &Word) -> bool {
+        let one = |at: &Range<usize>| at.start < word.at.end && word.at.start < at.end;
+        self.extra.marks.iter().any(one)
+            || self.due.as_ref().is_some_and(|f| one(&f.0))
+            || self.deadline.as_ref().is_some_and(|f| one(&f.0))
+            || self.time.as_ref().is_some_and(|f| one(&f.0))
+            || self.repeat.as_ref().is_some_and(|f| one(&f.0))
+            || self.later.as_ref().is_some_and(one)
+    }
+
+    /// "for Home" at the end, where there is a list of that name.
+    fn list(&mut self, text: &str, words: &[Word], lists: &[(ResourceId, String)]) {
+        let plain = |name: &str| name.to_lowercase();
+        if let Some(at) = self.extra.labels.iter().position(|label| {
+            let same = |name: &str| plain(name).replace(' ', "-") == plain(label);
+            lists.iter().any(|(_, name)| same(name))
+        }) {
+            let label = plain(&self.extra.labels.remove(at));
+            let mut named = lists.iter();
+            let named = named.find(|(_, name)| plain(name).replace(' ', "-") == label);
+            self.extra.list = named.map(|(id, _)| *id);
+            return;
+        }
+        for (i, word) in words.iter().enumerate().skip(1) {
+            if !matches!(word.text.as_str(), "for" | "in") || self.holds(word) {
+                continue;
+            }
+            let mut best: Option<(usize, ResourceId)> = None;
+            for (id, name) in lists {
+                let long = name.split_whitespace().count();
+                let Some(last) = words.get(i + long).filter(|_| long > 0) else {
+                    continue;
+                };
+                let said = text.get(words[i + 1].at.start..last.at.end);
+                let rest = words[i + long + 1..].iter();
+                let ends = rest
+                    .clone()
+                    .all(|w| self.holds(w) || weight(&w.text).is_some());
+                if ends
+                    && said.is_some_and(|said| plain(said) == plain(name))
+                    && best.is_none_or(|(n, _)| n < long)
+                {
+                    best = Some((long, *id));
+                }
+            }
+            if let Some((long, id)) = best {
+                self.extra.list = Some(id);
+                self.extra.marks.push(word.at.start..words[i + long].at.end);
+                return;
+            }
+        }
+    }
+
+    /// "high" after what is known of it, or after a comma. Anywhere else it
+    /// is a word like any other.
+    fn weight(&mut self, text: &str, words: &[Word]) {
+        if self.extra.priority != TaskPriority::None {
+            return;
+        }
+        let comma = |w: &Word| text.get(w.at.end..).is_some_and(|t| t.starts_with(','));
+        for (i, word) in words.iter().enumerate().skip(1) {
+            let Some(priority) = weight(&word.text).filter(|_| !self.holds(word)) else {
+                continue;
+            };
+            let named = |w: Option<&Word>| w.is_some_and(|w| w.text == "priority");
+            let at = if named(words.get(i + 1)) {
+                word.at.start..words[i + 1].at.end
+            } else if named(words.get(i - 1)) {
+                words[i - 1].at.start..word.at.end
+            } else {
+                let before = &words[i - 1];
+                let ends = words[i + 1..].iter().all(|w| self.holds(w)) || comma(word);
+                let alone = priority == TaskPriority::Urgent && i + 1 == words.len();
+                if !ends || !(alone || comma(before) || self.holds(before)) {
+                    continue;
+                }
+                word.at.clone()
+            };
+            self.extra.priority = priority;
+            return self.extra.marks.push(at);
+        }
+    }
+}
+
 struct Word {
     at: Range<usize>,
     text: String,
@@ -74,6 +173,17 @@ pub fn read(text: &str, today: Date) -> Written {
 }
 
 pub fn parse(text: &str, today: Date, week_start: u8, literal: Option<Range<usize>>) -> Written {
+    parse_for(text, today, week_start, literal, &[])
+}
+
+/// The same where there are `lists` it can be meant for.
+pub fn parse_for(
+    text: &str,
+    today: Date,
+    week_start: u8,
+    literal: Option<Range<usize>>,
+    lists: &[(ResourceId, String)],
+) -> Written {
     if text.len() > 16384 {
         return Written {
             title: text.to_owned(),
@@ -93,6 +203,8 @@ pub fn parse(text: &str, today: Date, week_start: u8, literal: Option<Range<usiz
     while i < words.len() {
         i += step(&words[i..], today, week_start % 7, &mut found).max(1);
     }
+    found.list(text, &words, lists);
+    found.weight(text, &words);
     let mut due = found.due.as_ref().map(|(_, date)| *date);
     let repeat = found.repeat.as_ref().map(|(_, repeat)| *repeat);
     if let Some(repeat) = &repeat
@@ -123,6 +235,8 @@ pub fn parse(text: &str, today: Date, week_start: u8, literal: Option<Range<usiz
     }
     title.push_str(text.get(from..).unwrap_or_default());
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // What was between two commas can be gone.
+    let title = title.replace(" ,", ",").replace(",,", ",");
     let title = title
         .trim_matches(|c: char| c == ',' || c.is_whitespace())
         .to_owned();
@@ -422,7 +536,10 @@ fn time(words: &[Word], told: bool) -> Option<(usize, (u8, u8))> {
     if !digit || !sure {
         return None;
     }
-    super::super::flow::clock(first).map(|time| (1, time))
+    let (hour, minute) = super::super::flow::clock(first)?;
+    // Nobody means three in the night by "at 3".
+    let day = told && first.len() == 1 && (1..=7).contains(&hour);
+    Some((1, (hour + if day { 12 } else { 0 }, minute)))
 }
 
 fn repeat(words: &[Word]) -> Option<(usize, Repeat)> {
@@ -663,7 +780,7 @@ mod tests {
             ("Review next tuesday", "Review | 2026-12-22"),
             (
                 "Dentist on 12 Jan, bring card",
-                "Dentist , bring card | 2027-01-12",
+                "Dentist, bring card | 2027-01-12",
             ),
             ("Taxes March 3rd 2028", "Taxes | 2028-03-03"),
             (
@@ -686,6 +803,62 @@ mod tests {
         ] {
             assert_eq!(line(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn what_matters_and_where_it_belongs_is_read_at_the_end() {
+        let lists = [
+            (1, "Zephium"),
+            (2, "Home"),
+            (3, "Home office"),
+            (4, "To read"),
+        ]
+        .map(|(n, name): (u128, _)| (ResourceId::from(n), name.to_owned()));
+        for (text, title, list, priority) in [
+            (
+                "Send the invoice to Maya tomorrow at 3, high, for Zephium",
+                "Send the invoice to Maya",
+                1,
+                "High",
+            ),
+            (
+                "Paint the hall for home urgent",
+                "Paint the hall",
+                2,
+                "Urgent",
+            ),
+            ("Fix the lamp in Home office", "Fix the lamp", 3, "None"),
+            ("Dune #to-read", "Dune", 4, "None"),
+            ("Call Ada, low", "Call Ada", 0, "Low"),
+            ("Call Ada high priority", "Call Ada", 0, "High"),
+            ("Buy paint for Home today", "Buy paint", 2, "None"),
+            // Words like any other.
+            ("Aim high", "Aim high", 0, "None"),
+            (
+                "Set the bar high for Leon",
+                "Set the bar high for Leon",
+                0,
+                "None",
+            ),
+            (
+                "Look for home insurance",
+                "Look for home insurance",
+                0,
+                "None",
+            ),
+            ("Read about low tides", "Read about low tides", 0, "None"),
+        ] {
+            let w = parse_for(text, today(), 0, None, &lists);
+            let list = (list > 0).then(|| ResourceId::from(list));
+            assert_eq!(
+                (w.title.as_str(), w.list, format!("{:?}", w.priority)),
+                (title, list, priority.to_owned()),
+                "{text}"
+            );
+            assert!(w.labels.is_empty());
+        }
+        let w = parse_for("Tea at 3 tomorrow", today(), 0, None, &lists);
+        assert_eq!(w.time.as_deref(), Some("15:00"));
     }
 
     #[test]

@@ -175,9 +175,19 @@ impl Window {
             .flatten();
         let private = self.private;
         let window = self.issued.window;
+        // A service that answers without an account says what it offers.
+        let local = (self.temporary && matches!(request, account::Request::Models))
+            .then(crate::cards::runs::local_service)
+            .flatten();
         async move {
             if private {
                 return Err(owner::STALE);
+            }
+            if let Some(origin) = local {
+                return account::local_models(origin)
+                    .await
+                    .map(Reply::Models)
+                    .ok_or("Couldn’t read the models.");
             }
             let Some(store) = store else {
                 return Ok(Reply::Out);

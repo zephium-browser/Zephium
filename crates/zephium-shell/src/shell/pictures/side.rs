@@ -223,15 +223,18 @@ pub(super) fn asked(shots: &mut Shots) -> anyhow::Result<()> {
                 },
                 cx,
             );
-            s.set_program_questions(vec![TaskQuestion {
-                id: ResourceId::generate(),
-                run,
-                workspace,
-                client,
-                words: words.into(),
-                choices: choices.iter().map(|c| (*c).into()).collect(),
-                answered: false,
-            }]);
+            s.set_program_questions(
+                vec![TaskQuestion {
+                    id: ResourceId::generate(),
+                    run,
+                    workspace,
+                    client,
+                    words: words.into(),
+                    choices: choices.iter().map(|c| (*c).into()).collect(),
+                    answered: false,
+                }],
+                cx,
+            );
             cx.notify();
         }
     };

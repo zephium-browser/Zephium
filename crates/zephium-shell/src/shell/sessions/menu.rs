@@ -12,9 +12,10 @@ use super::*;
 const EARLIER: usize = 6;
 
 /// One that was put away and can come back.
+#[derive(Clone)]
 pub(in crate::shell) struct Earlier {
-    key: Key,
-    pub provider: protocol::Provider,
+    pub key: Key,
+    pub maker: zephium_ui::maker::Maker,
     pub title: SharedString,
 }
 
@@ -24,6 +25,12 @@ impl Working {
     pub(super) fn remember(&mut self, rows: &[(Key, protocol::Provider, Conversation)]) {
         let who = |(key, provider, _): &(Key, _, _)| (key.run, known(provider).1);
         self.who = rows.iter().map(who).collect();
+        let mut folders: Vec<_> = rows
+            .iter()
+            .filter_map(|(key, _, c)| Some((key.run.bytes(), c.folder.clone()?)))
+            .collect();
+        folders.sort_by_key(|(run, _)| std::cmp::Reverse(*run));
+        self.folders = folders.into_iter().map(|(_, folder)| folder).collect();
         let mut seen: Vec<_> = rows
             .iter()
             .filter(|(.., c)| !c.archived)
@@ -42,13 +49,18 @@ impl Working {
             }
             self.earlier.push(Earlier {
                 key: *key,
-                provider: provider.clone(),
+                maker: known(provider).0,
                 title: told.title.clone().into(),
             });
             if self.earlier.len() == EARLIER {
                 break;
             }
         }
+        self.away.extend(self.left.iter().map(|v| v.key.card));
+        self.earlier.extend(self.left.iter().cloned());
+        self.earlier
+            .sort_by_key(|e| std::cmp::Reverse(e.key.run.bytes()));
+        self.earlier.truncate(EARLIER);
     }
 }
 
@@ -142,12 +154,11 @@ impl Shell {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        let (Some(outside), Some(live)) =
-            (self.connected.outside.clone(), self.working.live.get(&card))
+        let (Some(outside), Some(key)) =
+            (self.connected.outside.clone(), self.working.key_of(card))
         else {
             return;
         };
-        let key = live.key;
         let was = self
             .session_layer
             .read(cx)
@@ -176,12 +187,15 @@ impl Shell {
     /// Takes it out of the workspace. What it did to the files stays, and it
     /// can be brought back.
     pub(in crate::shell) fn put_away(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let (Some(outside), Some(live)) =
-            (self.connected.outside.clone(), self.working.live.get(&card))
+        let (Some(outside), Some(key)) =
+            (self.connected.outside.clone(), self.working.key_of(card))
         else {
             return;
         };
-        let (key, here) = (live.key, live.here);
+        let here = self.working.live.get(&card).is_some_and(|l| l.here);
+        if !self.visit_over(card) {
+            self.stop_visit(card);
+        }
         cx.spawn(async move |this, cx| {
             if here {
                 let _ = outside.act(key, Action::Finish).await;
@@ -225,7 +239,7 @@ impl Shell {
     pub(in crate::shell) fn earlier_sessions(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let each = self.working.earlier.iter().enumerate();
         each.map(|(n, earlier)| {
-            let maker = known(&earlier.provider).0;
+            let maker = earlier.maker;
             self.item(
                 ("earlier", n),
                 super::field::clip(&earlier.title),

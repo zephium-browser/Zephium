@@ -29,11 +29,11 @@
   <key>NSLocalNetworkUsageDescription</key>
   <string>Websites you open can reach devices on your network, such as your router, printer or a video call.</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>Zephium saves the files you download to your Downloads folder.</string>
+  <string>Zephium saves the files you download here. It shows pictures of the documents in this folder only when you turn that on.</string>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>Zephium saves downloads to your Desktop when you choose it as the download folder.</string>
+  <string>Zephium shows pictures of the documents on your Desktop when you turn that on, and saves downloads here when you choose it as the download folder.</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>Zephium saves downloads to your Documents folder when you choose it as the download folder.</string>
+  <string>Zephium shows pictures of the documents in this folder when you turn that on, and saves downloads here when you choose it as the download folder.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

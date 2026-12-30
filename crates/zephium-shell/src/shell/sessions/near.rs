@@ -4,24 +4,31 @@
 use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::outside::protocol::{self as agent, grouped, ItemStatus};
 use zephium_ui::parts::answer::{self as look, Scale};
-use zephium_ui::parts::session::{Answered, Asked, ChangedFile, Changes, Head, Plate, Step, Steps};
+use zephium_ui::parts::session::{
+    Answered, Asked, ChangedFile, Changes, DiffLines, Head, Plate, Step, Steps,
+};
 use zephium_ui::parts::Turning;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text};
 
 use super::asks::Reading;
 use super::layer::{SessionIntent, SessionLayer, HIGH, WIDE};
-use super::model::{File, Row};
+use super::model::{Checked, Copy, File, Row};
 use super::page::{fading, yours};
 use super::*;
 
-/// The words, and the room between them and what was done.
-const SAID: f32 = 448.;
-const GAP: f32 = 48.;
+/// The words, and the room between them and what was done or the page it
+/// makes.
+pub(in crate::shell) const SAID: f32 = 376.;
+pub(in crate::shell) const GAP: f32 = 32.;
+/// So many lines of a change stand on the canvas.
+const LINES: usize = 7;
 /// More letters than the words have room for.
 const FITS: usize = 1600;
 /// How high its head is, with the room under it.
 const HEAD: f32 = 62.;
+/// So much of a name fits in one line over the words alone.
+const NAME: usize = 28;
 
 pub(super) fn sign_of(item: &agent::Item) -> Sign {
     use agent::Activity as A;
@@ -32,9 +39,16 @@ pub(super) fn sign_of(item: &agent::Item) -> Sign {
         A::Running => Sign::Play,
         A::Planning => Sign::Task,
         A::Delegating => Sign::Agent,
+        A::Tool if at_ours(item) => Sign::Note,
         A::Tool => Sign::Tune,
         A::Prompt | A::Thinking | A::Reply | A::Notice => Sign::Comment,
     }
+}
+
+/// It did this with a thing here, and not in its own window.
+fn at_ours(item: &agent::Item) -> bool {
+    matches!(&item.body, agent::ItemBody::Tool { server: Some(server), .. }
+        if server == super::visits::HERE)
 }
 
 /// How long something takes, once it is long enough to matter.
@@ -49,59 +63,99 @@ pub(super) fn lasted(ms: u64) -> SharedString {
 impl Work {
     /// What it did in this turn, in at most five lines.
     pub(super) fn steps(&self, turning: Turning) -> Vec<Step> {
-        let Some(turn) = self.turn() else {
-            return vec![];
-        };
-        let lines = grouped(&self.items, turn);
-        lines
-            .into_iter()
-            .filter_map(|line| {
-                let all: Vec<_> = line
-                    .entries
-                    .iter()
-                    .filter_map(|seq| self.items.iter().rfind(|i| i.seq == *seq))
-                    .filter(|i| !self.is_asked(i))
-                    .collect();
-                let last = *all.last()?;
-                if matches!(last.body, agent::ItemBody::Agent { .. }) {
-                    return None;
-                }
-                let live = last.status == ItemStatus::Running && self.works();
-                // What was changed is told by the files themselves.
-                let edits = all
-                    .iter()
-                    .all(|i| matches!(i.activity(), agent::Activity::Editing(_)));
-                if edits && !live && last.status != ItemStatus::Failed {
-                    return None;
-                }
-                let end = match &last.body {
-                    agent::ItemBody::Command {
-                        duration_ms: Some(ms),
-                        ..
-                    } => lasted(*ms),
-                    _ => self
-                        .since
-                        .get(&last.id)
-                        .map_or_else(Default::default, |at| {
-                            lasted(at.elapsed().as_millis() as u64)
-                        }),
-                };
-                let words = match all.as_slice() {
-                    [_] => self.did(last),
-                    _ if live => self.did(last),
-                    many => tally(many),
-                };
-                Some(Step {
-                    sign: sign_of(last),
-                    words: words.into(),
-                    end,
-                    now: live.then_some(turning),
-                    failed: self.broke(last),
-                    press: None,
-                })
+        let turn = self.turn();
+        let lines = turn.map(|turn| grouped(&self.items, turn));
+        let lines = lines.unwrap_or_default();
+        let lines = lines.into_iter().filter_map(|line| {
+            let all: Vec<_> = line
+                .entries
+                .iter()
+                .filter_map(|seq| self.items.iter().rfind(|i| i.seq == *seq))
+                .filter(|i| !self.is_asked(i))
+                .collect();
+            let last = *all.last()?;
+            if matches!(last.body, agent::ItemBody::Agent { .. }) {
+                return None;
+            }
+            let live = last.status == ItemStatus::Running && self.works();
+            // What was changed is told by the files themselves.
+            let edits = all
+                .iter()
+                .all(|i| matches!(i.activity(), agent::Activity::Editing(_)));
+            if edits && !live && last.status != ItemStatus::Failed {
+                return None;
+            }
+            let end = match &last.body {
+                agent::ItemBody::Command {
+                    duration_ms: Some(ms),
+                    ..
+                } => lasted(*ms),
+                _ => self
+                    .since
+                    .get(&last.id)
+                    .map_or_else(Default::default, |at| {
+                        lasted(at.elapsed().as_millis() as u64)
+                    }),
+            };
+            let words = match all.as_slice() {
+                [_] => self.did(last),
+                _ if live => self.did(last),
+                many => tally(many),
+            };
+            Some(Step {
+                sign: sign_of(last),
+                words: words.into(),
+                end,
+                now: live.then_some(turning),
+                failed: self.broke(last),
+                press: None,
             })
-            .collect()
+        });
+        let mut all: Vec<_> = lines.collect();
+        // Something always says that it goes on. Words that come do so too.
+        let writes = self
+            .items
+            .last()
+            .is_some_and(|i| i.status == ItemStatus::Running);
+        if self.works() && !writes && !all.iter().any(|s| s.now.is_some()) {
+            let words = match (&self.state, &self.copy) {
+                _ if self.reads == 1 => "Reading the page".into(),
+                _ if self.reads > 1 => format!("Reading {} pages", self.reads),
+                (_, Copy::Making) => format!("Making its own copy of {}", self.folder),
+                (agent::State::Starting(_), _) => "Starting".into(),
+                (agent::State::Stopping, _) => "Stopping".into(),
+                _ => "Thinking".into(),
+            };
+            all.push(Step {
+                sign: Sign::Comment,
+                words: words.into(),
+                end: SharedString::default(),
+                now: Some(turning),
+                failed: false,
+                press: None,
+            });
+        }
+        all
     }
+}
+
+/// Where what it changed can go from here: into the folder, or out again.
+pub(in crate::shell) fn way(work: &Work) -> Option<(&'static str, SessionIntent)> {
+    let card = work.card;
+    if work.works() || work.request().is_some() || work.files().is_empty() {
+        return None;
+    }
+    match &work.copy {
+        Copy::Apart => Some(("Bring it in", SessionIntent::Join(card))),
+        Copy::Held(_) => Some(("Try again", SessionIntent::Join(card))),
+        Copy::In => Some(("Take it back", SessionIntent::Part(card))),
+        Copy::None if work.undoes => Some(("Take it back", SessionIntent::Undo(card))),
+        Copy::Joining | Copy::Making | Copy::None => None,
+    }
+}
+
+fn only_named(title: &str) -> String {
+    format!("It knows only the name of “{title}”")
 }
 
 impl SessionLayer {
@@ -164,7 +218,7 @@ impl SessionLayer {
                 note: SharedString::default(),
                 main: true,
                 key: None,
-                press: Some(self.tells(move || SessionIntent::Open(card), cx)),
+                press: Some(self.tells(move || SessionIntent::Look(card), cx)),
             }];
         }
         Some(Asked {
@@ -192,11 +246,17 @@ impl SessionLayer {
         cx: &mut Context<Self>,
     ) -> Changes {
         let card = work.card;
+        let over = !work.works() && work.request().is_none();
+        let lines = work.gist(files, LINES).filter(|_| over);
         let title = match files.len() {
-            1 => "Changed one file".into(),
+            n if n <= most => SharedString::default(),
             n => format!("Changed {n} files").into(),
         };
-        let rows = files.iter().enumerate().map(|(i, f)| ChangedFile {
+        // The one whose lines are shown stands right over them.
+        let of = lines.as_ref().map(|(at, _)| *at);
+        let mut order: Vec<_> = files.iter().enumerate().take(most).collect();
+        order.sort_by_key(|(i, _)| Some(*i) == of);
+        let rows = order.into_iter().map(|(i, f)| ChangedFile {
             name: f.name(),
             folder: f.folder(),
             how: f.how,
@@ -208,9 +268,92 @@ impl SessionLayer {
             title,
             files: rows.collect(),
             most,
+            lines: lines.map(|(at, lines)| DiffLines {
+                language: files[at].language(),
+                lines,
+                across: px(0.),
+                few: true,
+                scale,
+            }),
+            foot: self.stands(work, scale, cx).filter(|_| over),
             open: Some(self.tells(move || SessionIntent::Open(card), cx)),
             scale,
         }
+    }
+
+    /// What was checked, or how it stands with the folder.
+    fn checks(
+        &self,
+        work: &Work,
+        look: &zephium_ui::tokens::Look,
+    ) -> (Sign, gpui::Hsla, SharedString) {
+        match (&work.copy, work.checked()) {
+            (Copy::Held(why), _) => (Sign::Wrong, look.status.wait.text, why.clone()),
+            (Copy::In, _) => (
+                Sign::Tick,
+                look.status.good.text,
+                format!("It is in {} now", work.folder).into(),
+            ),
+            (_, Checked::Failed(bad)) => (Sign::Wrong, look.status.bad.text, bad.into()),
+            (_, Checked::Passed(good)) => (Sign::Tick, look.status.good.text, good.into()),
+            (_, Checked::Ran(ran)) => (Sign::Play, look.ink.tertiary, ran.into()),
+            // A page is looked at, not checked.
+            (_, Checked::Not) if work.page.is_some() || work.files().iter().any(File::shows) => {
+                (Sign::Page, look.ink.tertiary, SharedString::default())
+            }
+            (_, Checked::Not) => (
+                Sign::Comment,
+                look.ink.tertiary,
+                "Nothing was checked after the last change".into(),
+            ),
+        }
+    }
+
+    /// The way of what it changed into the folder, or out of it again.
+    fn way(&self, work: &Work, cx: &mut Context<Self>) -> Option<Answered> {
+        let (name, does) = way(work)?;
+        Some(Answered {
+            name: name.into(),
+            note: SharedString::default(),
+            main: work.copy == Copy::Apart && !matches!(work.checked(), Checked::Failed(_)),
+            key: None,
+            press: Some(self.tells(move || does.clone(), cx)),
+        })
+    }
+
+    /// What was checked, and the way into the folder and back.
+    fn stands(&self, work: &Work, s: Scale, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let (sign, ink, says) = self.checks(work, &look);
+        let way = self.way(work, cx);
+        if says.is_empty() && way.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(s.of(space::s8()))
+                .min_h(s.of(size::control_m()))
+                .pl(s.of(space::s8()))
+                .pt(s.of(space::s4()))
+                .when(!says.is_empty(), |el| {
+                    el.child(
+                        zephium_ui::sign::Glyph::new(sign)
+                            .size(s.of(size::icon_s()))
+                            .color(ink),
+                    )
+                })
+                .child(div().flex_1().min_w_0().child(look::words(
+                    says,
+                    text::small(),
+                    2,
+                    look.ink.secondary,
+                    s,
+                )))
+                .children(way.map(|way| way.draw(0, &look, Scale(s.0 * 0.875))))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn plate(
@@ -224,7 +367,22 @@ impl SessionLayer {
         let changes = counts.reduce(|a, b| a + b).filter(|c| !c.is_empty());
         let look = cx.look();
         let waits = work.request().is_some();
-        let answers: Vec<_> = match width > zephium_ui::tokens::size::menu_wide() {
+        let over = !work.works() && !waits && !files.is_empty();
+        let narrow = work.beside;
+        // A page it could not read is told of while it can still help.
+        let blind = work.unread.iter().find(|u| !u.reads);
+        let blind = blind.filter(|_| work.works() && !waits);
+        let answers: Vec<_> = match narrow || width > zephium_ui::tokens::size::menu_wide() {
+            true if blind.is_some() => {
+                let lets = blind.map(|one| self.lets_read(work.card, one.page, cx));
+                let lets = lets.map(|l| l.draw(0, &look, Scale(0.86)).into_any_element());
+                lets.into_iter().collect()
+            }
+            true if over => {
+                let way = self.way(work, cx).into_iter();
+                way.map(|w| w.draw(0, &look, Scale(0.86)).into_any_element())
+                    .collect()
+            }
             true => {
                 let each = self.answers(work, Reading::Far, cx).into_iter().enumerate();
                 each.map(|(i, mut answer)| {
@@ -249,17 +407,23 @@ impl SessionLayer {
                 false => several(&files),
             },
             now: match exact.is_empty() {
-                true => work.now(),
+                true => match blind {
+                    Some(one) => only_named(&one.title).into(),
+                    None => work.came().unwrap_or_else(|| work.now()),
+                },
                 false => "Wants to run this".into(),
             },
             exact,
             facts,
+            checked: over.then(|| self.checks(work, &look)),
             changes: changes.filter(|_| !waits),
             // What it wants has to be read. Any other keeps off its neighbour.
-            width: match waits {
-                true => width.max(zephium_ui::tokens::size::menu_choices()),
-                false => width.max(zephium_ui::tokens::size::control_l() * 3.),
+            width: match (waits, narrow) {
+                (_, true) => width.max(zephium_ui::tokens::size::control_l() * 2.),
+                (true, _) => width.max(zephium_ui::tokens::size::menu_choices()),
+                _ => width.max(zephium_ui::tokens::size::control_l() * 3.),
             },
+            narrow,
             answers,
         };
         self.opens(work.card, "plate", plate, cx)
@@ -317,6 +481,13 @@ impl SessionLayer {
             );
         }
         let failure = work.failure()?;
+        // Only its own window can start it again.
+        if work.visitor {
+            let words = work.failed(failure);
+            return Some(
+                look::words(words, text::small(), 2, look.ink.secondary, s).into_any_element(),
+            );
+        }
         let on = self.tells(move || SessionIntent::GoOn(card), cx);
         // Something has to be put right first, and then it is tried again.
         let again = matches!(
@@ -372,6 +543,56 @@ impl SessionLayer {
                 .child(div().flex().gap(space::s6()).children(ways))
                 .into_any_element(),
         )
+    }
+
+    fn lets_read(&self, card: CardId, page: CardId, cx: &mut Context<Self>) -> Answered {
+        Answered {
+            name: "Let it read this page".into(),
+            note: SharedString::default(),
+            main: false,
+            key: None,
+            press: Some(self.tells(move || SessionIntent::LetRead(card, page), cx)),
+        }
+    }
+
+    /// Pages it knows by name only, each with the press that lets it read.
+    fn unread(&self, work: &Work, s: Scale, cx: &mut Context<Self>) -> Option<AnyElement> {
+        /// More are too many to be asked about one by one.
+        const FEW: usize = 3;
+        let look = cx.look();
+        let card = work.card;
+        let rows = work.unread.iter().take(FEW).enumerate().map(|(i, one)| {
+            let page = one.page;
+            let words = match one.reads {
+                true => format!("Reading “{}”", one.title),
+                false => only_named(&one.title),
+            };
+            let lets = (!one.reads).then(|| {
+                let answer = self.lets_read(card, page, cx);
+                answer.draw(i, &look, Scale(s.0 * 0.875))
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(s.of(space::s12()))
+                .child(div().flex_1().min_w_0().child(look::words(
+                    words,
+                    text::small(),
+                    2,
+                    look.ink.secondary,
+                    s,
+                )))
+                .children(lets)
+        });
+        let rows: Vec<_> = rows.collect();
+        (!rows.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(s.of(space::s8()))
+                .children(rows)
+                .into_any_element()
+        })
     }
 
     /// The page it serves, until it lies beside it.
@@ -434,7 +655,8 @@ impl SessionLayer {
         let look = cx.look();
         let page = self.page(s, Default::default(), cx);
         let head = Head {
-            whole: false,
+            // A long name has two lines where it has only half of the width.
+            whole: work.beside && work.title.chars().count() > NAME,
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
@@ -447,8 +669,10 @@ impl SessionLayer {
         // Its name is often what was asked, and once is enough.
         let asked = work
             .asked()
-            .filter(|(words, _)| words.trim() != work.title.trim())
-            .map(|(words, _)| page.asked(words, 2));
+            .filter(|(words, _)| !(work.first_turn() && super::given::only_points(words)))
+            .map(|(words, _)| super::given::beyond(words, &work.title))
+            .filter(|words| !words.is_empty())
+            .map(|words| page.asked(words, 2));
         let said = work.said().map(|i| (i.id.clone(), i.seq));
         let said = said.and_then(|(id, seq)| {
             let seen = work.seen(&id)?.first(FITS);
@@ -462,9 +686,16 @@ impl SessionLayer {
             .asked(work, false, s, cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.trouble(work, s, cx));
+        // In a column, what it asks takes the place of what it did so far.
+        let asks = work.beside && below.is_some();
         let words = div()
+            .flex_none()
             .w(s.at(SAID))
-            .h(s.at(room))
+            .map(|el| match work.beside {
+                true if asks => el,
+                true => el.max_h(s.at(room - 120.)),
+                false => el.h(s.at(room)),
+            })
             .flex()
             .flex_col()
             .gap(s.of(space::s16()))
@@ -473,6 +704,7 @@ impl SessionLayer {
                     .relative()
                     .flex_initial()
                     .min_h_0()
+                    .when(asks, |el| el.max_h(s.at(88.)))
                     .overflow_hidden()
                     .child(
                         div()
@@ -492,12 +724,23 @@ impl SessionLayer {
             )
             .children(below.map(|el| div().flex_none().child(el)));
         let files = work.files();
-        let steps = work.steps(self.turning);
+        let over = !work.works() && work.request().is_none();
+        // What came of it takes the place of how it came about.
+        let mut steps = match over && !files.is_empty() {
+            true => vec![],
+            false => work.steps(self.turning),
+        };
+        if work.beside {
+            steps.retain(|s| s.now.is_some());
+        }
         let serves = self.serves(work, s, cx);
+        let beside = work.beside;
+        let wide = if beside { SAID } else { WIDE };
         let did = div()
-            .w(s.at(WIDE - SAID - GAP))
+            .flex_none()
+            .w(s.at(if beside { SAID } else { WIDE - SAID - GAP }))
             // Its first line stands level with the first words.
-            .mt(s.at(-3.))
+            .when(!beside, |el| el.mt(s.at(-3.)))
             .flex()
             .flex_col()
             .gap(s.of(space::s16()))
@@ -508,6 +751,8 @@ impl SessionLayer {
                     scale: s,
                 })
             })
+            // Once it is done, nothing hangs on what it did not read.
+            .children((!over).then(|| self.unread(work, s, cx)).flatten())
             .when(!files.is_empty(), |el| {
                 el.child(self.changed(work, &files, 5, s, cx))
             })
@@ -515,17 +760,19 @@ impl SessionLayer {
             .children(self.next(work, s, cx));
         let _ = window;
         let body = div()
-            .w(s.at(WIDE))
+            .w(s.at(wide))
             .flex()
             .flex_col()
             .child(div().h(s.at(HEAD)).child(head))
             .child(
                 div()
                     .flex()
-                    .items_start()
-                    .gap(s.at(GAP))
+                    .map(|el| match beside {
+                        true => el.flex_col().gap(s.of(space::s16())),
+                        false => el.items_start().gap(s.at(GAP)),
+                    })
                     .child(words)
-                    .child(did),
+                    .when(!asks, |el| el.child(did)),
             );
         self.opens(work.card, "work", body, cx)
     }
@@ -567,7 +814,7 @@ impl SessionLayer {
             Row::Sending => asked(work.sending.as_ref()?).into_any_element(),
             Row::Said(n, part) => {
                 let item = item(n)?;
-                page.part(item.seq, part, &work.seen(&item.id)?)?
+                page.part(item.seq, part, &work.seen(&item.id)?, Clone::clone)?
             }
             Row::Did(first, last) => {
                 let items = work.stretch(first, last);
@@ -704,7 +951,7 @@ impl SessionLayer {
 
     /// What can be done with a turn that is over.
     pub(super) fn after(&self, work: &Work, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use zephium_ui::parts::{Button, ButtonSize};
+        use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
         if work.works() || work.request().is_some() {
             return None;
         }
@@ -714,23 +961,25 @@ impl SessionLayer {
         };
         let card = work.card;
         let copy = self.tells(move || SessionIntent::Copy(said.clone()), cx);
-        let back = self.tells(move || SessionIntent::Undo(card), cx);
-        let mut row = div().flex().items_center().ml(-space::s6()).child(
+        let mut row = div().flex().items_center().ml(-space::s6());
+        if let Some((name, does)) = way(work) {
+            let main = work.copy == Copy::Apart;
+            let does = self.tells(move || does.clone(), cx);
+            row = row.child(
+                Button::new("session-way", name)
+                    .size(ButtonSize::Small)
+                    .kind(match main {
+                        true => ButtonKind::Main,
+                        false => ButtonKind::Usual,
+                    })
+                    .on_press(move |w, cx| does(w, cx)),
+            );
+        }
+        row = row.child(
             Button::icon("session-copy", Sign::Copy, "Copy")
                 .size(ButtonSize::Small)
                 .on_press(move |w, cx| copy(w, cx)),
         );
-        if work.undoes {
-            row = row.child(
-                Button::icon(
-                    "session-undo",
-                    Sign::Reload,
-                    "Take back what it changed just now",
-                )
-                .size(ButtonSize::Small)
-                .on_press(move |w, cx| back(w, cx)),
-            );
-        }
         if !work.files().is_empty() {
             for (i, other) in self.others.iter().enumerate() {
                 let (maker, who) = super::model::known(other);
@@ -844,6 +1093,12 @@ fn peeks(item: &agent::Item) -> bool {
             if super::model::looks(command))
 }
 
+/// What it read is a page, and no file.
+fn reads_page(item: &agent::Item) -> bool {
+    matches!(&item.body, agent::ItemBody::Tool { name, .. }
+        if name.eq_ignore_ascii_case("webfetch"))
+}
+
 /// "Read 6 files, changed 2 and ran 3 commands".
 fn tally(items: &[&agent::Item]) -> String {
     use agent::Activity as A;
@@ -862,9 +1117,11 @@ fn tally(items: &[&agent::Item]) -> String {
         1 => Some(one.to_owned()),
         n => Some(many.replace("{}", &n.to_string())),
     };
+    let pages = items.iter().filter(|i| reads_page(i)).count();
     let parts: Vec<String> = [
+        count_of(pages, "read a page", "read {} pages"),
         count_of(
-            count(|a| matches!(a, A::Reading)),
+            count(|a| matches!(a, A::Reading)) - pages,
             "read a file",
             "read {} files",
         ),

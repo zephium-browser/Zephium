@@ -73,17 +73,19 @@ pub(crate) fn plan(v: &V, text: &str) -> ItemBody {
 }
 pub(crate) fn file(path: &str, kind: FileChangeKind, diff: String) -> FileDiff {
     let diff = cap(&diff, TEXT);
+    // Before the first stretch stand the names of the file.
+    let mut within = !diff.lines().any(|l| l.starts_with("@@"));
+    let (mut added, mut removed) = (0, 0);
+    for line in diff.lines() {
+        within |= line.starts_with("@@");
+        added += u32::from(within && line.starts_with('+'));
+        removed += u32::from(within && line.starts_with('-'));
+    }
     FileDiff {
         path: cap(path, 4096),
         kind,
-        added: diff
-            .lines()
-            .filter(|s| s.starts_with('+') && !s.starts_with("+++"))
-            .count() as u32,
-        removed: diff
-            .lines()
-            .filter(|s| s.starts_with('-') && !s.starts_with("---"))
-            .count() as u32,
+        added,
+        removed,
         diff,
     }
 }
@@ -93,14 +95,21 @@ pub(crate) fn replacement(old: &str, new: &str) -> String {
         old.lines().count(),
         new.lines().count()
     );
-    for (prefix, body) in [('-', old), ('+', new)] {
-        for line in body.lines() {
-            out.push(prefix);
-            out.push_str(&cap(line, TEXT));
-            out.push('\n');
-            if out.len() >= TEXT {
-                return cap(&out, TEXT);
-            }
+    // What stays the same around a change is no change.
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(100))
+        .diff_lines(old, new);
+    for change in diff.iter_all_changes() {
+        out.push(match change.tag() {
+            similar::ChangeTag::Equal => ' ',
+            similar::ChangeTag::Delete => '-',
+            similar::ChangeTag::Insert => '+',
+        });
+        let line = change.value();
+        out.push_str(&cap(line.strip_suffix('\n').unwrap_or(line), TEXT));
+        out.push('\n');
+        if out.len() >= TEXT {
+            return cap(&out, TEXT);
         }
     }
     out

@@ -317,6 +317,7 @@ impl Shell {
             workspace: false,
             workflows: vec![],
             before: vec![],
+            aside: false,
             after: None,
         };
         let asked = self.store.link.ask(Ask::Run(RunAsk::Start(request)));
@@ -395,7 +396,6 @@ impl Shell {
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)
-                | What::Again(_)
                 | What::NewTask(_)
                 | What::Ask(_)
                 | What::NewNote(_) => return None,
@@ -498,7 +498,7 @@ impl Shell {
     }
 
     /// It answers here, however the window itself stands: it may be covered.
-    fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
+    pub(super) fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
         let settled = self.store.link.ask(ask).settled;
         cx.background_spawn(async move { matches!(settled.await, Ok(Outcome::Done(_))) })
     }

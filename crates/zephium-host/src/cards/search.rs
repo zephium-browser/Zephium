@@ -338,7 +338,7 @@ impl Search {
                 // Keep the same view through slow hydration and redirects.
                 let primary = engine == SearchEngine::Google && !continuation;
                 let budget = match (continuation, primary) {
-                    (true, _) => 2,
+                    (true, _) => 6,
                     (_, true) => 5,
                     _ => 7,
                 };
@@ -385,9 +385,15 @@ impl Search {
                                 truncated: doc.truncated,
                             };
                             zephium_search::check_results_url(engine, &page.url, &query)?;
+                            // It names all of its pictures, so none is drawn.
+                            if page.html.contains("</main><!--wall:") {
+                                return Ok((page, vec![]));
+                            }
                             // The source validates and parses it off thread. Avoid
                             // parsing the whole page twice for readiness.
-                            let come = if primary && wanted == 0 {
+                            let come = if engine == SearchEngine::Google
+                                && (continuation || wanted == 0)
+                            {
                                 come(&page.html)
                             } else {
                                 Come::Nothing
@@ -664,6 +670,10 @@ impl Search {
             settings: profile.settings.feed(),
             routes,
         }
+    }
+    /// Whose session its pages are read in.
+    pub(super) fn partition(&self) -> Partition {
+        self.partition
     }
     pub(super) fn anonymous(mut self, partition: Partition) -> Self {
         self.partition = partition;
@@ -1094,24 +1104,25 @@ impl WorkspaceSearch {
             .flatten()
     }
 
-    /// Only the window holding the original map may open another engine tab.
-    pub async fn media(
+    /// All pictures or videos of what was found, read once when they are asked
+    /// for.
+    pub async fn spread(
         &self,
         subject: &Subject,
         kind: zephium_search::Kind,
-    ) -> zephium_search::Result<zephium_search::MediaTab> {
+    ) -> zephium_search::Result<(zephium_search::Spread, Subject)> {
+        // Only the window that holds the search may open another tab of it.
         if !self.search.visible.active_scope(self.scope)
             || self.scope.profile != self.search.partition.profile()
             || !self.search.can_map()
         {
             return Err(zephium_search::Error::Refused);
         }
-        HiddenPage {
+        let page = HiddenPage {
             reader: &self.search,
             engine: self.search.engine_choice(),
-        }
-        .read_tab(subject, kind)
-        .await
+        };
+        page.spread(subject, kind).await
     }
 
     pub async fn suggest(
@@ -1123,6 +1134,24 @@ impl WorkspaceSearch {
             .suggest(self.scope, self.revision, input, publish)
             .await
     }
+    /// The picture the open page names as its own. Nothing is asked of its
+    /// site: the address is read off the page as it stands.
+    pub async fn own_picture(&self, item: ItemId, address: String) -> Option<url::Url> {
+        let search = &self.search;
+        let doc = search.hidden.once(&search.engine, item).await?.ok()?;
+        if doc.url != address {
+            return None;
+        }
+        let page = ResultsPage {
+            url: url::Url::parse(&doc.url).ok()?,
+            html: doc.html.0,
+            truncated: doc.truncated,
+        };
+        tokio::task::spawn_blocking(move || zephium_search::named_picture(&page))
+            .await
+            .ok()?
+    }
+
     /// What the engine shows on its own page, which the person has open to
     /// answer a question it had. None for as long as it still asks, and where
     /// nothing on it is known here.

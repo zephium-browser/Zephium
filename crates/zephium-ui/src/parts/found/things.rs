@@ -62,7 +62,7 @@ impl RenderOnce for Mark {
             .whose
             .icon
             .is_some()
-            .then(|| site_mark(self.whose.icon.clone(), &self.whose.name, SIGN, &look, s));
+            .then(|| site_mark(self.whose.icon.clone(), SIGN, &look, s));
         let [x, y] = Self::AROUND.map(|past| s.at(-past));
         let near = self.shelf.over || self.shelf.open || self.shelf.focused;
         let behind = div().absolute().left(x).right(x).top(y).bottom(y);
@@ -217,7 +217,7 @@ impl RenderOnce for PageCard {
             .flex()
             .items_center()
             .gap(s.at(NEAR))
-            .child(site_mark(self.whose.icon, &self.whose.name, SIGN, &look, s))
+            .child(site_mark(self.whose.icon, SIGN, &look, s))
             .child(say(self.whose.name, text::small(), 1, look.ink.secondary, s).flex_1())
             .when(!self.price.is_empty(), |el| {
                 let price = say(self.price, text::label(), 1, look.ink.primary, s);

@@ -17,11 +17,14 @@ enum Event<'a> {
     Started,
     Interrupted,
     CleanQuit,
+    MissedPositions(usize),
     Unsaved,
     Panic,
     Timing(&'a str),
     /// What was missing on a page of results.
     Misread(&'static str),
+    /// The system would not open the audio, and its number for that.
+    Voice(zephium_voice::Trouble, i64),
 }
 
 fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
@@ -31,8 +34,10 @@ fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
         .unwrap_or_default()
         .as_secs();
     let line = match event {
+        Event::MissedPositions(count) => format!("{now} Missed positions {count}\n"),
         Event::Timing(timing) => format!("{now} {timing}\n"),
         Event::Misread(what) => format!("{now} {what}\n"),
+        Event::Voice(trouble, number) => format!("{now} Voice {trouble:?} {number}\n"),
         _ => format!("{now} {event:?}\n"),
     };
     if matches!(event, Event::Interrupted) && !dir.join(CRASH_REPORT).exists() {
@@ -62,7 +67,15 @@ fn valid(log: &[u8]) -> bool {
                     && (matches!(
                         event,
                         "Started" | "Interrupted" | "CleanQuit" | "Unsaved" | "Panic"
-                    ) || misreading(event)
+                    ) || event
+                        .strip_prefix("Missed positions ")
+                        .is_some_and(|count| {
+                            count
+                                .parse::<usize>()
+                                .is_ok_and(|n| n > 0 && n.to_string() == count)
+                        })
+                        || misreading(event)
+                        || valid_voice(event)
                         || valid_timing(event))
             })
         })
@@ -73,6 +86,27 @@ fn misreading(what: &str) -> bool {
     zephium_search::Broken::ALL
         .iter()
         .any(|b| b.label() == what)
+}
+
+fn valid_voice(line: &str) -> bool {
+    line.strip_prefix("Voice ")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(trouble, number)| {
+            matches!(trouble, "Input" | "Processing" | "Engine") && number.parse::<i64>().is_ok()
+        })
+}
+
+/// Writes down what the system refuses of the audio. A temporary profile keeps
+/// no log, so there it is only said.
+pub(crate) fn hear_voice() {
+    zephium_voice::report_to(voice);
+}
+
+fn voice(trouble: zephium_voice::Trouble, number: i64) {
+    eprintln!("voice: {trouble:?} refused, {number}");
+    if let Some(dir) = log_dir() {
+        let _ = record(dir, Event::Voice(trouble, number));
+    }
 }
 
 /// The person got the engine's own page, and this is why.
@@ -142,8 +176,11 @@ pub fn interrupted() {
         let _ = record(dir, Event::Interrupted);
     }
 }
-pub fn finish(clean: bool) {
+pub fn finish(clean: bool, missed_positions: usize) {
     if let Some(dir) = log_dir() {
+        if missed_positions > 0 {
+            let _ = record(dir, Event::MissedPositions(missed_positions));
+        }
         let _ = record(
             dir,
             if clean {
@@ -175,6 +212,19 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[test]
+fn missed_positions_are_only_a_count_and_leave_exit_counts_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    record(tmp.path(), Event::Started).unwrap();
+    record(tmp.path(), Event::MissedPositions(3)).unwrap();
+    record(tmp.path(), Event::CleanQuit).unwrap();
+    assert_eq!(counts(tmp.path()), Some((1, 0, 0, 0)));
+    let log = std::fs::read_to_string(tmp.path().join("session.log")).unwrap();
+    assert!(log.lines().nth(1).unwrap().ends_with(" Missed positions 3"));
+    assert!(!valid(b"1 Missed positions 3 page text"));
+    assert!(!valid(b"1 Missed positions -1"));
+}
+
+#[test]
 fn diagnostics_reject_free_text_and_rotate() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("session.log");
@@ -189,6 +239,15 @@ fn diagnostics_reject_free_text_and_rotate() {
         record(tmp.path(), Event::Misread(broken.label())).unwrap();
         assert!(valid(&std::fs::read(&file).unwrap()));
     }
+    for trouble in [
+        zephium_voice::Trouble::Input,
+        zephium_voice::Trouble::Processing,
+        zephium_voice::Trouble::Engine,
+    ] {
+        record(tmp.path(), Event::Voice(trouble, -10875)).unwrap();
+        assert!(valid(&std::fs::read(&file).unwrap()));
+    }
+    assert!(!valid(b"1 Voice Engine turn the lights on"));
     std::fs::File::create(&file)
         .unwrap()
         .set_len(LIMIT)

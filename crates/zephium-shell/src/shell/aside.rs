@@ -31,7 +31,7 @@ impl Shell {
 
     /// Whether the card stands beside the page rather than over it.
     fn stands_aside(&self) -> bool {
-        let kept = (size::card() + size::rim()) * self.tools.kept.goal();
+        let kept = (self.tools.settled_width() + size::rim()) * self.tools.kept.goal();
         px(self.size.0) - size::tools() - size::rim() - kept - room() >= px(PAGE)
     }
 
@@ -62,6 +62,11 @@ impl Shell {
         let reduce = self.reduce();
         let (before, sight) = (self.settled_well().size.width, self.seen_across(cx));
         self.tools.aside.turn(open, reduce);
+        let reader = open.then(|| self.pages.borrow().search_pictures());
+        self.dialogue.update(cx, |d, cx| match reader {
+            Some(reader) => d.set_reader(reader),
+            None => d.put_away(cx),
+        });
         self.bear_sides(before, cx);
         self.give_way(open, sight, cx);
         self.moves(cx);
@@ -78,11 +83,19 @@ impl Shell {
     pub(super) fn keep_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.aside_out() {
             self.keep_speaking(window, cx);
+            self.companion.found = false;
         }
         self.keep_picking(window, cx);
         self.tell_dialogue(cx);
+        if self.aside_out() {
+            self.keep_asking(window, cx);
+            self.keep_hanging(window, cx);
+        }
         let open = self.aside_out();
         let talks = self.front.talk.is_some();
+        if !open && !self.tools.aside.moving() {
+            self.companion.home = None;
+        }
         if !open && talks && !self.tools.aside.moving() {
             self.front.talk = None;
         }
@@ -129,10 +142,17 @@ impl Shell {
         }
         let at = self.face_at(width);
         let open = self.aside_out();
-        let name = if open { "Close the agent" } else { "Agent" };
+        let name = if open {
+            format!("Close {}", creature::called())
+        } else {
+            creature::ask().to_string()
+        };
         let face = Button::icon("agent-face", Sign::Agent, name);
         // It says how its work stands, also while its place is closed.
-        let face = match creature::face(creature::chosen(), self.face_state()) {
+        let state = self.face_state();
+        #[cfg(test)]
+        let state = super::pictures::form::state().unwrap_or(state);
+        let face = match creature::face(creature::chosen(), state) {
             Some(picture) => face.face(picture),
             None => face,
         };
@@ -179,11 +199,13 @@ impl Shell {
         }
         let card = self.aside_at(whole);
         let content = self.speaking_place(card.size, cx);
+        #[cfg(test)]
+        let content = super::pictures::form::side(cx).unwrap_or(content);
         let el = div().absolute().inset_0().child(
             div()
                 .id("aside")
                 .role(gpui::Role::Complementary)
-                .aria_label("Agent")
+                .aria_label(creature::called())
                 .absolute()
                 .left(card.left())
                 .top(card.top())

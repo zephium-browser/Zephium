@@ -57,6 +57,11 @@ pub(super) fn seed(shots: &mut Shots) -> anyhow::Result<()> {
         ]
         .map(|(title, notes)| TaskProject {
             id: ResourceId::generate(),
+            ink: match title {
+                "Home" => 6,
+                "New headphones" => 8,
+                _ => 1,
+            },
             title: title.into(),
             notes: notes.into(),
             headings: if notes.is_empty() {
@@ -218,7 +223,6 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         ("08-project", TaskMenu::Project),
         ("09-priority", TaskMenu::Priority),
         ("10-more", TaskMenu::Task),
-        ("10-add", TaskMenu::Add),
     ] {
         shots.bench.update(|s, w, cx| {
             if let Some(id) = s.task_named("Choose the headphones") {
@@ -304,6 +308,193 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("21-agents-work")?;
     Ok(())
+}
+
+/// Everything a task goes through in the card.
+pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+    shots.take("01-empty")?;
+    seed(shots)?;
+    shots.take("02-list")?;
+    shots.bench.update(|s, w, cx| s.write_a_task(w, cx))?;
+    types(shots, "Send the invoice to Maya tomorrow at 3, high")?;
+    shots.take("03-writes")?;
+    let part = |shots: &mut Shots, id: &'static str| {
+        shots.bench.update(|s, w, cx| s.press_part(id, w, cx))
+    };
+    part(shots, "day")?;
+    shots.film("04-unfolds", 8)?;
+    shots.take("05-day")?;
+    part(shots, "list")?;
+    shots.take("06-lists")?;
+    part(shots, "priority")?;
+    shots.take("07-priority")?;
+    press(shots, keys("enter", 1))?;
+    shots.film("08-adds", 10)?;
+    shots.take("09-added")?;
+    press(shots, keys("down", 3))?;
+    shots.take("10-cursor")?;
+    press(shots, keys("x", 1))?;
+    press(shots, keys("shift-down", 2))?;
+    shots.take("11-several")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    press(shots, keys("e", 1))?;
+    shots.film("12-ticks", 14)?;
+    open(shots, "Choose the headphones")?;
+    shots.film("13-opens", 8)?;
+    shots.take("14-open")?;
+    press(shots, keys("down", 1))?;
+    shots.take("15-next")?;
+    press(shots, keys("d", 1))?;
+    shots.take("16-day-menu")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.take("17-back")
+}
+
+/// Presses at a place, or lets go there.
+fn hand(shots: &mut Shots, at: gpui::Point<gpui::Pixels>, down: bool) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let button = gpui::MouseButton::Left;
+            let event = if down {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            };
+            w.dispatch_event(event, cx);
+        })?;
+    Ok(())
+}
+
+/// Carries what is held to a place.
+fn carry(shots: &mut Shots, to: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let moved = gpui::MouseMoveEvent {
+                position: to,
+                pressed_button: Some(gpui::MouseButton::Left),
+                ..Default::default()
+            };
+            w.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        })?;
+    Ok(())
+}
+
+/// All tasks in the middle: the list, one of them open, and the board.
+pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    seed(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.take("01-list")?;
+    let open = |shots: &mut Shots, name: &'static str| {
+        shots.bench.update(|s, w, cx| {
+            if let Some(id) = s.task_named(name) {
+                s.unfold(id, false, w, cx)
+            }
+        })
+    };
+    open(shots, "Choose the headphones")?;
+    shots.film("02-opens", 8)?;
+    shots.take("03-open")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.film("04-closes", 8)?;
+    let middle = |shots: &mut Shots, name: &str| {
+        let seat = shots.bench.read(|s| s.task_seat(name));
+        seat.map(|b| b.center())
+            .ok_or_else(|| anyhow::anyhow!("no place for {name}"))
+    };
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(shots, to)?;
+    shots.film("05-carried", 6)?;
+    shots.take("06-carried")?;
+    hand(shots, to, false)?;
+    shots.film("07-lands", 6)?;
+    shots.take("08-landed")?;
+    shots.bench.update(|s, _, cx| {
+        let dir = std::path::PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+        let file = std::fs::read(dir.join("teenage.png")).ok();
+        let image = file.and_then(|bytes| crate::media::decode(&bytes, 512));
+        let pages = s.cards().iter();
+        let mut pages = pages.filter(|c| matches!(c.kind, CardKind::Page(_)));
+        if let Some((page, image)) = pages.nth(1).map(|c| c.id).zip(image) {
+            s.board.borrow_mut().media.pretend_seen(page, image);
+        }
+        s.tasks_on_board(cx)
+    })?;
+    shots.take("09-board")?;
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+    )?;
+    shots.film("10-carried", 8)?;
+    shots.take("11-carried")?;
+    hand(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+        false,
+    )?;
+    shots.film("12-lands", 8)?;
+    shots.take("13-landed")?;
+    // Onto a day of the week.
+    let from = middle(shots, "Call Leon about the proofs")?;
+    let day = middle(shots, "Choose the headphones")?;
+    let high = middle(shots, "Send the print estimate to Ada")?.y;
+    let day = gpui::point(day.x, high - zephium_ui::tokens::space::s32() * 3.6);
+    let step = zephium_ui::tokens::space::s8();
+    hand(shots, from, true)?;
+    carry(shots, from + gpui::point(step, step))?;
+    shots.rest()?;
+    carry(shots, day)?;
+    shots.film("15-day", 5)?;
+    shots.take("16-day")?;
+    hand(shots, day, false)?;
+    shots.film("17-day-takes", 6)?;
+    shots.take("18-day-took")?;
+    open(shots, "Prepare the winter catalogue")?;
+    shots.take("14-board-open")
 }
 
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {

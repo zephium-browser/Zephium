@@ -461,6 +461,7 @@ mod tests {
             staging_identity: Some(staging_identity),
             identity: None,
             writer: None,
+            restart: None,
             writer_released: false,
             insecure: false,
         };

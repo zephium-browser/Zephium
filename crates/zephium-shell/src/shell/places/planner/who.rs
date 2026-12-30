@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use zephium_core::preferences::Preference;
 use zephium_host::cards::outside::Coder;
 use zephium_ui::{
-    parts::{Button, ButtonKind, ButtonSize, Chip, Menu, MenuItem, Typed as _},
+    parts::{Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _},
     sign::Sign,
     tokens::{size, space, text, ActiveLook as _},
 };
@@ -324,30 +324,6 @@ impl Shell {
         menu
     }
 
-    /// Who has it, on a task that was given away.
-    pub(super) fn who_chip(&self, id: ResourceId, cx: &Context<Self>) -> Option<Chip> {
-        let item = self.work.item(id)?;
-        let doer = &item.assignment.doer;
-        if *doer == p::Doer::Person {
-            return None;
-        }
-        let known = self.doer(doer, item.run.unwrap_or(id));
-        let mut words = known.name();
-        if let p::Doer::Coding { folder, .. } = doer {
-            words = format!("{words} in {}", folder_name(folder)).into();
-        }
-        if let Some(at) = item.assignment.start_ms.filter(|at| *at > self.clock_ms()) {
-            words = format!("{words}, at {}", work::hour(at)).into();
-        }
-        let mark = work::mark(
-            &self.doer_face(&known),
-            At::Planned,
-            size::icon_s(),
-            &cx.look(),
-        );
-        Some(Chip::new("task-who", words).flat().picture(mark))
-    }
-
     /// How far it is with whoever has it, and what the person can do now.
     pub(super) fn who_line(&self, id: ResourceId, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let look = cx.look();
@@ -400,9 +376,15 @@ impl Shell {
             _ if asked.is_some() => buttons.push(Some(back)),
             At::Asks => buttons.extend([show("Answer", true), Some(back)]),
             At::Ready => {
-                let done = press("who-done", "It’s done", true)
+                // What it changed is not in the folder before they say so.
+                let apart = run.and_then(|run| self.waits_apart(run, cx));
+                let bring = apart.map(|card| {
+                    press("who-bring", "Bring it in", true)
+                        .on_press(act(cx, move |s, _, cx| s.bring_in(card, cx)))
+                });
+                let done = press("who-done", "It’s done", bring.is_none())
                     .on_press(act(cx, move |s, _, cx| s.tick_task(id, false, cx)));
-                buttons.extend([Some(done), show("Look at it", false)]);
+                buttons.extend([bring, Some(done), show("Look at it", false)]);
             }
             At::Failed | At::Stopped => buttons.extend([
                 Some(press("who-again", "Try again", true).on_press(again)),

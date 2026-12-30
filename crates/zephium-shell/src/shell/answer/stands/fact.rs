@@ -220,7 +220,7 @@ impl AnswerLayer {
             }
             (None, ..) => return div().into_any_element(),
             (_, _, _, Some(state)) => div().flex_1().child(state),
-            (_, _, Some(step), None) => self.doing(step.clone(), on),
+            (_, _, Some(_), None) => return div().into_any_element(),
             (Some(window), ..) => {
                 let (field, acts) = self.asking(doc, on.sight, window, cx);
                 let card = doc.card;

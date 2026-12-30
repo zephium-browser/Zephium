@@ -20,7 +20,7 @@ key escape
 expect field shut
 expect shortcuts
 key secondary-y
-expect panel
+expect history open
 key escape
 expect shortcuts
 key secondary-w

@@ -648,7 +648,7 @@ impl Profile {
                 ),
             )
         };
-        Ok(Self {
+        let profile = Self {
             private,
             owner: owner.map(Self::id),
             shared_store,
@@ -685,7 +685,8 @@ impl Profile {
             system,
             history: Arc::new(crate::history::History::new(
                 store.clone(),
-                partition,
+                partition.profile(),
+                private,
                 product.clone(),
                 Arc::downgrade(&zoom),
             )),
@@ -705,7 +706,12 @@ impl Profile {
             permissions,
             refusals,
             sites,
-        })
+        };
+        if !profile.private {
+            let hands = runs::hands::Hands::new(&profile);
+            let _ = profile.runs.hands.set(Arc::new(hands));
+        }
+        Ok(profile)
     }
     pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
         ensure!(!self.private);
@@ -869,6 +875,21 @@ impl Profile {
     pub fn own_keys(&self) -> crate::own_keys::OwnKeys {
         crate::own_keys::OwnKeys::new(&self.store)
     }
+    pub fn folders(&self) -> crate::folders::Folders {
+        crate::folders::Folders::new(&self.store)
+    }
+    #[cfg(windows)]
+    pub fn explained_ready_icon(&self) -> bool {
+        self.store.app_setting("windows.ready.explained").as_deref() == Some("1")
+    }
+
+    #[cfg(windows)]
+    pub fn remember_ready_icon(&self) -> tokio::task::JoinHandle<bool> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            store.set_app_setting("windows.ready.explained".into(), "1".into()) && store.flush()
+        })
+    }
     pub fn take_windows(&mut self) -> Vec<SavedWindow> {
         std::mem::take(&mut self.saved)
     }
@@ -929,7 +950,7 @@ impl Profile {
     }
 }
 
-fn sensitive_page(url: &str) -> bool {
+pub(crate) fn sensitive_page(url: &str) -> bool {
     #[cfg(debug_assertions)]
     if zephium_engine::page_reader::camera_page(url) {
         return false;
@@ -1284,6 +1305,42 @@ impl CardHost {
     }
     pub fn parent(&self, window: &dyn HasWindowHandle) -> bool {
         self.engine.set_parent(window)
+    }
+    #[cfg(windows)]
+    pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
+        self.engine.running_downloads()
+    }
+    #[cfg(windows)]
+    pub fn background_downloads(&self, parent: isize, changed: impl Fn() + Send + 'static) -> bool {
+        self.engine.background_downloads(parent, changed)
+    }
+    #[cfg(windows)]
+    pub fn release_windowless_views(&self, current: Arc<WindowlessRelease>) -> bool {
+        // A close during initial protection must follow extension restore.
+        // The policy receipts will give the desktop another turn.
+        self.admission.borrow().is_some() && self.engine.release_windowless_views(current)
+    }
+
+    #[cfg(windows)]
+    pub async fn restore_extensions(&self) -> Result<()> {
+        let profile = self.profile.id();
+        let dir = self.profile.dir.path.clone();
+        let engine = self.engine.clone();
+        let failures = tokio::task::spawn_blocking(move || {
+            webext::WebExtensions::new(&dir).restore_cards(profile, &engine)
+        })
+        .await?;
+        for (install, why) in failures {
+            emit(
+                &self.tx,
+                Event::Page(EngineEvent::WebExtensionSettled {
+                    profile,
+                    install,
+                    result: Err(why),
+                }),
+            );
+        }
+        Ok(())
     }
     pub fn private(&self) -> bool {
         self.profile.private
@@ -1983,5 +2040,5 @@ async fn cold_profile_measurement() {
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{release_main_thread_host, stop_previews};
+pub use zephium_engine::{release_main_thread_host, stop_previews, WindowlessRelease};
 pub use zephium_engine::{MainThreadDispatch, ViewConstruction};

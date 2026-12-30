@@ -24,6 +24,8 @@ pub(in crate::shell) struct Map {
     answered: Option<zephium_search::ResultsPage>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
+    /// Reads all the pictures or videos of what was found.
+    spreads: Option<Task<()>>,
 }
 
 /// Searches put beside each other or taken apart, until the workspace has
@@ -268,6 +270,11 @@ impl Shell {
         if self.store.link.sealed() {
             return;
         }
+        // It found nothing, so nothing of it stays on the canvas either.
+        let empty = self.search.read(cx).card();
+        if let Some(empty) = empty.filter(|id| self.card(*id).is_some()) {
+            self.enqueue(m::Ask::Remove(vec![empty]));
+        }
         self.search.update(cx, |l, cx| l.return_to_previous(cx));
         self.connected.map.current = self.search.read(cx).card();
         self.connected.map.asker = waits
@@ -403,6 +410,7 @@ impl Shell {
         }
     }
     /// The cards kept from the current search, each with what it came from.
+    #[cfg(feature = "check-app")]
     pub(in crate::shell) fn kept(&self) -> impl Iterator<Item = (u64, CardId)> + '_ {
         let current = self.connected.map.current;
         current
@@ -525,7 +533,7 @@ impl Shell {
             return;
         }
         let layer = self.search.read(cx);
-        let subject = layer.subject_of(id).cloned();
+        let subject = layer.subject_for(id, selected.as_ref()).cloned();
         // It lies with its search unless it was let go somewhere else.
         let mut pos = None;
         if let search::Wish::Lay(point) = e.wish {
@@ -565,7 +573,7 @@ impl Shell {
                         || !s
                             .search
                             .read(cx)
-                            .subject_of(id)
+                            .subject_for(id, Some(&link))
                             .is_some_and(|current| current.contains_action(&link))
                     {
                         return s.page_came(key, None, w, cx);
@@ -634,9 +642,35 @@ impl Shell {
         self.save_result(id, e.key, e.wish, page, pos, cx);
     }
 
+    /// Reads the rest of a branch for the wall it has become.
+    pub(in crate::shell) fn read_spread(&mut self, e: &search::Spread, cx: &mut Context<Self>) {
+        let kind = match e.of {
+            zephium_search::form::Grow::Videos => zephium_search::Kind::Video,
+            _ => zephium_search::Kind::Image,
+        };
+        let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);
+        self.connected.map.spreads = Some(cx.spawn(async move |this, cx| {
+            let found = match host {
+                Some(host) => host.spread(&subject, kind).await.ok(),
+                None => None,
+            };
+            let found = match found {
+                Some((spread, subject)) => {
+                    let prepare = async move { (spread.pieces, Prepared::new(subject)) };
+                    Some(cx.background_executor().spawn(prepare).await)
+                }
+                None => None,
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.search
+                    .update(cx, |layer, cx| layer.fill_wall(ticket, found, cx));
+            });
+        }));
+    }
+
     /// Makes a card of something that was found. It stays tied to what it
     /// came from, wherever its page goes.
-    fn save_result(
+    pub(in crate::shell) fn save_result(
         &mut self,
         search: p::CardId,
         key: u64,
@@ -688,6 +722,11 @@ impl Shell {
                 self.touch(page);
                 self.search.update(cx, |l, cx| l.put_beside(page, cx));
                 self.show_search(cx);
+                // What was just opened is what the keys mean.
+                self.canvas
+                    .update(cx, |canvas, _| canvas.selection = Default::default());
+                self.board.borrow_mut().in_use = Some(page);
+                self.pages.borrow_mut().focus(page, w, cx);
             }
             search::Wish::Keep | search::Wish::Lay(_) | search::Wish::Beside => {}
         }

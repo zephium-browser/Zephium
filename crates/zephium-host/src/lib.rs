@@ -31,17 +31,20 @@ pub mod product {
     pub use crate::door::Fixture;
     pub use zephium_core::product::*;
     pub use zephium_product::{
-        paragraph, sites::site_name, words, Book, CanvasEdit, Clock, Learning, Pending, Proposal,
-        TOLD,
+        paragraph, sites::site_name, sites::site_of, words, Book, CanvasEdit, Clock, Learning,
+        Pending, Proposal, TOLD,
     };
 }
 pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
+/// What another launcher exported.
+pub use zephium_import::launcher as exported;
 pub mod clipboard;
 pub mod credentials;
 pub mod downloads;
+pub mod folders;
 pub mod history;
 pub mod owner;
 pub mod page_tools;

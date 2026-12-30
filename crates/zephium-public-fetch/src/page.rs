@@ -1,7 +1,7 @@
 //! A public page as its words: headings, paragraphs, list items and table
 //! rows in reading order, without menus, scripts, forms and site chrome.
 //! What it returns is untrusted text.
-use crate::{Expect, PublicBody, PublicReader, ReadRefusal, ReadRequest, Robots};
+use crate::{Expect, PublicBody, PublicReader, ReadRefusal, ReadRequest, ReadSession, Robots};
 use dom_query::{Document, NodeRef};
 use std::{collections::HashSet, time::Instant};
 use url::Url;
@@ -40,17 +40,80 @@ pub enum PageRefusal {
     Empty,
 }
 
-/// Reads one page for its words. The site's robots rules are kept.
+/// Reads one page for its words. The site's robots rules are kept. A page that
+/// only leads on to another of the same site is followed, once.
 pub async fn read_page(
     reader: &PublicReader,
     url: Url,
     deadline: Instant,
     allows: &(dyn Fn(&Url) -> bool + Sync),
 ) -> Result<(Url, PageWords), PageRefusal> {
-    if !allows(&url) {
-        return Err(PageRefusal::Read(ReadRefusal::NotPublicHttps));
+    let (address, words, next) = read(reader, url, deadline, allows).await?;
+    let on = match next.filter(|next| allows(next)) {
+        Some(next) => read(reader, next, deadline, allows).await.ok(),
+        None => None,
+    };
+    let (address, words) = on
+        .filter(|(_, words, _)| !words.blocks.is_empty())
+        .map_or((address, words), |(address, words, _)| (address, words));
+    if words.blocks.is_empty() {
+        return Err(PageRefusal::Empty);
     }
-    let session = reader.session();
+    Ok((address, words))
+}
+
+async fn read(
+    reader: &PublicReader,
+    url: Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<(Url, PageWords, Option<Url>), PageRefusal> {
+    let body = body(reader, url, Expect::Document, deadline, allows).await?;
+    tokio::task::spawn_blocking(move || {
+        let words = words(&body);
+        let markdown = body.media_type.as_deref() == Some("text/markdown");
+        let next = (!markdown)
+            .then(|| decoded(&body.bytes, body.charset.as_deref()))
+            .and_then(|html| leads_on(&body.final_url, &html, &words));
+        (body.final_url, words, next)
+    })
+    .await
+    .map_err(|_| PageRefusal::Empty)
+}
+
+/// Whether the site's robots rules leave this page to our own reader.
+pub async fn permits(
+    reader: &PublicReader,
+    url: &Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> bool {
+    allows(url)
+        && rules(&reader.session(), url, deadline, allows)
+            .await
+            .allows(url)
+}
+
+/// Reads one file for its words as they are written. The robots rules are kept.
+pub async fn read_text(
+    reader: &PublicReader,
+    url: Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<String, PageRefusal> {
+    let body = body(reader, url, Expect::Text, deadline, allows).await?;
+    let mut text = decoded(&body.bytes, body.charset.as_deref());
+    text.truncate(text.floor_char_boundary(MAX_PAGE_TEXT));
+    Ok(text)
+}
+
+/// A site without rules, or whose rules cannot be read, is asked anyway.
+async fn rules(
+    session: &ReadSession,
+    url: &Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Robots {
     let mut address = url.clone();
     address.set_path("/robots.txt");
     address.set_query(None);
@@ -61,34 +124,116 @@ pub async fn read_page(
         max_bytes: crate::robots::MAX_ROBOTS_BYTES,
         deadline,
     };
-    // A site without rules, or whose rules cannot be read, is asked anyway.
-    let rules = match session.read_with_redirect_policy(robots, allows).await {
+    match session.read_with_redirect_policy(robots, allows).await {
         Ok(body) => Robots::parse(&String::from_utf8_lossy(&body.bytes)),
         Err(_) => Robots::default(),
-    };
+    }
+}
+
+async fn body(
+    reader: &PublicReader,
+    url: Url,
+    expect: Expect,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<PublicBody, PageRefusal> {
+    if !allows(&url) {
+        return Err(PageRefusal::Read(ReadRefusal::NotPublicHttps));
+    }
+    let session = reader.session();
+    let rules = rules(&session, &url, deadline, allows).await;
     if !rules.allows(&url) {
         return Err(PageRefusal::Robots);
     }
-    let page = session
+    session
         .read_with_redirect_policy(
             ReadRequest {
                 url: url.clone(),
-                expect: Expect::Document,
+                expect,
                 max_bytes: PAGE_BYTES,
                 deadline,
             },
             &|next| allows(next) && (next.origin() != url.origin() || rules.allows(next)),
         )
-        .await;
-    let body = page.map_err(PageRefusal::Read)?;
-    let address = body.final_url.clone();
-    let words = tokio::task::spawn_blocking(move || words(&body))
         .await
-        .map_err(|_| PageRefusal::Empty)?;
-    if words.blocks.is_empty() {
-        return Err(PageRefusal::Empty);
+        .map_err(PageRefusal::Read)
+}
+
+/// More words than this are a page of its own, whatever it leads to.
+const FORWARDS: usize = 300;
+
+/// Where a page leads that says nothing itself: by its own refresh, or by the
+/// one address it names. Only ever within its site.
+fn leads_on(base: &Url, html: &str, words: &PageWords) -> Option<Url> {
+    let says: usize = words.blocks.iter().map(|b| b.text.len()).sum();
+    if says > FORWARDS || html.len() > 64 * 1024 {
+        return None;
     }
-    Ok((address, words))
+    let doc = Document::from(html);
+    let within = |to: &str| {
+        let mut to = base.join(to.trim()).ok()?;
+        to.set_fragment(None);
+        let mut here = base.clone();
+        here.set_fragment(None);
+        (to != here && one_site(base, &to)).then_some(to)
+    };
+    let refresh = doc.select("meta[http-equiv]").iter().find_map(|meta| {
+        let is = meta.attr("http-equiv")?;
+        let content = meta.attr("content")?.to_string();
+        let (after, to) = content.split_once([';', ','])?;
+        let soon = after.trim().parse::<f32>().is_ok_and(|s| s <= 10.);
+        let to = to.trim();
+        let named = to.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("url"));
+        let to = match named {
+            true => to[3..].trim_start().strip_prefix('=')?.trim(),
+            false => to,
+        };
+        let to = to.trim_matches(['\'', '"']);
+        (is.eq_ignore_ascii_case("refresh") && soon).then(|| within(to))?
+    });
+    refresh.or_else(|| {
+        let mut to = HashSet::new();
+        for link in doc.select("a[href]").iter() {
+            let href = link.attr("href")?;
+            if href.starts_with('#') {
+                continue;
+            }
+            to.insert(base.join(href.trim()).ok()?);
+            if to.len() > 1 {
+                return None;
+            }
+        }
+        // It has to say that it moved, or say nothing at all.
+        let moved = says == 0 || {
+            let said = words.blocks.iter().map(|b| b.text.to_lowercase());
+            let said = format!("{} {}", words.title, said.collect::<Vec<_>>().join(" "));
+            let said = said.to_lowercase();
+            ["redirect", "moved", "click here", "latest", "continue to"]
+                .iter()
+                .any(|word| said.contains(word))
+        };
+        within(to.into_iter().next().filter(|_| moved)?.as_str())
+    })
+}
+
+/// One host, the same with and without "www.", or a part of the other.
+fn one_site(a: &Url, b: &Url) -> bool {
+    let host = |url: &Url| {
+        let host = url.host_str()?.trim_end_matches('.').to_owned();
+        Some(host.strip_prefix("www.").map_or(host.clone(), Into::into))
+    };
+    let (Some(a_host), Some(b_host)) = (host(a), host(b)) else {
+        return false;
+    };
+    let part = |of: &str, whole: &str| {
+        whole.contains('.')
+            && of
+                .strip_suffix(whole)
+                .is_some_and(|rest| rest.ends_with('.'))
+    };
+    b.scheme() == a.scheme()
+        && b.port() == a.port()
+        && (a_host == b_host || part(&a_host, &b_host) || part(&b_host, &a_host))
 }
 
 fn words(body: &PublicBody) -> PageWords {
@@ -544,6 +689,40 @@ mod tests {
             "Prices today"
         );
         assert_eq!(of("Under &lt; 450 &gt; and more"), "Under < 450 > and more");
+    }
+
+    #[test]
+    fn a_page_that_only_forwards_names_where_it_leads_within_its_site() {
+        let base = Url::parse("https://blog.example.com/releases/latest/").unwrap();
+        let on = |html: &str| {
+            let to = leads_on(&base, html, &from_html(&base, html));
+            to.map(|to| to.to_string())
+        };
+        let there = Some("https://blog.example.com/2026/12/11/release/".to_owned());
+        let refresh = r#"<title>Redirect</title>
+            <meta http-equiv="Refresh" content="0; URL='/2026/12/11/release/'">
+            <p><a href="/2026/12/11/release/">Click here</a> to be redirected.</p>"#;
+        assert_eq!(on(refresh), there);
+        let link = r#"<title>Moved</title><a href="/2026/12/11/release/">The latest</a>"#;
+        assert_eq!(on(link), there);
+        let www = r#"<meta http-equiv=refresh content="1;url=https://www.example.com/a">"#;
+        assert_eq!(on(www), Some("https://www.example.com/a".into()));
+
+        // Away from the site, back to itself, much later, or a page of its own.
+        for no in [
+            r#"<meta http-equiv=refresh content="0; url=https://example.net/">"#,
+            r#"<meta http-equiv=refresh content="0; url=https://notexample.com/">"#,
+            r#"<meta http-equiv=refresh content="0; url=http://blog.example.com/a">"#,
+            r##"<meta http-equiv=refresh content="0; url=#top">"##,
+            r#"<meta http-equiv=refresh content="600; url=/a">"#,
+            r#"<meta http-equiv=refresh content="30">"#,
+            r#"<title>Moved</title><a href="/a">One</a> <a href="/b">Two</a>"#,
+            r#"<p>Nothing was found for this day.</p><a href="/a">Home</a>"#,
+        ] {
+            assert_eq!(on(no), None, "{no}");
+        }
+        let long = format!("{refresh}<p>{}</p>", "It says much more. ".repeat(30));
+        assert_eq!(on(&long), None);
     }
 
     #[test]

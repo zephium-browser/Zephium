@@ -229,8 +229,8 @@ fn prose_space(prev: &str, next: char) -> bool {
     !prev.ends_with('(') && !matches!(next, '.' | ',' | ';' | ':' | '!' | '?' | ')')
 }
 
-fn icon_size(n: &NodeRef, touch: bool) -> u32 {
-    if !touch || n.clipped("sizes") {
+fn icon_size(n: &NodeRef) -> u32 {
+    if n.clipped("sizes") {
         return 0;
     }
     n.attr("sizes")
@@ -564,7 +564,7 @@ impl DocBuilder {
                     .next()
                     .is_some_and(|path| path.trim().to_ascii_lowercase().ends_with(".svg"))
             });
-        let side = icon_size(node, touch);
+        let side = icon_size(node);
         let rank = (touch, side);
         if svg || self.icon_rank.is_some_and(|held| held >= rank) {
             return;

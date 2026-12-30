@@ -1,9 +1,11 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+pub mod adding;
 mod announce;
 pub mod answer;
 mod ask;
+pub mod beside;
 mod button;
 pub mod card;
 mod choice;
@@ -11,7 +13,6 @@ mod coming;
 pub mod companion;
 pub mod composer;
 mod dial;
-mod download;
 pub mod field;
 mod find;
 mod flyout;
@@ -48,12 +49,11 @@ pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use coming::coming;
 pub use dial::{Dial, DialMark};
-pub use download::DownloadRow;
 pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
-    site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
+    seen, site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
     RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};

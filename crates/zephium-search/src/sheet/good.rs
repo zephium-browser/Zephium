@@ -377,6 +377,7 @@ fn an_event_is_told_once_with_the_papers_that_have_it() {
 pub(super) fn found(site: &str, title: &str, text: &str) -> Page {
     let url = url::Url::parse(&format!("https://{}.example/", site.len())).unwrap();
     Page {
+        door: None,
         id: site.into(),
         at: Some(url.clone()),
         url,

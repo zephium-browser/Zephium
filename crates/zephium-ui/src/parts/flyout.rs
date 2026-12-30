@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, deferred, div, point, px, size as area, Anchor, AnyElement, App, Bounds, Div,
-    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, Size, Styled, Window,
+    canvas, deferred, div, point, px, size as area, Action, Anchor, AnyElement, App, Bounds,
+    Context, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Point, RenderOnce, Size, Styled, Subscription, Window,
 };
 use gpui_base::{popups_beyond_window, Align, Placement, Positioner, POPUP_PRIORITY};
 
@@ -181,6 +181,8 @@ pub struct Flyout {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The side of its button it last came out on.
     side: Rc<Cell<Option<Placement>>>,
+    /// Hears the keys that lead somewhere else, while it is out.
+    keys: Option<Subscription>,
 }
 
 impl Flyout {
@@ -211,6 +213,25 @@ impl Flyout {
             opener: None,
             anchor: Rc::default(),
             side: Rc::default(),
+            keys: None,
+        }
+    }
+
+    /// A key that does something elsewhere takes them away from here. One that
+    /// only edits what is written in it does not.
+    fn hear_keys(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            self.keys = None;
+        } else if self.keys.is_none() {
+            self.keys = Some(cx.observe_keystrokes(|flyout, event, window, cx| {
+                let held = event.keystroke.modifiers;
+                let is_held = held.platform || held.control || held.alt;
+                let leads = |act: &dyn Action| !act.name().starts_with("input::");
+                if flyout.open && is_held && event.action.as_deref().is_some_and(leads) {
+                    flyout.turn(false, window, cx);
+                    cx.notify();
+                }
+            }));
         }
     }
 
@@ -591,7 +612,8 @@ fn surface(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let now = cx.background_executor().now();
-    let (there, moving, beside, gone) = flyout.update(cx, |flyout, _| {
+    let (there, moving, beside, gone) = flyout.update(cx, |flyout, cx| {
+        flyout.hear_keys(cx);
         let mut moving = flyout.opening.step(now);
         for beside in [&mut flyout.beside, &mut flyout.gone].into_iter().flatten() {
             moving |= beside.opening.step(now);

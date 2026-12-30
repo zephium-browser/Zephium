@@ -304,7 +304,7 @@ fn request(
     if crate::semantic_wire::looks_like_secret_value(query) {
         return Err(WorkError::Invalid);
     }
-    let body = super::rig::public_search_request(
+    let body = super::openai_body::public_search_request(
         &config.call,
         search_input(query, context)?,
         INSTRUCTIONS,

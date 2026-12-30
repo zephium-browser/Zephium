@@ -231,9 +231,14 @@ impl EngineHost {
                     }),
             );
         }
+        // A leave read can land partway through a gesture. Let its next
+        // movement invalidate that sample even before the gesture ends.
+        if let Some(view) = self.views.get(&target.id) {
+            view.position_read.set(true);
+        }
         self.read_scroll(
             target,
-            "Math.min(2147483647, Math.max(0, Math.round(window.scrollY)))",
+            "window.__zephiumScroll?.(true) ?? Math.min(2147483647, Math.max(0, Math.round(window.scrollY)))",
             move |read, zoom| {
                 done(
                     read.filter(|y| *y >= 0)

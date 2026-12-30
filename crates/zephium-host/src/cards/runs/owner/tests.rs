@@ -35,6 +35,89 @@ async fn edit(link: &mut Window, ask: Ask) {
 }
 
 #[tokio::test]
+async fn what_belongs_to_other_work_reaches_only_that() {
+    let key = |workspace: u128| Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: workspace.into(),
+        run: ResourceId::generate(),
+    };
+    let (trip, bikes, talk, elsewhere) = (key(3), key(3), key(3), key(4));
+    let works = AtWork::default();
+    let ear = |at: Key, asked: &str| {
+        let (control, heard) = w::Control::channel();
+        works.begins(at, asked, control.clone());
+        (control, heard)
+    };
+    let (_one, mut trip_hears) = ear(trip, "a trip in May");
+    let (two, _bikes_hear) = ear(bikes, "a folding bike");
+    let (_three, _talk_hears) = ear(talk, "rather in June");
+    let (_four, _other_hears) = ear(elsewhere, "private");
+    let asked = |all: Vec<(ResourceId, String)>| all.into_iter().map(|(_, a)| a);
+    let beside: Vec<_> = asked(works.beside(talk)).collect();
+    assert_eq!(beside, ["a trip in May", "a folding bike"]);
+
+    works.tell(talk, trip.run, "rather in June".into()).unwrap();
+    assert!(matches!(
+        trip_hears.recv().await,
+        Some(w::Command::Correct(words)) if words == "rather in June"
+    ));
+    let to = |run| works.tell(talk, run, "x".into());
+    assert_eq!(to(elsewhere.run), Err(Error::Stale));
+    assert_eq!(to(talk.run), Err(Error::Stale));
+
+    // One of them stops, and only that one.
+    two.stop().unwrap();
+    assert_eq!(works.beside(talk).len(), 1);
+    works.ended(trip);
+    assert_eq!(to(trip.run), Err(Error::Stale));
+    assert!(works.beside(talk).is_empty());
+}
+
+/// What they say to a talk reaches it, though no list of work has it.
+#[tokio::test]
+async fn a_talk_hears_stop_and_no_other_workspace_reaches_it() {
+    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let _session = profile.begin_session().await.unwrap();
+    let (mut link, _writer) = Window::connect(&profile).await.unwrap();
+    let request = Request {
+        words: "How sharp is it?".into(),
+        typed: true,
+        selected: vec![],
+        beside: false,
+        workspace: false,
+        workflows: vec![],
+        before: vec![],
+        aside: true,
+        after: None,
+    };
+    let scope = link.current().canvas.scope;
+    let run = service(&profile).start(scope, request).await.unwrap();
+    let key = run.key();
+    let mut changes = link.changes();
+    let there = |frame: &crate::contract::Frame| {
+        let canvas = &frame.canvas;
+        canvas.talks.contains(&key.run) && !canvas.run_cards.is_empty()
+    };
+    while !there(&link.advance()) {
+        changes.changed().await.unwrap();
+    }
+    assert!(!link.current().attention.tasks.contains_key(&key.run));
+    for ask in [RunAsk::Pause(key), RunAsk::Steer(key, "in June".into())] {
+        // It got through the door. No agent is set up to drive this one.
+        let outcome = link.ask(Ask::Run(ask)).settled.await;
+        assert!(matches!(outcome, Ok(Outcome::Refused(Refusal::Busy))));
+    }
+    let create = Ask::Edit(Intent::CreateWorkspace("Research".into()));
+    edit(&mut link, create).await;
+    assert!(matches!(
+        link.ask(Ask::Run(RunAsk::Pause(key))).settled.await,
+        Ok(Outcome::Refused(Refusal::Scope))
+    ));
+}
+
+#[tokio::test]
 async fn streaming_across_workspaces_and_recovery() {
     let (dir, temp) = ProfileDirectory::throwaway().unwrap();
     let profile = Profile::prepare(dir).await.unwrap();
@@ -69,6 +152,7 @@ async fn streaming_across_workspaces_and_recovery() {
                 workspace: false,
                 workflows: vec![],
                 before: vec![],
+                aside: false,
                 after: None,
             },
         )
@@ -277,7 +361,7 @@ fn every_change_but_streamed_words_is_told() {
     assert!(!differs(&|r| r.streaming = "The body".into()));
     let (id, card) = (ResourceId::generate(), CardId::generate());
     let text = || String::from("x");
-    let changes: [&dyn Fn(&mut RunView); 28] = [
+    let changes: [&dyn Fn(&mut RunView); 27] = [
         &|r| r.key = key(id),
         &|r| r.words = text(),
         &|r| r.said.push(text()),
@@ -294,9 +378,14 @@ fn every_change_but_streamed_words_is_told() {
         &|r| {
             r.findings.insert(text(), (card, text(), text()));
         },
-        &|r| r.early = Some((text(), text(), text())),
-        &|r| r.leans = Some(text()),
-        &|r| r.asks = Some(text()),
+        &|r| r.aside = true,
+        &|r| {
+            r.asks = Some(Asks {
+                question: text(),
+                answers: vec![text()],
+                said: None,
+            });
+        },
         &|r| {
             r.read.insert(text());
         },

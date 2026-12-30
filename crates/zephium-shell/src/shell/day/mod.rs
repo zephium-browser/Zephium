@@ -75,7 +75,7 @@ impl Shell {
         let sheet = self
             .is_today()
             .then(|| self.day())
-            .filter(|day| self.cards().is_empty() || !day.is_first())
+            .filter(|day| self.is_bare() || !day.is_first())
             .map(|day| {
                 std::rc::Rc::new(SheetData {
                     plan: self.day_plan(&day),
@@ -99,18 +99,22 @@ impl Shell {
         self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
+    /// No card and no work lies here yet. What was said in the chat is not on
+    /// the canvas.
+    fn is_bare(&self) -> bool {
+        self.cards().iter().all(|card| self.is_of_chat(card)) && self.working.is_empty()
+    }
+
     /// The empty introduction goes away when the first card arrives.
     pub(super) fn shows_day(&self) -> bool {
-        !self.store.link.private
-            && self.is_today()
-            && (self.cards().is_empty() || !self.day().is_first())
+        !self.store.link.private && self.is_today() && (self.is_bare() || !self.day().is_first())
     }
 
     /// Whether the open canvas has nothing on it but the day.
     pub(super) fn only_day(&self, cx: &Context<Self>) -> bool {
         self.is_today()
-            && self.cards().is_empty()
-            && self.run_cards().is_empty()
+            && self.cards().iter().all(|card| self.is_of_chat(card))
+            && !self.has_answers()
             && !self.search.read(cx).is_shown()
             && self.answer_layer.read(cx).is_empty()
             && self.flow_layer.read(cx).is_empty()
@@ -138,6 +142,14 @@ impl Shell {
         }
         let (at, plan) = (self.day_corner(), self.day_plan(&self.day()));
         Some(Rect::new(at.x, at.y, plan.size.x, plan.size.y))
+    }
+
+    /// What is kept free for the day on its canvas: it comes with the first
+    /// thing there is to say, and grows downwards.
+    pub(super) fn day_room(&self) -> Option<Rect> {
+        const DOWN: f32 = 6000.;
+        let at = self.is_today().then(|| self.day_corner())?;
+        Some(Rect::new(at.x, at.y, self.day_width(), DOWN))
     }
 
     /// The view that shows the day from its first line, at its own size.
