@@ -1,5 +1,7 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
-use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
+use gpui::{
+    div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+};
 pub use gpui_base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 pub use gpui_base::input::{Rope, RopeExt};
 pub use gpui_component::input::{
@@ -134,7 +136,7 @@ pub fn paragraph(
 }
 
 /// A single line until the text wraps. The state owns the row limits.
-pub fn composer(state: &Entity<TextareaState>, name: &'static str) -> impl IntoElement {
+pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
     Textarea::new(state)
         .appearance(false)
         .bordered(false)

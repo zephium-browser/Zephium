@@ -52,7 +52,7 @@ pub struct Kin(usize);
 
 struct Known {
     id: &'static str,
-    /// Who it is, whatever its feathers.
+    /// What it is, whatever its feathers.
     who: &'static str,
     about: &'static str,
     feathers: Option<&'static str>,
@@ -73,12 +73,12 @@ macro_rules! known {
 
 // A static: every use of a constant would carry all the pictures again.
 static KNOWN: &[Known] = known! {
-    "pip" "Pip" Some("Snow"), "Flies out and brings something back.";
-    "pip-robin" "Pip" Some("Robin"), "Flies out and brings something back.";
-    "pip-tit" "Pip" Some("Blue tit"), "Flies out and brings something back.";
-    "pip-finch" "Pip" Some("Goldfinch"), "Flies out and brings something back.";
-    "puff" "Puff" None, "A cloud of wool, always a little pleased.";
-    "pebble" "Pebble" None, "A beach stone. Calm, says little.";
+    "puff" "Cloud" None, "A cloud of wool, always a little pleased.";
+    "pip" "Bird" Some("Snow"), "Flies out and brings something back.";
+    "pip-robin" "Bird" Some("Robin"), "Flies out and brings something back.";
+    "pip-tit" "Bird" Some("Blue tit"), "Flies out and brings something back.";
+    "pip-finch" "Bird" Some("Goldfinch"), "Flies out and brings something back.";
+    "pebble" "Stone" None, "A beach stone. Calm, says little.";
     "kite" "Kite" None, "Goes far while you hold the string.";
 };
 
@@ -121,14 +121,17 @@ pub fn chosen() -> Kin {
     CHOSEN.with_borrow(|(kin, _)| *kin)
 }
 
-/// What the person calls it, if they gave it a name.
-pub fn called() -> Option<String> {
-    CHOSEN.with_borrow(|(_, name)| name.clone())
+/// Its name until the person gives it one, whatever it looks like.
+pub const NAME: &str = "Zephium";
+
+/// What it is called.
+pub fn called() -> gpui::SharedString {
+    CHOSEN.with_borrow(|(_, name)| name.clone().map_or(NAME.into(), Into::into))
 }
 
 /// What to press to ask it.
 pub fn ask() -> gpui::SharedString {
-    called().map_or("Ask the agent".into(), |name| format!("Ask {name}").into())
+    format!("Ask {}", called()).into()
 }
 
 /// Whether that is another one, or another name, than before.
@@ -339,16 +342,12 @@ impl Creature {
         }
     }
 
-    /// Another one takes its place, doing the same. Says whether it is one of
-    /// another kind.
-    pub fn become_kin(&mut self, kin: Kin, cx: &mut Context<Self>) -> bool {
-        if self.kin == kin {
-            return false;
+    /// Another one takes its place, doing the same.
+    pub fn become_kin(&mut self, kin: Kin, cx: &mut Context<Self>) {
+        if self.kin != kin {
+            self.kin = kin;
+            self.stand(cx);
         }
-        let other = self.kin.who() != kin.who();
-        self.kin = kin;
-        self.stand(cx);
-        other
     }
 
     /// Is as it is meant to be at once.

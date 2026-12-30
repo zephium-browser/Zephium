@@ -35,7 +35,6 @@ const MOST: usize = 8;
 /// So many conversations are listed, the latest first.
 const EARLIER: usize = 14;
 
-const ANYTHING: &str = "Say something";
 const OWN_WORDS: &str = "Or say it in your own words";
 
 /// What a conversation could begin with.
@@ -92,7 +91,7 @@ impl Shell {
             TextareaState::new(w, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder(ANYTHING)
+                .placeholder(creature::ask())
         });
         let sub = cx.subscribe_in(&line, w, |s, _, event: &InputEvent, w, cx| match event {
             InputEvent::PressEnter { .. } => s.converse(None, w, cx),
@@ -112,7 +111,11 @@ impl Shell {
         if std::mem::replace(&mut self.companion.asks, asks) == asks {
             return;
         }
-        let says = if asks { OWN_WORDS } else { ANYTHING };
+        let says = if asks {
+            OWN_WORDS.into()
+        } else {
+            creature::ask()
+        };
         if let Some((line, _)) = &self.companion.line {
             line.update(cx, |line, cx| line.set_placeholder(says, w, cx));
         }
@@ -785,7 +788,7 @@ impl Shell {
         let names = names.collect();
         let written = div()
             .capture_key_down(cx.listener(Self::talk_key))
-            .child(inline::composer(line, "Say something to the agent"));
+            .child(inline::composer(line, creature::ask()));
         Some(
             Composer {
                 waits: vec![],

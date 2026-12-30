@@ -133,11 +133,12 @@ func uniforms(_ who: Int, _ coat: Int, _ p: Pose, _ n: Int, small: Float = 1, ba
   u.tail = g("tail")
   u.lid = min(max(g("lid"), 0), 1.1)
   u.arc = g("arc")
-  u.note = max(0, g("note"))
+  // Under a finger's width the paper is only a spot.
+  u.note = who == 1 && small > 1 ? 0 : max(0, g("note"))
   u.sway = g("sway")
   switch who {
   case 1:
-    (u.cx, u.cy, u.wide) = (0, 0.02, 2.36)
+    (u.cx, u.cy, u.wide) = small > 1 ? (-0.02, 0.07, 2.0) : (0, 0.02, 2.36)
     u.ground = -0.535
     u.foot = V(0, -0.535, 0)
   case 0:
@@ -348,10 +349,17 @@ case "pack":  // pack <who> <out>
     list.append(
       (
         1, UInt16(s),
-        packed(trace(uniforms(w, c, poses[w][s], 96, small: 1.45, bare: true), 900), 96, 0.92)
+        packed(
+          trace(uniforms(w, c, poses[w][s], 96, small: w == 1 ? 1.5 : 1.45, bare: true), 900), 96,
+          0.92)
       ))
   }
-  list.append((2, 0, packed(trace(uniforms(w, c, poses[w][0], 112, bare: true), 700), 112, 0.92)))
+  list.append(
+    (
+      2, 0,
+      packed(
+        trace(uniforms(w, c, poses[w][0], 112, small: w == 1 ? 1.3 : 1, bare: true), 700), 112, 0.92)
+    ))
   for s in 1..<5 {
     let all = way(w, 0, s)
     for (i, p) in keys(all, 2.2) {

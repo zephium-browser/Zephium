@@ -200,7 +200,7 @@ catalog! {
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
-        Character "agent.character" Choice(&["pip", "pip-robin", "pip-tit", "pip-finch", "puff", "pebble", "kite"]), PreferenceValue::Text("pip".into()) => "Choose who does the work.";
+        Character "agent.character" Choice(&["puff", "pip", "pip-robin", "pip-tit", "pip-finch", "pebble", "kite"]), PreferenceValue::Text("puff".into()) => "Choose who does the work.";
         CharacterName "agent.name" Text, PreferenceValue::Text(String::new()), check=|v| v.chars().count() <= 24 && v.trim() == v && !v.chars().any(char::is_control) => "Give it a name of your own.";
         AgentRules "work.agent-rules" Text, PreferenceValue::Text(String::new()) => "Choose what the agent may use.";
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
