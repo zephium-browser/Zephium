@@ -588,7 +588,7 @@ pub(super) fn reads(shots: &mut Shots) -> anyhow::Result<()> {
     let bare = read(9, "QuietComfort Ultra", "");
     let first = read(0, "Sony WH-1000XM6 Review", price);
     let second = read(1, "Bose QuietComfort Ultra review", pads);
-    let mut now = |shots: &mut Shots, name: &str, reads: Vec<Read>, after: f32| {
+    let now = |shots: &mut Shots, name: &str, reads: Vec<Read>, after: f32| {
         tell(shots, |s, _, cx| {
             let came = Came {
                 now: "Reading 3 pages".into(),
