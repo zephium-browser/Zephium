@@ -4,7 +4,7 @@
 use super::*;
 use w::hands::Thing;
 use zephium_core::ids::WindowId;
-use zephium_core::product::WorkspaceId;
+use zephium_core::product::{Bounds, WorkspaceId};
 
 /// Why a window did not, in words they may read.
 pub type Said<T> = std::result::Result<T, String>;
@@ -19,6 +19,15 @@ pub enum Order {
         Vec<Thing>,
         oneshot::Sender<Said<Vec<(WorkspaceId, CardId)>>>,
     ),
+    /// Where a card so large has room beside this one, or where they are.
+    Room {
+        size: (u16, u16),
+        by: Option<CardId>,
+        reply: oneshot::Sender<Bounds>,
+    },
+    /// A card that came to stand there. It is seen where they are at the
+    /// canvas, and takes nothing from the page that is open.
+    Stands(WorkspaceId, CardId),
     /// Cards of the workspace it shows.
     Close(Vec<CardId>, oneshot::Sender<Said<()>>),
     /// Every setting with how it stands and what it can be.

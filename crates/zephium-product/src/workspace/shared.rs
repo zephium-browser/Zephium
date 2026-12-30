@@ -135,7 +135,14 @@ fn both_sides_have_each_ability_or_a_reason() {
         aside: false,
     };
     let (_, turn) = model::turn(&lead, vec![], &everything, &request);
-    let ours: Vec<_> = turn.tools.iter().map(|t| t.name.as_str()).collect();
+    // Without their things in hand a note is a tool of its own.
+    let without = model::Offered {
+        hands: false,
+        ..everything
+    };
+    let (_, apart) = model::turn(&lead, vec![], &without, &request);
+    let all = turn.tools.iter().chain(&apart.tools);
+    let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
     for tool in &ours {
         assert!(
             SAME.iter().any(|(name, _)| name == tool)

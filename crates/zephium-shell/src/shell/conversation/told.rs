@@ -390,6 +390,7 @@ impl Shell {
             to: one.and_then(|one| one.is.clone()),
             card: one.and_then(|one| match one.is {
                 Some(Is::Card(room, card)) if Some(room) == here && !gone => Some(card),
+                Some(Is::Note(note)) if !gone => self.note_here(note),
                 _ => None,
             }),
             name,

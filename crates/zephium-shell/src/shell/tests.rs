@@ -4468,6 +4468,126 @@ fn who_talks_keeps_the_keyboard() -> anyhow::Result<()> {
     })
 }
 
+/// A note that is to stand beside a page does so on the canvas and in the
+/// list, while the page stays in front. Taken back it is in neither.
+#[test]
+fn a_note_stands_beside_the_page_they_named() -> anyhow::Result<()> {
+    use super::conversation::dialogue::TalkIntent;
+    use zephium_core::ids::ResourceId;
+    use zephium_host::cards::runs::own::{Do, Is, Receipt, Step};
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let key = b.read(|s| s.store.link.made_up_run());
+        let (key, _tell) = key.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        let acts = |b: &mut Bench, step: Step| -> anyhow::Result<Receipt> {
+            let does = b.read(|s| s.store.link.does_here(key, vec![step]));
+            let does = does.ok_or_else(|| anyhow::anyhow!("no hands"))?;
+            let does = tokio::spawn(does);
+            b.settle(|_| true, |_| does.is_finished())?;
+            let made = tokio::runtime::Handle::current().block_on(does)?;
+            let made = made.and_then(|mut made| made.pop());
+            made.ok_or_else(|| anyhow::anyhow!("nothing was done"))
+        };
+        let write = |b: &mut Bench, to: Option<Is>| -> anyhow::Result<(ResourceId, Receipt)> {
+            let made = acts(
+                b,
+                Step {
+                    to,
+                    stands: true,
+                    text: "# Lisbon\n\nRead about it".into(),
+                    ..Step::new(Do::Note)
+                },
+            )?;
+            let Some(Is::Note(note)) = made.things[0].is else {
+                anyhow::bail!("no note: {made:?}")
+            };
+            b.settle(|_| true, |s| s.note_here(note).is_some())?;
+            Ok((note, made))
+        };
+        let lies = |s: &Shell, note: CardId| s.card(note).unwrap().bounds.rect();
+        b.update(|s, w, cx| s.open_card(second, w, cx))?;
+        b.settle(|_| true, |s| s.open_page_id() == Some(second))?;
+        let (id, did) = write(b, Some(Is::Page("https://b.example/".into())))?;
+        assert_eq!(did.says, "Note, beside b.example");
+        let note = b.read(|s| {
+            assert_eq!(s.open_page_id(), Some(second), "the page lost the front");
+            let note = s.note_here(id).unwrap();
+            let (other, page, at) = (lies(s, first), lies(s, second), lies(s, note));
+            assert!(!at.overlaps(page) && !at.overlaps(other));
+            let near = page.expand(Point::new(at.size.x + 100., at.size.y + 100.));
+            assert!(
+                near.overlaps(at),
+                "it lies away from its page: {at:?} {page:?}"
+            );
+            assert!(s.store.state.canvas.outline.contains(&note));
+            let made = s.made(&did);
+            assert_eq!(
+                (made.name.as_ref(), made.end.as_ref()),
+                ("Lisbon", "Note, beside b.example")
+            );
+            assert_eq!(
+                (made.sign, made.card),
+                (zephium_ui::sign::Sign::Note, Some(note))
+            );
+            note
+        });
+        // It is there when they leave the page, and a press on what it says
+        // it did leads to it, also from the page.
+        for press in [false, true] {
+            b.update(|s, w, cx| match press {
+                true => {
+                    s.open_card(second, w, cx);
+                    s.arrived(Some(second), w, cx);
+                    s.talk_intent(&TalkIntent::Own(Is::Note(id)), w, cx);
+                }
+                false => s.go_back(w, cx),
+            })?;
+            b.settle(|_| true, |s| s.place == Place::Canvas)?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                let camera = s.canvas.read(cx).camera();
+                assert!(
+                    crate::shell::camera::shows(camera, lies(s, note), s.area()),
+                    "it is out of sight, {press}"
+                );
+                assert!(s.places.open.is_none());
+            })?;
+        }
+        // On the canvas the next one comes into view.
+        let (other, did) = write(b, None)?;
+        assert_eq!(did.says, "Note, on the canvas");
+        b.update(|s, _, cx| {
+            let at = lies(s, s.note_here(other).unwrap());
+            assert!(
+                s.cards()
+                    .iter()
+                    .filter(|c| c.bounds.rect().overlaps(at))
+                    .count()
+                    == 1
+            );
+            assert!(crate::shell::camera::sees(
+                s.canvas.read(cx).camera(),
+                at,
+                s.area()
+            ));
+        })?;
+        for _ in 0..2 {
+            assert!(acts(b, Step::new(Do::Undo))?.done);
+        }
+        b.settle(
+            |_| true,
+            |s| {
+                let outline = &s.store.state.canvas.outline;
+                s.note_here(id).is_none()
+                    && s.note_here(other).is_none()
+                    && !outline.contains(&note)
+            },
+        )?;
+        b.read(|s| assert!(s.card(first).is_some() && s.card(second).is_some()));
+        Ok(())
+    })
+}
+
 /// Whatever says something, only the newest line is there.
 #[test]
 fn a_newer_notice_takes_the_place_of_the_older() -> anyhow::Result<()> {

@@ -272,11 +272,14 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         );
     }
     if !request.beside {
-        add(
-            "note",
-            "Put a note on the canvas beside its source, when the person asks for one.",
-            json!({"text":string,"source":integer}),
-        );
+        // With their things in hand a note is one of the things done there.
+        if !offered.hands {
+            add(
+                "note",
+                "Put a note on the canvas beside its source, when the person asks for one.",
+                json!({"text":string,"source":integer}),
+            );
+        }
         if cards {
             add(
                 "arrange",

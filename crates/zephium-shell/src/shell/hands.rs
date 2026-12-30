@@ -4,6 +4,8 @@
 
 use gpui::{Context, Focusable as _, Window};
 use tokio::sync::oneshot;
+use zephium_canvas::model::{Point, Rect};
+use zephium_core::ids::ResourceId;
 use zephium_core::preferences::PreferenceValue;
 use zephium_core::product::WorkspaceId;
 use zephium_host::cards::runs::desk::{Front, Order, Said};
@@ -14,8 +16,8 @@ use zephium_host::settings::SettingChange;
 use super::field::Pick;
 use super::over::commands::{self, Change, Here, Stand};
 use super::places::{Act, Panel, SettingsGroup};
-use super::{Place, Shell};
-use crate::model::{Ask, CardId, Intent, Open, Origin};
+use super::{camera, canvas_id, join, Place, Shell};
+use crate::model::{Ask, Bounds, CanvasBounds as _, CardId, CardKind, Intent, Open, Origin};
 
 type Answer = oneshot::Receiver<Option<Done>>;
 
@@ -70,6 +72,13 @@ impl Shell {
                         };
                         shown.map(|shown| drop(reply.send(shown.map(|()| opened))))
                     }
+                    Order::Room { size, by, reply } => this.update(cx, |s, cx| {
+                        let _ = reply.send(s.room_for(size, by, cx));
+                    }),
+                    Order::Stands(room, card) => this.update(cx, |s, cx| {
+                        s.stands = Some((room, card));
+                        s.comes_to_stand(cx);
+                    }),
                     Order::Close(cards, reply) => {
                         let asked = this.update_in(cx, |s, w, cx| {
                             s.by_hand(w, cx, |s, w, cx| s.lets_go(cards, w, cx))
@@ -191,6 +200,89 @@ impl Shell {
             cx.notify();
         });
         answer
+    }
+
+    /// The free place right of this card, or where they are, as near as there
+    /// is room.
+    fn room_for(&self, (wide, high): (u16, u16), by: Option<CardId>, cx: &gpui::App) -> Bounds {
+        use zephium_canvas::model::search::{free_place, BESIDE};
+        let size = Point::new(wide.into(), high.into());
+        let canvas = self.canvas.read(cx);
+        let laid = || self.cards().iter().filter(|card| self.laid(card));
+        let origin = match laid().find(|card| Some(card.id) == by) {
+            Some(card) => {
+                let card = card.bounds.rect();
+                Point::new(card.end().x + BESIDE, card.origin.y)
+            }
+            None => {
+                let view = canvas.home().unwrap_or(canvas.camera());
+                view.center - size.scaled(0.5)
+            }
+        };
+        let search = self.search.read(cx);
+        let mut taken = search.taken();
+        taken.extend(search.bounds());
+        taken.extend(laid().map(|card| card.bounds.rect()));
+        taken.extend(self.answer_room(cx));
+        taken.extend(self.connected.workflow.rect);
+        taken.extend(self.day_rect());
+        let wanted = Rect::new(origin.x, origin.y, size.x, size.y);
+        Bounds::from_rect(free_place(wanted, &taken, BESIDE / 2.))
+    }
+
+    /// Shows what came to stand here once it is there. A page that is open
+    /// stays in front, and they find it where they go back to.
+    pub(crate) fn comes_to_stand(&mut self, cx: &mut Context<Self>) {
+        let Some((room, card)) = self.stands else {
+            return;
+        };
+        let here = self.workspace() == Some(room);
+        if here && self.card(card).is_none() {
+            return;
+        }
+        self.stands = None;
+        if !here {
+            return;
+        }
+        if self.place == Place::Canvas {
+            return self.bring_into_view(card, cx);
+        }
+        let Some(came) = self.card(card) else { return };
+        let by = came.origin.parent().and_then(|by| self.card(by));
+        let both = by.filter(|by| self.laid(by)).into_iter().chain([came]);
+        let rects = both.map(|card| card.bounds.rect());
+        let (seen, area) = (rects.reduce(join), self.area());
+        self.canvas.update(cx, |canvas, _| {
+            let Some((home, seen)) = canvas.home().zip(seen) else {
+                return;
+            };
+            if !camera::shows(home, seen, area) {
+                let seen = seen.expand(Point::new(24., 24.));
+                canvas.set_home(camera::reveal(home, seen, area));
+            }
+        });
+    }
+
+    /// The card of a note that lies in this workspace.
+    pub(super) fn note_here(&self, note: ResourceId) -> Option<CardId> {
+        let mut cards = self.cards().iter();
+        let card = cards.find(|card| card.kind == CardKind::Note(note))?;
+        Some(card.id)
+    }
+
+    /// Shows a card where it lies, also from a page that is open.
+    pub(super) fn shows_there(&mut self, id: CardId, w: &mut Window, cx: &mut Context<Self>) {
+        let card = self.card(id).map(|card| card.bounds.rect());
+        let Some(card) = card.filter(|_| self.place != Place::Canvas) else {
+            return self.go_to(id, cx);
+        };
+        self.go_back(w, cx);
+        let to = self.over_card(card);
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.selection.select(canvas_id(id), false);
+            canvas.back_to(to, cx);
+            canvas.glide(to, cx);
+        });
     }
 
     /// Brings something that is there already to the front.

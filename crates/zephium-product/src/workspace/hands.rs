@@ -162,6 +162,9 @@ pub struct Step {
     /// How often a task comes again.
     #[serde(default)]
     pub every: Option<Every>,
+    /// A note stands on the canvas too: beside `to` or `named`, or simply there.
+    #[serde(default)]
+    pub stands: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +192,7 @@ impl Step {
             time: None,
             minutes: None,
             every: None,
+            stands: false,
         }
     }
 
@@ -490,6 +494,12 @@ impl Known {
         if name == "this" {
             return Ok(Is::Front);
         }
+        // Its whole row, as look_here gave it.
+        if let Some((id, _)) = name.split_once(" | ")
+            && let Some(is) = self.is(id)
+        {
+            return Ok(is.clone());
+        }
         if let Some(place) = name.strip_prefix("place:")
             && let Ok(shelf) = serde_json::from_value(place.into())
         {
@@ -516,12 +526,18 @@ impl Known {
         if asked.does == Do::Open && (place || alone) {
             asked.ids = vec![std::mem::take(&mut asked.to)];
         }
+        let stands = asked.does == Do::Note && !asked.to.trim().is_empty();
         // "In a new tab" is where a page goes anyway, and no workspace.
         if nameless(&asked.to) {
             if asked.does == Do::Move {
                 return Err("Give the new workspace a name, or an id of one that is there.".into());
             }
             asked.to.clear();
+        }
+        // All of a note is its text, wherever it was written.
+        let low = |words: &str| words.trim().to_lowercase();
+        if asked.does == Do::Note && !low(&asked.text).contains(&low(&asked.more)) {
+            asked.text = format!("{}\n\n{}", asked.text.trim_end(), asked.more);
         }
         // A place is named like an id, wherever it is written.
         if asked.ids.is_empty() && asked.does == Do::Open && !asked.text.is_empty() {
@@ -530,7 +546,10 @@ impl Known {
         let some = |words: String| Some(words).filter(|w| !w.trim().is_empty());
         let with = asked.ids.iter().map(|id| self.meant(id));
         let with = with.collect::<std::result::Result<Vec<_>, _>>()?;
-        let to = self.is(&asked.to).cloned();
+        let to = match stands {
+            true => self.meant(&asked.to).ok(),
+            false => self.is(&asked.to).cloned(),
+        };
         let step = Step {
             does: asked.does,
             names: (with.iter())
@@ -551,6 +570,7 @@ impl Known {
             time: some(asked.time),
             minutes: asked.minutes,
             every: asked.every,
+            stands,
         };
         let has = |yes: bool, why: &str| if yes { Ok(()) } else { Err(why.to_owned()) };
         let said = !step.text.trim().is_empty();
@@ -752,7 +772,7 @@ pub(super) fn tools(add: &mut dyn FnMut(&str, &str, serde_json::Value)) {
     let does = json!({"enum":["open","close","move","order","workspace","rename","task","note","bookmark","finish","reopen","delete","set","focus","ask","tell","stop","forget_history","undo"]});
     add(
         "do_here",
-        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did.\nIt asks them itself where it has to. They see each thing it did.",
+        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. A note is kept in Notes, out of sight; where they want it in front of them, next to a page, on the canvas, here, give to: the id or address of what it stands beside, or \"here\". The app finds the place. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did.\nIt asks them itself where it has to. They see each thing it did.",
         json!({"steps":{"type":"array","maxItems":STEPS,"items":{"type":"object","required":["does"],"additionalProperties":false,"properties":{
             "does":does,"ids":{"type":"array","items":string},"to":string,"text":string,"more":string,"day":string,"time":string,"minutes":{"type":"integer"},"every":{"enum":["never","day","weekday","week","month","year"]}}}}}),
     );
@@ -832,6 +852,29 @@ pub(super) mod tests {
             assert_eq!((step.named, step.to), (None, None));
             assert!(asked(json!({"does":"move","ids":["p1"],"to":word})).is_err());
         }
+        // Where a note is to stand, or that it only is to be kept.
+        let note = |to| {
+            let step = json!({"does":"note","text":"# Rent","to":to});
+            let step = asked(step).unwrap();
+            (step.stands, step.to, step.named)
+        };
+        let casa = Is::Card(1_u128.into(), 7_u128.into());
+        assert_eq!(note(""), (false, None, None));
+        let whole = |more| {
+            let step = json!({"does":"note","text":"# Rent","more":more});
+            asked(step).unwrap().text
+        };
+        assert_eq!(
+            (whole("rent"), whole("900 euro")),
+            ("# Rent".into(), "# Rent\n\n900 euro".into())
+        );
+        assert_eq!(note("here"), (true, None, None));
+        assert_eq!(note("this"), (true, Some(Is::Front), None));
+        assert_eq!(note("p1"), (true, Some(casa.clone()), None));
+        assert_eq!(note("p1 | Casa Alfama, Lisbon"), (true, Some(casa), None));
+        let ikea = Is::Page("https://ikea.com".into());
+        assert_eq!(note("ikea.com"), (true, Some(ikea), None));
+        assert_eq!(note("Casa"), (true, None, Some("Casa".into())));
         let kept = asked(json!({"does":"open","ids":["ikea.com"],"to":"New kitchen"}));
         assert_eq!(kept.unwrap().named.as_deref(), Some("New kitchen"));
     }
