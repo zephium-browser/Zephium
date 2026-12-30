@@ -968,10 +968,10 @@ impl CardPages {
         if super::search::check_results(self.partition).is_some() {
             return None;
         }
-        // Nobody else learns what is looked at in a private window.
-        let films = !self.private && !matches!(self.partition, Partition::Ephemeral(_));
+        // Nobody else learns what is looked at in a private window. A profile
+        // that is thrown away at the end is no such window.
         self.ready()
-            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(films))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader).with_films(!self.private))
     }
 
     /// Asks sites whether a kept page is still there, without an account.

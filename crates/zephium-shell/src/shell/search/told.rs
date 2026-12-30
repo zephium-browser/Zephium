@@ -391,6 +391,18 @@ impl SearchLayer {
         !self.reads.calm && self.leads.known.values().any(new)
     }
 
+    /// How many of the pages that stand large show the picture they share.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn shared_pictures(&self) -> usize {
+        let Some(sheet) = self.sheet() else { return 0 };
+        let form = Form::of(sheet, Computer::here());
+        let leads = Self::leading(&form).into_iter();
+        let leads = leads.filter_map(|(i, _)| self.lead(&sheet.pages[i]));
+        leads
+            .filter(|lead| matches!(lead, Lead::Told { picture, .. } if picture.there().is_some()))
+            .count()
+    }
+
     /// The pages that are asked, and what they said when they were read
     /// elsewhere.
     #[cfg(test)]
