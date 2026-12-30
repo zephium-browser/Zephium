@@ -30,8 +30,9 @@ pub struct Told {
     pub when: Option<String>,
     pub words: Vec<Passage>,
     /// Where its own site gives it out, by the computer it says it is for.
+    /// `None` is a page for every one.
     #[serde(default)]
-    pub gets: Vec<(Computer, url::Url)>,
+    pub gets: Vec<(Option<Computer>, url::Url)>,
 }
 
 /// More than this has no room before the page is opened.
@@ -86,8 +87,10 @@ impl Pictures {
 
 /// The pages of its own site that say they give it out for a computer. A link
 /// that names none is for those that a short line of the page names, as
-/// "Available for macOS and Windows" under a button does.
-fn gets(doc: &Doc) -> Vec<(Computer, url::Url)> {
+/// "Available for macOS and Windows" under a button does. A site that asks the
+/// browser which computer it is on names the wrong one to a reader without
+/// one, and then leads to a page for all of them.
+fn gets(doc: &Doc) -> Vec<(Option<Computer>, url::Url)> {
     const FILES: [&str; 6] = [".dmg", ".pkg", ".zip", ".exe", ".msi", ".msix"];
     const LINE: usize = 160;
     let bare = |url: &url::Url| {
@@ -118,20 +121,23 @@ fn gets(doc: &Doc) -> Vec<(Computer, url::Url)> {
         let mut lines = doc.nodes().iter().map(|n| n.accessible_name());
         lines.any(|line| line.chars().count() < LINE && on.is_named(line))
     };
-    [Computer::Mac, Computer::Windows]
-        .into_iter()
-        .filter_map(|on| {
-            let own = |(name, path, _): &&(&str, String, &url::Url)| {
-                on.is_named(name) || on.is_named(path)
-            };
-            let other = |(name, path, _): &&(&str, String, &url::Url)| {
-                Computer::says_any(name) || Computer::says_any(path)
-            };
-            let link = links.iter().find(own);
-            let link = link.or_else(|| links.iter().find(|l| !other(l)).filter(|_| named(on)));
-            link.map(|(.., url)| (on, (*url).clone()))
-        })
-        .collect()
+    let every = [Computer::Mac, Computer::Windows].into_iter();
+    let every = every.filter_map(|on| {
+        let own =
+            |(name, path, _): &&(&str, String, &url::Url)| on.is_named(name) || on.is_named(path);
+        let other = |(name, path, _): &&(&str, String, &url::Url)| {
+            Computer::says_any(name) || Computer::says_any(path)
+        };
+        let link = links.iter().find(own);
+        let link = link.or_else(|| links.iter().find(|l| !other(l)).filter(|_| named(on)));
+        link.map(|(.., url)| (Some(on), (*url).clone()))
+    });
+    let all = links.iter().find(|(name, path, _)| {
+        let is_named = Computer::Mac.is_named(name) || Computer::Windows.is_named(name);
+        is_named && !Computer::says_any(path)
+    });
+    let all = all.map(|(.., url)| (None, (*url).clone()));
+    every.chain(all).collect()
 }
 
 impl Passage {

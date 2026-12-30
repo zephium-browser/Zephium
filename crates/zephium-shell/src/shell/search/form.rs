@@ -883,22 +883,27 @@ impl SearchLayer {
     /// How good or how much it is, beside each other as far as there is room.
     fn form_rates(&self, form: &Form, frame: Frame, cx: &App) -> Option<Block> {
         const GAP: f32 = 32.;
-        let mut x = 0.;
+        const APART: f32 = 12.;
+        let (mut x, mut y) = (0., 0.);
         let mut spots = Vec::new();
         for i in &form.figures {
             let rate = self.rate(*i, Shelf::default(), Scale(1.))?;
             let wide = rate.width(cx).min(frame.left);
-            // One more line of them says no more than the first.
             if x > 0. && x + wide > frame.left {
-                break;
+                // One more line of them says no more than the first. Beside a
+                // page none of the first may be missing.
+                if !frame.slim {
+                    break;
+                }
+                (x, y) = (0., y + Rate::HEIGHT + APART);
             }
-            let at = Rect::new(x, 0., wide, Rate::HEIGHT);
+            let at = Rect::new(x, y, wide, Rate::HEIGHT);
             spots.push((Spot::Mark(*i), at, View::Rate));
             x += wide + GAP;
         }
         (!spots.is_empty()).then(|| Block {
             air: 18.,
-            high: Rate::HEIGHT,
+            high: y + Rate::HEIGHT,
             spots,
             ..Block::default()
         })
@@ -1704,7 +1709,8 @@ impl SearchLayer {
                 let page = sheet.pages.iter().find(of);
                 icon = self
                     .site_icon(at, None)
-                    .or_else(|| self.site_icon(at, page?.icon.as_ref()));
+                    .or_else(|| self.site_icon(at, page?.icon.as_ref()))
+                    .or_else(|| self.named_icon(&jump.name));
                 (
                     jump.name.clone(),
                     regional(jump.note.as_deref().unwrap_or_default()),
@@ -1712,13 +1718,14 @@ impl SearchLayer {
             }
             Spot::Page(i) => {
                 let page = sheet.pages.get(i)?;
-                icon = self.site_icon(&page.url, page.icon.as_ref());
+                icon = self.place_icon(&page.site, &page.url, page.icon.as_ref());
                 of_page(page, &page.site)
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
                 Beside::Offers => {
                     let offer = sheet.offers.get(i)?;
                     icon = self.site_icon(&offer.url, None);
+                    icon = icon.or_else(|| self.named_icon(&offer.shop));
                     (offer.shop.clone(), regional(&offer.price))
                 }
                 kind => {

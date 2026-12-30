@@ -137,7 +137,8 @@ impl SearchLayer {
             note: figure.note.clone().into(),
             whose: Whose {
                 name: figure.note.clone().into(),
-                icon: figure.of.as_ref().and_then(|url| self.site_icon(url, None)),
+                icon: (figure.of.as_ref().and_then(|url| self.site_icon(url, None)))
+                    .or_else(|| self.named_icon(&figure.note)),
             },
             shelf: Shelf::default(),
             scale,

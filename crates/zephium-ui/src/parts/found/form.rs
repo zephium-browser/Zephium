@@ -7,8 +7,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, point, px, App, Div, Hsla, IntoElement,
-    ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, StyledImage as _,
-    Window,
+    ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, Window,
 };
 
 use super::sheet::{ground, width, PAD};
@@ -113,14 +112,15 @@ impl Crest {
         let place = div().flex_none().size(at).rounded(corner);
         match self {
             Self::Whole(image, seen) => {
-                let fit = gpui::ObjectFit::Contain;
-                place.child(
-                    gpui::img(image)
-                        .size(at)
-                        .object_fit(fit)
-                        .rounded(corner)
-                        .opacity(seen),
-                )
+                // One that is higher than wide keeps its shape.
+                let real = image.size(0).map(|side| side.0.max(1) as f32);
+                let most = real.width.max(real.height);
+                let mark = gpui::img(image)
+                    .w(at * (real.width / most))
+                    .h(at * (real.height / most))
+                    .rounded(corner)
+                    .opacity(seen);
+                place.flex().items_center().justify_center().child(mark)
             }
             Self::Small(image) => place
                 .flex()
@@ -573,7 +573,16 @@ impl Line {
             true => 0.,
             false => Self::SEEN.0 + 14.,
         };
-        self.wide - SIGN - AFTER_SIGN - end - seen
+        let mark = match self.is_story() {
+            true => 0.,
+            false => SIGN + AFTER_SIGN,
+        };
+        self.wide - mark - end - seen
+    }
+
+    /// It tells whose it is under its title, with the mark there.
+    fn is_story(&self) -> bool {
+        self.most > 1
     }
 
     pub fn height(&self, cx: &App) -> f32 {
@@ -596,13 +605,19 @@ impl RenderOnce for Line {
         let room = self.room(cx);
         let title = fit(&self.title, text::label(), room, self.most, cx);
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
-        let by = fit_line(&by, text::small(), room, cx);
+        let own = self.icon.clone().filter(|_| self.is_story());
+        let own = own.map(|icon| site_mark(Some(icon), Seen::MARK, &look, s));
+        let by = match own.is_some() {
+            true => fit_line(&by, text::small(), room - Seen::MARK - 6., cx),
+            false => fit_line(&by, text::small(), room, cx),
+        };
         let mark = match self.sign {
-            Some(sign) => Glyph::new(sign)
-                .size(s.at(SIGN))
-                .color(look.ink.secondary)
-                .into_any_element(),
-            None => site_mark(self.icon, SIGN, &look, s).into_any_element(),
+            _ if self.is_story() => None,
+            Some(sign) => {
+                let sign = Glyph::new(sign).size(s.at(SIGN));
+                Some(sign.color(look.ink.secondary).into_any_element())
+            }
+            None => Some(site_mark(self.icon.clone(), SIGN, &look, s).into_any_element()),
         };
         let has_picture = !self.picture.is_none();
         ground(self.shelf, &look, s)
@@ -610,7 +625,10 @@ impl RenderOnce for Line {
             .items_center()
             .gap(s.at(AFTER_SIGN))
             .px(s.at(PAD))
-            .child(div().flex_none().h_full().pt(s.at(Self::ROOM)).child(mark))
+            .children(mark.map(|mark| {
+                let mark = div().flex_none().h_full().child(mark);
+                mark.pt(s.at(Self::ROOM))
+            }))
             .child(
                 div()
                     .flex_1()
@@ -619,7 +637,9 @@ impl RenderOnce for Line {
                     .flex_col()
                     .child(say(title, text::label(), self.most, look.ink.primary, s))
                     .when(!by.is_empty(), |el| {
-                        el.child(say(by, text::small(), 1, look.ink.tertiary, s))
+                        let by = say(by, text::small(), 1, look.ink.tertiary, s);
+                        let line = div().flex().items_center().gap(s.at(6.));
+                        el.child(line.children(own).child(by))
                     }),
             )
             .when(!self.end.is_empty(), |el| {
@@ -1321,12 +1341,17 @@ pub struct Seen {
     pub scale: Scale,
 }
 
+impl Seen {
+    /// The mark of where it is, in the line under its title.
+    const MARK: f32 = 14.;
+}
+
 impl RenderOnce for Seen {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
         let title = fit(&self.title, text::small(), self.wide - 22., 1, cx);
-        let mark = site_mark(self.icon.clone(), 14., &look, s);
+        let mark = site_mark(self.icon.clone(), Self::MARK, &look, s);
         let near = self.shelf.over || self.shelf.focused;
         div()
             .size_full()

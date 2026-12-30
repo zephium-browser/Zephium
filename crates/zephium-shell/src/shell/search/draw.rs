@@ -83,7 +83,22 @@ impl SearchLayer {
     ) -> Option<Arc<RenderImage>> {
         let own = zephium_search::form::posts_at(site);
         let own = own.and_then(|host| self.icons.own(host));
-        own.or_else(|| self.site_icon(url, icon))
+        let own = own.or_else(|| self.site_icon(url, icon));
+        own.or_else(|| self.named_icon(site))
+    }
+
+    /// The mark of a site of which only the name is told.
+    pub(super) fn named_icon(&self, site: &str) -> Option<Arc<RenderImage>> {
+        let home = zephium_search::form::site_named(site);
+        let host = home.as_ref().and_then(Url::host_str).map(|host| {
+            let host = host.strip_prefix("www.").unwrap_or(host);
+            let whole = self.icons.bundled(host);
+            whole.or_else(|| self.icons.bundled(host.split_once('.')?.1))
+        });
+        host.flatten().or_else(|| {
+            let bare: String = site.chars().filter(|c| c.is_alphanumeric()).collect();
+            self.icons.bundled(&format!("{}.com", bare.to_lowercase()))
+        })
     }
 
     pub(super) fn picture(&self, picture: Option<&Found>) -> Still {

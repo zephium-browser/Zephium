@@ -511,36 +511,41 @@ impl Sort {
     }
 }
 
+/// What a part goes by that its own page told of.
+const GET: &str = "get ";
+
 impl Sheet {
     /// Whether its own page says where it is had for this computer, and none
     /// of its parts does so far.
     pub fn lacks_gets(&self, told: &crate::Told, on: Computer) -> bool {
-        let name = format!("Download for {}", on.name());
-        let is_told = told.gets.iter().any(|(of, _)| *of == on);
-        is_told && !self.jumps.iter().any(|jump| jump.name == name)
+        let is_told = told.gets.iter().any(|(of, _)| of.is_none_or(|of| of == on));
+        is_told && !self.jumps.iter().any(|jump| jump.id.starts_with(GET))
     }
 
-    /// Takes that among its parts, in the place of what only leads to all of
-    /// them.
+    /// Takes that among its parts, in the place of what the engine has of it.
     pub fn take_gets(&mut self, told: &crate::Told, on: Computer) {
-        let Some((_, url)) = told.gets.iter().find(|(of, _)| *of == on) else {
+        let own = told.gets.iter().find(|(of, _)| *of == Some(on));
+        let Some((of, url)) = own.or_else(|| told.gets.iter().find(|(of, _)| of.is_none())) else {
             return;
         };
-        let name = format!("Download for {}", on.name());
+        let get = Jump {
+            id: format!("{GET}{url}"),
+            name: match of {
+                Some(on) => format!("Download for {}", on.name()),
+                None => "Download".to_owned(),
+            },
+            note: None,
+            url: url.clone(),
+            at: None,
+        };
         let thing = self.name.clone();
-        let own = |jump: &&mut Jump| {
+        let is_own = |jump: &&mut Jump| {
             let is_own = jump.at.is_none() && jump.note.is_none();
             is_own && Part::of(&jump.name, &thing) == Some(Part::Download)
         };
-        match self.jumps.iter_mut().find(own) {
-            Some(jump) => (jump.name, jump.url) = (name, url.clone()),
-            None => self.jumps.push(Jump {
-                id: format!("get {url}"),
-                name,
-                note: None,
-                url: url.clone(),
-                at: None,
-            }),
+        match self.jumps.iter_mut().find(is_own) {
+            Some(jump) => *jump = get,
+            None => self.jumps.push(get),
         }
     }
 }
@@ -568,8 +573,13 @@ fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
     let jumps = sheet.jumps.iter().map(|jump| Some(&*jump.name));
     let words = [sheet.words.as_deref(), sheet.about.as_deref()].into_iter();
     let mut all = pages.chain(facts).chain(jumps).chain(words).flatten();
-    let is_named = all.any(|text| names(text, on));
-    is_named.then(|| (i, format!("Download for {}", on.name())))
+    let is_told = sheet.jumps[i].id.starts_with(GET);
+    match all.any(|text| names(text, on)) {
+        // Its own page leads to one for every computer.
+        _ if is_told => Some((i, sheet.jumps[i].name.clone())),
+        true => Some((i, format!("Download for {}", on.name()))),
+        false => None,
+    }
 }
 
 impl Form {
@@ -1092,6 +1102,11 @@ fn costs(sheet: &Sheet) -> Option<String> {
         1 => least.2.clone(),
         n => format!("From {} in {n} shops", least.2),
     })
+}
+
+/// Where a site of this name is at home, if only one has it.
+pub fn site_named(name: &str) -> Option<Url> {
+    crate::catalog::home(name)
 }
 
 /// Where people write, by the name of the place: "Reddit" is reddit.com.
