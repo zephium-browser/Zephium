@@ -604,7 +604,7 @@ impl Dialogue {
         });
         let row = div().flex().items_center().gap(space::s8()).h(HEAD().line);
         let large = turn.leads.heads_open();
-        let reads = turn.reads.first().filter(|_| turn.reading.heads_open());
+        let reads = turn.reads.news().filter(|_| turn.reading.heads_open());
         let row = match reads {
             Some(page) => row
                 .children(
@@ -625,10 +625,11 @@ impl Dialogue {
                 };
                 // It is at one thing at a time, and is seen there.
                 let face = match large && Some(run) == self.last {
-                    true => self.face(state),
-                    false => creature::small(state, size::icon_l()).into_any_element(),
+                    _ if turn.reading.heads_open() => None,
+                    true => Some(self.face(state)),
+                    false => Some(creature::small(state, size::icon_l()).into_any_element()),
                 };
-                row.child(face)
+                row.children(face)
                     .child(div().flex_1().min_w_0().child(look::words(
                         turn.came.now.clone(),
                         text::body(),
@@ -785,9 +786,10 @@ impl Dialogue {
         /// The first line it takes, from the top.
         const AT: f32 = 60.;
         const BESIDE: usize = 3;
-        let page = turn.reads.first()?;
+        let page = turn.reads.last()?;
         let gap = f32::from(space::s8());
-        let others = &turn.reads[1..turn.reads.len().min(BESIDE + 1)];
+        let others = turn.reads.beside();
+        let others = &others[..others.len().min(BESIDE)];
         let wide = f32::from(self.wide);
         let large = match others.is_empty() {
             true => wide,
@@ -796,7 +798,10 @@ impl Dialogue {
         let small = ((HIGH - gap * (BESIDE as f32 - 1.)) / BESIDE as f32).floor();
         let drawn = match cx.look().reduce_motion {
             true => 1.,
-            false => turn.taken.elapsed().as_secs_f32() / motion::pen().as_secs_f32(),
+            false => {
+                let seen = turn.reads.seen(cx.background_executor().now());
+                seen.as_secs_f32() / motion::pen().as_secs_f32()
+            }
         };
         let sheet = Sheet {
             icon: self.icon(&page.url),

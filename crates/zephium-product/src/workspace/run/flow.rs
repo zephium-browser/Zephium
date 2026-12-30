@@ -48,14 +48,14 @@ type Glance = (CardId, Citation, Option<(WorkUsage, String)>);
 /// start again.
 #[derive(Default)]
 pub(super) struct Work {
-    jobs: JoinSet<Landed>,
+    pub(super) jobs: JoinSet<Landed>,
     cards: std::collections::HashSet<CardId>,
     urls: std::collections::HashSet<String>,
-    since: Option<Instant>,
+    pub(super) since: Option<Instant>,
     /// Results open in a browser now, with what the reader got of them, and
     /// since when the first of them is.
-    opening: HashMap<String, Option<Found>>,
-    opened: Option<Instant>,
+    pub(super) opening: HashMap<String, Option<Found>>,
+    pub(super) opened: Option<Instant>,
     /// Pages that were read and are still looked at. Nobody waits for them.
     looks: JoinSet<(CardId, Citation, Shown)>,
     /// Pages just read, whose best line is still to be found. Nobody waits
@@ -339,7 +339,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// When enough is read that the slowest pages are no longer worth
     /// waiting for. The person's own cards are always waited for.
-    fn late(&self) -> Option<Instant> {
+    pub(super) fn late(&self) -> Option<Instant> {
         if self.turn.is_some() || self.work.jobs.is_empty() {
             return None;
         }
@@ -374,10 +374,26 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some(opened) = self.work.opened
             && !self.work.opening.is_empty()
         {
-            let matters = self.pages() < READS || self.wants_prices();
+            let matters = self.pages() < READS || self.wants_prices() && !self.has_prices();
             late = late.max(opened + Duration::from_secs(if matters { 15 } else { 6 }));
         }
         Some(late.min(self.began + self.waited + RESEARCH_TIME))
+    }
+
+    /// Two pages say what it costs where they live, so no third one is worth
+    /// a long wait.
+    fn has_prices(&self) -> bool {
+        let home = zephium_search::Home::get();
+        let home = home
+            .iter()
+            .flat_map(|h| h.signs.iter().chain([&h.currency]));
+        let signs: Vec<_> = home.collect();
+        let read = self.state.sources.iter().skip(self.state.earlier.sources);
+        let says = |s: &&Source| {
+            let theirs = signs.is_empty() || signs.iter().any(|sign| s.text.contains(&***sign));
+            s.page.is_some() && theirs && evidence::priced(&s.text)
+        };
+        read.filter(says).nth(1).is_some()
     }
 
     /// Whether what they ask hangs on what something costs today.

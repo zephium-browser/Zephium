@@ -487,7 +487,7 @@ impl Made {
                     .min_w_0()
                     .child(
                         div()
-                            .one_line()
+                            .lines(2)
                             .step(text::body())
                             .text_color(match self.gone {
                                 true => look.ink.secondary,

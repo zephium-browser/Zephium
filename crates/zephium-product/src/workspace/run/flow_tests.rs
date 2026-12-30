@@ -2459,3 +2459,27 @@ async fn a_page_of_the_answer_before_can_be_opened() {
     }
     service.product.close().await.unwrap();
 }
+
+/// A page that loads whole is waited for as long as nobody else says what it
+/// costs, and not a moment longer than it is worth after that.
+#[tokio::test]
+async fn a_price_that_is_known_is_not_waited_for() {
+    let (_dir, _service, mut run, _lead, _) = run(vec![]).await;
+    run.state.request.words = "a kettle under 40 €".into();
+    let now = Instant::now();
+    run.turn = None;
+    (run.work.since, run.work.opened) = (Some(now), Some(now));
+    run.work
+        .opening
+        .insert("https://shop.example.com/".into(), None);
+    run.work.jobs.spawn(std::future::pending());
+    let waits = |run: &Run<Web>| run.late().unwrap() - now;
+    for _ in 0..3 {
+        run.state.sources.push(page("It boils in 3 minutes."));
+    }
+    assert_eq!(waits(&run), Duration::from_secs(15));
+    run.state.sources.push(page("Kettle 3, today 39.50 €"));
+    assert_eq!(waits(&run), Duration::from_secs(15));
+    run.state.sources.push(page("Kettle 4 for 35 €"));
+    assert_eq!(waits(&run), Duration::from_secs(6));
+}

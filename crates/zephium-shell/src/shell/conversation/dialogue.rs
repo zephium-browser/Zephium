@@ -10,7 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{Context, Entity, EventEmitter, IntoElement, Pixels, Render, SharedString, Window};
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, Pixels, Render, SharedString, Task, Window,
+};
 use indexmap::IndexMap;
 use zephium_host::cards::runs::own::Is;
 use zephium_host::cards::runs::{Asks, RunView, Section};
@@ -24,6 +26,7 @@ use super::gist::{self, Begins, Mark, Things};
 use super::looks::Looks;
 use super::moves::Spots;
 use super::pace::{self, Flow, Manner, Telling};
+use super::reads::Reads;
 use super::rows::Rows;
 use crate::model::{CardId, ResourceId};
 use crate::shell::answer::{self, AnswerLayer, AnswerView, Block, Cite, Part, RunIntent};
@@ -190,9 +193,7 @@ pub(super) struct Turn {
     pub reading: Opening,
     /// It did something here.
     pub did: Opening,
-    pub reads: Vec<Read>,
-    /// Since when the page in front is the one it is.
-    pub taken: Instant,
+    pub reads: Reads,
 }
 
 /// More than these are not kept in full. Those that were longest out of sight
@@ -269,6 +270,7 @@ pub struct Dialogue {
     turns: IndexMap<ResourceId, Turn>,
     /// What was said last and has no run yet.
     fresh: Option<Turn>,
+    wakes: Option<(Instant, Task<()>)>,
     /// The last one.
     pub(super) last: Option<ResourceId>,
     /// What is said now goes on from this one.
@@ -337,8 +339,7 @@ impl Turn {
             enters: Opening::fold().opened(),
             reading: Opening::fold(),
             did: Opening::fold(),
-            reads: vec![],
-            taken: Instant::now(),
+            reads: Reads::default(),
         }
     }
 
@@ -372,12 +373,6 @@ impl Turn {
             let steps = self.row.as_ref().map(|row| &row.activity[..]);
             let view = view.map(|view| &**view);
             self.marks = gist::read(view, steps.unwrap_or_default(), &self.came.did);
-        }
-        if self.came.reads.first() != self.reads.first() && !self.came.reads.is_empty() {
-            self.taken = Instant::now();
-        }
-        if !self.came.reads.is_empty() {
-            self.reads = self.came.reads.clone();
         }
         self.count();
     }
@@ -498,6 +493,7 @@ impl Dialogue {
             wide: size::agent() - space::s16() * 2.,
             frames: 0,
             turning: Turning::Going,
+            wakes: None,
             spots: Rc::default(),
             looks: Looks::default(),
             pointed: None,
@@ -590,7 +586,7 @@ impl Dialogue {
         (about, came): (Option<SharedString>, Came),
         now: Instant,
     ) {
-        let reads = self.turns.get(&run).map(|turn| turn.reads.first().cloned());
+        let reads = self.turns.get(&run).map(|turn| turn.reads.front().cloned());
         let Some(turn) = self.turns.get_mut(&run) else {
             return;
         };
@@ -608,6 +604,7 @@ impl Dialogue {
         turn.about = about;
         (turn.row, turn.wanted) = (Some(row), false);
         let (wrote, pick) = (turn.writes(), turn.about_things().and_then(|t| t.pick));
+        turn.reads.come(&came.reads, now);
         turn.take(came);
         if !wrote && turn.writes() {
             turn.goes_on_from_told();
@@ -618,7 +615,7 @@ impl Dialogue {
         turn.comes = !stood || turn.came.live;
         turn.seen = self.frames;
         let picks = turn.about_things().and_then(|t| t.pick) != pick;
-        if picks || reads != Some(turn.reads.first().cloned()) {
+        if picks || reads != Some(turn.reads.front().cloned()) {
             self.spots.borrow_mut().stir();
         }
         self.told = true;
@@ -894,7 +891,7 @@ impl Dialogue {
             if at_once {
                 turn.enters.jump(true);
             }
-            let reads = turn.came.live && !turn.speaks() && !turn.came.reads.is_empty();
+            let reads = turn.came.live && !turn.speaks() && turn.reads.front().is_some();
             set(&mut turn.reading, reads && leads);
             set(&mut turn.did, !turn.came.made.is_empty());
         }
@@ -1027,7 +1024,7 @@ impl Dialogue {
                 turn.row = None;
                 turn.flow = Flow::default();
                 turn.telling = Telling::default();
-                turn.reads.clear();
+                turn.reads = Reads::default();
                 turn.take(Came::default());
                 self.told = true;
             }
@@ -1045,6 +1042,22 @@ impl Dialogue {
         if gone && !std::mem::replace(&mut turn.wanted, true) {
             cx.emit(TalkIntent::Load(run));
         }
+    }
+
+    /// Draws again once another page is to be seen, though nothing else moves.
+    fn wakes(&mut self, next: Option<Instant>, now: Instant, cx: &mut Context<Self>) {
+        if self.wakes.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        self.wakes = next.map(|at| {
+            let wait = at.saturating_duration_since(now);
+            let timer = cx.background_executor().timer(wait);
+            let task = cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            });
+            (at, task)
+        });
     }
 
     /// Moves everything on to now. Whether more is to come.
@@ -1066,11 +1079,20 @@ impl Dialogue {
             let is = (turn.flow.at().0, turn.telling.long(), turn.speaks());
             self.told |= !turn.comes || before != is;
         }
+        let mut next: Option<Instant> = None;
+        for turn in self.turns.values_mut().filter(|t| t.came.live) {
+            if turn.reads.step(now) {
+                self.told = true;
+                self.spots.borrow_mut().stir();
+            }
+            next = next.into_iter().chain(turn.reads.next()).min();
+        }
+        self.wakes(next, now, cx);
         self.settle(reduce || caught);
         let mut moves = false;
         for turn in self.turns.values_mut().chain(&mut self.fresh) {
             moves |= turn.moves(now);
-            more |= turn.reading.heads_open() && turn.taken.elapsed() < motion::pen();
+            more |= turn.reading.heads_open() && turn.reads.seen(now) < motion::pen();
         }
         // The rows are others once all of it lies still.
         self.told |= moves || std::mem::replace(&mut self.moved, moves);

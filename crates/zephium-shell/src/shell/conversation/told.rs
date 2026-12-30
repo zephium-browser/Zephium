@@ -324,10 +324,17 @@ impl Shell {
         // What they were put into goes first.
         let first = did.things.first();
         let into = matches!(did.does, Some(Do::Move | Do::Workspace));
+        let task = |thing: &own::Thing| matches!(thing.is, Some(Is::Task(_)));
+        let dated = did.things.len() == 1 && first.is_some_and(|t| task(t) && !t.facts.is_empty());
         let (name, line, one) = match did.things.as_slice() {
             [] => (says.clone(), None, None),
             [one] => {
                 let words = answer::short(one.text.trim(), 200);
+                // When a task is due stands under it, so that its name has room.
+                let words = match dated {
+                    true => format!("{}\n{words}", one.facts).trim_end().to_owned(),
+                    false => words,
+                };
                 let line = Some(words).filter(|line| !line.is_empty());
                 (one.title.clone().into(), line.map(Into::into), Some(one))
             }
@@ -338,6 +345,7 @@ impl Shell {
             (true, _) => "Taken back".into(),
             (_, None) => SharedString::default(),
             (_, Some(one)) if one.facts.is_empty() => says,
+            (_, Some(_)) if dated => SharedString::default(),
             (_, Some(one)) => one.facts.clone().into(),
         };
         let task = |id: &ResourceId| Some(self.places_task(*id)?.state == TaskState::Done);
