@@ -1,8 +1,11 @@
 mod conversation;
 mod query;
+mod said;
 mod speech;
+mod whole;
 use super::model::Tool;
 use super::*;
+pub use said::Said;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;

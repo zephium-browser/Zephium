@@ -121,7 +121,14 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     let hands = profile.runs.hands.get().unwrap().clone();
     let pretended = Arc::new(Mutex::new(Pretended {
         front: None,
-        settings: vec![("look.dark", "Dark mode", "off".into())],
+        settings: vec![
+            ("look.dark", "Dark mode", "off".into()),
+            (
+                "look.size",
+                "Page size",
+                "110% | 90%, 100%, 110%, 125%".into(),
+            ),
+        ],
         shown: vec![],
     }));
     sits(&hands, here, pretended.clone());
@@ -400,6 +407,19 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     assert_eq!(pretended.lock().unwrap().settings[0].2, "on");
     back().await;
     assert_eq!(pretended.lock().unwrap().settings[0].2, "off");
+    // "Bigger" is the next step, and there is none after the last.
+    let size = || pretended.lock().unwrap().settings[1].2.clone();
+    let bigger = |way: &str| step(Do::Set, &[Is::Setting("look.size".into())], way);
+    act(bigger("more")).await;
+    assert_eq!(size(), "125%");
+    back().await;
+    act(bigger("less")).await;
+    assert_eq!(size(), "100%");
+    pretended.lock().unwrap().settings[1].2 = "125% | 100%, 125%".into();
+    let did = hands.clone().act(key, vec![bigger("more")]);
+    let did = did.await.unwrap();
+    assert!(!did[0].done);
+    assert_eq!(did[0].says, "It is at its most already: 125%");
 
     // What is not there is not said to be done, and the rest goes on.
     let gone = step(Do::Finish, &[Is::Task(ResourceId::generate())], "");

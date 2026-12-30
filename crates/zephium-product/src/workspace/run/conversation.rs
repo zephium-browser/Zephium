@@ -24,6 +24,9 @@ pub(super) struct Conversation {
     /// It was sent once for what its table still lacks.
     #[serde(default)]
     pub filling: bool,
+    /// It was told once what they asked for and it does not have.
+    #[serde(default)]
+    pub whole: bool,
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,
@@ -431,12 +434,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .iter()
             .skip(first)
             .any(|s| s.page.is_some());
+        let enough = self.enough().unwrap_or_else(|| ENOUGH.into());
         let chat = &mut self.state.chat;
         if !results.is_empty() {
             chat.messages.push(ToolResults(results));
             // Pages are long. What an answer looks like is far behind them.
             if read && !self.state.request.beside {
-                chat.messages.push(User(vec![Text(ENOUGH.into())]));
+                chat.messages.push(User(vec![Text(enough)]));
             }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
@@ -469,6 +473,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         chat.messages.push(WorkModelMessage::User(parts));
         (chat.renews, chat.conclude) = (true, false);
         (chat.thin, chat.filling, chat.early) = (false, false, false);
+        chat.whole = false;
         self.state.answer.turns();
         Ok(())
     }

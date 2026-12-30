@@ -369,8 +369,19 @@ impl Hands {
                 let [Is::Setting(id)] = step.with.as_slice() else {
                     return Err("That is not a setting".into());
                 };
+                let look = Look::default();
+                let (rows, _) = self
+                    .shelf(key, Shelf::Settings, &look)
+                    .await
+                    .map_err(sorry)?;
+                let is = |row: &&Thing| matches!(&row.is, Some(Is::Setting(of)) if of == id);
+                // One that isn't listed is refused where it would be set.
+                let text = match rows.iter().find(is) {
+                    Some(row) => row.turned(&step.text)?,
+                    None => step.text.clone(),
+                };
                 let (reply, set) = oneshot::channel();
-                let order = Order::Set(id.clone(), step.text.clone(), reply);
+                let order = Order::Set(id.clone(), text, reply);
                 self.desk.give(key, order).map_err(sorry)?;
                 let (set, was) = set.await.map_err(|_| sorry(Error::Unavailable))??;
                 back.extend(was.map(|was| Back::Set(id.clone(), was)));
