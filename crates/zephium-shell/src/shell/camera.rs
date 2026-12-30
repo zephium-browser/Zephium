@@ -67,6 +67,15 @@ pub fn found(camera: Camera, all: &[Rect], area: Area) -> Option<Camera> {
     away.then(|| fit(near.expand(Point::new(40., 40.)), area, 0.4, 1.))
 }
 
+/// Whether enough of `world` is in the free area to know it by.
+pub fn sees(camera: Camera, world: Rect, area: Area) -> bool {
+    const ENOUGH: f32 = 24.;
+    let (r, f) = (camera.project(world, area.view), area.free);
+    let part = |lo: f32, hi: f32, a: f32, b: f32| hi.min(b) - lo.max(a) >= ENOUGH.min(hi - lo);
+    part(r.origin.x, r.end().x, f.origin.x, f.end().x)
+        && part(r.origin.y, r.end().y, f.origin.y, f.end().y)
+}
+
 /// Whether `world` is seen from its left edge to its right one, and any of its
 /// height.
 pub fn sees_across(camera: Camera, world: Rect, area: Area) -> bool {

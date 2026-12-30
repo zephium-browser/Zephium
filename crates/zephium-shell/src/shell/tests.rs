@@ -720,6 +720,96 @@ fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+        let key = gpui::Keystroke::parse(key)?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(key, cx)
+        })?;
+        Ok(())
+    }
+    fn visit(b: &mut Bench, address: &str) -> anyhow::Result<CardId> {
+        let before = b.read(|s| s.place.card());
+        b.update(|s, w, cx| s.type_in_field(address, w, cx))?;
+        press(b, "enter")?;
+        let is_there = |s: &Shell| matches!(s.place, Place::Open(id) if Some(id) != before);
+        b.settle(|_| true, is_there)?;
+        draw(b)?;
+        b.read(|s| s.place.card())
+            .ok_or_else(|| anyhow::anyhow!("no page"))
+    }
+    /// The view, and what of the searches is in it.
+    fn seen(b: &mut Bench) -> anyhow::Result<(Camera, usize)> {
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let now = s.canvas.read(cx).camera();
+            let there = s.search.read(cx).taken().into_iter();
+            let there = there.filter(|r| camera::sees(now, *r, s.area()));
+            (now, there.count())
+        })
+    }
+    run(|b| {
+        b.cx.update(bind_keys);
+        for words in ["obsidian", "inception", "tesla", "lisbon"] {
+            let subject = found(words, KETTLES)?;
+            super::pictures::search::show(b, words, (*subject).clone(), None, false)?;
+        }
+        let before = seen(b)?;
+        assert!(before.1 >= 2, "{before:?}");
+        let close = if cfg!(windows) { "ctrl-w" } else { "cmd-w" };
+        for way in [close, "escape", "back"] {
+            let page = visit(b, "https://wikipedia.org")?;
+            match way {
+                // The button that leaves a page.
+                "back" => b.update(|s, w, cx| s.go_back(w, cx))?,
+                key => press(b, key)?,
+            }
+            assert_eq!(seen(b)?, before, "{way}");
+            // One that was only left still stands, and is not needed again.
+            b.update(|s, w, cx| {
+                if s.card(page).is_some() {
+                    s.remove(vec![page], w, cx);
+                }
+            })?;
+            b.settle(|_| true, |s| s.card(page).is_none())?;
+        }
+        // One after another, and both at once.
+        visit(b, "https://wikipedia.org")?;
+        press(b, close)?;
+        assert_eq!(seen(b)?, before);
+        let first = visit(b, "https://wikipedia.org")?;
+        let second = visit(b, "https://example.org")?;
+        press(b, close)?;
+        b.settle(|_| true, |s| s.card(second).is_none())?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        press(b, close)?;
+        assert_eq!(seen(b)?, before);
+        // What was looked at since is what they come back to.
+        let page = visit(b, "https://wikipedia.org")?;
+        press(b, "escape")?;
+        seen(b)?;
+        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        b.update(|s, w, cx| {
+            s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
+            s.open(page, w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Open(page))?;
+        press(b, close)?;
+        assert_eq!(seen(b)?.0, since);
+        // Nobody comes back to a place where nothing is.
+        let empty = Camera::new(before.0.center + Point::new(90_000., 0.), 1.);
+        b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(empty, cx)))?;
+        visit(b, "https://wikipedia.org")?;
+        press(b, close)?;
+        assert!(seen(b)?.1 >= 1);
+        Ok(())
+    })
+}
+
+#[test]
 fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
     use super::search::tests::{found, KETTLES};
     run(|b| {
@@ -2827,7 +2917,7 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             s.go_back(w, cx);
         })?;
         b.settle(|_| true, |s| s.place == Place::Canvas)?;
-        // Far from where the person was, the page must not be lost from sight.
+        // There was nothing before it, so the page is what is there.
         let near = b.update(|s, w, cx| {
             let card = s
                 .cards()
