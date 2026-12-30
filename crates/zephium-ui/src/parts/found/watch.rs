@@ -56,6 +56,12 @@ impl ClipCard {
         (wide * 9. / 16.).round()
     }
 
+    /// Where its still is in a place this large, and how large that is.
+    pub fn still_in(wide: f32) -> (f32, f32, f32, f32) {
+        let still = wide - 2. * PAD;
+        (PAD, ROOM, still, Self::still_high(still))
+    }
+
     fn title(&self, wide: f32, cx: &App) -> SharedString {
         fit(&self.title, text::label(), wide, 2, cx)
     }
@@ -84,6 +90,7 @@ impl Film {
     pub fn draw(self, look: &Look) -> Div {
         let s = self.scale;
         let corner = s.of(radius::card());
+        let is_away = matches!(self.picture, Still::Away);
         div()
             .relative()
             .flex_none()
@@ -104,10 +111,10 @@ impl Film {
                     })
                 }
             })
-            .when(!self.length.is_empty(), |el| {
+            .when(!self.length.is_empty() && !is_away, |el| {
                 el.child(length(self.length, s))
             })
-            .when(self.near, |el| {
+            .when(self.near && !is_away, |el| {
                 let middle = div().absolute().top_0().left_0().size_full();
                 el.child(
                     middle

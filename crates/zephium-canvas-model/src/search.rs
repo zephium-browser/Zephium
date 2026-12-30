@@ -8,6 +8,7 @@ pub mod form;
 mod pair;
 mod steps;
 mod stills;
+pub mod wall;
 
 use crate::{Point, Rect};
 pub use fit::{fit, Fit};
@@ -763,6 +764,8 @@ pub enum Spot {
     Own,
     /// All there is of one branch.
     Grow(usize),
+    /// One of all there are, once a branch has grown.
+    Piece(usize),
     /// Somebody who is in it.
     Cast(usize),
     /// What is asked next.

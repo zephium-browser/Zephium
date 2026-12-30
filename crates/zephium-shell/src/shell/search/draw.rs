@@ -15,12 +15,12 @@ use zephium_ui::parts::found::{cables, heading, lifted, Cable, Scale, Shelf, Sho
 use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How the canvas lies under the window in this frame.
-struct Sight {
+pub(super) struct Sight {
     camera: Camera,
     view: Rect,
-    seen: Rect,
-    scale: Scale,
-    look: Look,
+    pub seen: Rect,
+    pub scale: Scale,
+    pub look: Look,
     /// The page that comes or goes, and how far it is seen.
     page: Option<(Rect, f32)>,
 }
@@ -38,14 +38,14 @@ impl Sight {
         1. - seen * (wide.max(0.) * high.max(0.) / all).min(1.)
     }
 
-    fn at(&self, world: Rect) -> Rect {
+    pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
     }
 }
 
 /// An element in a place of its own.
-fn placed(el: Div, r: Rect) -> Div {
+pub(super) fn placed(el: Div, r: Rect) -> Div {
     el.absolute()
         .left(px(r.origin.x))
         .top(px(r.origin.y))
@@ -324,6 +324,7 @@ impl SearchLayer {
             Spot::Name
             | Spot::Own
             | Spot::Grow(_)
+            | Spot::Piece(_)
             | Spot::Cast(_)
             | Spot::Turn(_)
             | Spot::Foot(_)
@@ -576,6 +577,7 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
+        self.wall_things(sight, &mut out, cx);
         self.tucked_pages(sight, &mut out, cx);
         out.extend(self.moving_page(sight, cx));
         out
@@ -675,6 +677,9 @@ impl SearchLayer {
         for url in sheet.clips.iter().filter_map(|clip| clip.sharper()) {
             self.reads.show(&url);
         }
+        for url in self.told_pictures(&sheet) {
+            self.reads.show(&url);
+        }
         for url in sheet.clips.iter().filter_map(|clip| clip.icon.as_ref()) {
             self.reads.show(url);
         }
@@ -683,6 +688,7 @@ impl SearchLayer {
     /// Whether anything still comes in or glides.
     fn moving(&mut self, look: &Look) -> bool {
         self.glides() && !look.reduce_motion
+            || self.walls.moves()
             || self.arrived(look) < 1.
             || self.reads.fading()
             || self.told_fading()

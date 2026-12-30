@@ -276,11 +276,7 @@ impl HiddenPage<'_> {
         if pieces.is_empty() {
             let sheet = crate::Sheet::new(&found);
             pieces = match kind {
-                Kind::Image => sheet
-                    .shots
-                    .iter()
-                    .filter_map(crate::Piece::of_shot)
-                    .collect(),
+                Kind::Image => sheet.shots.iter().map(crate::Piece::of_shot).collect(),
                 _ => sheet.clips.iter().map(crate::Piece::of_clip).collect(),
             };
         }

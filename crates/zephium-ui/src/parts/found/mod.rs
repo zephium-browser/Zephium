@@ -18,6 +18,7 @@ mod spans;
 mod steps;
 mod things;
 mod versus;
+mod wall;
 mod watch;
 
 pub use cable::{cables, paint_cable, Cable};
@@ -39,6 +40,7 @@ pub use spans::Span;
 pub use steps::{Film, Needs, OneStep, StepCard};
 pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
+pub use wall::{WallButton, WallName, WallTold};
 pub use watch::ClipCard;
 
 use std::sync::Arc;

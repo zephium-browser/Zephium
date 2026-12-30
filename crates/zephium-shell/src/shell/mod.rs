@@ -747,6 +747,11 @@ impl Shell {
             }),
         );
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Spread, cx| {
+                this.read_spread(e, cx)
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
                 let Some(part) = e.0 else {
                     return this.come_to(Asked::Search, None, cx);
@@ -1974,10 +1979,16 @@ impl Shell {
         seen.overlaps(middle).then_some(card)
     }
 
+    /// All pictures or videos of what was found stand beside it.
+    pub(super) fn has_wall(&self, cx: &gpui::App) -> bool {
+        let is_free = self.place == Place::Canvas && self.places.open.is_none();
+        is_free && self.search.read(cx).is_spread()
+    }
+
     /// It goes back into what it was opened from.
     pub(super) fn close_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(card) = self.page_beside(cx) else {
-            return false;
+            return self.has_wall(cx) && self.search.update(cx, |l, cx| l.step_out(cx));
         };
         if self.navigation.closing.contains(&card) {
             return true;

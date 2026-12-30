@@ -202,6 +202,21 @@ impl Reads {
         }
     }
 
+    /// Lets go of these at once.
+    pub(super) fn forget(
+        &mut self,
+        urls: impl Iterator<Item = Url>,
+        cx: &mut Context<SearchLayer>,
+    ) {
+        for url in urls {
+            self.release(std::iter::once(&url));
+            self.used.remove(&url);
+            if let Some(old) = self.ready.remove(&url) {
+                cx.drop_image(old.image, None);
+            }
+        }
+    }
+
     pub(super) fn leave(&mut self, card: Option<CardId>, cx: &mut Context<SearchLayer>) {
         if let Some(id) = card {
             self.previous
@@ -500,6 +515,7 @@ impl SearchLayer {
                 match image {
                     Some(mut ready) => {
                         ready.since = Some(Instant::now());
+                        this.walls.knows(&url);
                         this.reads.keep(url, ready, cx);
                         if this.laid.awaited {
                             this.lay(cx);

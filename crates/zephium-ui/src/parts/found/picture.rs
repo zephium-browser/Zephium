@@ -20,6 +20,8 @@ pub enum Still {
     #[default]
     None,
     Coming,
+    /// It is drawn somewhere else just now, on its way to here or from here.
+    Away,
     Ready {
         image: Arc<RenderImage>,
         /// The tone around a thing photographed alone. It is shown whole on it.
@@ -168,7 +170,7 @@ impl Pane {
             .rounded(corner)
             .overflow_hidden();
         match self.still {
-            Still::None => place,
+            Still::None | Still::Away => place,
             Still::Coming => place.bg(look.ink.primary.opacity(0.035)),
             Still::Ready {
                 image,

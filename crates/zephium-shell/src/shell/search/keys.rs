@@ -71,6 +71,9 @@ impl SearchLayer {
             cx.stop_propagation();
             return self.key_alone(key.key.as_str(), cx);
         }
+        if self.wall_key(key.key.as_str(), key.modifiers.shift, cx) {
+            return cx.stop_propagation();
+        }
         let Some(at) = self.cursor.or_else(|| self.first()) else {
             return;
         };
@@ -208,6 +211,14 @@ impl SearchLayer {
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
         match spot {
             Spot::Name => self.fold(cx),
+            Spot::Grow(i) => {
+                let formed = self.laid.form.as_ref();
+                let branch = formed.and_then(|formed| formed.form.branches.get(i));
+                if let Some(of) = branch.and_then(|branch| branch.grows) {
+                    self.grow(of, cx);
+                }
+            }
+            Spot::Piece(i) => self.press_piece(i, cx),
             Spot::Past(i) if i == self.trail.len() => {
                 self.earlier = !self.earlier;
                 self.lay(cx);
@@ -461,6 +472,12 @@ impl SearchLayer {
             Spot::Own => {
                 let (key, url, name) = self.own_thing(sheet)?;
                 (key, url, name, None)
+            }
+            Spot::Piece(i) => {
+                let piece = self.piece(i)?;
+                let own = piece.clip.is_none().then_some(piece.id.as_str());
+                let url = piece.url.as_ref()?;
+                (key(&piece.id), url, piece.title.clone().into(), own)
             }
             Spot::Name
             | Spot::Foot(_)
