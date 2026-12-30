@@ -302,7 +302,7 @@ impl Drop for DrainPriority {
             use std::io::Write;
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "shutdown: lifted {} threads and {} processes, {} refused, {} ms",
+                "shutdown: lifted {} threads and {} processes, {} left as they were, {} ms",
                 self.threads.len(),
                 self.classes.len(),
                 self.refused,
