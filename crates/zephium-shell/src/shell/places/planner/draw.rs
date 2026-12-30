@@ -735,7 +735,11 @@ impl Shell {
         let today = self.today();
         let list = plan.list;
         match line {
-            Line::Task(at) => self.plan_row(*at, two_lines, window, cx),
+            // The first has the room a heading would give it.
+            Line::Task(at) => div()
+                .when(i == 0, |el| el.pt(space::s8()))
+                .child(self.plan_row(*at, two_lines, window, cx))
+                .into_any_element(),
             Line::End => div()
                 .id("after-last-task")
                 .h(size::table_row())

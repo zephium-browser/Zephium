@@ -78,7 +78,7 @@ impl Day {
             Part::Any => &self.any,
         }
     }
-    /// Nothing has happened in this profile yet.
+    /// There is nothing to show under its sentence.
     pub fn is_first(&self) -> bool {
         self.needs.is_empty()
             && self.offer.is_none()
@@ -155,6 +155,7 @@ fn sentence(
     late: usize,
     next: Option<(&str, &str)>,
     still: usize,
+    later: Option<(String, usize)>,
 ) -> String {
     let count = |n, one: &str, many: &str| match n {
         1 => format!("One {one}"),
@@ -175,7 +176,11 @@ fn sentence(
         parts.push(count(still, "thing is for today.", "things are for today."));
     }
     if parts.is_empty() {
-        return "Nothing has to be done today.".into();
+        parts.push(match later {
+            Some((day, 1)) => format!("Nothing for today. {day}: one thing."),
+            Some((day, n)) => format!("Nothing for today. {day}: {n} things."),
+            None => "Nothing has to be done today.".into(),
+        });
     }
     parts.join(" ")
 }
@@ -288,6 +293,7 @@ impl Shell {
             next.as_ref()
                 .and_then(|t| Some((t.title.as_ref(), t.time.as_deref()?))),
             still,
+            self.next_day_with_tasks(),
         );
         let mut day = Day {
             name: say_whole_day(today).into(),
@@ -302,10 +308,21 @@ impl Shell {
             any: any.into_iter().map(|task| mine(task, today)).collect(),
             left,
         };
-        if day.is_first() {
+        if day.is_first() && self.places.tasks.tasks.is_empty() {
             day.about = "Your tasks and recent work will appear here.".into();
         }
         day
+    }
+
+    /// The next day something is planned for, and how much.
+    fn next_day_with_tasks(&self) -> Option<(String, usize)> {
+        let today = self.today();
+        let tasks = self.places.tasks.tasks.iter();
+        let ahead = tasks.filter(|t| !t.agent && !t.is_over() && t.due > Some(today));
+        let days: Vec<_> = ahead.filter_map(|t| t.due).collect();
+        let next = *days.iter().min()?;
+        let count = days.iter().filter(|day| **day == next).count();
+        Some((say_day(next, today), count))
     }
 
     /// Workspaces worth going back to, the last one open first.
@@ -391,13 +408,25 @@ mod tests {
     #[test]
     fn the_day_never_says_nothing_while_something_is_left() {
         let one = "One thing is for today.";
-        assert_eq!(sentence(None, 0, 0, None, 1), one);
-        assert_eq!(sentence(None, 0, 0, None, 3), "3 things are for today.");
+        assert_eq!(sentence(None, 0, 0, None, 1, None), one);
         assert_eq!(
-            sentence(None, 0, 0, None, 0),
+            sentence(None, 0, 0, None, 3, None),
+            "3 things are for today."
+        );
+        assert_eq!(
+            sentence(None, 0, 0, None, 0, None),
             "Nothing has to be done today."
         );
+        let later = |n| Some(("Tomorrow".to_owned(), n));
+        assert_eq!(
+            sentence(None, 0, 0, None, 0, later(2)),
+            "Nothing for today. Tomorrow: 2 things."
+        );
+        assert_eq!(sentence(None, 0, 0, None, 1, later(2)), one);
         let next = Some(("Dentist", "09:00"));
-        assert_eq!(sentence(None, 0, 0, next, 2), "Next is Dentist at 09:00.");
+        assert_eq!(
+            sentence(None, 0, 0, next, 2, None),
+            "Next is Dentist at 09:00."
+        );
     }
 }
