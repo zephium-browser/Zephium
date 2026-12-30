@@ -1051,7 +1051,7 @@ impl zephium_search::ResultsSource for Shop {
 }
 
 #[test]
-fn what_is_sold_is_told_in_rows_when_its_pictures_do_not_come() -> anyhow::Result<()> {
+fn what_is_sold_leaves_no_empty_places_when_its_pictures_do_not_come() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         let page = HiddenPage {
             reader: &Shop,
@@ -1074,7 +1074,7 @@ fn what_is_sold_is_told_in_rows_when_its_pictures_do_not_come() -> anyhow::Resul
         layer.fill(Some(CardId::generate()), Arc::new(first), cx);
         assert_eq!(views(layer), [form::View::Goods, form::View::Goods]);
         layer.fill(None, Arc::new(end), cx);
-        assert_eq!(views(layer), [form::View::Line, form::View::Line]);
+        assert_eq!(views(layer), []);
         Ok(())
     })
 }

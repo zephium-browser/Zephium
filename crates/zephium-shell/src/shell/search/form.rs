@@ -1327,8 +1327,8 @@ impl SearchLayer {
         // What is sold is shown as it looks, or not at all.
         let sold = form.branches.iter().enumerate();
         let sold = sold.filter(|(_, branch)| branch.kind == Kind::Wares);
-        let sold = sold.map(|(i, branch)| (i, self.seen_wares(branch, sheet)));
-        let sold = sold.filter(|(_, seen)| seen.len() >= 2).next_back();
+        let mut sold = sold.map(|(i, branch)| (i, self.seen_wares(branch, sheet)));
+        let sold = sold.find(|(_, seen)| seen.len() >= 2);
         let aside = !frame.one && (!clips.is_empty() || !rest.is_empty());
         let column = ((frame.wide - frame.gap * 2.) / 3.).floor();
         let across = match form.reads.len() {
