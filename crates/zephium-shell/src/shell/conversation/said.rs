@@ -99,6 +99,16 @@ fn sides(many: usize, picked: bool, wide: f32) -> (f32, f32) {
     (large, small.min(MOST).floor())
 }
 
+impl Made {
+    /// In one line, once the row itself is folded away.
+    fn told(&self) -> SharedString {
+        match self.end.as_ref() {
+            "Taken back" => format!("Taken back: {}", self.name).into(),
+            _ => self.name.clone(),
+        }
+    }
+}
+
 impl Turn {
     /// What came of it, in a few words.
     fn gist(&self) -> SharedString {
@@ -116,7 +126,7 @@ impl Turn {
             }
         }
         if let Some(made) = self.came.made.first() {
-            return made.name.clone();
+            return made.told();
         }
         let view = self.came.view.as_ref();
         if let Some(head) = view.and_then(|v| v.stands.as_ref()?.head.clone()) {
@@ -133,7 +143,7 @@ impl Turn {
     /// Its words as they are kept once another one is at hand.
     fn kept(&self) -> SharedString {
         let Some((first, _)) = self.first() else {
-            let made = self.came.made.iter().map(|made| made.name.as_ref());
+            let made = self.came.made.iter().map(Made::told);
             return made.collect::<Vec<_>>().join(", ").into();
         };
         let after = match self.begins {
@@ -1012,7 +1022,12 @@ impl Dialogue {
         let shown = shown.max(turn.marks.len().min(1));
         let named = turn.marks[..shown].iter().enumerate();
         let named: Vec<_> = named.map(|(n, m)| self.mark(run, n, m, cx)).collect();
-        let pages = turn.came.did.iter().filter(|did| did.url.is_some()).count();
+        let pages = turn.came.did.iter();
+        let pages = pages.filter(|did| did.url.is_some() && !did.given);
+        let pages = match turn.came.made.is_empty() {
+            true => pages.count(),
+            false => 0,
+        };
         let more = turn.marks.len().max(pages).saturating_sub(shown);
         let more = (more > 0 && !turn.came.did.is_empty()).then(|| {
             let words: SharedString = match shown {

@@ -793,6 +793,7 @@ impl Shell {
         } else if self.place == Place::Canvas {
             self.come_in(cx);
         }
+        self.settles(window, cx);
     }
     pub(super) fn result_saved(
         &mut self,

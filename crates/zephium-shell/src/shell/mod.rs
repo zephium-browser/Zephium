@@ -1794,6 +1794,8 @@ impl Shell {
         if self.store.link.sealed() {
             return;
         }
+        self.stays_here(window, cx);
+        self.companion.stays = false;
         match entered {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);

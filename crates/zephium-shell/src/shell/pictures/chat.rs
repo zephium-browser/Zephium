@@ -189,6 +189,7 @@ fn said(words: &str) -> Came {
             sign: Sign::Page,
             words: "Sony WH-1000XM6 Review".into(),
             url: Some(TESTS[0].1.into()),
+            given: false,
         }],
         ..Came::default()
     }
