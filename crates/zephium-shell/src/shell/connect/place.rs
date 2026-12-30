@@ -118,7 +118,7 @@ impl Shell {
     }
 
     /// The name of any workspace, as the sidebar says it.
-    fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
+    pub(in crate::shell) fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
         let state = &self.store.state;
         if let Some(row) = state.places.active.iter().find(|row| row.id == id) {
             return Some(self.name_of(row).to_string());

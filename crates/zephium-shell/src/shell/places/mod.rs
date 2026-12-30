@@ -324,10 +324,9 @@ impl PlacesState {
             self.due.clear();
             self.hands = Default::default();
         } else if old.space != scope.space {
-            let tasks = &mut self.hands.tasks;
-            self.planner.give_line_back(&mut tasks.line);
-            self.planner = Default::default();
-            tasks.cursor = None;
+            self.planner.leave_space();
+            self.hands.tasks.line = None;
+            self.hands.tasks.cursor = None;
             self.hands.time.line = None;
         }
     }
@@ -425,6 +424,10 @@ impl Shell {
         }
         if self.step_back(at, cx) || self.places.editing.take().is_some() {
             self.focus_at(at, window, cx);
+        } else if let Some(words) = self.places.planner.words().filter(|_| at == At::Tasks)
+            && gpui::Focusable::focus_handle(words.read(cx), cx).is_focused(window)
+        {
+            self.focus_at(at, window, cx);
         } else if let Some((line, _)) = &self.places.hands.at(at).line
             && !line.read(cx).value().is_empty()
         {
@@ -449,7 +452,7 @@ impl Shell {
 
     /// Leaves what a tool shows over what it is, one thing at a time.
     fn step_back(&mut self, at: At, cx: &mut Context<Self>) -> bool {
-        at == At::Tasks && self.cancel_command(cx)
+        at == At::Tasks && (self.fold_part(cx) || self.cancel_command(cx) || self.pick_none(cx))
             || self.places.planner.is_opened(at) && self.fold_task(cx)
             || self.leave_view(at, cx)
     }
@@ -481,7 +484,10 @@ impl Shell {
         let today = self.today();
         let places = &mut self.places;
         let hand = places.hands.at_mut(at);
-        let text = hand.line.as_ref().map(|(line, _)| line.read(cx).value());
+        let text = match places.planner.words().filter(|_| at == At::Tasks) {
+            Some(words) => Some(words.read(cx).value()),
+            None => hand.line.as_ref().map(|(line, _)| line.read(cx).value()),
+        };
         let text = text.filter(|text| !text.trim().is_empty());
         hand.written = text.map(|text| match at {
             At::Tasks => places.planner.read(&text, today),
@@ -520,6 +526,15 @@ impl Shell {
     }
 
     fn write_at(&mut self, at: At, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(area) = self.places.planner.words().filter(|_| at == At::Tasks) {
+            let area = area.clone();
+            area.update(cx, |area, cx| {
+                area.focus(window, cx);
+                area.set_value(words.to_owned(), window, cx);
+            });
+            self.read_line(at, cx);
+            return cx.notify();
+        }
         let today = self.today();
         let hand = self.places.hands.at_mut(at);
         let Some((line, _)) = &hand.line else {
@@ -832,6 +847,14 @@ impl Shell {
     }
 
     fn focus_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        if at == At::Tasks {
+            self.start_words(window, cx);
+            if let Some(words) = self.places.planner.words().cloned() {
+                self.places.hands.tasks.cursor = None;
+                words.update(cx, |words, cx| words.focus(window, cx));
+                return cx.notify();
+            }
+        }
         let hand = self.places.hands.at_mut(at);
         if let Some((line, _)) = &hand.line {
             let line = line.clone();
@@ -889,6 +912,10 @@ impl Shell {
     fn clear_line(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
         let hand = self.places.hands.at_mut(at);
         hand.written = None;
+        if let Some(words) = self.places.planner.words().filter(|_| at == At::Tasks) {
+            let words = words.clone();
+            return words.update(cx, |words, cx| words.set_value("", window, cx));
+        }
         if let Some((line, _)) = &hand.line {
             let line = line.clone();
             line.update(cx, |line, cx| line.set_value("", window, cx));

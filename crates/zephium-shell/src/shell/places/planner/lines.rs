@@ -63,8 +63,8 @@ impl Group {
         Some(match list {
             _ if column == 3 && !matches!(list, List::Done | List::Trash) => Self::Done,
             List::Today => match day(t) {
-                _ if column == 1 || t.state == p::TaskState::NeedsYou => Self::Doing,
                 Some(d) if d < today => Self::Overdue,
+                Some(d) if today.add_days(1) == Some(d) => Self::Day(d),
                 Some(d) if d > today => Self::Later,
                 _ => Self::Day(today),
             },
@@ -72,7 +72,7 @@ impl Group {
             List::All => [Self::Open, Self::Doing, Self::Waiting][column].clone(),
             List::Project(_) => Self::Heading(t.heading.clone()),
             List::Anytime if t.someday => Self::Someday,
-            List::Anytime | List::Someday | List::Done | List::Trash => return None,
+            _ => return None,
         })
     }
 
@@ -118,7 +118,7 @@ impl Group {
 
     pub(crate) fn name(&self, today: Date) -> String {
         match self {
-            Self::Doing => "Now".into(),
+            Self::Doing => "Doing".into(),
             Self::Waiting => "Waiting".into(),
             Self::Overdue => "Overdue".into(),
             Self::Day(d) if *d == today => "Today".into(),
@@ -157,7 +157,11 @@ impl Group {
 /// Whether the board has it: what the list keeps folded for another day stays
 /// away there too.
 pub(super) fn on_board(plan: &Planner, t: &p::TaskSummary, today: Date) -> bool {
-    Group::of(t, plan.list, today) != Some(Group::Later) || plan.turned.contains(&Group::Later)
+    match Group::of(t, plan.list, today) {
+        Some(Group::Later) => plan.turned.contains(&Group::Later),
+        Some(Group::Day(d)) => plan.list != List::Today || d <= today,
+        _ => true,
+    }
 }
 
 pub(super) fn sort(
@@ -238,6 +242,7 @@ mod tests {
             task(4, Some(-2), Ready),
             task(5, None, Running),
             task(6, Some(0), Cancelled),
+            task(8, Some(1), Ready),
         ];
         rows.push(p::TaskSummary {
             run: Some((9.into(), Running)),
@@ -266,17 +271,17 @@ mod tests {
         };
         assert_eq!(
             say(&plan),
-            "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Later 1: Done 2: ."
+            "Overdue 1: 4 Today 3: 3 5 7 Tomorrow 1: 8 Later 1: Done 2: ."
         );
         plan.turned = vec![Group::Later];
         assert_eq!(
             say(&plan),
-            "Now 2: 5 7 Overdue 1: 4 Today 1: 3 Later 1: 2 Done 2: ."
+            "Overdue 1: 4 Today 3: 3 5 7 Tomorrow 1: 8 Later 1: 2 Done 2: ."
         );
         plan.turned = vec![Group::Done, Group::Overdue];
         assert_eq!(
             say(&plan),
-            "Now 2: 5 7 Overdue 1: Today 1: 3 Later 1: Done 2: 1 6 ."
+            "Overdue 1: Today 3: 3 5 7 Tomorrow 1: 8 Later 1: Done 2: 1 6 ."
         );
     }
 }

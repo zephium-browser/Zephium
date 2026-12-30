@@ -137,6 +137,14 @@ impl Shell {
     /// The words half written there.
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(in crate::shell) fn line_at_hand(&self, cx: &Context<Self>) -> Option<String> {
+        if let Some(words) = self
+            .places
+            .planner
+            .words()
+            .filter(|_| self.at() == At::Tasks)
+        {
+            return Some(words.read(cx).value().to_string());
+        }
         let (line, _) = self.places.hands.at(self.at()).line.as_ref()?;
         Some(line.read(cx).value().to_string())
     }
@@ -206,7 +214,15 @@ impl Shell {
         };
         let at = At::of(panel);
         let left = match at {
-            At::Tasks => self.step_back(at, cx),
+            At::Tasks => {
+                let words = self.places.planner.words();
+                let writes = words.is_some_and(|words| {
+                    let hand = gpui::Focusable::focus_handle(words.read(cx), cx);
+                    hand.is_focused(window)
+                });
+                // What only came out goes with the words, one that stays shows its list.
+                self.step_back(at, cx) || (writes && !self.card_over())
+            }
             At::Time => self.cancel_slot(window, cx) || self.step_back(at, cx),
             At::Notes if self.leave_note(window, cx) => return true,
             At::Notes => {

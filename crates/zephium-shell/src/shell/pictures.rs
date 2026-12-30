@@ -77,6 +77,7 @@ const SCENES: &[(&str, Play)] = &[
     ("beside", talk::beside),
     ("drawn", drawn::scenes),
     ("tasks", tools::tasks),
+    ("tasks-beside", tools::beside),
     ("empty-tasks", tools::empty),
     ("time", tools::time),
     ("empty-time", tools::empty_time),
