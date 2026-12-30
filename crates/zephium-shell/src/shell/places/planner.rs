@@ -197,6 +197,10 @@ pub(super) struct Planner {
 #[cfg(test)]
 impl Shell {
     /// The tasks of the list that shows, by their names.
+    pub(in crate::shell) fn list_called(&self, title: &str) -> Option<ResourceId> {
+        let mut lists = self.places.planner.projects.iter();
+        lists.find(|p| p.title == title).map(|p| p.id)
+    }
     pub(in crate::shell) fn task_named(&self, title: &str) -> Option<ResourceId> {
         let mut rows = self.places.planner.rows().iter();
         rows.find(|t| t.title.starts_with(title)).map(|t| t.id)

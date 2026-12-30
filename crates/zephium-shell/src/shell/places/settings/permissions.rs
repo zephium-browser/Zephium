@@ -8,21 +8,9 @@ impl Shell {
     ) -> Vec<Part> {
         let mut shield = self.blocking_rows(cx);
         shield.extend(self.protection_lists(cx));
-        if P::Protection.spec().available {
-            shield.push((
-                "smartscreen risky dangerous pages downloads warning".into(),
-                self.switch(
-                    P::Protection,
-                    "Warn about dangerous pages",
-                    self.is_on(P::Protection, true),
-                    "Windows checks pages and downloads before they open.",
-                    cx,
-                ),
-            ));
-        }
         shield.push((
             "each site by site permissions rules exceptions".into(),
-            SettingRow::new("each-site", "Settings for one site")
+            SettingRow::new("each-site", "Site settings")
                 .about("Camera, location, ads, cookies and the agent, for each site.")
                 .control(
                     Button::new("see-sites", "Sites…").on_press(act(cx, |this, window, cx| {
@@ -32,7 +20,7 @@ impl Shell {
                 .into_any_element(),
         ));
         let history = SettingRow::new("history-kept", "History")
-            .about("The pages you were on. Kept on this computer only.")
+            .about("Stays on this computer.")
             .control(
                 div()
                     .flex()
@@ -49,6 +37,26 @@ impl Shell {
             "history pages you were on clear delete".into(),
             history.into_any_element(),
         )];
+        kept.push((
+            "history words search find pages text index".into(),
+            self.switch(
+                P::PageWords,
+                "Find pages by their words",
+                self.is_on(P::PageWords, true),
+                "History remembers what pages said, so a word is enough.",
+                cx,
+            ),
+        ));
+        kept.push((
+            "record time spent on sites tracking".into(),
+            self.switch(
+                P::Track,
+                "Record time on sites",
+                self.is_on(P::Track, false),
+                "See where the day went, in Time.",
+                cx,
+            ),
+        ));
         kept.extend(self.erase_rows(cx));
         vec![
             Part::new("Protection", shield),
@@ -62,7 +70,7 @@ impl Shell {
     /// address, so choosing one asks for that first.
     fn proxy_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
         const KINDS: [(&str, &str); 3] = [
-            ("system", "Same as this computer"),
+            ("system", "System settings"),
             ("http", "HTTP proxy"),
             ("socks5", "SOCKS5 proxy"),
         ];
@@ -92,27 +100,30 @@ impl Shell {
         let menu = Menu::new("proxy-menu", size::kept() * 1.7).group(items.collect());
         let name = KINDS[chosen].1;
         let about = match (chosen, kind) {
-            (0, _) => "Pages go to the web the way your other apps do.".to_owned(),
-            (_, Some(_)) => "It is used once you write its address below.".to_owned(),
-            _ => format!("Every page goes through {address}."),
+            (0, _) => None,
+            (_, Some(_)) => Some("Enter the address below.".to_owned()),
+            _ => Some(format!("Every page goes through {address}.")),
+        };
+        let row = SettingRow::new("proxy", "Proxy");
+        let row = match about {
+            Some(about) => row.about(about),
+            None => row,
         };
         let mut rows = vec![(
             "connection proxy network vpn".into(),
-            SettingRow::new("proxy", "Proxy")
-                .about(about)
-                .control(
-                    Opens::new(
-                        "proxy-open",
-                        move |open, press| {
-                            MenuButton::new("proxy-value", name)
-                                .open(open)
-                                .on_press(move |w, cx| press(w, cx))
-                        },
-                        Body::Menu(menu),
-                    )
-                    .anchor(gpui::Anchor::TopRight),
+            row.control(
+                Opens::new(
+                    "proxy-open",
+                    move |open, press| {
+                        MenuButton::new("proxy-value", name)
+                            .open(open)
+                            .on_press(move |w, cx| press(w, cx))
+                    },
+                    Body::Menu(menu),
                 )
-                .into_any_element(),
+                .anchor(gpui::Anchor::TopRight),
+            )
+            .into_any_element(),
         )];
         if chosen == 0 {
             return rows;
@@ -127,7 +138,7 @@ impl Shell {
                     return false;
                 }
                 if P::ProxyAddress.decode(&words).is_none() {
-                    this.notice("Write a host and a port, like 127.0.0.1:8080.", cx);
+                    this.notice("Enter a host and a port, like 127.0.0.1:8080.", cx);
                     return false;
                 }
                 if this.word(P::ProxyAddress, "") != words {
@@ -146,7 +157,7 @@ impl Shell {
         rows.push((
             "proxy address host port".into(),
             SettingRow::new("proxy-address", "Proxy address")
-                .about("The host and the port, like 127.0.0.1:8080.")
+                .about("Like 127.0.0.1:8080.")
                 .control(TextField::new(&input, "Proxy address", size::kept() * 1.7))
                 .into_any_element(),
         ));

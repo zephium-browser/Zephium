@@ -76,7 +76,7 @@ impl Shell {
                 label,
                 chosen,
             )
-            .child(tile(kin, size::control_l() + space::s8()))
+            .child(tile(kin, size::control_l()))
             .on_press(press)
         };
         let mut seen = Vec::new();
@@ -103,7 +103,7 @@ impl Shell {
                         .child(words)
                         .child(div().text_color(look.ink.tertiary).child(now)),
                 )
-                .child(div().flex().gap(space::s6()).children(tiles))
+                .child(div().flex().flex_wrap().gap(space::s6()).children(tiles))
         };
         let called = crate::shell::creature::called();
         let name = self.typed(
@@ -120,7 +120,7 @@ impl Shell {
             w,
             cx,
         );
-        let wide = size::kept() * 2.08;
+        let wide = size::kept() * 1.9;
         let choices = div()
             .flex_none()
             .w(wide)
@@ -135,26 +135,22 @@ impl Shell {
                     .child(now.about()),
             )
             .child(row("Character", now.who(), who))
-            .children(now.feathers().map(|now| row("Feathers", now, coats)));
+            .children(now.feathers().map(|now| row("Colour", now, coats)));
         let whole = div()
             .w_full()
             // As high for those without feathers, so nothing under it moves.
             .min_h(size::kept() * 2.6)
             .p(space::s12())
             .flex()
+            .flex_wrap()
+            .justify_center()
             .gap(space::s16())
             .child(stage)
-            .child(
-                div()
-                    .flex_none()
-                    .w(gpui::px(1.))
-                    .bg(look.ink.faint.opacity(0.5)),
-            )
             .child(choices);
         Part::new(
             "",
             vec![(
-                "character face agent pip puff pebble kite bird cloud stone name feathers look"
+                "character face agent pip puff pebble kite bird cloud stone name feathers colour look"
                     .into(),
                 whole.into_any_element(),
             )],

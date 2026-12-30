@@ -51,6 +51,8 @@ pub(super) struct Hours {
     pending: Option<(u16, Option<ResourceId>)>,
     minutes: Option<u16>,
     running: Option<Running>,
+    /// What the last round was on, until something is done about it.
+    over: Option<Over>,
     wake: Option<Task<()>>,
 }
 impl Hours {
@@ -109,6 +111,13 @@ pub(super) fn day_named(name: &str) -> Option<zephium_core::product::Date> {
     (day.to_string() == name).then(|| {
         zephium_core::product::Date::new(day.year() as u16, day.month() as u8, day.day() as u8)
     })?
+}
+/// A round that ran to its end.
+#[derive(Clone)]
+struct Over {
+    task: Option<ResourceId>,
+    name: String,
+    minutes: i64,
 }
 struct Running {
     session: FocusSession,
@@ -261,7 +270,7 @@ impl Shell {
         }));
     }
     fn begin_round(&mut self, cx: &mut Context<Self>) {
-        let minutes = self.places.hours.minutes.unwrap_or(25);
+        let minutes = self.focus_minutes();
         let task = self.focus_on().0;
         // What is left says the line from here on.
         self.places.hours.dial = None;
@@ -357,7 +366,12 @@ impl Shell {
         line
     }
     pub(in crate::shell) fn focus_minutes(&self) -> u16 {
-        self.places.hours.minutes.unwrap_or(25)
+        self.places.hours.minutes.unwrap_or_else(|| {
+            // To the end of what it is planned for, while that is a round.
+            let left = self.block_ends().filter(|_| self.places.hours.on.is_none());
+            let left = left.map(|ends| ends.saturating_sub(self.minute_now()));
+            left.filter(|left| (10..=90).contains(left)).unwrap_or(25)
+        })
     }
 
     pub fn start_focus(&mut self, minutes: u16, task: Option<ResourceId>, cx: &mut Context<Self>) {
@@ -388,6 +402,7 @@ impl Shell {
         } else {
             workspace.name.clone()
         };
+        h.over = None;
         h.running = Some(Running {
             since: Instant::now(),
             paused: None,
@@ -436,6 +451,11 @@ impl Shell {
                 });
             }
             if r.session.advance(end).1.is_some() {
+                h.over = Some(Over {
+                    task: r.task,
+                    name: r.name.clone(),
+                    minutes: r.session.plan.minutes.into(),
+                });
                 h.running = None;
                 break;
             }
@@ -448,6 +468,9 @@ impl Shell {
                 let _ = weak.update(cx, |s, cx| s.advance_focus(cx));
             }));
             self.apply_gate();
+        }
+        if self.places.hours.running.is_none() && self.places.hours.over.is_some() {
+            self.notice("Your focus round is over", cx);
         }
         for round in completed {
             self.save_clock(Clock::Finished(round), cx)
@@ -584,8 +607,17 @@ impl Shell {
         self.places.hours.dial = None;
         cx.notify();
     }
+    pub(in crate::shell) fn round_ended(&mut self, title: &str, cx: &mut Context<Self>) {
+        self.places.hours.over = Some(Over {
+            task: self.planned(title),
+            name: title.into(),
+            minutes: 50,
+        });
+        cx.notify();
+    }
     pub(in crate::shell) fn end_rounds(&mut self, cx: &mut Context<Self>) {
         self.places.hours.dial = None;
+        self.places.hours.over = None;
         self.end_focus(cx);
     }
 }

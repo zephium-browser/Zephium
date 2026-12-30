@@ -36,10 +36,10 @@ impl Shell {
                 "macOS doesn’t let Zephium read what you copy, so nothing is kept.".into()
             }
             _ if clips.is_passing() => {
-                "Kept encrypted on this computer until you quit Zephium, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
+                "Encrypted on this computer until you quit. Never from private windows, the system’s password apps, or what an app marks secret.".into()
             }
             _ => {
-                "Kept encrypted on this computer only, and pictures are found by their words. Never what an app marks as secret, what comes from the system’s password apps or what you copy in a private window.".into()
+                "Encrypted, on this computer only. Never from private windows, the system’s password apps, or what an app marks secret.".into()
             }
         };
         let switch = Switch::new("clipboard-switch", "Keep what you copy", on).on_change({
@@ -52,7 +52,7 @@ impl Shell {
                         this.after_clips(done, cx);
                         return;
                     }
-                    let ask = "Stop keeping what you copy? What was kept until now is removed.";
+                    let ask = "Turn off clipboard history? Saved items are deleted.";
                     this.confirm_change(
                         window,
                         ask.into(),
@@ -127,9 +127,9 @@ impl Shell {
                 "clipboard history how long days keep".into(),
                 SettingRow::new("clipboard-days", "Keep it for")
                     .about(if rules.days == ALWAYS {
-                        "When its room is full, the oldest goes first. What you pin stays."
+                        "When full, the oldest go first. Pinned items are always kept."
                     } else {
-                        "What you pin stays longer."
+                        "Pinned items are always kept."
                     })
                     .control(
                         Opens::new("clipboard-days-open", button, Body::Menu(menu))
@@ -163,15 +163,15 @@ impl Shell {
                 .on_press(move |window, cx| press(window, cx))
         };
         let used = match clips.counted() {
-            Some((0, _)) => "Nothing is kept yet.".to_owned(),
-            Some((1, bytes)) => format!("One thing is kept now, {}.", said_size(bytes)),
-            Some((many, bytes)) => format!("{many} things are kept now, {}.", said_size(bytes)),
+            Some((0, _)) => "Nothing saved yet.".to_owned(),
+            Some((1, bytes)) => format!("1 item, {}.", said_size(bytes)),
+            Some((many, bytes)) => format!("{many} items, {}.", said_size(bytes)),
             // It is counted in a moment.
             None => String::new(),
         };
         rows.push((
             "clipboard history room size storage disk space gigabytes".into(),
-            SettingRow::new("clipboard-room", "Room for it")
+            SettingRow::new("clipboard-room", "Storage limit")
                 .about(used)
                 .control(
                     Opens::new("clipboard-room-open", button, Body::Menu(menu))
@@ -181,13 +181,12 @@ impl Shell {
         ));
         if cfg!(target_os = "macos") {
             let may = clips.may_paste();
-            let row = SettingRow::new("clipboard-pastes", "Paste into the app you came from").about(
-                if may {
-                    "Zephium presses ⌘V for you, only when you choose something in the launcher."
+            let row = SettingRow::new("clipboard-pastes", "Paste into the app you came from")
+                .about(if may {
+                    "Pastes what you pick in the launcher."
                 } else {
-                    "macOS has to allow it under Accessibility. Until then what you choose is copied, and you press ⌘V."
-                },
-            );
+                    "Needs Accessibility access. Until then, items are copied."
+                });
             let row = if may {
                 row.control(
                     Glyph::new(Sign::Tick)
@@ -229,12 +228,12 @@ impl Shell {
         }
         rows.push((
             "clipboard history clear delete remove everything".into(),
-            SettingRow::new("clipboard-clear", "What was copied until now")
-                .about("This removes everything you copied, and its key, from this computer.")
+            SettingRow::new("clipboard-clear", "Clear clipboard history")
+                .about("Includes pinned items. Its key is deleted too.")
                 .control(Button::new("clipboard-clear-now", "Clear…").on_press(act(
                     cx,
                     |this, window, cx| {
-                        let ask = "Clear everything you copied, what you pinned too?";
+                        let ask = "Clear all clipboard history, including pinned items?";
                         this.confirm_change(
                             window,
                             ask.into(),

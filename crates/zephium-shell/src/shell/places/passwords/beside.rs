@@ -224,8 +224,8 @@ impl Shell {
         let name = (!login.name.is_empty()).then(|| {
             let name = login.name.clone();
             let value = div().min_w_0().one_line().child(name.clone());
-            line("Name", value).child(
-                sign("name-take", Sign::Copy, "Copy name")
+            line("Username", value).child(
+                sign("name-take", Sign::Copy, "Copy username")
                     .on_press(act(cx, move |s, _, cx| s.copy_name(name.clone(), cx))),
             )
         });
@@ -255,7 +255,7 @@ impl Shell {
 
     pub(super) fn copy_name(&mut self, name: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(name));
-        self.say(Sign::Copy, "Name copied", None, cx);
+        self.say(Sign::Copy, "Username copied", None, cx);
     }
 
     pub(in crate::shell) fn render_login_menu(&self, id: u64, cx: &Context<Self>) -> Option<Menu> {
@@ -273,7 +273,7 @@ impl Shell {
                 s.copy_name(name.clone(), cx)
             };
             copy.push(
-                self.item("login-name", "Copy name", cx, run)
+                self.item("login-name", "Copy username", cx, run)
                     .sign(Sign::Copy),
             );
         }

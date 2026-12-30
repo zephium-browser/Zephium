@@ -227,11 +227,11 @@ impl Shell {
         };
         Menu::new("clear-menu", size::kept() * 1.7)
             .group(vec![
-                item("clear-hour", "The last hour", Clear::Hour),
+                item("clear-hour", "Last hour", Clear::Hour),
                 item("clear-today", "Today", Clear::Today),
-                item("clear-day", "The last 24 hours", Clear::Day),
-                item("clear-week", "The last 7 days", Clear::Week),
-                item("clear-month", "The last 4 weeks", Clear::FourWeeks),
+                item("clear-day", "Last 24 hours", Clear::Day),
+                item("clear-week", "Last 7 days", Clear::Week),
+                item("clear-month", "Last 4 weeks", Clear::FourWeeks),
             ])
             .group(vec![item("clear-all", "All history…", Clear::All).danger()])
     }

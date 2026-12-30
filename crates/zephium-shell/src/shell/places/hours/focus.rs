@@ -17,6 +17,9 @@ use zephium_ui::{
 /// The most tasks that are offered to focus on.
 const OFFERED: usize = 8;
 
+/// What a round is on that is on nothing of its own.
+const NO_TASK: &str = "No task";
+
 impl Shell {
     pub(super) fn title_of(&self, id: ResourceId) -> Option<SharedString> {
         let known = self.places_task(id).map(|t| t.title);
@@ -31,7 +34,7 @@ impl Shell {
         let here = || {
             let name = &self.store.state.canvas.workspace.name;
             let name = if name.is_empty() || day_named(name).is_some() {
-                "Today".into()
+                NO_TASK.into()
             } else {
                 name.clone().into()
             };
@@ -71,6 +74,9 @@ impl Shell {
             };
             crate::shell::check::locate(line, target)
         };
+        if let Some(over) = self.places.hours.over.clone().filter(|_| !open) {
+            return self.round_over(over, cx);
+        }
         let high = self.places.hours.high.clone();
         let measured = high.clone();
         let body = open.then(|| {
@@ -99,6 +105,107 @@ impl Shell {
             .into_any_element()
     }
 
+    /// What this minute is for, how long that goes on, and what follows.
+    fn say_now(&self, minutes: u16) -> (SharedString, String, f32) {
+        let (task, on) = self.focus_on();
+        let now = self.minute_now();
+        if self.places.hours.on.is_none() {
+            if let Some(ends) = self.block_ends() {
+                let left = ends.saturating_sub(now);
+                let said = format!(
+                    "Until {}, {} left",
+                    clock(ends),
+                    say_long(i64::from(left) * 60_000)
+                );
+                return (on, said, f32::from(left));
+            }
+            if task.is_none()
+                && let Some((next, from)) = self.block_next()
+            {
+                let left = f32::from(from - now).min(60.);
+                return (
+                    format!("Free until {}", clock(from)).into(),
+                    format!("Then {next}"),
+                    left,
+                );
+            }
+        }
+        match task {
+            Some(_) => (on, format!("{minutes} min"), f32::from(minutes)),
+            None if on == NO_TASK => ("Focus".into(), format!("{minutes} min"), f32::from(minutes)),
+            None => (
+                "Focus".into(),
+                format!("{minutes} min on {on}"),
+                f32::from(minutes),
+            ),
+        }
+    }
+
+    /// A round came to its end: the task is done, or it goes on a little.
+    fn round_over(&self, over: Over, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let task = over
+            .task
+            .filter(|_| over.task.and_then(|id| self.title_of(id)).is_some());
+        let small =
+            |id: &'static str, name: &'static str| Button::new(id, name).size(ButtonSize::Small);
+        div()
+            .id("focus-over")
+            .role(gpui::Role::Status)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::s8())
+            .p(space::s8())
+            .rounded(radius::card())
+            .bg(look.fill.quiet)
+            .child(
+                div()
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::label())
+                            .text_color(look.ink.primary)
+                            .child(over.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .step(text::small())
+                            .figures()
+                            .text_color(look.ink.tertiary)
+                            .child(format!("{} of focus", say_long(over.minutes * 60_000))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(space::s6())
+                    .children(task.map(|id| {
+                        small("focus-done", "Task done").on_press(act(cx, move |s, _, cx| {
+                            s.places.hours.over = None;
+                            s.tick_task(id, false, cx)
+                        }))
+                    }))
+                    .child(
+                        small("focus-more", "10 more min").on_press(act(cx, move |s, _, cx| {
+                            s.places.hours.over = None;
+                            s.start_focus(10, task, cx)
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::icon("focus-leave", Sign::Close, "Close")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, |s, _, cx| {
+                                s.places.hours.over = None;
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// One row that says it all, and starts or pauses it.
     fn focus_line_of(&self, open: bool, whole: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
@@ -119,18 +226,11 @@ impl Shell {
                 };
                 (name.into(), about, left as f32)
             }
-            None => {
-                let on = self.focus_on().1;
-                let about = if open {
-                    String::new()
-                } else {
-                    format!("{minutes} min on {on}")
-                };
-                (SharedString::from("Focus"), about, f32::from(minutes))
-            }
+            None if open => ("Focus".into(), String::new(), 0.),
+            None => self.say_now(minutes),
         };
         let (sign, says) = match (running, self.focus_paused()) {
-            (false, _) => (Sign::Play, "Start"),
+            (false, _) => (Sign::Play, "Focus"),
             (true, true) => (Sign::Play, "Resume"),
             (true, false) => (Sign::Pause, "Pause"),
         };
@@ -165,7 +265,7 @@ impl Shell {
             .rounded(radius::row())
             .cursor_pointer()
             .hover(|el| el.bg(look.fill.quiet_hover))
-            .child(DialMark::new(left))
+            .when(!open || running, |el| el.child(DialMark::new(left)))
             .child(
                 div()
                     .flex_1()
@@ -221,14 +321,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
+        let runs = self.places.hours.running.is_some();
+        let forward = self.beside_part("focus-forward", runs, window, cx);
         let h = &self.places.hours;
-        let set = h.minutes.unwrap_or(25);
+        let set = self.focus_minutes();
         let running = h.running.as_ref();
         let left = self.focus_minutes_left();
         let shown = running.map_or(i64::from(set), |_| left);
         let ends = {
-            let now = jiff::Zoned::now();
-            let m = i64::from(now.hour()) * 60 + i64::from(now.minute()) + shown;
+            let m = i64::from(self.minute_now()) + shown;
             clock((m % (24 * 60)) as u16)
         };
         let under = if self.focus_paused() {
@@ -242,7 +343,11 @@ impl Shell {
             .items_center()
             .child(
                 div()
-                    .step(text::display())
+                    .step(if runs {
+                        text::display()
+                    } else {
+                        text::heading()
+                    })
                     .figures()
                     .text_color(look.ink.primary)
                     .child(shown.to_string()),
@@ -258,6 +363,7 @@ impl Shell {
         let dial = Dial::new("focus-dial", "Minutes to focus", shown as f32)
             .range(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES)
             .side(side)
+            .forward(forward)
             .middle(middle);
         let dial = if running.is_some() {
             dial
@@ -294,7 +400,6 @@ impl Shell {
             div().child(
                 Button::new("start-round", "Start")
                     .sign(Sign::Play)
-                    .kind(ButtonKind::Main)
                     .on_press(act(cx, |s, _, cx| s.begin_round(cx))),
             )
         };
@@ -338,7 +443,7 @@ impl Shell {
         };
         let here = &self.store.state.canvas.workspace.name;
         let here: SharedString = if here.is_empty() || day_named(here).is_some() {
-            "Today".into()
+            NO_TASK.into()
         } else {
             here.clone().into()
         };
@@ -398,7 +503,7 @@ impl Shell {
         let options = &h.data.options;
         let fact = |id: &'static str, words: String, on: bool| {
             Button::new(id, words)
-                .kind(ButtonKind::Bare)
+                .kind(ButtonKind::Soft)
                 .size(ButtonSize::Small)
                 .on(on)
         };
@@ -431,6 +536,7 @@ impl Shell {
             .flex()
             .flex_wrap()
             .justify_center()
+            .gap(space::s4())
             .child(
                 fact("focus-breaks", "Breaks".into(), breaks).on_press(act(cx, move |s, _, cx| {
                     s.change_options(|o| o.breaks = !breaks, cx)
@@ -440,7 +546,7 @@ impl Shell {
                 "goals",
                 move |open, press| {
                     Button::new("focus-goal", goal)
-                        .kind(ButtonKind::Bare)
+                        .kind(ButtonKind::Soft)
                         .size(ButtonSize::Small)
                         .on(open)
                         .on_press(move |w, cx| press(w, cx))

@@ -17,12 +17,12 @@ impl Shell {
                 "macOS will ask once for Desktop, Documents and Downloads.".into()
             }
             Stand::On(no) if no.is_empty() => {
-                "In the launcher, also from Desktop, Documents and Downloads.".into()
+                "For files on Desktop, Documents and Downloads.".into()
             }
             Stand::On(no) => {
                 let no: Vec<_> = no.iter().copied().map(Folder::name).collect();
                 format!(
-                    "Not from {}. {THERE}, then turn this off and on.",
+                    "Allow {} in System Settings, then turn this off and on.",
                     no.join(" and ")
                 )
                 .into()

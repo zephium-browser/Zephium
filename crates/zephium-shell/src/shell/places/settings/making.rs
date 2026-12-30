@@ -96,10 +96,16 @@ impl Shell {
             shade(hue, depth * 0.5, if dark { 0.35 } else { 0.75 })
         };
         let strength = self
-            .slider("Strength", depth as f32 / 100., DEPTHS, cx, |recipe, to| {
-                let [hue, _] = recipe.ground();
-                recipe.tint = Some([hue, (to * 100.).round() as u16]);
-            })
+            .slider(
+                "Colour strength",
+                depth as f32 / 100.,
+                DEPTHS,
+                cx,
+                |recipe, to| {
+                    let [hue, _] = recipe.ground();
+                    recipe.tint = Some([hue, (to * 100.).round() as u16]);
+                },
+            )
             .through(vec![much(0.), much(1.)]);
 
         let swatches = Accent::ALL.iter().map(|&accent| {
@@ -116,7 +122,7 @@ impl Shell {
             )
         });
         let own = now.custom.is_some() || self.everyday.settings.own_accent;
-        let more = Button::icon("own-accent", Sign::Add, "Any other colour")
+        let more = Button::icon("own-accent", Sign::Add, "Custom colour")
             .size(ButtonSize::Small)
             .on_press(act(cx, |this, _, cx| {
                 this.everyday.settings.own_accent = true;
@@ -156,7 +162,7 @@ impl Shell {
                         let [_, r, g, b] = value.to_be_bytes();
                         this.adjust(cx, |recipe| recipe.custom = Some([r, g, b]));
                     }
-                    _ => this.notice("Use six digits, like #54806A.", cx),
+                    _ => this.notice("Enter a code like #54806A.", cx),
                 }
                 false
             },
@@ -164,7 +170,7 @@ impl Shell {
             cx,
         );
         let mut accent = SettingRow::new("accent", "Accent")
-            .about("What is on, what you marked, and links.")
+            .about("Switches, selections and links.")
             .control(swatches);
         if own {
             accent = accent.under(
@@ -181,14 +187,12 @@ impl Shell {
             (
                 "colour color background ground tint warmth warm cool neutral tone hue".into(),
                 SettingRow::new("ground", "Background")
-                    .about("The colour under everything.")
                     .control(ground)
                     .into_any_element(),
             ),
             (
                 "colour color background ground strength saturation tint grey".into(),
-                SettingRow::new("ground-strength", "Strength")
-                    .about("From plain grey to clearly a colour.")
+                SettingRow::new("ground-strength", "Colour strength")
                     .control(strength)
                     .into_any_element(),
             ),
@@ -200,7 +204,7 @@ impl Shell {
             self.among(
                 [
                     "Contrast",
-                    "How far words and edges stand out.",
+                    "",
                     "accessibility high soft readable",
                 ],
                 Contrast::ALL.iter().map(|v| v.label()),
@@ -253,14 +257,14 @@ impl Shell {
         vec![
             (
                 "canvas pattern background dots grid plain".into(),
-                SettingRow::new("pattern", "Canvas")
+                SettingRow::new("pattern", "Canvas pattern")
                     .under(div().flex().gap(space::s8()).children(patterns))
                     .into_any_element(),
             ),
             self.among(
                 [
-                    "Sidebar material",
-                    "Blurred lets what is behind the window shine through.",
+                    "Sidebar background",
+                    "Blurred shows what’s behind the window.",
                     "sidebar material transparency blur solid glass",
                 ],
                 Material::ALL.iter().map(|v| v.label()),

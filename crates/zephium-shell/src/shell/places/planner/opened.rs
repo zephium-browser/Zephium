@@ -483,6 +483,13 @@ impl Shell {
                     .absolute()
                     .inset_0()
             });
+        // Beside the hours it lies on the same ground as they do.
+        let beside = self.places.planner.calendar.as_ref();
+        let depth = if beside.is_some_and(|cal| cal.whole && cal.beside) {
+            Depth::Card
+        } else {
+            Depth::Overlay
+        };
         let card = div()
             .id("opened-task")
             .w_full()
@@ -491,7 +498,7 @@ impl Shell {
             .map(|el| {
                 if self.places.planner.lies_over() {
                     el.bg(look.tone.raised)
-                        .shadow(look.shadow(Depth::Overlay))
+                        .shadow(look.shadow(depth))
                         .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
                 } else {
                     el.bg(look.fill.quiet).rounded(radius::groove())
@@ -589,6 +596,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().child(name))
             .children(end);
         let mut about: Vec<_> = self.render_pages(e, cx).into_iter().collect();
+        about.extend(self.notes_of_task(id, cx));
         about.extend(self.render_about(e, cx));
         div()
             .w_full()
@@ -1056,6 +1064,12 @@ impl Shell {
             && self.others_help()
         {
             missing.push((TaskMenu::Who(id), "Give to an agent", Sign::Agent));
+        }
+        if !self.store.link.private {
+            let title = t.title.clone();
+            let field = Field::new("write-note", Sign::Note, "Write a note about it", "Note")
+                .on_press(act(cx, move |s, w, cx| s.note_for_task(id, &title, w, cx)));
+            could.push(field.into_any_element());
         }
         for (menu, name, sign) in missing {
             let field = Field::new(menu.key(), sign, name, name)
