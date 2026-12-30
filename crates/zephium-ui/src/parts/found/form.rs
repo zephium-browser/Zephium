@@ -604,7 +604,7 @@ impl RenderOnce for Goods {
                     .m(s.at(Self::EDGE))
                     .mb_0()
                     .h(s.at(Self::seen(wide)))
-                    .child(picture),
+                    .child(picture.whole()),
             )
             .child(name)
             .child(note)
