@@ -24,6 +24,8 @@ pub enum Got {
     Stopping,
     Finishing,
     Paused,
+    PausedRestart,
+    NeedsLink,
     /// Fully received but of a kind that can harm the computer; it waits.
     Held,
     Done,
@@ -88,6 +90,9 @@ pub fn status(d: &Downloading) -> String {
             _ => format!("{} so far", size(d.received)),
         },
         Got::Paused => "Paused".into(),
+        Got::NeedsLink => "Paused. This download needs a fresh link.".into(),
+        Got::PausedRestart if d.received == 0 => "Paused. This file must start over.".into(),
+        Got::PausedRestart => format!("Paused at {}. Starts over.", size(d.received)),
         Got::Held => format!(
             "This file can harm your computer. Keep it only if you trust {}.",
             d.site
@@ -113,15 +118,21 @@ pub struct DownloadsPlace {
     pub(super) over: super::layers::Whereabouts,
     /// The one that just ended, until its line leaves.
     ended: Option<(SharedString, gpui::Task<()>)>,
+    #[cfg(windows)]
+    returning: Vec<String>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl Downloading {
     pub(super) fn just_ended(&self, before: &Self) -> bool {
-        !self.got.comes() && self.got != Got::Paused && before.got.comes()
+        !self.got.comes() && !self.got.paused() && before.got.comes()
     }
 }
 impl Got {
+    pub(super) fn paused(&self) -> bool {
+        matches!(self, Self::Paused | Self::PausedRestart | Self::NeedsLink)
+    }
+
     fn comes(&self) -> bool {
         matches!(
             self,
@@ -137,7 +148,46 @@ fn part(d: &Downloading) -> Option<f32> {
         .then(|| (d.received as f32 / total as f32).clamp(0., 1.))
 }
 
+#[cfg(windows)]
+fn returned_downloads(ids: &mut Vec<String>, rows: &[Downloading]) -> Vec<SharedString> {
+    let mut arrived = Vec::new();
+    ids.retain(|id| {
+        let Some(row) = rows.iter().find(|row| row.id.as_ref() == id.as_str()) else {
+            return true;
+        };
+        if !row.got.comes() && !row.got.paused() {
+            arrived.push(row.id.clone());
+        }
+        false
+    });
+    arrived
+}
+
 impl Shell {
+    #[cfg(windows)]
+    pub fn download_notices(&self) -> Vec<String> {
+        let mut ids = self.downloads_place.returning.clone();
+        for row in &self.downloads {
+            if (row.got.comes()
+                || self
+                    .downloads_place
+                    .ended
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &row.id))
+                && !ids.iter().any(|id| id == row.id.as_ref())
+            {
+                ids.push(row.id.to_string());
+            }
+        }
+        ids
+    }
+
+    #[cfg(windows)]
+    pub fn resume_downloads(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.downloads_place.returning = ids;
+        self.downloads_moved(None, cx);
+    }
+
     /// The downloads, newest first.
     pub fn set_downloads(&mut self, list: Vec<Downloading>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.downloads, list);
@@ -166,6 +216,16 @@ impl Shell {
     /// One that came in and has ended says so for a moment. What ended before
     /// the window was open says nothing.
     pub(super) fn downloads_moved(&mut self, ended: Option<SharedString>, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let ended = {
+            // The profile feed may already have the terminal row, or it may
+            // arrive with the first list. Never announce unrelated history.
+            let arrived = returned_downloads(&mut self.downloads_place.returning, &self.downloads);
+            for id in &arrived {
+                self.came_in(id.clone(), cx);
+            }
+            ended.or_else(|| arrived.into_iter().next())
+        };
         if let Some(id) = ended {
             let leave = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LINGERS).await;
@@ -308,7 +368,7 @@ impl Shell {
             .downloads
             .iter()
             .enumerate()
-            .filter(|(i, d)| *i < 12 || d.got.comes() || matches!(d.got, Got::Paused | Got::Held))
+            .filter(|(i, d)| *i < 12 || d.got.comes() || d.got.paused() || d.got == Got::Held)
             .map(|(n, d)| {
                 let (sign, tone) = look_of(&d.got);
                 let mut row = DownloadRow::new(("download", n), sign, tone, d.name.clone())
@@ -351,7 +411,7 @@ impl Shell {
                         .action(tool(
                             "dl-resume",
                             Sign::Play,
-                            "Go on",
+                            "Resume",
                             DownloadIntent::Resume(id.clone()),
                         ))
                         .action(tool(
@@ -360,6 +420,16 @@ impl Shell {
                             "Stop downloading",
                             DownloadIntent::Cancel(id.clone()),
                         )),
+                    Got::NeedsLink => row.action(clear()),
+                    Got::PausedRestart => row
+                        .answer(
+                            Button::new(("dl-restart", n), "Start again")
+                                .size(ButtonSize::Small)
+                                .on_press(
+                                    self.download_press(DownloadIntent::Restart(id.clone()), cx),
+                                ),
+                        )
+                        .action(clear()),
                     Got::Held => row
                         .answer(
                             Button::new(("dl-keep", n), "Keep")
@@ -478,6 +548,8 @@ fn look_of(got: &Got) -> (Sign, Tone) {
         Got::Starting
         | Got::Coming
         | Got::Paused
+        | Got::PausedRestart
+        | Got::NeedsLink
         | Got::Stopped
         | Got::Stopping
         | Got::Finishing => (Sign::Download, Tone::Plain),
@@ -487,6 +559,30 @@ fn look_of(got: &Got) -> (Sign, Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reopened_window_announces_only_its_missing_completions_once() {
+        let row = |id: &'static str, got| Downloading {
+            id: id.into(),
+            name: "report.pdf".into(),
+            site: "files.example".into(),
+            received: 0,
+            total: None,
+            got,
+            insecure: false,
+            at: 0,
+        };
+        let mut ids = vec!["running".to_owned(), "late".to_owned()];
+        let rows = [row("history", Got::Done), row("running", Got::Coming)];
+        assert!(returned_downloads(&mut ids, &rows).is_empty());
+        let rows = [row("running", Got::Done), row("late", Got::Stopped)];
+        assert_eq!(
+            returned_downloads(&mut ids, &rows),
+            vec![SharedString::from("late")]
+        );
+        assert!(returned_downloads(&mut ids, &rows).is_empty());
+    }
 
     #[test]
     fn a_download_says_where_it_stands() {

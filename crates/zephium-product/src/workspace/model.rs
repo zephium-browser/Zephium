@@ -65,6 +65,18 @@ pub(super) enum Tool {
         answers: Vec<String>,
     },
     PutOnCanvas {},
+    LookHere {
+        r#in: Vec<hands::Shelf>,
+        #[serde(default)]
+        find: Vec<String>,
+        #[serde(default)]
+        days: Option<u16>,
+        #[serde(default)]
+        read: Vec<String>,
+    },
+    DoHere {
+        steps: Vec<hands::Asked>,
+    },
     TellWork {
         work: usize,
     },
@@ -100,6 +112,8 @@ impl Tool {
             Self::ProposePlan { .. } => "propose_plan",
             Self::AskPerson { .. } => "ask_person",
             Self::PutOnCanvas {} => "put_on_canvas",
+            Self::LookHere { .. } => "look_here",
+            Self::DoHere { .. } => "do_here",
             Self::TellWork { .. } => "tell_work",
             Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
@@ -119,6 +133,8 @@ pub(super) struct Offered {
     pub others: bool,
     /// A page that was read offers something to press or fill in.
     pub acts: bool,
+    /// A window of theirs is there to look and act in.
+    pub hands: bool,
     pub last: bool,
     pub stronger: bool,
 }
@@ -132,7 +148,12 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             .as_object()
             .into_iter()
             .flat_map(|o| o.keys())
-            .filter(|k| !matches!(k.as_str(), "parent" | "step" | "pages"))
+            .filter(|k| {
+                !matches!(
+                    k.as_str(),
+                    "parent" | "step" | "pages" | "days" | "read" | "find"
+                )
+            })
             .collect::<Vec<_>>();
         tools.push(WorkModelTool {
             name: name.into(),
@@ -171,6 +192,9 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             "Ask them one thing, alone and before anything else. Everything waits until they answer. Only where each answer would give them something else, and neither their words nor their canvas say it. Never for a day, a number of people, a budget or a taste: take the likeliest yourself. Never beside another call, and never a second time. question: short, as you would say it. answers: the two to four likeliest, one to six words each, each a whole answer you could go on with. They can also say it in their own words.",
             json!({"question":string,"answers":{"type":"array","minItems":2,"maxItems":4,"items":string}}),
         );
+    }
+    if offered.hands {
+        hands::tools(&mut add);
     }
     if offered.others {
         add(
@@ -274,6 +298,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
 const RULES: &str = include_str!("model/lead.md");
 const BESIDE: &str = include_str!("model/beside.md");
 const ASIDE: &str = include_str!("model/aside.md");
+const HERE: &str = include_str!("model/here.md");
 
 pub(super) fn turn(
     model: &LeadModel,
@@ -283,18 +308,22 @@ pub(super) fn turn(
 ) -> (LeadModel, WorkModelRequest) {
     let model = model.clone();
     let system = vec![WorkModelSystemBlock {
-        text: match (question.beside, question.aside) {
-            (true, _) => format!("{RULES}\n{BESIDE}"),
-            (_, true) => format!("{RULES}\n{ASIDE}"),
-            _ => RULES.into(),
+        text: {
+            let here = if offered.hands { HERE } else { "" };
+            match (question.beside, question.aside) {
+                (true, _) => format!("{RULES}{here}\n{BESIDE}"),
+                (_, true) => format!("{RULES}{here}\n{ASIDE}"),
+                _ => format!("{RULES}{here}"),
+            }
         },
         cache: true,
     }];
-    let tools = if offered.last {
-        vec![]
-    } else {
-        tools(offered, question)
-    };
+    let mut tools = tools(offered, question);
+    if offered.last {
+        // It looks for nothing more, but what was found may still be put
+        // where they wanted it.
+        tools.retain(|tool| offered.hands && tool.name == "do_here");
+    }
     let request = WorkModelRequest {
         model: model.entry.model.clone(),
         cache_key: Some(work_model_cache_key(&system, &tools)),

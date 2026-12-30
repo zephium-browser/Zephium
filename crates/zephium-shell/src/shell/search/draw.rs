@@ -601,7 +601,7 @@ impl SearchLayer {
             }
         };
         let (at, seen) = sight.page?;
-        let (near, look) = (sight.camera.zoom(), sight.look.clone());
+        let (near, look) = (sight.camera.zoom(), sight.look);
         let page = page.map(|page| {
             let paint = move |at, _: (), w: &mut Window, cx: &mut gpui::App| {
                 page.paint(at, near, &look, w, cx)

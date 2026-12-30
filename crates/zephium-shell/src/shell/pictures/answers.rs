@@ -24,12 +24,12 @@ use super::Shots;
 use crate::media;
 use gpui::SharedString;
 
-struct Kept {
+pub(super) struct Kept {
     name: String,
-    view: AnswerView,
+    pub view: AnswerView,
     threads: Vec<SharedString>,
     hits: Vec<Hit>,
-    looks: Vec<(String, Arc<gpui::RenderImage>)>,
+    pub looks: Vec<(String, Arc<gpui::RenderImage>)>,
     blocks: Vec<Block>,
     pages: Vec<Source>,
     /// What they asked, and what they said on the way.
@@ -40,7 +40,7 @@ struct Kept {
 /// How many of its blocks there are while it is written.
 const WRITTEN: usize = 3;
 
-fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
+pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     let read = |name: &str| std::fs::read(dir.join(name));
     let blocks: Vec<Block> = serde_json::from_slice(&read("answer.json")?)?;
     let pages: Vec<Source> = serde_json::from_slice(&read("pages.json")?)?;

@@ -4,7 +4,9 @@ pub(crate) use owner::Book;
 pub(super) use owner::{recover, AtWork};
 pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
 mod browser;
+pub mod desk;
 mod guest;
+pub(crate) mod hands;
 mod pages;
 mod real;
 mod reply;
@@ -39,6 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
     Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection,
@@ -154,6 +157,7 @@ pub struct Runs {
     search: Search,
     store: Arc<SqliteStore>,
     media: zephium_store::MediaStore,
+    hands: Option<Arc<hands::Hands>>,
 }
 pub(super) fn asks_deeper(question: &str) -> bool {
     let words = question.trim_start().to_ascii_lowercase();
@@ -232,6 +236,7 @@ impl Runs {
             search,
             store,
             media,
+            hands: None,
         })
     }
     /// Whether the person lets the agent work at all.
@@ -454,6 +459,11 @@ impl Runs {
         self.check(key)?;
         let _owner = self.claim(key.run)?;
         self.at_rest().resume(key).await?.by_hand(hand).await
+    }
+    async fn undone(&self, key: Key, many: usize) -> Result<()> {
+        self.check(key)?;
+        let _owner = self.claim(key.run)?;
+        self.at_rest().resume(key).await?.undone(many).await
     }
     /// They want nothing more of what it asked them about.
     async fn drop_question(&self, key: Key) -> Result<()> {

@@ -144,7 +144,11 @@ pub(crate) fn item(item: &DownloadItem) -> Value {
     out.insert("state".into(), state.into());
     out.insert(
         "paused".into(),
-        (view.state == DownloadState::Paused).into(),
+        matches!(
+            view.state,
+            DownloadState::Paused | DownloadState::PausedRestart
+        )
+        .into(),
     );
     out.insert(
         "canResume".into(),
@@ -465,6 +469,7 @@ mod tests {
             filename: "report.pdf".into(),
             source: "https://files.example".into(),
             source_is_context: false,
+            can_restart: false,
             insecure: false,
             state,
             received: "10".into(),

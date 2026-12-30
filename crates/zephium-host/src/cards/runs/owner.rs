@@ -25,6 +25,8 @@ pub enum RunAsk {
     Adjust(Key, u16, i64),
     /// The person changes something in the answer themselves.
     Hand(Key, Hand),
+    /// Takes back what it did in the browser itself.
+    TakeBack(Key),
     /// They change the way there, or start it.
     Road(Key, Travel),
     /// Put an answer into the page's own field, for the person to send: the
@@ -49,6 +51,7 @@ impl RunAsk {
             | Self::Refuse(k, _)
             | Self::Adjust(k, ..)
             | Self::Hand(k, _)
+            | Self::TakeBack(k)
             | Self::Road(k, _) => Some(*k),
         }
     }
@@ -111,6 +114,8 @@ pub struct RunView {
     pub findings: IndexMap<String, (CardId, String, String)>,
     /// What it asked them before it began. Until they say it nothing runs.
     pub asks: Option<w::Asks>,
+    /// What it did in the browser itself, as the window said it.
+    pub did: Vec<w::hands::Receipt>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// Pages being read that show themselves only to a browser, and are open
@@ -252,6 +257,8 @@ pub(crate) struct Book {
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
+    /// What an agent they talk to may look at and change for them.
+    pub hands: OnceLock<Arc<super::hands::Hands>>,
     /// Going on from where they stopped. Each does so once at a time.
     starting: Mutex<HashSet<ResourceId>>,
 }
@@ -265,7 +272,8 @@ fn refusal(error: Error) -> Refusal {
     }
 }
 impl Book {
-    pub(crate) fn install(&self, runs: Runs, ready: Arc<AtomicBool>) {
+    pub(crate) fn install(&self, mut runs: Runs, ready: Arc<AtomicBool>) {
+        runs.hands = self.hands.get().cloned();
         let _ = self.services.set((runs, ready));
     }
     pub(super) fn template(&self) -> Result<Runs> {
@@ -467,6 +475,11 @@ impl Book {
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
             }
+            TakeBack(k) => {
+                let hands = self.hands.get().cloned().ok_or(Refusal::Scope)?;
+                let back = hands.take_back(k, Some(k.run)).await;
+                return back.map(|()| Some(k)).map_err(Refusal::Said);
+            }
             Hand(k, hand) => {
                 runs.by_hand(k, &hand).await.map_err(refusal)?;
                 self.refresh(&runs, k).await?;
@@ -628,6 +641,21 @@ impl Book {
         let key = session.key;
         send.send((session, row)).map_err(|_| Refusal::Busy)?;
         Ok(Some(key))
+    }
+    /// What this run did for them was taken back.
+    /// The last so many things a run did were taken back.
+    pub(super) async fn undone(&self, key: Key, many: usize) {
+        if let Some((runs, _)) = self.services.get() {
+            // One that is at work writes that down itself.
+            let _ = runs.undone(key, many).await;
+        }
+        self.views.send_modify(|old| {
+            let v = Arc::make_mut(old);
+            if let Some(row) = v.entries.get_mut(&key.run) {
+                w::hands::undone(&mut Arc::make_mut(row).did, many);
+                v.revision += 1;
+            }
+        });
     }
     async fn refresh(&self, runs: &Runs, key: Key) -> Admission<()> {
         let id = self
@@ -802,6 +830,7 @@ impl RunView {
             pages,
             findings,
             asks,
+            did,
             read,
             results,
             opening,
@@ -841,6 +870,7 @@ impl RunView {
             || *acts != before.acts
             || *answer != before.answer
             || *asks != before.asks
+            || *did != before.did
             || *plan != before.plan
             || *activity != before.activity
             || *pages != before.pages
@@ -969,6 +999,7 @@ impl RunView {
             pages: vec![],
             findings: IndexMap::new(),
             asks: None,
+            did: vec![],
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
@@ -1033,7 +1064,10 @@ impl RunView {
             row.document = Some(Arc::new(doc));
         }
         let talk = runs.talk(key).await?;
-        (row.words, row.said) = (talk.words, talk.said);
+        (row.words, row.said, row.did) = (talk.words, talk.said, talk.did);
+        // What is not held any more, as after a restart, stays as it is.
+        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
+        row.did.iter_mut().for_each(|receipt| receipt.back &= held);
         (row.beside, row.aside) = (talk.beside, talk.aside);
         row.asks = (talk.asks).filter(|asks| !(asks.waits() && task.state.closed()));
         if row.waits_for().is_some() {
@@ -1149,6 +1183,7 @@ impl RunView {
             }
             Update::Agent(Event::Heard(words)) if self.by.is_some() => self.line(words, true),
             Update::Agent(Event::Heard(words)) => self.said.push(words),
+            Update::Agent(Event::Did(receipt)) => self.did.push(receipt),
             Update::Agent(Event::Asks(asks)) => self.asks = Some(asks),
             Update::Agent(Event::Placed) => self.aside = false,
             Update::Agent(Event::Text(line)) if self.by.is_some() => self.line(line, false),
@@ -1209,8 +1244,9 @@ impl RunView {
                     }
                     Approved | Declined | Corrected | Paused | Stopped => {
                         let asked = self.permission.take();
-                        self.acts =
-                            step == Approved && asked.is_some_and(|q| q.effect != Effect::Enter);
+                        self.acts = step == Approved
+                            && asked
+                                .is_some_and(|q| !matches!(q.effect, Effect::Enter | Effect::Here));
                         self.state = TaskState::Running;
                     }
                     _ => {}

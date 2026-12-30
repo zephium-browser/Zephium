@@ -32,6 +32,15 @@ fn personal_address(url: &str) -> Result<url::Url> {
     Ok(parsed)
 }
 
+/// It names a site or a plain place in it, and has no room for more.
+fn bare_address(url: &str) -> bool {
+    personal_address(url).is_ok_and(|url| {
+        url.query().is_none()
+            && url.path().len() <= 48
+            && url.host_str().is_some_and(|host| host.len() <= 48)
+    })
+}
+
 impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes in a card read as it stands on the canvas.
     pub(super) async fn land_card(
@@ -357,10 +366,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Pending::Offer(_) => {}
                     Pending::Pages(pages) if allow => self.enter(pages).await?,
                     Pending::Pages(_) => {}
+                    Pending::Here(steps) if allow => self.do_here(steps).await?,
+                    Pending::Here(_) => {}
                 }
             }
         }
         Ok(())
+    }
+
+    /// Has it done in their window, once. What came of it is kept, whatever
+    /// becomes of the run.
+    async fn do_here(&mut self, steps: Vec<hands::Step>) -> Result<()> {
+        let time = Duration::from_secs(60);
+        let many = steps.len();
+        let did = self.host.do_here(self.key(), steps);
+        let did = match tokio::time::timeout(time, did).await {
+            Ok(Ok(did)) => did,
+            // It may have been done all the same.
+            _ => vec![hands::Receipt::not(
+                "No receipt came back. Say that you cannot tell whether it was done.",
+            )],
+        };
+        for receipt in did.into_iter().take(many) {
+            if receipt.done && receipt.does == Some(hands::Do::Undo) {
+                hands::undone(&mut self.state.did, usize::MAX);
+            }
+            if self.state.did.len() < 64 {
+                self.state.did.push(receipt.clone());
+            }
+            self.events.push(Event::Did(receipt));
+        }
+        self.save().await
     }
 
     /// Takes a page off the canvas that is nothing to look at: a cookie wall
@@ -775,11 +811,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
                 require(validate_public_search_query(&query).is_ok())?;
-                if !super::query::public_query_allowed(&query, &self.state.words(), self.private())
-                {
+                if !super::query::public_query_allowed(&query, &self.state.words(), self.given()) {
                     return Err(why(
                         "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
                     ));
+                }
+                let known = &self.state.chat.known;
+                if let Err(own) = known.may_search(&query, &self.state.words()) {
+                    return Err(why(format!(
+                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it."
+                    )));
                 }
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
@@ -945,6 +986,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.state.road = Some(road);
             }
             Tool::AskPerson { question, answers } => {
+                let looks = self.host.has_hands() && self.state.request.typed;
+                if looks && !self.state.chat.known.looked() {
+                    return Err(why(
+                        "They may have written that down. look_here first, in notes, tasks and pages, and ask only what that leaves open."
+                            .into(),
+                    ));
+                }
                 if !self.may_ask() {
                     return Err(why(
                         "Decide it yourself and say in the answer what you went by".into(),
@@ -975,6 +1023,87 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.submit(Intent::PlaceTalk(key.run)).await?;
                 self.state.request.aside = false;
                 self.events.push(Event::Placed);
+            }
+            Tool::LookHere {
+                r#in,
+                find,
+                days,
+                read,
+            } => {
+                // So many things can be read whole at once.
+                const READ: usize = 6;
+                let known = &self.state.chat.known;
+                let read = read.iter().map(|id| match id.trim() {
+                    "this" => Ok(hands::Is::Front),
+                    id => known
+                        .is(id)
+                        .cloned()
+                        .ok_or_else(|| why(format!("There is no {id:?} in what look_here gave."))),
+                });
+                let read = read.take(READ).collect::<Result<Vec<_>>>()?;
+                require(find.len() <= 12 && find.iter().all(|word| safe(word, 200)))?;
+                require(!r#in.is_empty() || !read.is_empty())?;
+                let look = hands::Look {
+                    at: r#in,
+                    find,
+                    days,
+                    read,
+                };
+                let time = Duration::from_secs(20);
+                let shown = tokio::time::timeout(time, self.host.look_here(key, look)).await;
+                let shown = shown.map_err(|_| Error::Unavailable).flatten();
+                let shown = shown.map_err(|_| why("The browser could not be looked at".into()))?;
+                let known = &mut self.state.chat.known;
+                known.outside |= shown.iter().any(|s| s.others);
+                self.seen_here = Some(known.read(&shown));
+            }
+            Tool::DoHere { steps } => {
+                if self.pending.is_some() {
+                    return Err(why("One question at a time.".into()));
+                }
+                require(!steps.is_empty() && steps.len() <= hands::STEPS)?;
+                let known = &self.state.chat.known;
+                let steps = steps.into_iter().map(|step| known.step(step).map_err(why));
+                let steps = steps.collect::<Result<Vec<_>>>()?;
+                // What a page says may have led to this.
+                let outside = known.outside || self.state.searches() > 0 || self.pages() > 0;
+                // An address could carry out what was read here.
+                if self.private() {
+                    let words = self.state.words();
+                    let mut led = (steps.iter())
+                        .filter(|s| matches!(s.does, hands::Do::Open | hands::Do::Move));
+                    let safe = |is: &hands::Is| match is {
+                        hands::Is::Page(url) => {
+                            known.has(is)
+                                || words.contains(url.as_str())
+                                || url::Url::parse(url).is_ok_and(|url| self.state.seen(&url))
+                                || bare_address(url)
+                        }
+                        _ => true,
+                    };
+                    if !led.all(|s| s.with.iter().all(safe)) {
+                        return Err(why(
+                            "Open the site itself, without what stands behind it.".into()
+                        ));
+                    }
+                }
+                let Some(question) = known.question(&steps, outside) else {
+                    return self.do_here(steps).await;
+                };
+                let id = ResourceId::generate();
+                let card = self.state.agent;
+                self.status(TaskState::NeedsYou).await?;
+                self.events.push(Event::Permission(Permission {
+                    id,
+                    card,
+                    effect: Effect::Here,
+                    target: String::new(),
+                    preview: question,
+                    cost: None,
+                    why: String::new(),
+                }));
+                self.pending = Some((id, Pending::Here(steps)));
+                self.log(Activity::Asked(card, Effect::Here));
             }
             Tool::TellWork { work } => {
                 let others = &self.state.chat.others;
@@ -1204,7 +1333,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         card(&self.product, scope, item.id).await.map(Some)
     }
 
+    /// Something of theirs was read, by whatever way.
     pub(super) fn private(&self) -> bool {
+        self.given() || self.state.chat.known.looked()
+    }
+
+    /// They gave it something of theirs along, or it was read signed in as
+    /// them. What was looked at in the browser is held against each search by
+    /// itself.
+    fn given(&self) -> bool {
         self.state.private_outline
             || self.state.request.workspace
             || self.state.chosen().next().is_some()

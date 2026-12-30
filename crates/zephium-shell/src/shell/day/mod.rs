@@ -99,9 +99,10 @@ impl Shell {
         self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
-    /// No card and no work lies here yet.
+    /// No card and no work lies here yet. What was said in the chat is not on
+    /// the canvas.
     fn is_bare(&self) -> bool {
-        self.cards().is_empty() && self.working.is_empty()
+        self.cards().iter().all(|card| self.is_of_chat(card)) && self.working.is_empty()
     }
 
     /// The empty introduction goes away when the first card arrives.
@@ -112,7 +113,7 @@ impl Shell {
     /// Whether the open canvas has nothing on it but the day.
     pub(super) fn only_day(&self, cx: &Context<Self>) -> bool {
         self.is_today()
-            && self.cards().is_empty()
+            && self.cards().iter().all(|card| self.is_of_chat(card))
             && !self.has_answers()
             && !self.search.read(cx).is_shown()
             && self.answer_layer.read(cx).is_empty()

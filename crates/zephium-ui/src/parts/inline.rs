@@ -10,6 +10,7 @@ pub use gpui_component::input::{
     MoveUp, OutdentInline, Paste, Redo, SelectAll, SelectToEnd, SelectToStart, TextareaState, Undo,
 };
 use gpui_component::input::{Input, Textarea};
+use gpui_component::Sizable as _;
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,
@@ -133,6 +134,19 @@ pub fn paragraph(
                 true
             }),
     )
+}
+
+/// The words of a field that is one line until more is written.
+pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        // The field it lies in keeps the room around it.
+        .with_size(gpui_component::Size::XSmall)
+        .text_size(text::body().size)
+        .aria_label(name)
 }
 
 /// A single line until the text wraps. The state owns the row limits.

@@ -2018,6 +2018,10 @@ impl EngineHost {
                 super::page_reader::attempt(&attempt_reader, &target);
             });
         }
+        if !workflow && !local_pdf {
+            builder =
+                builder.with_initialization_script_for_main_only(include_str!("scroll.js"), true);
+        }
         if panels.is_some() && page_of_site && !workflow && !public_card && !local_pdf {
             builder = builder
                 .with_initialization_script_for_main_only(crate::PAGE_PRINT_ASK_SCRIPT, false);
@@ -3684,6 +3688,8 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            #[cfg(any(target_os = "macos", windows))]
+            position_read: Cell::new(false),
             restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),

@@ -814,7 +814,7 @@ impl SessionLayer {
             Row::Sending => asked(work.sending.as_ref()?).into_any_element(),
             Row::Said(n, part) => {
                 let item = item(n)?;
-                page.part(item.seq, part, &work.seen(&item.id)?)?
+                page.part(item.seq, part, &work.seen(&item.id)?, Clone::clone)?
             }
             Row::Did(first, last) => {
                 let items = work.stretch(first, last);

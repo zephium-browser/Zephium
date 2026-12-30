@@ -498,7 +498,7 @@ impl Shell {
     }
 
     /// It answers here, however the window itself stands: it may be covered.
-    fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
+    pub(super) fn over_kept(&self, ask: Ask, cx: &Context<Self>) -> Task<bool> {
         let settled = self.store.link.ask(ask).settled;
         cx.background_spawn(async move { matches!(settled.await, Ok(Outcome::Done(_))) })
     }

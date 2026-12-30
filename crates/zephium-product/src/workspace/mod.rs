@@ -5,6 +5,7 @@ mod call;
 mod comparison;
 mod evidence;
 mod formula;
+pub mod hands;
 mod model;
 mod money;
 mod road;
@@ -158,6 +159,8 @@ pub struct Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     Local,
+    /// Does something with what is theirs in this app.
+    Here,
     /// Read a site the person named in their own session.
     Enter,
     Send,
@@ -171,7 +174,7 @@ impl Effect {
     /// How far it goes, by the list that every agent shares.
     pub fn reach(self) -> Reach {
         match self {
-            Self::Local => Reach::Changes,
+            Self::Local | Self::Here => Reach::Changes,
             Self::Enter => Reach::AsThem,
             Self::Send | Self::Publish | Self::Pay | Self::Delete | Self::Irreversible => {
                 Reach::Leaves
@@ -285,6 +288,26 @@ pub trait Host: Send + Sync {
     /// Gives their own words to another one that is still at work here.
     fn tell(&self, _key: Key, _run: ResourceId, _words: String) -> Result<()> {
         Err(Error::Missing)
+    }
+    /// Whether a window of theirs is there to look and act in.
+    fn has_hands(&self) -> bool {
+        false
+    }
+    /// What is theirs in this browser, as the window shows it.
+    fn look_here(
+        &self,
+        _key: Key,
+        _look: hands::Look,
+    ) -> impl Future<Output = Result<Vec<hands::Shown>>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Does this in the window, in order, and says of each what came of it.
+    fn do_here(
+        &self,
+        _key: Key,
+        _steps: Vec<hands::Step>,
+    ) -> impl Future<Output = Result<Vec<hands::Receipt>>> + Send {
+        async { Err(Error::Unavailable) }
     }
     fn uses_memory(&self) -> bool {
         true
@@ -624,6 +647,10 @@ pub struct Talk {
     /// What they said to it since, in its order.
     pub said: Vec<String>,
     pub asks: Option<Asks>,
+    /// What it did in the browser itself.
+    pub did: Vec<hands::Receipt>,
+    /// The answer as it was written.
+    pub page: String,
 }
 
 pub enum Event {
@@ -639,6 +666,8 @@ pub enum Event {
     Heard(String),
     /// What was answered in the chat stands on the canvas now.
     Placed,
+    /// It did something in the browser itself.
+    Did(hands::Receipt),
     /// A short passage from evidence admitted for this run.
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
@@ -669,6 +698,7 @@ impl LeadModel {
         };
         request.validate()?;
         let offered = model::Offered {
+            hands: false,
             pages: 0,
             results: false,
             unnamed: false,

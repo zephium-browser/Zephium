@@ -6,6 +6,10 @@ use std::sync::Arc;
 mod clipboard;
 mod launch;
 mod links;
+#[cfg(windows)]
+mod ready;
+#[cfg(windows)]
+mod tray;
 pub(super) use clipboard::Kept;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
@@ -18,6 +22,8 @@ pub(super) struct Desktop(Rc<RefCell<State>>);
 struct State {
     #[cfg(windows)]
     shutdown: Option<(Instant, ShutdownProgress)>,
+    #[cfg(windows)]
+    saving: Option<Closing>,
     session: Option<Session>,
     closing: Option<Closing>,
     requests: async_channel::Receiver<Request>,
@@ -82,6 +88,8 @@ type WindowRecord = Rc<RefCell<SavedWindow>>;
 struct Session {
     #[cfg(windows)]
     private_stop: Arc<PrivateStop>,
+    #[cfg(windows)]
+    ready: Option<ready::Ready>,
     rescues: Rescues,
     stopping: std::sync::Arc<AtomicBool>,
     profiles: Vec<OpenProfile>,
@@ -92,6 +100,7 @@ struct Session {
     last_regular: ProfileId,
     last_closed: Option<WindowRecord>,
     cleanup_notice: Option<&'static str>,
+    missed_positions: MissedPositions,
     clean: bool,
     check: bool,
     dispatcher: Dispatcher,
@@ -149,6 +158,11 @@ pub(super) fn walking() -> bool {
 
 /// Brings this window before every other.
 fn front(window: &mut Window, cx: &mut gpui::App) {
+    // A deferred launcher action can finish after the quit hide pass.
+    #[cfg(windows)]
+    if zephium_host::cards::ViewConstruction::current().stopping() {
+        return;
+    }
     if !walking() {
         cx.activate(true);
         window.activate_window();
@@ -184,6 +198,16 @@ fn clear_of(mut at: [f32; 4], area: [f32; 4], others: &[[f32; 4]]) -> [f32; 4] {
     at
 }
 
+fn maximized(saved: Option<bool>, beside: Option<&Frame>, empty: bool) -> bool {
+    if cfg!(windows)
+        && empty
+        && let Some(last) = beside
+    {
+        return last.maximized;
+    }
+    saved.unwrap_or_default()
+}
+
 /// `beside` is the window a new one comes from, `open` all that stand.
 pub(super) fn options(
     saved: Option<&SavedWindow>,
@@ -198,6 +222,8 @@ pub(super) fn options(
             .find(|d| d.uuid().is_ok_and(|id| id.to_string() == screen))
     };
     let (display, frame) = match (saved, beside) {
+        #[cfg(windows)]
+        (_, Some(last)) if open.is_empty() => (on(&last.screen), last.bounds),
         (Some(v), _) => (on(&v.screen), v.frame),
         (None, Some(v)) => (on(&v.screen), v.bounds),
         _ => (None, [0., 0., 1280., 820.]),
@@ -239,11 +265,13 @@ pub(super) fn options(
         show: !probe,
         focus: !probe,
         display_id: display.map(|d| d.id()),
-        window_bounds: Some(if saved.is_some_and(|s| s.maximized) {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        }),
+        window_bounds: Some(
+            if maximized(saved.map(|s| s.maximized), beside, open.is_empty()) {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            },
+        ),
         window_min_size: Some(size(px(720.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some("Zephium".into()),
@@ -277,6 +305,8 @@ impl Desktop {
             saved,
         } = start;
         let keys = clipboard.takes_keys();
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        let keys = keys || (profile.temporary() && ready::checking().is_some());
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (save, requested) = async_channel::bounded(1);
         let stopping = Arc::new(AtomicBool::new(false));
@@ -303,9 +333,13 @@ impl Desktop {
         let desktop = Self(Rc::new(RefCell::new(State {
             #[cfg(windows)]
             shutdown: None,
+            #[cfg(windows)]
+            saving: None,
             session: Some(Session {
                 #[cfg(windows)]
                 private_stop,
+                #[cfg(windows)]
+                ready: None,
                 rescues: Default::default(),
                 stopping,
                 profiles: vec![OpenProfile {
@@ -319,6 +353,7 @@ impl Desktop {
                 restoring: saved.clone(),
                 last_closed: None,
                 cleanup_notice,
+                missed_positions: MissedPositions::default(),
                 last_regular: core.profile().id(),
                 clean: true,
                 check,
@@ -346,6 +381,10 @@ impl Desktop {
         #[cfg(feature = "measure")]
         if walking() {
             desktop.walk_launcher(&core, cx);
+        }
+        #[cfg(windows)]
+        if keys && !check {
+            desktop.install_ready(&core, cx);
         }
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         let owner = desktop.clone();
@@ -425,9 +464,14 @@ impl Desktop {
             |owner, cx| owner.leave_question(None, cx),
             host::platform::hide_on_quit,
         );
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        let owner_for_check = desktop.clone();
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
+            #[cfg(windows)]
+            desktop.end_session(cx);
+            #[cfg(not(windows))]
             if let Some(closing) = desktop.quit(cx) {
                 cx.foreground_executor().block_on(closing.exit());
             }
@@ -436,6 +480,20 @@ impl Desktop {
         .detach();
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if zephium_shell::check::windows::asked() {
+            #[cfg(windows)]
+            if let Some(part) = ready::checking() {
+                if part != "ready-probe" {
+                    let owner = owner_for_check;
+                    cx.spawn(async move |cx| {
+                        zephium_shell::check::windows::walk(cx).await;
+                        if part == "ready" {
+                            owner.check_icon_quit();
+                        }
+                    })
+                    .detach();
+                }
+                return Ok(());
+            }
             cx.spawn(async move |cx| zephium_shell::check::windows::walk(cx).await)
                 .detach();
         }
@@ -458,6 +516,22 @@ impl Desktop {
         window.replace_root(cx, |window, cx| {
             gpui_component::Root::new(app.clone(), window, cx)
         });
+        #[cfg(windows)]
+        if !core.private() {
+            let notices = self
+                .0
+                .borrow_mut()
+                .session
+                .as_mut()
+                .and_then(|s| s.ready.as_mut())
+                .and_then(|ready| ready.notices.remove(&core.profile().id()));
+            if let Some(ids) = notices {
+                app.update(cx, |app, cx| {
+                    app.shell
+                        .update(cx, |shell, cx| shell.resume_downloads(ids, cx));
+                });
+            }
+        }
         let notice = self
             .0
             .borrow_mut()
@@ -496,6 +570,11 @@ impl Desktop {
         );
         if !core.private() {
             s.last_closed = None;
+        }
+        #[cfg(windows)]
+        if let Some(ready) = &mut s.ready {
+            ready.hide();
+            ready.retained.remove(&profile);
         }
         s.windows.push(Link {
             #[cfg(windows)]
@@ -609,11 +688,34 @@ impl Desktop {
                 .then(|| s.last_closed.as_ref().map(|row| row.borrow().clone()))
                 .flatten()
         });
+        #[cfg(windows)]
+        if let Some(ready) = self
+            .0
+            .borrow_mut()
+            .session
+            .as_mut()
+            .and_then(|s| s.ready.as_mut())
+        {
+            ready.opening = true;
+        }
         let result = if incoming {
             self.open_links(cx).await
         } else {
             self.open(request, saved, origin.as_ref(), cx).await
         };
+        #[cfg(windows)]
+        {
+            if let Some(ready) = self
+                .0
+                .borrow_mut()
+                .session
+                .as_mut()
+                .and_then(|s| s.ready.as_mut())
+            {
+                ready.opening = false;
+            }
+            cx.update(|cx| self.downloads_changed(cx));
+        }
         if let Err(error) = result {
             let message = if error.to_string() == zephium_host::settings::PROXY_ERROR {
                 zephium_host::settings::PROXY_ERROR
@@ -740,6 +842,11 @@ impl Desktop {
             let open = windows.iter().map(|w| w.frame.clone());
             (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
         };
+        #[cfg(windows)]
+        let beside = beside.or_else(|| {
+            let state = self.0.borrow();
+            state.session.as_ref()?.ready.as_ref()?.last.clone()
+        });
         let options =
             cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, walking(), cx));
         // Show the same quiet first frame as launch, before any store or policy work.
@@ -748,8 +855,34 @@ impl Desktop {
             .await?;
         handle.update(cx, |_, window, cx| {
             front(window, cx);
+            #[cfg(windows)]
+            if let Some(clips) = zephium_shell::clips::Clips::of(cx) {
+                clips.windowless(None);
+            }
         })?;
+        #[cfg(windows)]
+        if let Some(ready) = self
+            .0
+            .borrow()
+            .session
+            .as_ref()
+            .and_then(|s| s.ready.as_ref())
+        {
+            ready.hide();
+        }
         let result = self.open_profile(id, private, saved, handle, cx).await;
+        #[cfg(windows)]
+        if result.is_err() {
+            // Binding a workspace can replace the owner before restore fails.
+            if let Some(s) = &self.0.borrow().session
+                && s.windows.is_empty()
+                && let Some(ready) = &s.ready
+                && !s.profiles[0].core.parent(ready)
+            {
+                cx.update(zephium_shell::request_quit);
+            }
+            cx.update(|cx| self.show_if_empty(cx));
+        }
         #[cfg(windows)]
         if result.is_err() && !wait_for_views(cx).await {
             return result;
@@ -801,6 +934,18 @@ impl Desktop {
             .map(|p| p.core.clone());
         let fresh = private || existing.is_none();
         let (core, interrupted) = if !private && let Some(core) = existing.as_ref() {
+            #[cfg(windows)]
+            if self
+                .0
+                .borrow()
+                .session
+                .as_ref()
+                .and_then(|s| s.ready.as_ref())
+                .is_some_and(|ready| ready.resume(id))
+            {
+                anyhow::ensure!(handle.update(cx, |_, window, _| core.parent(window))?);
+                core.restore_extensions().await?;
+            }
             (core.clone(), false)
         } else {
             let (profile, temp, marker, interrupted) = if private {
@@ -982,6 +1127,10 @@ impl Desktop {
     }
 
     fn route(&self, event: Event, cx: &mut gpui::App) {
+        #[cfg(windows)]
+        if matches!(&event, Event::Downloads(..)) {
+            self.downloads_changed(cx);
+        }
         let state = self.0.borrow();
         #[cfg(windows)]
         if state.shutdown.is_some() {
@@ -1013,6 +1162,8 @@ impl Desktop {
                 return;
             }
             links.extend(s.windows.iter().filter(|v| v.profile == id));
+            #[cfg(windows)]
+            s.release_if_idle();
         } else if let Event::Page(e) = &event
             && let Some(profile) = Host::extension_profile(e)
         {
@@ -1218,7 +1369,7 @@ impl Desktop {
                 .borrow()
                 .session
                 .as_ref()
-                .is_some_and(|session| session.windows.len() > 1);
+                .is_some_and(|session| !session.quits_on_close(cx));
         if !ask {
             self.close(id, cx);
             return true;
@@ -1262,7 +1413,25 @@ impl Desktop {
             }
             return;
         };
-        if (s.check || cfg!(windows)) && s.windows.len() == 1 {
+        #[cfg(windows)]
+        if !s.check
+            && s.ready.is_none()
+            && s.windows.len() == 1
+            && s.running_downloads().is_none_or(|rows| !rows.is_empty())
+        {
+            let app = s.windows[i].app.clone();
+            drop(state);
+            let _ = app.update(cx, |app, cx| {
+                app.shell.update(cx, |shell, cx| shell.window_failed(
+                    "Zephium couldn’t run in the background. Keep this window open until downloads finish.", cx));
+            });
+            return;
+        }
+        #[cfg(windows)]
+        let quit = s.quits_on_close(cx);
+        #[cfg(not(windows))]
+        let quit = s.check && s.windows.len() == 1;
+        if quit {
             zephium_shell::request_quit(cx);
             return;
         }
@@ -1271,6 +1440,20 @@ impl Desktop {
             s.watch_private_close(Some(s.windows[i].profile), cx);
         }
         let link = s.windows.remove(i);
+        #[cfg(windows)]
+        if s.windows.is_empty()
+            && let Some(ready) = &mut s.ready
+        {
+            ready.last = Some(link.frame.clone());
+            // Never leave the engine with a destroyed (and reusable) HWND.
+            if !s.profiles[0].core.parent(ready) {
+                s.windows.insert(i, link);
+                if s.running_downloads().is_some_and(|rows| rows.is_empty()) {
+                    zephium_shell::request_quit(cx);
+                }
+                return;
+            }
+        }
         // The last clipboard change can predate the final activation callback.
         if link.private
             && let Some(clips) = zephium_shell::clips::Clips::of(cx)
@@ -1290,8 +1473,45 @@ impl Desktop {
         } else {
             None
         };
+        #[cfg(windows)]
+        let running = s.running_downloads();
+        #[cfg(windows)]
+        if !link.private
+            && !s.windows.iter().any(|w| w.profile == link.profile)
+            && let Some(ready) = &mut s.ready
+        {
+            let mut ids = link
+                .app
+                .read_with(cx, |app, cx| app.shell.read(cx).download_notices())
+                .unwrap_or_default();
+            for (_, id) in running
+                .iter()
+                .flatten()
+                .filter(|(owner, _)| *owner == link.profile)
+            {
+                let id = id.to_string();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if !ids.is_empty() {
+                ready.notices.insert(link.profile, ids);
+            }
+        }
+        link.host
+            .borrow_mut()
+            .final_positions(Instant::now() + POSITION_WAIT);
         let (writer, saved, save) = link.save(cx, Some(s.rescues.clone()));
-        if s.windows.is_empty() && link.profile == s.profiles[0].core.profile().id() {
+        #[cfg(windows)]
+        let reopen_downloads = s
+            .ready
+            .as_ref()
+            .is_some_and(|ready| ready.notices.contains_key(&link.profile));
+        #[cfg(not(windows))]
+        let reopen_downloads = false;
+        if s.windows.is_empty()
+            && (link.profile == s.profiles[0].core.profile().id() || reopen_downloads)
+        {
             s.last_closed = saved;
         }
         // Keep the shared store owner and any named owner still serving
@@ -1306,8 +1526,20 @@ impl Desktop {
                     && Rc::strong_count(&p.core) == 1
                     && !s.windows.iter().any(|w| w.owner == link.owner)
             })
-            .map(|(i, _)| i)
-            .map(|i| s.profiles.remove(i));
+            .map(|(i, _)| i);
+        #[cfg(windows)]
+        let named = named.filter(|_| {
+            if running
+                .as_ref()
+                .is_none_or(|rows| rows.iter().any(|(id, _)| *id == link.owner))
+                && let Some(ready) = &mut s.ready
+            {
+                ready.retained.insert(link.owner);
+                return false;
+            }
+            true
+        });
+        let named = named.map(|i| s.profiles.remove(i));
         let prior = if named.is_some() {
             s.retiring.clone()
         } else {
@@ -1316,7 +1548,7 @@ impl Desktop {
         s.saves.retain(|save| save.0.peek().is_none());
         s.saves.push(save.clone());
         let was_private = link.private;
-        let drain = link.finish(writer);
+        let drain = link.finish(writer, s.missed_positions.clone());
 
         let closing = Closing::new(async move {
             let saved = save.wait().await;
@@ -1337,6 +1569,11 @@ impl Desktop {
             clean
         });
         s.retiring.push(closing.clone());
+        #[cfg(windows)]
+        if s.windows.is_empty() {
+            let desktop = self.clone();
+            cx.defer(move |cx| desktop.show_if_empty(cx));
+        }
         let owner = self.clone();
         cx.spawn(async move |cx| {
             let clean = closing.wait().await;
@@ -1348,9 +1585,13 @@ impl Desktop {
                 };
                 s.clean &= clean;
                 s.retiring.retain(|v| !v.0.ptr_eq(&closing.0));
+                #[cfg(windows)]
+                s.release_if_idle();
                 let unsaved = std::mem::take(&mut *s.rescues.borrow_mut());
                 (unsaved, s.stopping.clone())
             };
+            #[cfg(windows)]
+            cx.update(|cx| owner.downloads_changed(cx));
             if was_private && !clean {
                 let message = "The private window didn’t close cleanly. Some data may remain.";
                 let target = owner
@@ -1365,7 +1606,7 @@ impl Desktop {
                             .update(cx, |shell, cx| shell.window_failed(message, cx));
                     });
                 } else if let Some(s) = &mut owner.0.borrow_mut().session {
-                    // macOS may still be running without a window.
+                    // The launcher can outlive every window.
                     s.cleanup_notice = Some(message);
                 }
             }
@@ -1431,6 +1672,7 @@ impl Desktop {
             }
             let (deadline, _) = owner.begin_shutdown();
             if let Some(session) = &owner.0.borrow().session {
+                session.ask_positions();
                 for link in &session.windows {
                     // SW_HIDE would otherwise abandon starting surfaces via
                     // the visibility observer while their constructors pump.
@@ -1484,6 +1726,9 @@ impl Desktop {
         #[cfg(windows)]
         {
             state.shutdown = Some((deadline, progress.clone()));
+            if let Some(ready) = state.session.as_ref().and_then(|s| s.ready.as_ref()) {
+                ready.hide();
+            }
             // Close admission before SW_HIDE can pump a second launch.
             // Even a peer already past READY will get CLOSING on send.
             state.requests.close();
@@ -1555,7 +1800,7 @@ impl Desktop {
             }));
         }
         let progress = ShutdownProgress::default();
-        let record = session.save_layout(rows, pending, deadline, progress.clone());
+        let record = session.save_layout(rows, pending, deadline, progress.clone(), false);
         #[cfg(target_os = "macos")]
         cx.hide();
         let closing = Closing::new(Closing::after_saves(saves, record, progress, |saved, _| {
@@ -1575,18 +1820,9 @@ impl Desktop {
         self.deliver_pending(cx);
     }
 
+    #[cfg(not(windows))]
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
-        #[cfg(windows)]
-        if let Some(session) = &self.0.borrow().session {
-            session.watch_private_close(None, cx);
-        }
-        // End-session cannot yield to a nested constructor. Keep the same
-        // drain and report the missing construction barrier on forced exit.
-        #[cfg(windows)]
-        let settled = !zephium_host::cards::ViewConstruction::current().busy();
-        #[cfg(not(windows))]
-        let settled = true;
-        self.drain(cx, settled)
+        self.drain(cx, true)
     }
 
     fn drain(&self, cx: &mut gpui::App, settled: bool) -> Option<Closing> {
@@ -1603,6 +1839,8 @@ impl Desktop {
         let written = self.finish_launcher(cx);
         let mut state = self.0.borrow_mut();
         let mut session = state.session.take()?;
+        #[cfg(not(windows))]
+        session.ask_positions();
         session.saves.extend(written);
         session.clean &= progress.check(settled);
         let pending = std::mem::take(&mut state.pending);
@@ -1627,16 +1865,7 @@ impl Desktop {
             } else {
                 None
             };
-            // Hiding on quit skips the visibility callback. Queue the last
-            // reads now so they can run during the saves. Controller closure
-            // still waits for both the writer barrier and these replies.
-            #[cfg(windows)]
-            let finish = {
-                let reads = link.host.borrow_mut().final_positions();
-                link.finish_with_reads(writer, reads)
-            };
-            #[cfg(not(windows))]
-            let finish = link.finish(writer);
+            let finish = link.finish(writer, session.missed_positions.clone());
             if let Some(profile) = retiring {
                 // Both partitions have their own close clock. A slow normal
                 // writer or another private window must not consume it.
@@ -1651,7 +1880,20 @@ impl Desktop {
                 session.retiring.push(Closing::new(finish));
             }
         }
-        let record = session.save_layout(saved, pending, deadline, progress.clone());
+        let record = session.save_layout(saved, pending, deadline, progress.clone(), true);
+        // Sign-out can arrive during an ordinary Quit. Share the actual writes
+        // with that observer, without handing it the engine teardown future.
+        #[cfg(windows)]
+        let record = {
+            let record = Closing::new(async move { record.await.unwrap_or(false) });
+            let write = record.clone();
+            let saves = session.saves.clone();
+            state.saving = Some(Closing::new(async move {
+                let clean = Closing::drain_all(saves).await;
+                write.wait().await && clean
+            }));
+            async move { Ok(record.wait().await) }
+        };
         #[cfg(target_os = "macos")]
         cx.hide();
         let closing = Closing::new(session.shutdown(private, record, deadline, progress));
@@ -1777,17 +2019,12 @@ impl Link {
         });
         (writer, saved, closing)
     }
-    async fn finish(self, writer: Option<Writer>) -> bool {
-        let reads = self.host.borrow_mut().final_positions();
-        self.finish_with_reads(writer, reads).await
+    async fn finish(self, writer: Option<Writer>, missed: MissedPositions) -> bool {
+        let reads = self.host.borrow_mut().finish_positions();
+        missed.drain(reads, self.close_and_finish(writer)).await
     }
 
-    async fn finish_with_reads(
-        self,
-        writer: Option<Writer>,
-        reads: impl Future<Output = ()>,
-    ) -> bool {
-        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
+    async fn close_and_finish(self, writer: Option<Writer>) -> bool {
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
         if self.private && zephium_page_surface::erasure_check::suspend() {
             // Let the final position read finish before freezing the browser.
@@ -1820,7 +2057,7 @@ impl Link {
             zephium_page_surface::erasure_check::step("close queued");
         }
         match writer {
-            Some(w) => w.finish().await && positions.is_ok(),
+            Some(w) => w.finish().await,
             None => false,
         }
     }
@@ -2129,7 +2366,31 @@ async fn private_stop_saves_layout_despite_a_stalled_writer_and_never_overwrites
     }
 }
 
+const POSITION_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Default)]
+struct MissedPositions(Rc<std::cell::Cell<usize>>);
+
+impl MissedPositions {
+    async fn drain(
+        &self,
+        reads: impl Future<Output = usize>,
+        close: impl Future<Output = bool>,
+    ) -> bool {
+        let missed = reads.await;
+        self.0.set(self.0.get().saturating_add(missed));
+        close.await
+    }
+}
+
 impl Session {
+    fn ask_positions(&self) {
+        let until = Instant::now() + POSITION_WAIT;
+        for link in &self.windows {
+            link.host.borrow_mut().final_positions(until);
+        }
+    }
+
     #[cfg(windows)]
     fn watch_private_close(&self, only: Option<ProfileId>, cx: &gpui::App) {
         let mut private = self
@@ -2193,7 +2454,12 @@ impl Session {
         pending: std::collections::VecDeque<links::Delivery>,
         deadline: Instant,
         recording: ShutdownProgress,
+        wait_for_pages: bool,
     ) -> impl Future<Output = std::result::Result<bool, tokio::task::JoinError>> + use<> {
+        #[cfg(windows)]
+        if saved.is_empty() && self.ready.is_some() {
+            saved.extend(self.last_closed.take());
+        }
         // A quit during startup must keep the windows still waiting their turn.
         for row in self.restoring.drain(..) {
             if saved.len() < 32
@@ -2207,7 +2473,13 @@ impl Session {
         }
         let primary = self.profiles[0].core.clone();
         let cores = self.profiles.iter().map(|p| p.core.clone()).collect();
-        let previous = (!pending.is_empty()).then(|| self.retiring.clone());
+        let previous = (!pending.is_empty()).then(|| {
+            if wait_for_pages || !cfg!(windows) {
+                self.retiring.clone()
+            } else {
+                Vec::new()
+            }
+        });
         #[cfg(windows)]
         let layout_claimed = self.private_stop.layout_claimed.clone();
         async move {
@@ -2306,8 +2578,9 @@ impl Session {
         if zephium_host::diagnostics::log_dir().is_some() {
             progress.enter(ShutdownStep::Diagnostics);
             let timing = progress.clone();
+            let missed = self.missed_positions.0.get();
             let _ = tokio::task::spawn_blocking(move || {
-                zephium_host::diagnostics::finish(clean);
+                zephium_host::diagnostics::finish(clean, missed);
                 zephium_host::diagnostics::shutdown_timing(&timing, clean, false);
             })
             .await;
@@ -2320,6 +2593,10 @@ impl Session {
             let _ = listener.await;
         }
         if flags().any(|a| a == "--check-app") {
+            let missed = self.missed_positions.0.get();
+            if missed > 0 {
+                println!("Browser shutdown missed positions {missed}");
+            }
             zephium_host::diagnostics::shutdown_timing(&progress, clean, true);
         }
         if !clean {
@@ -2420,6 +2697,38 @@ fn disconnected_monitor_and_smaller_work_area_keep_the_titlebar_reachable() {
 }
 
 #[tokio::test]
+async fn one_missed_position_keeps_the_process_verdict_and_first_failure() {
+    for (outcome, expected) in [
+        (ShutdownOutcome::Clean, true),
+        (ShutdownOutcome::Unclean, false),
+    ] {
+        let missed = MissedPositions::default();
+        let counts = missed.clone();
+        let progress = ShutdownProgress::watch();
+        let clean = Closing::after_saves(
+            vec![Closing::new(async { true })],
+            async { Ok(true) },
+            progress.clone(),
+            |saved, drain| async move {
+                let closed = counts
+                    .drain(async { 1 }, async {
+                        drain.enter(ShutdownStep::EngineProcesses);
+                        drain.check(matches!(outcome, ShutdownOutcome::Clean))
+                    })
+                    .await;
+                saved && closed
+            },
+        )
+        .await;
+        assert_eq!(missed.0.get(), 1);
+        assert_eq!(clean, expected);
+        assert!(
+            progress.steps().unwrap().1 == (!expected).then_some(ShutdownStep::EngineProcesses)
+        );
+    }
+}
+
+#[tokio::test]
 async fn quit_polls_independent_writers_and_drains_even_after_failure() {
     let (release, waiting) = tokio::sync::oneshot::channel();
     let (finished, receipt) = tokio::sync::oneshot::channel();
@@ -2462,6 +2771,7 @@ fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
     let (send, requests) = async_channel::bounded(1);
     let desktop = Desktop(Rc::new(RefCell::new(State {
         shutdown: None,
+        saving: None,
         session: None,
         closing: Some(closing),
         requests,

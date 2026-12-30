@@ -24,6 +24,9 @@ use zephium_core::webview2::{
     BrowserProcessRecord, GenerationReport, LeftoverProcesses, RecordedProcessState,
 };
 
+mod priority;
+pub(super) use priority::DrainPriority;
+
 const BROWSER_IMAGE: &str = "msedgewebview2.exe";
 /// How long an ended orphan and its children may take to be gone, together,
 /// before their data is left alone.
@@ -342,25 +345,138 @@ fn image_is(handle: &OwnedHandle, image: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(image))
 }
 
-/// The browser's children, each opened for `access`, or None when they cannot
-/// be listed. A child is only one created after the browser, so an id the
-/// browser's parent slot once pointed at is never taken for it; one that does
-/// not itself name the browser as its parent cannot be ended.
-fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> Option<Vec<Opened>> {
+fn visit_processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> windows::core::Result<()> {
     // SAFETY: a process snapshot; the handle is owned below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
     // SAFETY: the snapshot handle was just returned to this owner.
     let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut children = Vec::new();
     // SAFETY: entry carries its size; the snapshot is live. A snapshot always
     // holds at least the system's own processes, so a first entry that cannot
     // be read means the listing failed.
-    unsafe { Process32FirstW(raw(&snapshot), &mut entry) }.ok()?;
+    unsafe { Process32FirstW(raw(&snapshot), &mut entry) }?;
     loop {
+        visit(&entry);
+        // SAFETY: as above. Only the documented end of the list completes it.
+        if let Err(error) = unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
+            return if error.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+    }
+}
+
+/// Wait-only evidence for rundown. Hold the objects across exit, when
+/// reopening them or querying their parent can fail. Never use these handles
+/// to target a process for termination.
+#[derive(Default)]
+pub(super) struct ShutdownChildren {
+    held: std::collections::HashMap<u32, OwnedHandle>,
+    complete: bool,
+}
+
+impl ShutdownChildren {
+    fn observe(&mut self, pid: u32, browser_start: Option<u64>) -> bool {
+        if self.held.contains_key(&pid) {
+            return true;
+        }
+        if self.held.len() >= 4096 {
+            return false;
+        }
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: each successful open transfers one handle to this owner.
+        let handle = match unsafe { OpenProcess(access, false, pid) } {
+            Ok(handle) => {
+                let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+                // A stale parent id from before this browser generation.
+                // A failed time query still leaves a usable wait handle.
+                if created(&handle)
+                    .zip(browser_start)
+                    .is_some_and(|(child, parent)| child < parent)
+                {
+                    return true;
+                }
+                handle
+            }
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return true,
+            Err(_) => {
+                // A restricted process may still grant SYNCHRONIZE. Even a
+                // reused id can only delay this wait, never authorize action.
+                // SAFETY: a successful call gives us one owned wait handle.
+                match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                    Ok(handle) => unsafe { OwnedHandle::from_raw_handle(handle.0) },
+                    Err(error) => return error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+                }
+            }
+        };
+        self.held.insert(pid, handle);
+        true
+    }
+
+    /// Only a complete listing taken *after* the exact browser signalled
+    /// closes the set. Include children born after the initial snapshot.
+    pub(super) fn drained(&mut self, browser: &super::BrowserProcess) -> bool {
+        if !self.complete {
+            let start = created(&browser.handle);
+            let mut covered = true;
+            let listed = visit_processes(|entry| {
+                if entry.th32ParentProcessID == browser.id && entry.th32ProcessID != browser.id {
+                    covered &= self.observe(entry.th32ProcessID, start);
+                }
+            });
+            self.complete = listed.is_ok() && covered;
+        }
+        self.complete && self.wait(Instant::now())
+    }
+
+    pub(super) fn wait(&self, deadline: Instant) -> bool {
+        self.held.values().all(|handle| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            exited(
+                handle,
+                left.as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(u128::from(u32::MAX - 1)) as u32,
+            )
+        })
+    }
+}
+
+/// Capture all groups before waiting on any one of them. A partial early
+/// listing is useful for retaining handles but never proves absence.
+pub(super) fn watch_children(
+    groups: &[super::BrowserProcessShutdownObligation],
+) -> Vec<ShutdownChildren> {
+    let mut watches: Vec<_> = groups.iter().map(|_| ShutdownChildren::default()).collect();
+    let parents: std::collections::HashMap<_, _> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (group.process.id, (i, created(&group.process.handle))))
+        .collect();
+    if !parents.is_empty() {
+        let _ = visit_processes(|entry| {
+            if entry.th32ProcessID != entry.th32ParentProcessID
+                && let Some(&(i, start)) = parents.get(&entry.th32ParentProcessID)
+            {
+                watches[i].observe(entry.th32ProcessID, start);
+            }
+        });
+    }
+    watches
+}
+
+/// The browser's children, each opened for `access`, or None when they cannot
+/// be listed. A child is only one created after the browser, so an id the
+/// browser's parent slot once pointed at is never taken for it; one that does
+/// not itself name the browser as its parent cannot be ended.
+fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> Option<Vec<Opened>> {
+    let mut children = Vec::new();
+    visit_processes(|entry| {
         if entry.th32ParentProcessID == parent.id && entry.th32ProcessID != parent.id {
             match open(entry.th32ProcessID, access) {
                 Opened::Live(_, created) | Opened::Ending(_, created)
@@ -381,11 +497,9 @@ fn children_of(parent: BrowserProcessRecord, access: PROCESS_ACCESS_RIGHTS) -> O
                 opened => children.push(opened),
             }
         }
-        // SAFETY: as above. Only the documented end of the list completes it.
-        if let Err(error) = unsafe { Process32NextW(raw(&snapshot), &mut entry) } {
-            return (error.code() == ERROR_NO_MORE_FILES.to_hresult()).then_some(children);
-        }
-    }
+    })
+    .ok()?;
+    Some(children)
 }
 
 // Only for a failed first controller that exposed no process identity.
@@ -479,6 +593,31 @@ pub fn generation_report_lines(root: &str, report: &GenerationReport) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_child_must_signal_even_if_it_disappears_from_the_listing() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut watch = ShutdownChildren::default();
+        assert!(watch.wait(Instant::now()));
+        assert!(watch.observe(child.id(), None));
+        assert!(!watch.wait(Instant::now()));
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"exit 0\r\n")
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        drop(child);
+        assert!(watch.wait(Instant::now()));
+    }
 
     #[test]
     fn an_orphan_is_ended_only_when_every_child_can_be_ended_too() {

@@ -114,7 +114,7 @@ fn gets(doc: &Doc) -> Vec<(Option<Computer>, url::Url)> {
             || path
                 .split('/')
                 .any(|part| matches!(part, "download" | "downloads"));
-        (is_own && is_page && says && name.chars().count() < LINE).then(|| (name, path, url))
+        (is_own && is_page && says && name.chars().count() < LINE).then_some((name, path, url))
     });
     let links: Vec<_> = links.take(24).collect();
     let named = |on: Computer| {

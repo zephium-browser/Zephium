@@ -55,7 +55,7 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    /// Types it into the field at the foot and sends it, as a person does.
+    /// Types it into the field and sends it, as a person does.
     fn say_here(&mut self, words: &str) -> Result<()> {
         self.host()?.borrow_mut().hold_active();
         self.update(|s, w, cx| {
@@ -244,12 +244,11 @@ impl<H: Capture> Check<'_, H> {
 
         self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
-        self.update(|s, w, cx| {
+        self.update(|s, _, cx| {
             s.canvas.update(cx, |c, cx| {
                 c.selection.ids = cards.iter().map(|id| canvas_id(*id)).collect();
                 cx.notify();
             });
-            s.talk_of(None, w, cx);
         })?;
         self.talk_out().await?;
         self.picture("06-canvas-begins", None).await?;
@@ -266,8 +265,8 @@ impl<H: Capture> Check<'_, H> {
         self.picture("08-canvas-said", None).await?;
         let said = self
             .shell
-            .read_with(self.cx, |s, cx| s.dialogue.read(cx).conversations().len())?;
-        ensure!(record("two conversations", said == 2), "{said}");
+            .read_with(self.cx, |s, cx| s.dialogue.read(cx).runs().count())?;
+        ensure!(record("one talk with three questions", said == 3), "{said}");
         self.update(|s, _, cx| {
             s.canvas.update(cx, |c, _| c.selection = Default::default());
             cx.notify();
@@ -276,8 +275,6 @@ impl<H: Capture> Check<'_, H> {
         self.pause(3000).await;
         self.talk_out().await?;
         self.page_known().await?;
-        self.update(|s, w, cx| s.talk_of(None, w, cx))?;
-        self.pause(500).await;
         self.picture("09-code-begins", None).await?;
         self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
@@ -306,8 +303,7 @@ impl<H: Capture> Check<'_, H> {
         }
         self.update(|s, w, cx| s.go_back(w, cx))?;
         self.pause(1500).await;
-        self.update(|s, w, cx| {
-            s.talk_of(None, w, cx);
+        self.update(|s, _, cx| {
             s.canvas.update(cx, |c, cx| {
                 c.selection.ids = cards.iter().map(|id| canvas_id(*id)).collect();
                 cx.notify();
@@ -448,9 +444,10 @@ impl<H: Capture> Check<'_, H> {
         self.pause(2500).await;
         self.talk_out().await?;
         // It comes to where one was, or is gone to.
-        if self.shell.read_with(self.cx, |s, cx| {
-            s.dialogue.read(cx).conversations().is_empty()
-        })? {
+        if self
+            .shell
+            .read_with(self.cx, |s, cx| s.dialogue.read(cx).is_empty())?
+        {
             let places = self.shell.read_with(self.cx, |s, _| {
                 let rows = s.store.state.places.active.iter();
                 rows.filter(|r| r.day.is_none())
@@ -460,9 +457,10 @@ impl<H: Capture> Check<'_, H> {
             for id in places {
                 self.update(|s, w, cx| s.switch_workspace(id, w, cx))?;
                 self.pause(1800).await;
-                if self.shell.read_with(self.cx, |s, cx| {
-                    !s.dialogue.read(cx).conversations().is_empty()
-                })? {
+                if self
+                    .shell
+                    .read_with(self.cx, |s, cx| !s.dialogue.read(cx).is_empty())?
+                {
                     break;
                 }
             }
@@ -474,24 +472,19 @@ impl<H: Capture> Check<'_, H> {
             let run = dialogue.runs().next();
             let came = run.and_then(|run| dialogue.came(run));
             let said = came.map(|(_, came)| came.said.len());
-            (dialogue.conversations().len(), said)
+            (dialogue.runs().count(), said)
         })?;
-        record("both conversations are there again", all == 2);
+        record("all of it is there again", all == 3);
         record("what was said meanwhile is there again", said == Some(1));
 
-        let at = self
-            .update(|s, _, _| s.companion.earlier_at.get())?
-            .context("no way to earlier ones")?;
-        self.click(at).await?;
-        self.pause(600).await;
-        self.picture("12-earlier", None).await?;
-        self.key("escape")?;
-        self.pause(300).await;
-
-        // Yesterday's: gone back to, and asked on there.
-        self.update(|s, w, cx| {
-            let first = s.dialogue.read(cx).conversations().last().map(|c| c.first);
-            s.talk_of(first, w, cx);
+        // Yesterday's is a line, and opens where it stands.
+        self.update(|s, _, cx| {
+            s.dialogue.update(cx, |d, cx| {
+                let first = d.runs().last();
+                if let Some(first) = first {
+                    d.turn_over(first, cx);
+                }
+            });
         })?;
         self.pause(1500).await;
         self.picture("13-first-again", None).await?;
@@ -502,8 +495,8 @@ impl<H: Capture> Check<'_, H> {
         self.picture("14-asked-on", None).await?;
         let all = self
             .shell
-            .read_with(self.cx, |s, cx| s.dialogue.read(cx).conversations().len())?;
-        record("it went on where it was", all == 2);
+            .read_with(self.cx, |s, cx| s.dialogue.read(cx).runs().count())?;
+        record("it goes on in the same talk", all == 4);
         Ok(())
     }
 }

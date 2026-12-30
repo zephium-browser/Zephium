@@ -66,6 +66,9 @@ pub(super) struct State {
     guides: Vec<String>,
     #[serde(default)]
     recalled: Vec<ResourceId>,
+    /// What it did in the browser itself, as the app said it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub did: Vec<hands::Receipt>,
     #[serde(default)]
     private_outline: bool,
     /// Naming a new space from the question introduces no private context.
@@ -85,6 +88,9 @@ pub(super) struct Earlier {
     pub sources: usize,
     /// It was written from the person's own cards.
     private: bool,
+    /// What was looked at of theirs until then.
+    #[serde(skip)]
+    known: hands::Known,
 }
 
 /// What earlier answers may bring along, so there is room for new pages.
@@ -654,9 +660,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             pending: None,
             broken: 0,
             empty: 0,
+            puts: 0,
             events: vec![],
             failed: false,
             dropped: None,
+            seen_here: None,
             called: None,
             found: vec![],
             glances: 0,
@@ -706,6 +714,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             aside: saved.request.aside,
             said: saved.corrections,
             asks: saved.asks,
+            did: saved.did,
+            page: saved.chat.page,
         })
     }
 
@@ -755,7 +765,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             || !state.request.workflows.is_empty()
             || state.earlier.private
             || state.visited();
-        let words = state.written()?;
+        let mut words = state.written()?;
+        for did in state.did.iter().filter(|did| did.done) {
+            let undone = if did.undone { ", taken back since" } else { "" };
+            let titles = did.things.iter().map(|t| t.title.as_str());
+            let titles = titles.collect::<Vec<_>>().join(", ");
+            let line = format!("(You did: {}: {titles}{undone})\n", did.says);
+            if words.len() + line.len() < MAX_EARLIER_WORDS {
+                words.push_str(&line);
+            }
+        }
+        earlier.known.carries(state.chat.known.clone(), &words);
         if !safe(&words, MAX_EARLIER_WORDS) {
             return Ok(());
         }
@@ -1048,6 +1068,8 @@ enum Pending {
     Offer(Offer),
     /// Pages to open in their own session.
     Pages(Vec<String>),
+    /// To be done in the browser itself.
+    Here(Vec<hands::Step>),
 }
 
 pub struct Run<H> {
@@ -1064,8 +1086,12 @@ pub struct Run<H> {
     broken: u8,
     /// How often nothing was left of what it wrote.
     empty: u8,
+    /// How often it did something in the browser after its time to look.
+    puts: u8,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
+    /// What was seen of theirs, for the one who asked.
+    seen_here: Option<serde_json::Value>,
     /// What the lead would call this work, should it become any.
     called: Option<String>,
     /// What was taken from each page for the person to see, so that no two
@@ -1315,6 +1341,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.answer = old;
             return Err(e);
         }
+        self.failed = false;
+        Ok(())
+    }
+
+    /// The last so many things it did were taken back.
+    pub async fn undone(&mut self, many: usize) -> Result<()> {
+        require(!self.failed && !self.state.dispatching && self.state.status.closed())?;
+        hands::undone(&mut self.state.did, many);
+        self.failed = true;
+        self.save().await?;
         self.failed = false;
         Ok(())
     }
@@ -1588,11 +1624,12 @@ impl State {
         key: Key,
         request: Request,
         agent: CardId,
-        earlier: Earlier,
+        mut earlier: Earlier,
         sources: Vec<Source>,
         issued: Revision,
         revision: Revision,
     ) -> Self {
+        let known = std::mem::take(&mut earlier.known);
         Self {
             version: 1,
             key,
@@ -1625,10 +1662,11 @@ impl State {
             dispatching: false,
             revision,
             refusal: None,
-            chat: Default::default(),
+            chat: conversation::Conversation::knowing(known),
             draft: None,
             guides: vec![],
             recalled: vec![],
+            did: vec![],
             private_outline: false,
             named: None,
             tried: vec![],

@@ -82,6 +82,8 @@ mod scriptlets;
 #[path = "scriptlets_windows.rs"]
 mod scriptlets;
 mod scripts;
+#[cfg(any(target_os = "macos", windows))]
+mod scroll;
 #[cfg(all(test, windows))]
 pub(crate) const DISCARD_BOOTSTRAP: &str = scripts::DISCARD_SAFETY_BOOTSTRAP_JS;
 mod site_permissions;
@@ -141,7 +143,7 @@ pub(crate) use dispatch::{
     best_effort_with, install, shutdown, try_with, try_with_close, try_with_profile_erasure,
 };
 #[cfg(windows)]
-pub(crate) use dispatch::{private_browser, register_surface, surface_busy};
+pub(crate) use dispatch::{private_browser, register_surface, running_downloads, surface_busy};
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use profiles::release_linux_erasure_obligations;
 #[cfg(target_os = "macos")]
@@ -232,6 +234,8 @@ struct ObservedView {
     // Which icon watch of this view's document is current; an older watch's
     // reports are ignored.
     favicon_watch: Cell<u64>,
+    #[cfg(any(target_os = "macos", windows))]
+    position_read: Cell<bool>,
     restore_cover: Option<(
         NavigationEpoch,
         zephium_core::ports::engine::TabRestoreCover,
