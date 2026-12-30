@@ -229,6 +229,10 @@ impl<H: Capture> Check<'_, H> {
             println!("SEEN search {n} {came:?}");
             record(&format!("live search {n}"), came == meant);
             self.pause(1200).await;
+            // What the pages that stand large share comes after their words.
+            self.until(8, |s, cx| !s.search.read(cx).reading()).await;
+            let shared = self.update(|s, _, cx| s.search.read(cx).shared_pictures())?;
+            println!("SEEN search {n} shared pictures {shared}");
             self.picture(&format!("live-{n:02}-d-found"), None).await?;
             match came {
                 Met::Results => {}
