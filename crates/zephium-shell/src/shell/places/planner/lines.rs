@@ -58,7 +58,7 @@ pub(super) fn column_for(t: &p::TaskSummary) -> usize {
 }
 
 impl Group {
-    fn of(t: &p::TaskSummary, list: List, today: Date) -> Option<Self> {
+    pub(super) fn of(t: &p::TaskSummary, list: List, today: Date) -> Option<Self> {
         let column = column_for(t);
         Some(match list {
             _ if column == 3 && !matches!(list, List::Done | List::Trash) => Self::Done,

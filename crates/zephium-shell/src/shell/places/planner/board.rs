@@ -4,68 +4,143 @@ use super::super::act;
 use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, App,
-    DragMoveEvent, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    canvas, div, point, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, App,
+    DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, RenderImage, SharedString, StatefulInteractiveElement, Styled,
 };
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
+    movement::{arrival, Opening},
     parts::{
         beside::{dot, thumb, Days},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, Fold, StandMark, Typed as _, Weight,
+        Button, ButtonKind, ButtonSize, Fold, Stand, StandMark, Typed as _, Weight,
     },
     sign::Sign,
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
 };
 
 /// What is carried, and where it would come to stand.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(super) struct Carried {
     pub id: Option<ResourceId>,
     /// How high it is, which is the room the others make.
     pub high: Pixels,
-    /// The column, and the one it comes before. A list is one column.
+    /// The column, and the one it comes before. In a list each group is one,
+    /// known by the line it begins at.
     pub over: Option<(usize, Option<ResourceId>)>,
+    /// The row of the list under it. Past the last it is none.
+    pub under: Option<Option<usize>>,
     pub day: Option<i32>,
     /// It was let go, and keeps its place until the list says so too.
     pub lands: bool,
+    /// What the hand holds, where it is, and where in it the pointer is.
+    pub held: Option<Entity<Held>>,
+    pub at: Point<Pixels>,
+    pub grip: Point<Pixels>,
 }
+
+/// Let go, it goes from the hand to its place.
+pub(super) struct Landing {
+    id: ResourceId,
+    held: Entity<Held>,
+    from: Point<Pixels>,
+    /// Known once the place was drawn. A day takes it where it is.
+    to: Rc<Cell<Option<Point<Pixels>>>>,
+    /// A card is what lies there. A line in the hand turns into a row.
+    card: bool,
+    day: Option<i32>,
+    opening: Opening,
+}
+
+/// The column of what a day would take: it leaves the list.
+const AWAY: usize = usize::MAX;
 
 /// The card on its way under the pointer.
 pub(super) struct Held {
     title: SharedString,
+    stand: Stand,
+    /// The card it was taken up as, or a line of the list.
+    card: Option<Card>,
+    /// Over the days it makes itself small and hangs under the pointer, so
+    /// the day it would go to can be seen.
+    small: bool,
+    grip: Point<Pixels>,
+}
+
+#[derive(Clone)]
+struct Card {
     picture: Option<Arc<RenderImage>>,
+    facts: Facts,
+    wide: Pixels,
+}
+
+/// What a card says under its name.
+#[derive(Clone)]
+struct Facts {
     list: Option<(SharedString, gpui::Hsla)>,
     when: String,
-    wide: Pixels,
+    late: bool,
+    level: u8,
+    steps: (usize, usize),
+}
+
+impl Facts {
+    fn draw(&self, cx: &App) -> Option<gpui::Div> {
+        let (level, steps) = (self.level, self.steps);
+        let none = self.list.is_none() && self.when.is_empty() && level == 0 && steps.1 == 0;
+        if none {
+            return None;
+        }
+        let foot = foot(cx)
+            .children(self.list.clone().map(|(name, ink)| named(name, ink)))
+            .when(steps.1 > 0, |el| {
+                let said = format!("{}/{}", steps.0, steps.1);
+                el.child(div().flex_none().child(said))
+            })
+            .child(div().flex_1())
+            .when(level > 0, |el| {
+                el.child(Weight::new(level).quiet(self.late))
+            })
+            .when(!self.when.is_empty(), |el| {
+                let ink = self.late.then_some(cx.look().status.bad.text);
+                let said = div().flex_none().child(self.when.clone());
+                el.child(said.when_some(ink, |el, ink| el.text_color(ink)))
+            });
+        Some(foot)
+    }
 }
 
 impl gpui::Render for Held {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let known = self.list.is_some() || !self.when.is_empty();
-        let foot = known.then(|| {
-            foot(cx)
-                .children(self.list.clone().map(|(name, ink)| named(name, ink)))
-                .child(div().flex_1())
-                .child(self.when.clone())
-        });
+        let title = self.title.clone();
+        if self.small {
+            let hangs = self.grip + point(space::s8(), space::s16());
+            let line = draw::pill(title, self.stand, cx);
+            return div().pl(hangs.x).pt(hangs.y).child(line);
+        }
+        let Some(card) = &self.card else {
+            return draw::pill(title, self.stand, cx);
+        };
         let look = cx.look();
-        face(
-            self.title.clone(),
-            false,
-            self.wide,
-            self.picture.clone(),
-            cx,
-        )
-        .w(self.wide)
-        .bg(look.tone.overlay)
-        .shadow(look.shadow(Depth::Overlay))
-        .children(foot)
-        .with_animation("lifts", Animation::new(motion::peek()), |el, t| {
-            el.opacity(0.7 + 0.3 * t)
-        })
+        face(title, false, card.wide, card.picture.clone(), cx)
+            .w(card.wide)
+            .bg(look.tone.overlay)
+            .shadow(look.shadow(Depth::Overlay))
+            .children(card.facts.draw(cx))
+    }
+}
+
+impl Held {
+    pub fn line(title: SharedString, stand: Stand, grip: Point<Pixels>) -> Self {
+        Self {
+            title,
+            stand,
+            card: None,
+            small: false,
+            grip,
+        }
     }
 }
 
@@ -132,8 +207,30 @@ fn face(
         )
 }
 
+impl Landing {
+    /// How far the row is there that the line in the hand turns into.
+    fn settled(&self) -> f32 {
+        if self.card {
+            0.
+        } else {
+            arrival(self.opening.part(), 0.6)
+        }
+    }
+    /// Tells where the place is that this is put into.
+    fn finds(&self) -> impl IntoElement {
+        let to = self.to.clone();
+        canvas(
+            move |bounds, _, _| to.set(Some(bounds.origin)),
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 impl Shell {
-    pub(super) fn task_board(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
+    /// The columns keep their width in less room, and are scrolled.
+    pub(super) fn task_board(&self, width: Pixels, room: Pixels, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let plan = &self.places.planner;
         let gap = space::s8();
@@ -214,7 +311,7 @@ impl Shell {
             .track_scroll(&plan.board_scroll)
             .flex()
             .h_full()
-            .w(width)
+            .w(room)
             .pt(space::s12())
             .pb(space::s16())
             .mx(-space::s4())
@@ -232,6 +329,7 @@ impl Shell {
         if !matches!(e.dragged_item().downcast_ref(), Some(Carry::Task(_))) {
             return;
         }
+        plan.carried.at = at;
         let over = if inside {
             let seats = plan.seats.borrow();
             let rows = plan.columns[column].iter().map(|i| plan.rows()[*i].id);
@@ -270,6 +368,99 @@ impl Shell {
         if moves {
             self.drop_task(id, Change::MoveTo(lines::STATES[column].0), cx);
         }
+        self.put_back();
+        cx.notify();
+    }
+
+    /// What is still in the hand goes back to where it was.
+    pub(super) fn put_back(&mut self) {
+        if self.places.planner.carried.held.is_some() {
+            self.set_down();
+        } else if self.places.planner.carried.lands {
+            return;
+        }
+        self.places.planner.carried = Default::default();
+    }
+
+    /// Over the upper half of a row it comes before that, over the lower half
+    /// before the next of its group, or to the end of it.
+    pub(super) fn carry_over_row(
+        &mut self,
+        row: Option<usize>,
+        e: &DragMoveEvent<Carry>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Carry::Task(task)) = e.dragged_item().downcast_ref::<Carry>() else {
+            return;
+        };
+        let y = e.event.position.y;
+        let inside = e.bounds.contains(&e.event.position);
+        let plan = &mut self.places.planner;
+        plan.carried.at = e.event.position;
+        let was = (plan.carried.over, plan.carried.under);
+        if inside {
+            let moving = plan.ids((*task).into());
+            let last = plan.rows().len().checked_sub(1);
+            let group = row.or(last).and_then(|at| plan.group_around(at));
+            let over = group.map(|(group, rows)| {
+                let seats = plan.seats.borrow();
+                let ids = rows.iter().map(|at| plan.rows()[*at].id);
+                let before = ids
+                    .filter(|id| !moving.contains(id))
+                    .find(|id| seats.get(id).is_some_and(|b| y < b.center().y));
+                (group, before.filter(|_| row.is_some()))
+            });
+            // Its own place needs no room.
+            let own = row.is_some_and(|at| moving.contains(&plan.rows()[at].id));
+            plan.carried.over = over.filter(|_| !own);
+            plan.carried.under = Some(row);
+        } else if plan.carried.under == Some(row) {
+            (plan.carried.over, plan.carried.under) = (None, None);
+        }
+        if was != (plan.carried.over, plan.carried.under) {
+            cx.notify();
+        }
+    }
+
+    /// It is let go in the list: it takes its place there, and becomes what
+    /// the group says.
+    pub(super) fn land_in_list(&mut self, id: ResourceId, cx: &mut Context<Self>) {
+        let today = self.today();
+        let plan = &self.places.planner;
+        let list = plan.list;
+        let last = plan.rows().len().checked_sub(1);
+        let there = plan.carried.under.and_then(|row| row.or(last));
+        let group = |t: &p::TaskSummary| Group::of(t, list, today);
+        let to = there.and_then(|at| plan.rows().get(at)).map(group);
+        let at = plan.rows().iter().position(|t| t.id == id);
+        let from = at.map(|at| group(&plan.rows()[at]));
+        let moving = plan.ids(id);
+        let next = at.and_then(|at| {
+            let (_, rows) = plan.group_around(at)?;
+            let below = rows.into_iter().filter(|row| *row > at);
+            let id = |row: usize| plan.rows()[row].id;
+            below.map(id).find(|id| !moving.contains(id))
+        });
+        if let (Some((_, before)), Some(to), Some(from)) = (plan.carried.over, to, from) {
+            let becomes = match &to {
+                _ if to == from => None,
+                Some(group) => group.takes(list, today),
+                None => Some(Change::Schedule(None, None)),
+            };
+            // Nothing can be made overdue.
+            let may = to == from || becomes.is_some();
+            // Among what has no day, someday has an order of its own.
+            let ordered = !matches!(list, List::All | List::Done | List::Trash)
+                && !(list == List::Anytime && becomes.is_some());
+            let stays = to == from && before == next && moving.len() == 1;
+            if may && ordered && !stays {
+                self.drop_task(id, Change::Before(list, before), cx);
+            }
+            if let Some(change) = becomes {
+                self.drop_task(id, change, cx);
+            }
+        }
+        self.put_back();
         cx.notify();
     }
 
@@ -294,29 +485,23 @@ impl Shell {
         let own = |id: ResourceId| plan.list == List::Project(id);
         let list = plan.list_named(t.project.filter(|id| !own(*id)));
         let doing = self.say_doing(t, true, cx);
-        let known = list.is_some() || !when.is_empty() || level > 0 || t.steps.1 > 0;
-        let foot = known.then(|| {
-            foot(cx)
-                .children(list.clone().map(|(name, ink)| named(name, ink)))
-                .when(t.steps.1 > 0, |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .child(format!("{}/{}", t.steps.0, t.steps.1)),
-                    )
-                })
-                .child(div().flex_1())
-                .when(level > 0, |el| el.child(Weight::new(level).quiet(late)))
-                .when(!when.is_empty(), |el| {
-                    let ink = late.then_some(look.status.bad.text);
-                    let said = div().flex_none().child(when.clone());
-                    el.child(said.when_some(ink, |el, ink| el.text_color(ink)))
-                })
-        });
+        let facts = Facts {
+            list,
+            when,
+            late,
+            level,
+            steps: t.steps,
+        };
         let last = at + 1 == plan.columns[column].len();
         let on = self.places.hands.tasks.cursor == Some(id) || plan.selected.contains(&id);
         let open = plan.opened(At::Tasks).is_some_and(|e| e.task.id == id);
-        let held = (title.clone(), picture.clone(), list, when);
+        let stand = draw::stand(t.state, false);
+        let held = Card {
+            picture: picture.clone(),
+            facts: facts.clone(),
+            wide,
+        };
+        let held = (title.clone(), held);
         let owner = cx.weak_entity();
         let seats = plan.seats.clone();
         let card = face(title.clone(), closed, wide, picture, cx)
@@ -329,7 +514,7 @@ impl Shell {
             .cursor_pointer()
             .when(on || open, |el| el.bg(look.tone.overlay))
             .children(doing)
-            .children(foot)
+            .children(facts.draw(cx))
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -359,16 +544,14 @@ impl Shell {
             )
             .on_drag(
                 Carry::Task(u128::from_be_bytes(id.bytes())),
-                move |_, _, _, cx| {
-                    let _ = owner.update(cx, |s, cx| s.carry_task(id, cx));
-                    let (title, picture, list, when) = held.clone();
-                    cx.new(|_| Held {
-                        title,
-                        picture,
-                        list,
-                        when,
-                        wide,
-                    })
+                move |_, grip, _, cx| {
+                    let (title, card) = held.clone();
+                    let held = cx.new(|_| Held {
+                        card: Some(card),
+                        ..Held::line(title, stand, grip)
+                    });
+                    let _ = owner.update(cx, |s, cx| s.carry_task(id, held.clone(), grip, cx));
+                    held
                 },
             );
         let card = div().w_full().pb(space::s8()).child(card);
@@ -386,12 +569,26 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let c = &self.places.planner.carried;
+        let landing = self.places.planner.landing.as_ref();
         if c.id.is_none() || !(c.lands || cx.has_active_drag()) {
-            return item;
+            // Its place is there, and it is still on its way.
+            let Some(landing) = landing.filter(|l| l.id == id) else {
+                return item;
+            };
+            return div()
+                .relative()
+                .w_full()
+                .child(div().opacity(landing.settled()).child(item))
+                .child(landing.finds())
+                .into_any_element();
         }
         let gap = |open: bool, key: &'static str| {
             let key = SharedString::from(format!("{key}-{id}"));
-            Fold::new(key, open, c.high, vec![div().h(c.high).into_any_element()])
+            let room = div()
+                .relative()
+                .h(c.high)
+                .children(landing.filter(|_| open && c.lands).map(Landing::finds));
+            Fold::new(key, open, c.high, vec![room.into_any_element()])
         };
         let mine = c.id == Some(id);
         let here = SharedString::from(format!("carried-{id}"));
@@ -412,8 +609,15 @@ impl Shell {
     }
 
     /// A task is taken up.
-    pub(super) fn carry_task(&mut self, id: ResourceId, cx: &mut Context<Self>) {
+    pub(super) fn carry_task(
+        &mut self,
+        id: ResourceId,
+        held: Entity<Held>,
+        grip: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let plan = &mut self.places.planner;
+        plan.landing = None;
         let high = plan.seats.borrow().get(&id).map(|b| b.size.height);
         let between = if plan.on_board {
             space::s8()
@@ -423,16 +627,75 @@ impl Shell {
         plan.carried = Carried {
             id: Some(id),
             high: high.unwrap_or(size::control_l()) + between,
+            held: Some(held),
+            grip,
             ..Default::default()
         };
         cx.notify();
+    }
+
+    /// The hand lets go of it.
+    pub(super) fn set_down(&mut self) {
+        let reduce = self.reduce();
+        let plan = &mut self.places.planner;
+        let c = &mut plan.carried;
+        let Some((id, held)) = c.id.zip(c.held.take()) else {
+            return;
+        };
+        c.lands = true;
+        let mut opening = Opening::lift();
+        opening.turn(true, reduce);
+        plan.landing = (!reduce).then(|| Landing {
+            id,
+            held,
+            from: c.at - c.grip,
+            to: Default::default(),
+            card: plan.on_board && c.day.is_none(),
+            day: c.day,
+            opening,
+        });
+    }
+
+    /// What was let go, on its way to its place, over everything it passes.
+    pub(super) fn landing(&mut self, window: &mut Window, cx: &App) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let plan = &mut self.places.planner;
+        let landing = plan.landing.as_mut()?;
+        if landing.opening.step(now) {
+            window.request_animation_frame();
+        } else if plan.carried.id.is_none() {
+            plan.landing = None;
+            window.request_animation_frame();
+            return None;
+        }
+        let part = landing.opening.part();
+        let way = landing
+            .to
+            .get()
+            .map_or_else(Point::default, |to| to - landing.from);
+        let at = landing.from + way * part;
+        let shown = if landing.card {
+            1.
+        } else {
+            1. - landing.settled()
+        };
+        let held = div().opacity(shown).child(landing.held.clone());
+        let over = gpui::anchored().position(at).child(held);
+        Some(gpui::deferred(over).into_any_element())
     }
 
     /// The days ahead, over the place a task is written in, while one is
     /// carried. They take it, and nothing else moves for them.
     pub(super) fn days_over(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let plan = &self.places.planner;
-        plan.carried.id.filter(|_| cx.has_active_drag())?;
+        // The day that took it is seen until it has it.
+        let took = plan.landing.as_ref().filter(|l| l.day.is_some());
+        let carried = plan.carried.id.is_some() && cx.has_active_drag();
+        if !carried && took.is_none() {
+            return None;
+        }
+        let day = took.map_or(plan.carried.day, |l| l.day);
+        let shown = took.map_or(1., |l| 1. - arrival(l.opening.part(), 0.6));
         let look = cx.look();
         let today = self.today();
         let days = self.days_from(today);
@@ -443,14 +706,22 @@ impl Shell {
                 .flex_1()
                 .on_drag_move(cx.listener(move |s, e: &DragMoveEvent<Carry>, _, cx| {
                     let here = e.bounds.contains(&e.event.position);
-                    let day = &mut s.places.planner.carried.day;
-                    if here != (*day == Some(key)) {
-                        *day = here.then_some(key);
+                    let carried = &mut s.places.planner.carried;
+                    carried.at = e.event.position;
+                    if here != (carried.day == Some(key)) {
+                        carried.day = here.then_some(key);
+                        // The others close its room.
+                        carried.over = here.then_some((AWAY, None));
+                        if let Some(held) = carried.held.clone() {
+                            held.update(cx, |held, cx| {
+                                held.small = here;
+                                cx.notify();
+                            });
+                        }
                         cx.notify();
                     }
                 }))
                 .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
-                    s.places.planner.carried = Default::default();
                     if let Carry::Task(task) = *d {
                         let day = today.add_days(key - today.epoch_days());
                         s.drop_task(task.into(), Change::Day(day), cx);
@@ -471,7 +742,7 @@ impl Shell {
                 div()
                     .relative()
                     .px(space::s6())
-                    .child(Days::new("days-over", days, None, |_, _, _| {}).over(plan.carried.day))
+                    .child(Days::new("days-over", days, None, |_, _, _| {}).over(day))
                     .child(
                         div()
                             .absolute()
@@ -489,6 +760,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .opacity(shown)
                 .child(strip)
                 .into_any_element(),
         )
@@ -525,7 +797,9 @@ mod tests {
             let (first, last) = (ids[0], ids[2]);
             let drop = |b: &mut crate::shell::bench::Bench, column, before| {
                 b.update(|s, _, cx| {
-                    s.carry_task(last, cx);
+                    let mark = draw::stand(p::TaskState::Ready, false);
+                    let held = cx.new(|_| Held::line("Three".into(), mark, Default::default()));
+                    s.carry_task(last, held, Default::default(), cx);
                     s.places.planner.carried.over = Some((column, before));
                     s.land_task(last, column, cx);
                 })?;
@@ -545,6 +819,113 @@ mod tests {
             assert_eq!(
                 b.read(|s| s.places.planner.columns.each_ref().map(Vec::len)),
                 [2, 1, 0, 0]
+            );
+            Ok(())
+        })
+    }
+
+    /// Carried down by one, a task comes to stand after the other, also as
+    /// the last, and let go beside everything it goes back.
+    #[test]
+    fn a_row_let_go_on_the_lower_half_of_another_comes_after_it() -> anyhow::Result<()> {
+        use crate::shell::bench::{run, Bench};
+        run(|b| {
+            let draw = |b: &mut Bench| {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
+            };
+            let order = |b: &mut Bench| {
+                b.read(|s| {
+                    s.places
+                        .planner
+                        .rows()
+                        .iter()
+                        .map(|t| t.id)
+                        .collect::<Vec<_>>()
+                })
+            };
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+            for name in ["One", "Two"] {
+                b.update(|s, w, cx| {
+                    s.focus_line(At::Tasks, w, cx);
+                    s.write_in_place(name, w, cx);
+                    s.submit_plan(w, cx);
+                })?;
+                b.settle(|_| true, |s| s.settled_tasks())?;
+            }
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 2)?;
+            // What was just written comes in first.
+            b.update(|s, _, _| s.places.planner.fresh.clear())?;
+            draw(b)?;
+            let ids = order(b);
+            let seat = |b: &mut Bench, id| b.read(|s| s.places.planner.seats.borrow()[&id]);
+            let mouse = |b: &mut Bench, event: gpui::PlatformInput| {
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.dispatch_event(event, cx);
+                    w.draw(cx).clear(cx);
+                })
+            };
+            let carry = |b: &mut Bench, to: Point<Pixels>| -> anyhow::Result<()> {
+                let from = seat(b, ids[0]).center();
+                let left = MouseButton::Left;
+                let down = gpui::MouseDownEvent {
+                    button: left,
+                    position: from,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                mouse(b, gpui::PlatformInput::MouseDown(down))?;
+                for position in [from + point(space::s8(), space::s8()), to, to] {
+                    let moved = gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: Some(left),
+                        ..Default::default()
+                    };
+                    mouse(b, gpui::PlatformInput::MouseMove(moved))?;
+                }
+                Ok(())
+            };
+            let release = |b: &mut Bench, position| {
+                let up = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                mouse(b, gpui::PlatformInput::MouseUp(up))
+            };
+            // Beside everything it goes back, and is seen on its way.
+            let nowhere = Point::default();
+            carry(b, nowhere)?;
+            b.read(|s| assert!(s.places.planner.carried.id == Some(ids[0])));
+            release(b, nowhere)?;
+            b.read(|s| {
+                let plan = &s.places.planner;
+                assert!(plan.carried.id.is_none());
+                assert!(s.reduce() || plan.landing.is_some());
+            });
+            assert_eq!(order(b), ids);
+
+            let second = seat(b, ids[1]);
+            let lower = point(second.center().x, second.bottom() - space::s2());
+            carry(b, lower)?;
+            b.read(|s| assert!(matches!(s.places.planner.carried.over, Some((_, None)))));
+            release(b, lower)?;
+            b.settle(|_| true, |s| s.places.planner.carried.id.is_none())?;
+            let turned = [ids[1], ids[0]];
+            assert_eq!(order(b), turned);
+            b.update(|s, _, cx| {
+                s.places.planner.key = None;
+                s.places.planner.page = None;
+                cx.notify();
+            })?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 2)?;
+            assert_eq!(order(b), turned);
+            // The day tells them in the same order.
+            b.settle(|_| true, |s| s.due_today().len() == 2)?;
+            assert_eq!(
+                b.read(|s| s.due_today().iter().map(|t| t.id).collect::<Vec<_>>()),
+                turned
             );
             Ok(())
         })

@@ -871,13 +871,21 @@ impl<H: Capture> Check<'_, H> {
     }
     async fn browse(&mut self, press_only: bool) -> Result<()> {
         if !press_only {
-            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            self.update(|s, w, cx| s.type_in_field("netflix", w, cx))?;
             self.picture("site-name", None).await?;
             let home = self.update(|s, _, _| {
                 matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
-                    Some(field::Pick::Go(url)) if url == "https://www.amazon.com/")
+                    Some(field::Pick::Go(url) | field::Pick::Site(url)) if url == "https://www.netflix.com/")
             })?;
             ensure!(record("site home selected", home));
+            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            let name = self.update(|s, _, _| {
+                matches!(
+                    s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Search { .. })
+                )
+            })?;
+            record("name searched", name);
             self.update(|s, w, cx| s.type_in_field("coastal walk !videos", w, cx))?;
             self.picture("video-shortcut", None).await?;
             let shortcut = self.update(|s, _, _| {

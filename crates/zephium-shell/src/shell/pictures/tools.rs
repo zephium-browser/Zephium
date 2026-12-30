@@ -442,7 +442,17 @@ pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
     hand(shots, to, false)?;
     shots.film("07-lands", 6)?;
     shots.take("08-landed")?;
-    shots.bench.update(|s, _, cx| s.tasks_on_board(cx))?;
+    shots.bench.update(|s, _, cx| {
+        let dir = std::path::PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+        let file = std::fs::read(dir.join("teenage.png")).ok();
+        let image = file.and_then(|bytes| crate::media::decode(&bytes, 512));
+        let pages = s.cards().iter();
+        let mut pages = pages.filter(|c| matches!(c.kind, CardKind::Page(_)));
+        if let Some((page, image)) = pages.nth(1).map(|c| c.id).zip(image) {
+            s.board.borrow_mut().media.pretend_seen(page, image);
+        }
+        s.tasks_on_board(cx)
+    })?;
     shots.take("09-board")?;
     let from = middle(shots, "Reply to the landlord")?;
     let to = middle(shots, "Choose the headphones")?;
@@ -468,6 +478,21 @@ pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
     )?;
     shots.film("12-lands", 8)?;
     shots.take("13-landed")?;
+    // Onto a day of the week.
+    let from = middle(shots, "Call Leon about the proofs")?;
+    let day = middle(shots, "Choose the headphones")?;
+    let high = middle(shots, "Send the print estimate to Ada")?.y;
+    let day = gpui::point(day.x, high - zephium_ui::tokens::space::s32() * 3.6);
+    let step = zephium_ui::tokens::space::s8();
+    hand(shots, from, true)?;
+    carry(shots, from + gpui::point(step, step))?;
+    shots.rest()?;
+    carry(shots, day)?;
+    shots.film("15-day", 5)?;
+    shots.take("16-day")?;
+    hand(shots, day, false)?;
+    shots.film("17-day-takes", 6)?;
+    shots.take("18-day-took")?;
     open(shots, "Prepare the winter catalogue")?;
     shots.take("14-board-open")
 }

@@ -783,3 +783,14 @@ fn what_is_held_stays_while_the_oldest_beside_it_goes() {
     cache.trim(|id| *id == 3, |()| gone += 1);
     assert!(cache.bytes <= 1000 && cache.get(&3).is_some() && gone == 2);
 }
+
+#[cfg(test)]
+impl Media {
+    /// A page that was seen, as it looked.
+    pub(crate) fn pretend_seen(&mut self, id: CardId, image: RenderImage) {
+        let image = Arc::new(image);
+        self.small
+            .insert_beside(id, image.clone(), bytes(&image), |_| true, drop);
+        self.clear.insert(id);
+    }
+}
