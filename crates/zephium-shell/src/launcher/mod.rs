@@ -302,6 +302,18 @@ impl Computer {
         Self::with_apps(Some(apps), running, look)
     }
 
+    /// A made-up person's documents and home, for pictures and measurements.
+    #[cfg(any(test, feature = "check-app", feature = "measure"))]
+    pub fn of_made(
+        mut self,
+        document: fn(&std::path::Path, u32) -> Option<image::RgbaImage>,
+        home: std::path::PathBuf,
+    ) -> Self {
+        self.document = document;
+        self.home = Some(home);
+        self
+    }
+
     fn with_apps(apps: Option<Apps>, running: fn() -> Vec<String>, look: Look) -> Self {
         Self {
             apps: RefCell::new(apps),

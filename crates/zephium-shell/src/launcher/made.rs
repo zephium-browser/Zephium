@@ -1157,10 +1157,8 @@ impl Made {
                 .map(made_app)
                 .into()
         };
-        let mut computer = Computer::new(apps, running, Arc::new(made_files));
-        computer.document = made_document;
-        computer.home = Some("/Users/maya".into());
-        computer
+        Computer::new(apps, running, Arc::new(made_files))
+            .of_made(made_document, "/Users/maya".into())
     }
 }
 
