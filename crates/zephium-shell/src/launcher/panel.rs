@@ -24,6 +24,7 @@ use zephium_ui::tokens::size as sizes;
 use zephium_ui::tokens::ActiveLook as _;
 
 use super::{Around, Asked, Computer, Launcher, To};
+#[cfg(target_os = "macos")]
 use crate::material::Material;
 
 /// How far down the free part of the screen it begins.
@@ -217,6 +218,13 @@ impl Panel {
         launcher.read(cx).notes.note.body()
     }
 
+    /// What the last frame used, while the launcher is open.
+    #[cfg(all(windows, feature = "measure"))]
+    pub fn material(&self, cx: &App) -> Option<bool> {
+        let launcher = self.0.shown.borrow().as_ref()?.launcher.upgrade()?;
+        Some(launcher.read(cx).material)
+    }
+
     #[cfg(test)]
     pub fn launcher(&self) -> Option<gpui::Entity<Launcher>> {
         self.0.shown.borrow().as_ref()?.launcher.upgrade()
@@ -232,6 +240,8 @@ impl Panel {
         if zephium_host::cards::ViewConstruction::current().stopping() {
             return;
         }
+        #[cfg(windows)]
+        zephium_ui::theme::set_platform(crate::system::read(), cx);
         self.private_clipboard(true, cx);
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
@@ -243,6 +253,7 @@ impl Panel {
         }
         let opening = cx.open_window(options, move |window, cx| {
             let state = &this.0;
+            #[cfg(target_os = "macos")]
             let material = clear(window);
             #[cfg(target_os = "macos")]
             if let Some(material) = &material {
@@ -252,7 +263,14 @@ impl Panel {
             let launcher = cx.new(|cx| {
                 let mut launcher =
                     Launcher::new(state.around.clone(), state.computer.clone(), window, cx);
-                launcher.material = material.is_some();
+                #[cfg(target_os = "macos")]
+                {
+                    launcher.material = material.is_some();
+                }
+                #[cfg(windows)]
+                {
+                    launcher.backdrop = super::backdrop::Backdrop::new(window, cx);
+                }
                 launcher.come(window, cx);
                 launcher.go_to(&to, window, cx);
                 launcher
@@ -269,8 +287,6 @@ impl Panel {
                     Asked::Stands(high) => {
                         asked.on_material(|material| material.lay(&outlines(high)));
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    Asked::Look(_) | Asked::Stands(_) => {}
                 },
             );
             let left = this.clone();
@@ -419,6 +435,10 @@ fn options(screen: Option<DisplayId>, cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         kind: WindowKind::PopUp,
+        #[cfg(windows)]
+        windows_underlay: true,
+        #[cfg(windows)]
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
         // On a Mac it comes when it is drawn, see [`Laid`].
         show: cfg!(not(target_os = "macos")),
         focus: cfg!(not(target_os = "macos")),
@@ -451,14 +471,6 @@ fn place(area: Bounds<Pixels>, wanted: gpui::Size<Pixels>) -> Bounds<Pixels> {
 #[cfg(target_os = "macos")]
 fn clear(window: &mut Window) -> Option<Material> {
     Material::under(window, &outlines(px(0.)))
-}
-
-/// Here a material always fills the whole window, so both pieces have a ground
-/// of their own.
-#[cfg(target_os = "windows")]
-fn clear(window: &mut Window) -> Option<Material> {
-    window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
-    None
 }
 
 #[cfg(target_os = "macos")]

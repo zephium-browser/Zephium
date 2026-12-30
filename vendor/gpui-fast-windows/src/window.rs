@@ -56,6 +56,7 @@ pub(crate) struct WindowsWindowState {
     pub(crate) window_theme: RefCell<Option<Owned<HTHEME>>>,
     pub(crate) appearance: Cell<WindowAppearance>,
     pub(crate) background_appearance: Cell<WindowBackgroundAppearance>,
+    pub(crate) underlay: Option<Cell<u64>>,
     pub(crate) scale_factor: Cell<f32>,
     pub(crate) restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
@@ -128,6 +129,7 @@ impl WindowsWindowState {
     fn new(
         hwnd: HWND,
         graphics: &GraphicsSession,
+        underlay: bool,
         client_bounds: Bounds<DevicePixels>,
         restore_bounds: Bounds<DevicePixels>,
         fullscreen: Option<StyleAndBounds>,
@@ -161,7 +163,7 @@ impl WindowsWindowState {
         let font_params = system_font_rendering_params();
         #[cfg(feature = "d3d11")]
         let font_params = font_params.into();
-        let mut renderer = graphics.create_renderer(hwnd, font_params)?;
+        let mut renderer = graphics.create_renderer(hwnd, font_params, underlay)?;
         renderer.resize(client_bounds.size);
         let callbacks = Callbacks::default();
         let input_handler = None;
@@ -184,6 +186,7 @@ impl WindowsWindowState {
             window_theme: RefCell::new(None),
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
+            underlay: underlay.then(|| Cell::new(u64::from(graphics.uses_direct_composition()))),
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
@@ -299,6 +302,7 @@ impl WindowsWindowInner {
         let state = WindowsWindowState::new(
             hwnd,
             &context.graphics,
+            context.underlay,
             context.client_bounds,
             context.restore_bounds,
             context.fullscreen,
@@ -429,6 +433,7 @@ pub(crate) struct Callbacks {
 }
 
 struct WindowCreateContext {
+    underlay: bool,
     inner: Option<Result<Rc<WindowsWindowInner>>>,
     handle: AnyWindowHandle,
     hide_title_bar: bool,
@@ -532,8 +537,12 @@ impl WindowsWindow {
 
             (dwexstyle, dwstyle)
         };
-        let dwstyle = dwstyle | WS_CAPTION | WS_CLIPSIBLINGS;
-        dwexstyle |= WS_EX_WINDOWEDGE;
+        let dwstyle = if params.windows_underlay && params.kind == WindowKind::PopUp {
+            dwstyle | WS_POPUP | WS_CLIPSIBLINGS
+        } else {
+            dwexstyle |= WS_EX_WINDOWEDGE;
+            dwstyle | WS_CAPTION | WS_CLIPSIBLINGS
+        };
         if graphics.uses_direct_composition() {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -583,6 +592,7 @@ impl WindowsWindow {
             },
         };
         let mut context = WindowCreateContext {
+            underlay: params.windows_underlay,
             inner: None,
             handle,
             hide_title_bar,
@@ -966,6 +976,18 @@ impl PlatformWindow for WindowsWindow {
         self.state.background_appearance.get()
     }
 
+    fn underlay_generation(&self) -> Option<u64> {
+        let generation = self.state.underlay.as_ref()?.get();
+        if generation == 0 {
+            return None;
+        }
+        #[cfg(feature = "d3d11")]
+        if !gpui_renderer_d3d11::fast::device_recovery::can_draw(&self.state.renderer.borrow()) {
+            return Some(0);
+        }
+        Some(generation)
+    }
+
     fn is_subpixel_rendering_supported(&self) -> bool {
         true
     }
@@ -985,6 +1007,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.state.background_appearance.set(background_appearance);
+        if self.state.underlay.is_some() {
+            // Only the swap chain supplies alpha. An accent fills the whole window.
+            return;
+        }
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
 

@@ -132,11 +132,15 @@ fn wear(look: Look, cx: &mut App) {
         &mut new,
         cx.default_global::<Settings>().platform.high_contrast,
     );
-    cx.set_global(if look.material && !look.reduce_transparency {
-        new
+    // The launcher has its own backdrop even on the first Windows 11 release.
+    if cfg!(windows) && !look.material && !look.reduce_transparency {
+        new.sidebar_cover = 1.;
+        cx.set_global(new);
+    } else if look.material && !look.reduce_transparency {
+        cx.set_global(new);
     } else {
-        new.solid()
-    });
+        cx.set_global(new.solid());
+    }
 }
 
 pub fn use_recipe(recipe: crate::recipe::Recipe, previous: gpui::Hsla, cx: &mut App) -> bool {

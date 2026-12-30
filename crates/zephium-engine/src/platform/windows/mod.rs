@@ -27,6 +27,8 @@ pub(crate) mod browsing_data;
 #[allow(dead_code)]
 mod cdp;
 mod certificates;
+mod composition_queue;
+pub use composition_queue::CompositionQueue;
 mod content_filter;
 mod escape;
 pub(crate) mod sign_in;

@@ -9,6 +9,8 @@ The crates.io archive `gpui-fast-windows-0.1.24.crate` has SHA-256
 - Apply the chosen window appearance before showing a window and on changes.
   Keep it across system colour changes. Set the native menu preference where
   the system provides it.
+- Windows with an underlay use the upper target and no accent policy.
+  Keep their popups frameless and report target replacement after device loss.
 
 - `src/events.rs`, `src/window.rs` and `src/fast/caption_buttons.rs` hit-test
   signed screen points against the last frame's clipped controls and

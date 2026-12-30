@@ -1652,6 +1652,11 @@ impl WindowsWindowInner {
         if !crate::fast::device_recovery::recover(self, graphics) {
             return Some(0);
         }
+        if let Some(generation) = &self.state.underlay
+            && generation.get() != 0
+        {
+            generation.set(generation.get().wrapping_add(1).max(1));
+        }
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
         // between) is treated as a forced render so it both clears

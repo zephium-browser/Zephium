@@ -5,7 +5,7 @@ use gpui::{px, Context, Pixels, Task, Window};
 use zephium_ui::movement::Spring;
 use zephium_ui::tokens::motion;
 
-use super::{Asked, Launcher};
+use super::Launcher;
 
 pub(super) struct Foot {
     high: Spring,
@@ -78,8 +78,10 @@ impl Launcher {
             }
         }
         let high = self.foot.high();
-        if std::mem::replace(&mut self.foot.told, high) != high {
-            cx.emit(Asked::Stands(high));
+        if self.foot.told != high {
+            self.foot.told = high;
+            #[cfg(target_os = "macos")]
+            cx.emit(super::Asked::Stands(high));
         }
         high
     }
