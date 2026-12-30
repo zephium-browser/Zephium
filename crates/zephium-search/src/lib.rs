@@ -26,6 +26,7 @@ pub use sites::{known_site, matches_site, place_to_use, used_for};
 pub use told::{Passage, Told};
 mod sheet;
 mod source;
+mod spread;
 mod subject;
 mod watching;
 mod words;
@@ -41,6 +42,7 @@ pub use pictures::*;
 pub use price::price;
 pub use sheet::*;
 pub use source::*;
+pub use spread::{Piece, Spread};
 pub use subject::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
