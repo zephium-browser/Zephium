@@ -1456,6 +1456,47 @@ async fn words_about_other_work_reach_it_as_they_were_said() {
     service.product.close().await.unwrap();
 }
 
+/// In a talk they see it being said from the first word on. On the canvas an
+/// answer stands once it is known.
+#[tokio::test]
+async fn a_talk_is_seen_while_it_is_said() {
+    let (_dir, service, run, lead, script) = run(vec![]).await;
+    let scope = run.key().scope();
+    drop(run);
+    for (request, sees) in [
+        (
+            talk("how sharp is it"),
+            vec!["The body has", "The body has 33 MP."],
+        ),
+        (
+            Request {
+                aside: false,
+                ..talk("how sharp is it")
+            },
+            vec![],
+        ),
+    ] {
+        let words = vec![("say", json!("The body has")), ("say", json!(" 33 MP."))];
+        script.0.lock().unwrap().push((60, words));
+        let mut run = service.start(scope, request).await.unwrap();
+        let mut seen: Vec<String> = vec![];
+        while !run.state.status.closed() {
+            let wait = Duration::from_secs(5);
+            let events = tokio::time::timeout(wait, run.advance(&lead)).await;
+            for event in events.unwrap().unwrap() {
+                match event {
+                    Event::Text(words) if !words.is_empty() => seen.push(words),
+                    _ => {}
+                }
+            }
+        }
+        seen.dedup();
+        assert_eq!(seen, sees);
+        assert_eq!(run.answer().blocks().len(), 1);
+    }
+    service.product.close().await.unwrap();
+}
+
 /// Three questions about the same card at once, while the person moves it and
 /// one of them.
 #[tokio::test]

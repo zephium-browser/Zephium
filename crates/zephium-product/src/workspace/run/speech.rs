@@ -115,12 +115,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.held || there {
             return Ok(());
         }
+        // Where they talk with it, they see it being said from its first word.
+        let talks = self.state.request.aside || self.state.request.beside;
+        if talks && !self.stands {
+            self.events.push(Event::Text(written::told(text)));
+        }
         if !self.stands && self.unread() {
             if written::composes(text) {
                 // Calls that came before it still want their replies.
                 if self.turn.as_ref().is_some_and(|t| t.received == 0) {
                     self.turn = None;
                     self.look_first();
+                    if talks {
+                        self.events.push(Event::Text(String::new()));
+                    }
                 }
                 return Ok(());
             }
@@ -138,7 +146,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 // It is told so once it has written all of it.
                 self.held = true;
                 self.writes();
-                self.events.push(Event::Text(String::new()));
+                // One figure in it may be put right. They go on reading.
+                if back || !talks || self.stands {
+                    self.events.push(Event::Text(String::new()));
+                }
                 return Ok(());
             }
             self.settled = end;
