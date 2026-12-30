@@ -349,7 +349,6 @@ impl Shell {
         let Some(panel) = tool.whole() else {
             return self.home_card(window, cx);
         };
-        self.arrive_once(panel, window, cx);
         let body = self.panel_body(panel, self.tools.width(), true, window, cx);
         div()
             .size_full()

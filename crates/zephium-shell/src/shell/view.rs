@@ -294,6 +294,12 @@ impl Shell {
             overlays.push(b);
             el
         });
+        // By the time the side draws, the canvas has already reported focus.
+        if self.tools.out.part() > 0.
+            && let Some(place) = self.tools.tool.whole()
+        {
+            self.arrive_once(place, window, cx);
+        }
         let account = self.account_sheet(cx);
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))

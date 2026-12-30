@@ -39,6 +39,9 @@ pub(in crate::shell) struct Added {
 const MUCH: u64 = 150;
 const WEIGH: Duration = Duration::from_secs(4);
 const STORE: &str = "https://chromewebstore.google.com/";
+#[cfg(windows)]
+pub(in crate::shell) const WINDOWS_LIMITS: &str =
+    "On Windows, extensions can’t open side panels, replace the new tab page or talk to other apps.";
 
 struct Worth {
     id: &'static str,
@@ -246,13 +249,12 @@ impl Shell {
         #[cfg(windows)]
         {
             let heading = "Extension limits on Windows";
-            let limits = "Extensions can’t open side panels, replace the new tab page or use native messaging to talk to other apps.";
             column = column.child(
                 div()
                     .id("windows-extension-limits")
                     .role(gpui::Role::Group)
-                    .aria_label(format!("{heading}. {limits}"))
-                    .child(Empty::new(heading, limits)),
+                    .aria_label(format!("{heading}. {WINDOWS_LIMITS}"))
+                    .child(Empty::new(heading, WINDOWS_LIMITS)),
             );
         }
         if let Some(why) = unread {

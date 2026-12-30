@@ -118,11 +118,33 @@ impl Tree {
     }
 }
 
-fn problems(json: &str) -> Option<Vec<String>> {
+fn read_tree(json: &str) -> Option<Tree> {
     if json.len() > 8 * 1024 * 1024 {
         return None;
     }
-    let tree: Tree = serde_json::from_str(json).ok()?;
+    serde_json::from_str(json).ok()
+}
+
+#[cfg(windows)]
+pub(super) fn list_ends_with(json: &str, list: &str, words: &str) -> bool {
+    let Some(tree) = read_tree(json) else {
+        return false;
+    };
+    tree.nodes.values().any(|node| {
+        node.aria.role == "List"
+            && node.aria.label.as_deref() == Some(list)
+            && node
+                .children
+                .last()
+                .and_then(|id| tree.nodes.get(id))
+                .is_some_and(|last| {
+                    last.aria.role == "ListItem" && last.aria.label.as_deref() == Some(words)
+                })
+    })
+}
+
+fn problems(json: &str) -> Option<Vec<String>> {
+    let tree = read_tree(json)?;
     let mut audit = Audit::default();
     tree.visit(&tree.root, 0, &mut audit)?;
     Some(audit.problems)

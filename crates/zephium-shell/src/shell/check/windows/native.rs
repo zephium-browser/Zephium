@@ -1,8 +1,44 @@
 //! Short, independent Windows journeys in the check's throwaway profile.
 use super::*;
 use crate::shell::page_notices::Response;
+use crate::shell::tools::Tool;
+use zephium_ui::tokens::size;
+
+fn extensions_beside(s: &Shell) -> bool {
+    s.tools.tool == Tool::Extensions
+        && s.card_out()
+        && s.places.open != Some(places::Panel::Extensions)
+}
 
 impl<H: Capture> Check<'_, H> {
+    async fn side_width(&mut self, width: gpui::Pixels) -> Result<()> {
+        let value = PreferenceValue::Number(f32::from(width) as u16);
+        self.update(|s, _, cx| s.read_width(&value, cx))?;
+        let start = Instant::now();
+        while self.update(|s, _, _| s.tools.width() != width)? {
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "sidebar width did not settle"
+            );
+            self.pause(25).await;
+        }
+        Ok(())
+    }
+
+    async fn limits_picture(&mut self, name: &str) -> Result<bool> {
+        self.update(|s, w, _| {
+            s.extension_scroll().scroll_to_bottom();
+            w.refresh();
+        })?;
+        self.picture(name, None).await?;
+        self.update(|s, w, _| {
+            extensions_beside(s)
+                && w.debug_a11y_tree_json().is_some_and(|tree| {
+                    a11y::list_ends_with(&tree, "Extensions", places::extensions::WINDOWS_LIMITS)
+                })
+        })
+    }
+
     /// Keep all twelve controllers alive for shutdown, or let a hidden page
     /// run the script that sends the notice. This changes only the throwaway profile.
     pub(in crate::shell::check) async fn keep_fixture_awake(&mut self) -> Result<()> {
@@ -218,36 +254,18 @@ impl Walk<'_> {
     }
 
     pub(super) async fn extension_limits(&mut self) -> Result<()> {
-        self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
-        ensure!(
-            self.at(0)
-                .wait("extensions beside", |s| s.tools.tool
-                    == crate::shell::tools::Tool::Extensions)
-                .await?
-        );
-        // They open in the side. What Windows can't do is said in the middle.
-        self.at(0)
-            .update(|s, _, cx| s.split_panel(places::Panel::Extensions, cx))?;
-        ensure!(
-            self.at(0)
-                .wait("extensions open", |s| s.places.open
-                    == Some(places::Panel::Extensions))
-                .await?
-        );
-        self.at(0).picture("windows-extension-limits", None).await?;
-        let visible = self.at(0).update(|_, w, _| {
-            w.debug_a11y_tree_json().is_some_and(|tree| {
-                [
-                    "Extension limits on Windows",
-                    "side panels",
-                    "native messaging",
-                    "new tab page",
-                ]
-                .iter()
-                .all(|word| tree.contains(*word))
-            })
-        })?;
-        ensure!(record("Windows limits visible", visible));
+        let mut main = self.at(0);
+        main.update(|s, _, cx| s.show_extension(None, cx))?;
+        ensure!(main.wait("extensions open", extensions_beside).await?);
+        let visible = main.limits_picture("windows-extension-limits").await?;
+        let width = main.update(|s, _, _| s.tools.settled_width())?;
+        let narrow = async {
+            main.side_width(size::card_least()).await?;
+            main.limits_picture("windows-extension-limits-narrow").await
+        }
+        .await;
+        main.side_width(width).await?;
+        ensure!(record("Windows limits visible", narrow? && visible));
         Ok(())
     }
 
