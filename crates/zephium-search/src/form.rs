@@ -1162,4 +1162,29 @@ mod tests {
             assert_eq!(sentence(cut), None, "{cut}");
         }
     }
+
+    #[test]
+    fn an_app_is_had_where_its_own_page_says_so() {
+        let url = |path: &str| Url::parse(&format!("https://app.example/{path}")).unwrap();
+        let told = |gets| crate::Told {
+            gets,
+            ..Default::default()
+        };
+        let had = |told: crate::Told| {
+            let mut sheet = Sheet::default();
+            let lacks = sheet.lacks_gets(&told, Computer::Mac);
+            sheet.take_gets(&told, Computer::Mac);
+            assert!(!sheet.lacks_gets(&told, Computer::Mac));
+            let get = download(&sheet, Computer::Mac);
+            assert_eq!(lacks, get.is_some());
+            get.map(|(i, words)| (words, sheet.jumps[i].url.path().to_owned()))
+        };
+        let (mac, windows) = (Some(Computer::Mac), Some(Computer::Windows));
+        let both = vec![(windows, url("win")), (mac, url("mac"))];
+        let is = |words: &str, path: &str| Some((words.to_owned(), path.to_owned()));
+        assert_eq!(had(told(both)), is("Download for Mac", "/mac"));
+        let all = vec![(windows, url("download")), (None, url("download"))];
+        assert_eq!(had(told(all)), is("Download", "/download"));
+        assert_eq!(had(told(vec![(windows, url("win"))])), None);
+    }
 }
