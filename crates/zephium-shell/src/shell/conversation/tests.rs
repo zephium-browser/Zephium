@@ -470,8 +470,9 @@ fn three_go_on_side_by_side() -> anyhow::Result<()> {
 /// it was.
 #[test]
 fn what_the_agent_does_is_done_in_this_window() -> anyhow::Result<()> {
-    use super::super::places::Panel;
+    use super::super::places::{settings::themes, Panel};
     use zephium_host::cards::runs::own::{Is, Shelf, Thing};
+    use zephium_ui::recipe::Light;
     run(|b| {
         let thing = |is| Thing {
             is: Some(is),
@@ -493,13 +494,19 @@ fn what_the_agent_does_is_done_in_this_window() -> anyhow::Result<()> {
                 .brings_up(thing(Is::Page("https://a.de".into())), w, cx)
                 .is_err());
         })?;
-        let set = |b: &mut Bench, value: &'static str| {
+        let set = |b: &mut Bench, value: &'static str, expected: Light| {
             let was = b.update(|s, _, cx| s.sets("look.dark", value, cx).map(|(_, was)| was))?;
-            b.settle(|_| true, |_| true)?;
+            b.settle(
+                |_| true,
+                |s| {
+                    let space = Some(s.store.scope().0.space);
+                    themes::appearance(&s.store.state.settings.value, space) == expected
+                },
+            )?;
             anyhow::Ok(was)
         };
-        set(b, "dark")?.unwrap();
-        assert_eq!(set(b, "light")?, Ok(Some("dark".into())));
+        set(b, "dark", Light::Dark)?.unwrap();
+        assert_eq!(set(b, "light", Light::Light)?, Ok(Some("dark".into())));
         b.read(|s| {
             let all = s.settings_for_agents();
             let on = |id: &str| {

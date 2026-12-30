@@ -255,6 +255,10 @@ async fn what_is_brought_in_finishes_its_task_unless_more_belongs_to_it() {
 async fn one_begins_freely_only_where_nothing_of_theirs_lies() {
     use agent::{HostConfig, Launch, Provider};
     let (_dir, p, s) = setup().await;
+    // The usual temporary folder on Windows is under AppData, which is guarded.
+    #[cfg(windows)]
+    let all = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    #[cfg(not(windows))]
     let all = tempfile::tempdir().unwrap();
     let folder = |name: &str| {
         let folder = all.path().canonicalize().unwrap().join(name);

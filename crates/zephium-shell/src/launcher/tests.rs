@@ -630,11 +630,18 @@ fn a_note_is_as_high_as_its_lines() -> anyhow::Result<()> {
     // One that is there already is seen from its first line.
     let mut shots = plain()?;
     shots.words("notes")?;
-    for key in ["down", "enter"] {
-        shots.press(key)?;
+    // A program of the same name may come first.
+    let index = shown(&mut shots)
+        .iter()
+        .position(|row| matches!(row, What::Command("tool.notes")))
+        .expect("the notes command");
+    for _ in 0..index {
+        shots.press("down")?;
     }
+    shots.press("enter")?;
     shots.types("harbour")?;
     settled(&mut shots)?;
+    assert!(matches!(shown(&mut shots).first(), Some(What::Note(_))));
     shots.press("enter")?;
     let now = settled(&mut shots)?;
     assert!(now > least && now < most, "{now}");
