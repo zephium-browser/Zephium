@@ -200,7 +200,7 @@ pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) 
     }
 }
 
-#[test]
+#[core::prelude::v1::test]
 fn window_dark_mode_follows_the_choice_across_system_changes() {
     use WindowAppearance::{Dark, Light, VibrantDark, VibrantLight};
     for (chosen, on_light, on_dark) in [
