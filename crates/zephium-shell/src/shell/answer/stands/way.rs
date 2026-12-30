@@ -288,6 +288,13 @@ impl AnswerLayer {
         Some(Rect::new(q.at.x, q.at.y, wide_of(most > 0), high))
     }
 
+    /// What was asked, while nothing else is there yet.
+    pub(in crate::shell) fn asked_alone(&self) -> Option<Rect> {
+        let q = self.question.as_ref()?;
+        let alone = strands(q, &self.reads).is_empty();
+        alone.then(|| Rect::new(q.at.x, q.at.y, ASKED, LINE_AT * 2.))
+    }
+
     /// The room for all of a way that has just begun.
     pub(in crate::shell) fn way_ahead(at: Point) -> Rect {
         let (high, lines) = measures(LOOSE);
@@ -408,6 +415,7 @@ impl AnswerLayer {
                 free: true,
                 led: false,
                 way: true,
+                apart: false,
             };
             self.based(&layout, on, cx)
         });
@@ -513,7 +521,10 @@ impl AnswerLayer {
                 y += head + picture_high + UNDER + line * lines_most as f32 + NEXT;
                 continue;
             };
-            let under = (strand.pages.len() - 1).min(2);
+            let under = match pictured {
+                true => (strand.pages.len() - 1).min(2),
+                false => 0,
+            };
             for n in (1..=under).rev() {
                 let off = PILE * n as f32;
                 let part = self.came(("pile", strand.place, n));
@@ -583,6 +594,7 @@ impl AnswerLayer {
                     lines: lines_most,
                     wide,
                     drawn: self.pen_at(&hit.found).max(0.001),
+                    hangs: UNDER,
                     scale: s,
                 };
                 let taken = place(Rect::new(x + 4., top, wide, high), s)
@@ -724,6 +736,9 @@ impl AnswerLayer {
     /// What a page is seen by.
     fn seen_of(&mut self, hit: &Hit, cx: &mut Context<Self>) -> Still {
         let own = || hit.picture.clone().map(super::super::parts::still);
+        if hit.at_line {
+            return own().unwrap_or(Still::None);
+        }
         if hit.card.is_some() && !self.shows_nothing(hit) {
             return own().unwrap_or(Still::Coming);
         }
@@ -870,4 +885,97 @@ fn place(at: Rect, s: Scale) -> Div {
         .top(s.at(at.origin.y))
         .w(s.at(at.size.x))
         .h(s.at(at.size.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(url: &str, thread: usize, fate: Fate) -> Hit {
+        Hit {
+            url: url.into(),
+            thread,
+            fate,
+            ..Hit::default()
+        }
+    }
+
+    fn asked(threads: &[&'static str], hits: Vec<Hit>) -> QuestionCard {
+        QuestionCard {
+            hits,
+            asks: None,
+            given: None,
+            threads: threads.iter().map(|t| (*t).into()).collect(),
+            pages: vec![],
+            shows: None,
+            at: Point::default(),
+            words: "".into(),
+            plan: vec![],
+            done: false,
+        }
+    }
+
+    fn stand(q: &QuestionCard, reads: &mut Reads) -> Vec<(usize, usize, Vec<usize>)> {
+        reads.note(q);
+        let all = strands(q, reads).into_iter();
+        all.map(|s| (s.place, s.front, s.pages)).collect()
+    }
+
+    #[test]
+    fn pages_stand_under_what_they_were_looked_for() {
+        let hits = vec![
+            hit("a", 0, Fate::Read),
+            hit("b", 1, Fate::Reading),
+            hit("c", 0, Fate::Failed),
+            hit("d", 0, Fate::Reading),
+        ];
+        let mut q = asked(&["Price", "Privacy", "Weight"], hits);
+        let reads = &mut Reads::default();
+        // One that could not be read is nowhere, and what nothing was found
+        // for yet keeps its place.
+        let all = stand(&q, reads);
+        assert_eq!(all, [(0, 3, vec![0, 3]), (1, 1, vec![1]), (2, 0, vec![])]);
+        // It is over, and nothing was found: its name isn't left alone.
+        q.done = true;
+        assert_eq!(stand(&q, reads).len(), 2);
+    }
+
+    #[test]
+    fn the_page_it_is_at_lies_on_top_until_it_goes_on() {
+        let card = |url, thread| Hit {
+            card: Some(CardId::generate()),
+            ..hit(url, thread, Fate::Reading)
+        };
+        let hits = vec![card("a", 0), card("b", 1), card("c", 0)];
+        let mut q = asked(&["One", "Two"], hits);
+        q.shows = q.hits[2].card;
+        let reads = &mut Reads::default();
+        assert_eq!(stand(&q, reads)[0], (0, 2, vec![0, 2]));
+        // At another line now, and this one stays as it was.
+        q.shows = q.hits[1].card;
+        assert_eq!(stand(&q, reads)[0], (0, 2, vec![0, 2]));
+        q.shows = q.hits[0].card;
+        assert_eq!(stand(&q, reads)[0], (0, 0, vec![0, 2]));
+    }
+
+    #[test]
+    fn pages_for_one_thing_keep_their_places_while_more_come() {
+        let hits = ["a", "b", "c"].map(|url| hit(url, 0, Fate::Read));
+        let mut q = asked(&[], hits.into());
+        let reads = &mut Reads::default();
+        let three = stand(&q, reads);
+        assert_eq!(three.len(), LOOSE);
+        q.hits.push(hit("d", 0, Fate::Reading));
+        let four = stand(&q, reads);
+        assert_eq!((four.len(), &four[0].2), (LOOSE, &vec![0, 3]));
+        assert_eq!(four[1..], three[1..]);
+    }
+
+    #[test]
+    fn a_line_grows_along_its_way() {
+        let way = [(0., 0.), (0., 10.), (30., 10.)].map(|(x, y)| Point::new(x, y));
+        assert_eq!(grown(&way, 1.), way.to_vec());
+        assert_eq!(grown(&way, 0.5), vec![way[0], way[1], Point::new(10., 10.)]);
+        assert_eq!(grown(&way, 0.), vec![way[0], way[0]]);
+    }
 }

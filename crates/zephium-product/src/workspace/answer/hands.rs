@@ -22,6 +22,8 @@ pub enum Hand {
         block: u16,
         name: String,
     },
+    /// A line of a list is done, or is open again. It goes by its words.
+    Tick(String),
     /// As it was before the last change.
     Back,
 }
@@ -42,6 +44,9 @@ pub(super) struct Hands {
     /// They settled on it themselves.
     chose: bool,
     before: Vec<Before>,
+    /// The lines of its lists that are done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ticked: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +112,33 @@ impl Answer {
         }
     }
 
+    /// The lines of its lists they ticked off.
+    pub fn ticked(&self) -> &[String] {
+        &self.hands.ticked
+    }
+
+    /// Ticks a line off, or takes that back.
+    fn tick(&mut self, line: &str) -> Result<()> {
+        let ticked = &mut self.hands.ticked;
+        if let Some(at) = ticked.iter().position(|l| l == line) {
+            ticked.remove(at);
+            return Ok(());
+        }
+        let there = self.blocks.iter().any(|b| match &b.part {
+            Part::Written {
+                section: Section::List { items, .. },
+            } => items.iter().any(|words| spoken(words) == line),
+            _ => false,
+        });
+        if !there {
+            return Err(Error::Missing);
+        }
+        ticked.push(line.to_owned());
+        let over = ticked.len().saturating_sub(64);
+        ticked.drain(..over);
+        Ok(())
+    }
+
     pub fn goes_back(&self) -> bool {
         !self.hands.before.is_empty()
     }
@@ -158,6 +190,7 @@ impl Answer {
 
     pub(crate) fn by_hand(&mut self, change: &Hand) -> Result<()> {
         let (id, chose) = match change {
+            Hand::Tick(line) => return self.tick(line),
             Hand::Back => {
                 let was = self.hands.before.pop().ok_or(Error::Missing)?;
                 self.hands.chose = was.chose;
@@ -198,7 +231,7 @@ impl Answer {
                 section.take(name)?;
                 true
             }
-            Hand::Back => true,
+            Hand::Tick(_) | Hand::Back => true,
         };
         if !keeps {
             self.blocks.remove(at);
@@ -414,6 +447,24 @@ mod tests {
             std::iter::once(t.name.clone()).chain(places).collect()
         };
         (pick, things.iter().map(row).collect())
+    }
+
+    #[test]
+    fn a_line_is_ticked_off_and_opened_again() {
+        let mut a = Answer::default();
+        let list = "# Go\n\n## Before you go\n\n- Take the passport\n- Print the ticket";
+        a.write(read(list, &Pages::new(&[], ""))).unwrap();
+        let line = || Hand::Tick("Print the ticket".into());
+        a.by_hand(&line()).unwrap();
+        assert_eq!(a.ticked(), ["Print the ticket"]);
+        assert_eq!(Layout::of(a.blocks(), &[], "").settled(&a).ticked, a.ticked());
+        // It is no change of the words, so nothing is taken back by it.
+        assert!(!a.goes_back());
+        let kept: Answer = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(kept.ticked(), a.ticked());
+        a.by_hand(&line()).unwrap();
+        assert!(a.ticked().is_empty());
+        assert!(a.by_hand(&Hand::Tick("Buy a boat".into())).is_err());
     }
 
     #[test]

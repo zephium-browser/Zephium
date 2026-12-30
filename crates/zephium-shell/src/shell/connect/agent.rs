@@ -1,6 +1,7 @@
 use super::*;
 mod aside;
 mod conversation;
+mod lines;
 pub(super) use aside::Behind;
 pub(in crate::shell) use conversation::words_of;
 mod road;
@@ -79,6 +80,7 @@ pub(in crate::shell) struct Agent {
     stop_after_start: Option<bool>,
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
+    pub(in crate::shell) lines: lines::Lines,
     pub(in crate::shell) done: bool,
     /// What they replied to the answer, which is gone through again with it.
     said: Option<gpui::SharedString>,
@@ -1233,7 +1235,10 @@ impl Shell {
                             host.as_deref()
                                 .and_then(|h| media.site_icon(h).or_else(|| board.icons.bundled(h)))
                         }),
-                    picture: live.and_then(|card| media.picture(card)),
+                    picture: media
+                        .at_line(url)
+                        .or_else(|| live.and_then(|card| media.picture(card))),
+                    at_line: media.at_line(url).is_some(),
                     fate: answer::Fate::Read,
                     open: Some(live.map_or_else(
                         || AnswerIntent::OpenRead(*id, url.clone()),
@@ -1309,6 +1314,10 @@ impl Shell {
             }
             hits
         };
+        let lines = (hits.iter())
+            .filter(|h| h.fate == answer::Fate::Read && !h.found.is_empty())
+            .filter_map(|h| Some((h.card?, h.url.clone(), h.found.clone())));
+        let lines: Vec<_> = lines.collect();
         let missing = hits
             .iter()
             .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
@@ -1338,24 +1347,32 @@ impl Shell {
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             done: agent.done,
         };
-        let first = self.answer_layer.read(cx).question.is_none();
-        // Once the run is at a page, that is what there is to see.
-        if first
-            && !self.canvas.read(cx).touched()
-            && agent.live
-            && agent.shown.is_none()
-            && agent.of_pages.is_empty()
-            && self.place == Place::Canvas
-        {
-            let at = question.at;
-            self.face_question(at, cx);
-        }
+        // Close to the question first, and back once when its pages come.
+        let alone = |this: &Self, cx: &gpui::App| {
+            let layer = this.answer_layer.read(cx);
+            layer.question.is_some().then(|| layer.asked_alone().is_some())
+        };
+        let (was, at) = (alone(self, cx), question.at);
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
             l.set_reader(reader);
             l.set_question(Some(question), cx)
         });
+        // Once the run is at a page, that is what there is to see.
+        if was != alone(self, cx)
+            && was != Some(false)
+            && !self.canvas.read(cx).touched()
+            && self.answer_layer.read(cx).doc.is_none()
+            && self.place == Place::Canvas
+            && {
+                let agent = &self.connected.agent;
+                agent.live && agent.shown.is_none() && agent.of_pages.is_empty()
+            }
+        {
+            self.face_question(at, cx);
+        }
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
+        self.go_to_lines(lines, w, cx);
         self.ask_icons(missing);
         if changed {
             self.mark_pages(key, cx);
@@ -1763,9 +1780,17 @@ impl Shell {
             Some(core::Part::Plan { items, .. }) => items.iter().map(|i| i.text.clone()).collect(),
             Some(core::Part::Written {
                 section: core::Section::List { items, .. },
-            }) => items.iter().map(|words| core::spoken(words)).collect(),
+            }) => {
+                // What is done already is nothing to keep.
+                let done = doc.answer.ticked();
+                let lines = items.iter().map(|words| core::spoken(words));
+                lines.filter(|line| !done.contains(line)).collect()
+            }
             _ => return,
         };
+        if items.is_empty() {
+            return;
+        }
         let remaining = std::rc::Rc::new(std::cell::Cell::new(items.len().min(16)));
         for item in items.iter().take(16) {
             let remaining = remaining.clone();

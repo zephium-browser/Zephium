@@ -76,13 +76,18 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         if let (Some(url), Some(picture)) = (&url, &picture) {
             looks.push((url.clone(), picture.clone()));
         }
+        // The page as it was at the line that was taken from it.
+        let line = read(&format!("{}.line", i + 1)).ok();
+        let line = line.and_then(|bytes| media::decode(&bytes, 960));
+        let at_line = line.is_some();
         if let Some(url) = &url {
             hits.push(Hit {
                 url: url.clone(),
                 title: title.clone(),
                 site: site.clone(),
                 icon: icon.clone(),
-                picture: picture.clone(),
+                picture: line.map(Arc::new).or_else(|| picture.clone()),
+                at_line,
                 fate: Fate::Read,
                 ..Default::default()
             });

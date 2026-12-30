@@ -432,6 +432,8 @@ pub struct Hit {
     pub icon: Option<Arc<RenderImage>>,
     /// What it looks like, where it is open on the canvas.
     pub picture: Option<Arc<RenderImage>>,
+    /// That is the page at the line that was taken from it.
+    pub at_line: bool,
     pub fate: Fate,
 }
 

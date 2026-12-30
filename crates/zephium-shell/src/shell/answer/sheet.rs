@@ -28,7 +28,7 @@ pub(super) const WIDTH: f32 = super::stands::BROAD + super::stands::way::WHOLE;
 const AIR: f32 = 64.;
 /// So much smaller the pages and the answer may be to be seen together, and
 /// how wide an answer is that needs no more.
-pub(super) const BOTH_SEEN: f32 = 0.9;
+const BOTH_SEEN: f32 = 0.9;
 const ENOUGH: f32 = 880.;
 /// Where lines from open pages reach the sheet, and how far off they end.
 const LEVEL: f32 = 38.;
@@ -153,7 +153,10 @@ pub(super) fn room(view: f32, before: Option<f32>) -> f32 {
 /// How large an answer will be, before it has been drawn.
 pub(super) fn guess(view: &AnswerView) -> Point {
     let parts: f32 = view.blocks.iter().map(|b| high(&b.part)).sum();
-    Point::new(wide(view), 130. + parts)
+    match &view.stands {
+        Some(layout) => Point::new(super::stands::guess(layout), (130. + parts).min(720.)),
+        None => Point::new(wide(view), 130. + parts),
+    }
 }
 
 impl Part {
@@ -381,7 +384,8 @@ impl AnswerLayer {
             .absolute()
             .left(px(at.origin.x))
             .top(px(at.origin.y))
-            .w(s.at(width))
+            // What stands on the canvas itself is as wide as all of it.
+            .when(!bare, |el| el.w(s.at(width)))
             .children(clear)
             .child(sheet)
             .child(probe)
@@ -406,7 +410,10 @@ impl AnswerLayer {
                 // Words break a little differently on the way to another
                 // nearness.
                 let is_still = measured_at.replace(s.0) == s.0;
-                if is_still && was.is_none_or(|was| (was.y - size.y).abs() > 1.) {
+                if is_still && was.is_none_or(|was| {
+                    let off = was - size;
+                    off.x.abs().max(off.y.abs()) > 1.
+                }) {
                     // Whoever keeps it in view hears how high it came out.
                     cx.defer(move |cx| {
                         let _ = layer.update(cx, |_, cx| cx.notify());

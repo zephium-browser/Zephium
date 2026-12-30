@@ -825,9 +825,16 @@ impl Form {
         self.figures = (0..sheet.figures.len()).filter(counts).collect();
         // A sentence says what somebody does not know yet. Of a film the line
         // of facts and the figures do.
-        let own = self.own.and_then(|own| sheet.pages[own].text.clone());
-        let words = sheet.words.clone().or(own);
-        self.words = words.filter(|_| self.sort.is_one());
+        let own = self.own.and_then(|own| sheet.pages[own].text.as_ref());
+        self.words = (sheet.words.as_ref().into_iter())
+            .chain(own)
+            // A house speaks to a country in its own language. Then what an
+            // encyclopedia says of it is read, or the line over it is enough.
+            .chain(sheet.pages.iter().filter(|p| p.is_known_there()).filter_map(|p| p.text.as_ref()))
+            .find(|words| !crate::tongue::is_foreign(words, &sheet.language))
+            .or_else(|| sheet.words.as_ref().or(own).filter(|_| sheet.about.is_none()))
+            .filter(|_| self.sort.is_one())
+            .cloned();
         let has_age = sheet.facts.iter().any(|(_, value)| value.contains("(age"));
         let is_told = |name: &str| match self.sort {
             Sort::Person if has_age && name == "Age" => true,

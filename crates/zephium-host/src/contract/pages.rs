@@ -60,6 +60,14 @@ impl From<Vec<u8>> for PictureBytes {
     }
 }
 
+/// A page with words marked on it.
+pub struct AtLine {
+    pub picture: Vec<u8>,
+    /// How wide and high the page is in view, and the left, top, right and
+    /// bottom of the words in that.
+    pub place: [u32; 6],
+}
+
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
@@ -1779,6 +1787,59 @@ impl Window {
                 let _ = send.send(data);
             }),
         );
+        Some(recv)
+    }
+
+    /// Goes to these words on a page that is on screen and marks them there for
+    /// a moment. Says whether they stand on it.
+    pub fn show_line(
+        &self,
+        main: &MainThread,
+        id: CardId,
+        words: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let (item, nav) = self.on_screen(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        let spot = [String::new(), words, String::new()];
+        main.engine
+            .page_mark_spot(item, nav.into_raw(), spot, move |found| {
+                let _ = send.send(found);
+            });
+        Some(recv)
+    }
+
+    /// All that page shows now, and where in it the words stand that
+    /// [`Self::show_line`] marked. None once something lies over them.
+    pub fn at_line(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<AtLine>>> {
+        let (item, nav) = self.on_screen(main, id)?;
+        let page = main.resident(id)?;
+        let target = TabPreviewTarget {
+            scroll_y: 0,
+            window: page.stage,
+            id: item,
+            url: page.url.clone(),
+            navigation: Some(nav),
+            timing: TabPreviewTiming::BeforeLayout,
+        };
+        let engine = main.engine.clone();
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_mark_place(item, nav.into_raw(), move |place| {
+                let Some(place) = place else {
+                    let _ = send.send(None);
+                    return;
+                };
+                engine.capture_screen_page(
+                    target,
+                    Box::new(move |bytes| {
+                        let _ = send.send(bytes.map(|picture| AtLine { picture, place }));
+                    }),
+                );
+            });
         Some(recv)
     }
 

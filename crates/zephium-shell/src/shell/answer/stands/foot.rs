@@ -112,6 +112,14 @@ impl AnswerLayer {
             })
     }
 
+    /// Whether something stands at the end of it: how it went on from here,
+    /// how it ended, or the way on.
+    pub(super) fn has_foot(&self, on: On, live: bool) -> bool {
+        let state = self.question.as_ref().and_then(|q| self.state(q, on.sight));
+        let done = on.doc.next.is_none() || on.doc.said.is_some();
+        self.followed.is_some() || live && (state.is_some() || done)
+    }
+
     pub(super) fn foot_of(
         &mut self,
         cards: Option<Vec<Leaf>>,
@@ -163,7 +171,11 @@ impl AnswerLayer {
         }
         let way = self.way_open(on, cx);
         div()
-            .pt(s.at(if lined { NEAR } else { APART }))
+            .pt(s.at(match lined {
+                _ if on.apart => 0.,
+                true => NEAR,
+                false => APART,
+            }))
             .flex()
             .flex_col()
             .children(rests)

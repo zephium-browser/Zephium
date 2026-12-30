@@ -73,13 +73,21 @@ impl Shell {
             Some(source) => source.field_target(words),
             None => zephium_core::navigation::classify(words),
         }?;
+        use zephium_search::form::Grow;
+        // All images of a thing stand beside what else was found of it.
+        let wants = zephium_search::wants(words).filter(|_| self.maps_enabled());
+        let (sign, name) = match wants {
+            Some(Grow::Images) => (Sign::Picture, "Search images"),
+            Some(_) => (Sign::Video, "Search videos"),
+            None => (Sign::Search, "Search the web"),
+        };
         Some(Row {
             pick: Pick::Search {
                 url: url.into(),
                 words: words.to_owned(),
             },
-            lead: Lead::Sign(Sign::Search),
-            name: "Search the web".into(),
+            lead: Lead::Sign(sign),
+            name: name.into(),
             detail: words.to_owned().into(),
             tag: None,
         })

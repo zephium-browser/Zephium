@@ -163,6 +163,10 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
 /// What all of its pictures are asked for by. A name that something else has
 /// too would bring the pictures of that.
 pub fn pictures_of(request: &Request, sort: crate::form::Sort) -> String {
+    // Whoever says so already says it well.
+    if crate::wants(&request.query).is_some() {
+        return request.query.clone();
+    }
     match sort {
         crate::form::Sort::App => format!("{} app", request.query),
         crate::form::Sort::Game => format!("{} game", request.query),

@@ -76,6 +76,30 @@ fn room_left(said: &str, most: &str) -> Option<(f32, String)> {
     Some(((is / all) as f32, says))
 }
 
+/// How far a number goes on. Thousands are set apart by a space where many
+/// people live: "1 299,00 zł".
+fn figures(words: &str) -> usize {
+    let plain = |s: &str| {
+        s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+            .unwrap_or(s.len())
+    };
+    let mut end = plain(words);
+    let short = (1..=3).contains(&end) && words[..end].chars().all(|c| c.is_ascii_digit());
+    while short {
+        let rest = &words[end..];
+        let Some(air) = rest.chars().next().filter(|c| c.is_whitespace()) else {
+            break;
+        };
+        let next = &rest[air.len_utf8()..];
+        let three = next.bytes().take_while(u8::is_ascii_digit).count() == 3;
+        if !three {
+            break;
+        }
+        end += air.len_utf8() + plain(next);
+    }
+    end
+}
+
 /// An amount and what it is an amount of: "100,000 events", "$9".
 fn measured(words: &str) -> Option<(f64, String)> {
     let words = words.trim().trim_start_matches(['~', '≈']).trim_start();
@@ -87,9 +111,7 @@ fn measured(words: &str) -> Option<(f64, String)> {
     if said > 1 || before.chars().count() > 10 || before.contains(['-', '−']) {
         return None;
     }
-    let digits = words[from..]
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
-        .map_or(words.len(), |n| from + n);
+    let digits = from + figures(&words[from..]);
     let number = words[from..digits].trim_end_matches(['.', ',']);
     let point = point(number);
     let whole: String = number
@@ -98,6 +120,13 @@ fn measured(words: &str) -> Option<(f64, String)> {
         .map(|(_, c)| if c.is_ascii_digit() { c } else { '.' })
         .collect();
     let mut after = words[digits..].trim_start_matches(|c: char| c == '-' || c.is_whitespace());
+    // "9.0/10" is so much of ten.
+    if let Some(of) = after.strip_prefix('/').map(str::trim)
+        && !of.is_empty()
+        && of.chars().all(|c| c.is_ascii_digit())
+    {
+        return Some((whole.parse().ok()?, format!("/{of}")));
+    }
     let word = |of: &str| -> usize {
         of.find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | '.' | '/'))
             .unwrap_or(of.len())
@@ -134,6 +163,9 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
     // A share has a whole of its own.
     let most = match first {
         Some((_, unit)) if unit == "%" => most.max(100.),
+        Some((_, unit)) if unit.starts_with('/') => {
+            unit[1..].parse().ok().filter(|of| *of >= most).unwrap_or(most)
+        }
         _ => most,
     };
     let several = amounts.iter().flatten().count() > 1;
@@ -265,7 +297,8 @@ impl AnswerLayer {
         else {
             return div().into_any_element();
         };
-        let explains = drawn.and_then(|id| on.doc.blocks.iter().find(|b| b.id == id));
+        let explains = drawn.filter(|_| !on.apart);
+        let explains = explains.and_then(|id| on.doc.blocks.iter().find(|b| b.id == id));
         let (sight, s) = (on.sight, on.sight.scale);
         let taken = (*pick, layout.chosen);
         let held = match each {
@@ -346,7 +379,18 @@ impl AnswerLayer {
             let by = measures.iter().find(|m| m.what == *label);
             by.map(|m| m.by.clone())
         };
-        let by: Vec<Option<By>> = labels.iter().map(by).collect();
+        // So much of ten, or of five, says itself that more is better.
+        let marked = |said: &Vec<String>| {
+            let mut there = said.iter().filter(|s| !s.is_empty()).peekable();
+            there.peek().is_some()
+                && there.all(|s| measured(s).is_some_and(|(_, unit)| unit.starts_with('/')))
+        };
+        let by: Vec<Option<By>> = labels
+            .iter()
+            .map(by)
+            .zip(&said)
+            .map(|(by, said)| by.or_else(|| marked(said).then_some(By::More)))
+            .collect();
         let drawn = measured_row(&said, &by, open);
         let grown = if open { 0. } else { self.came(("bars", table)) };
         let still = self.settled;
@@ -732,6 +776,19 @@ pub(super) fn key_of(i: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thousands_and_marks_are_read_as_people_write_them() {
+        let of = |words: &str| measured(words).map(|(n, unit)| (n, unit));
+        assert_eq!(of("1 299,00 zł"), Some((1299., "zł".into())));
+        assert_eq!(of("1\u{a0}247 zł"), Some((1247., "zł".into())));
+        assert_eq!(of("2 100 events").map(|a| a.0), Some(2100.));
+        assert_eq!(of("4 12 days"), None);
+        assert_eq!(of("9.0/10"), Some((9., "/10".into())));
+        assert_eq!(of("8.5 / 10"), Some((8.5, "/10".into())));
+        let said = ["9.0/10".to_owned(), "8.0/10".to_owned()];
+        assert_eq!(shares(&said), [Some(0.9), Some(0.8)]);
+    }
 
     #[test]
     fn what_stands_behind_a_name_is_whole() {

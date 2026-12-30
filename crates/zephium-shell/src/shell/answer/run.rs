@@ -277,16 +277,35 @@ impl Shell {
         self.come_to(Asked::Answer, None, cx);
     }
 
-    /// The view at a question, with the room its pages will need. So it can
-    /// stay as it is until there is an answer.
+    /// The view at a question. It stands close while there is nothing but the
+    /// question, and goes back once for all the room its pages will need. So
+    /// it can stay as it is from there until there is an answer.
     pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
         const LEAST: f32 = 0.8;
-        let stand = Stand {
-            whole: AnswerLayer::way_ahead(at),
-            least: LEAST,
-            ends: false,
+        /// So much nearer a question alone is.
+        const NEAR: f32 = 1.2;
+        let layer = self.answer_layer.read(cx);
+        let area = self.area();
+        let to = match layer.asked_alone() {
+            Some(asked) => {
+                let room = area.free.size.scaled(1. / NEAR);
+                let over = Point::new(
+                    ((room.x - asked.size.x) / 2.).max(0.),
+                    (room.y * ABOVE).max(0.),
+                );
+                let off = (area.view.center() - area.free.origin).scaled(1. / NEAR);
+                Camera::new(asked.origin - over + off, NEAR)
+            }
+            None => {
+                let ahead = AnswerLayer::way_ahead(at);
+                let stand = Stand {
+                    whole: (layer.way()).map_or(ahead, |way| crate::model::union(ahead, way)),
+                    least: LEAST,
+                    ends: false,
+                };
+                stand.view(area, |left| (left * ABOVE).min(OPEN))
+            }
         };
-        let to = stand.view(self.area(), |left| (left * ABOVE).min(OPEN));
         self.followed = None;
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
@@ -310,28 +329,39 @@ impl Shell {
     pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
+        /// No smaller than this, or it could not be read.
+        const READS: f32 = 0.68;
         let (area, layer) = (self.area(), self.answer_layer.read(cx));
-        let before = layer.before_it();
-        let both = before.map(|before| {
-            let both = crate::model::union(before, answer);
-            let seen = area.free.size.x / both.size.x >= sheet::BOTH_SEEN - 0.01;
-            let lines = stands::way::ON;
-            match seen {
-                true => both,
-                false => Rect::new(
-                    answer.origin.x - lines,
-                    answer.origin.y,
-                    answer.size.x + lines,
-                    answer.size.y,
-                ),
+        let seen = area.free.size.x / READS;
+        let whole = match layer.before_it() {
+            Some(before) => {
+                let both = crate::model::union(before, answer);
+                let lines = stands::way::ON / 2.;
+                match both.size.x <= seen {
+                    true => both,
+                    // From the lines that lead to it, as far as one can read.
+                    false => Rect::new(
+                        answer.origin.x - lines,
+                        answer.origin.y,
+                        layer.whole_in(seen - lines) + lines,
+                        answer.size.y,
+                    ),
+                }
             }
-        });
-        let whole = both.unwrap_or(answer);
+            None => Rect {
+                size: Point::new(layer.whole_in(seen), answer.size.y),
+                ..answer
+            },
+        };
         let stand = Stand {
             whole,
             // A little smaller where all of it fits then, once its height is
             // known and no guess.
-            least: if layer.is_measured() { LEAST } else { 1. },
+            least: match layer.is_measured() {
+                true if layer.is_spread() => (READS * whole.size.x / area.free.size.x).min(LEAST),
+                true => LEAST,
+                false => 1.,
+            },
             // What they said to it stands at its end.
             ends: layer.has_reply(),
         };
@@ -356,7 +386,8 @@ impl Shell {
         };
         let now = self.canvas.read(cx).camera();
         let high = answer.size.y.min(200.);
-        let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+        let wide = self.answer_layer.read(cx).first_wide();
+        let says = Rect::new(answer.origin.x, answer.origin.y, wide, high);
         self.place == crate::shell::Place::Canvas
             && now.zoom() >= 0.5
             && crate::shell::camera::shows(now, says, self.area())

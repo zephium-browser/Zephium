@@ -15,7 +15,7 @@ mod names;
 mod pair;
 mod seen;
 
-pub use alike::{alike, beyond, thing_name};
+pub use alike::{alike, beyond, thing_name, wants};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
 pub use brought::Brought;
@@ -208,6 +208,11 @@ impl Page {
             by => format!("{value} ({})", good::many(*by)),
         })
     }
+
+    /// It is where one looks up what something is.
+    pub(crate) fn is_known_there(&self) -> bool {
+        names::is_book(&self.site)
+    }
 }
 
 /// A way straight into a part of the place that was searched for.
@@ -268,6 +273,8 @@ pub struct Sheet {
     pub about: Option<String>,
     /// A few lines more, in the words of its own page.
     pub words: Option<String>,
+    /// What the person who asked reads.
+    pub language: String,
     /// Where it is at home.
     pub home: Option<Url>,
     pub figures: Vec<Figure>,
@@ -425,6 +432,7 @@ impl Sheet {
         let mut sheet = Self {
             name: crate::search_name(query, ""),
             note,
+            language: subject.request().language.clone(),
             ..Self::default()
         };
         sheet.read_answers(subject.answers());

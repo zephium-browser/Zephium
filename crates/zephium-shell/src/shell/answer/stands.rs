@@ -15,6 +15,7 @@ use super::layer::{eased, AnswerLayer, Sight};
 use super::*;
 use gpui::canvas;
 
+mod beside;
 mod by;
 mod choice;
 pub(super) mod comes;
@@ -38,10 +39,11 @@ use glide::Glide;
 pub(super) use lines::Tables;
 pub(super) use renewed::Renewed;
 
-/// As wide as it stands where there is room, and from where on its things
-/// stand side by side.
+/// As wide as the first part of it stands where there is room, and where it
+/// has more in it, and from where on its things stand side by side.
+const OPENS: f32 = 700.;
 pub(in crate::shell) const BROAD: f32 = 1108.;
-pub(super) const BOTH: f32 = 720.;
+pub(super) const BOTH: f32 = 680.;
 /// Words are read in lines no longer than this.
 const LINE: f32 = 800.;
 /// Between its regions, and between things of one kind.
@@ -68,6 +70,8 @@ struct On<'a> {
     led: bool,
     /// What was asked and the pages read for it stand at its left.
     way: bool,
+    /// What it says beyond its first part stands at the right of that.
+    apart: bool,
 }
 
 impl On<'_> {
@@ -77,6 +81,15 @@ impl On<'_> {
     /// It is still at work on what stands there.
     fn open(&self) -> bool {
         self.doc.stands.as_ref().is_some_and(|layout| layout.open)
+    }
+    /// Its words are all there is of it, and stay as they were written.
+    fn told(&self) -> bool {
+        self.doc.stands.as_ref().is_some_and(|layout| {
+            matches!(
+                layout.stands,
+                Stands::Page | Stands::Coming | Stands::Said | Stands::Note { .. }
+            )
+        })
     }
     fn wide(self, width: f32) -> Self {
         Self { width, ..self }
@@ -94,8 +107,27 @@ pub(in crate::shell) fn stands_as(layout: Layout) -> Option<Arc<Layout>> {
 pub(super) fn wide(layout: &Layout) -> f32 {
     match layout.stands {
         Stands::Fact(_) | Stands::Said => fact::NARROW,
+        Stands::Choice { ref things, .. } if things.len() > 3 => BROAD,
+        Stands::Coming
+        | Stands::Page
+        | Stands::Choice { .. }
+        | Stands::Days { .. }
+        | Stands::Waits { .. }
+        | Stands::Note { .. } => OPENS,
         _ => BROAD,
     }
+}
+
+/// How wide all of it is, before it has been drawn.
+pub(super) fn guess(layout: &Layout) -> f32 {
+    let days = match &layout.stands {
+        Stands::Days { days, .. } => days.len() as f32,
+        Stands::Fact(_) | Stands::Said => return wide(layout),
+        _ => 0.,
+    };
+    let more = !layout.rest.is_empty() || !beside::brief(&layout.words).1.is_empty();
+    let own = days + if more { 1. } else { 0. };
+    wide(layout) + (beside::PLACE + beside::BETWEEN) * own
 }
 
 /// What a thing is known by from one frame to the next.
@@ -224,6 +256,7 @@ impl AnswerLayer {
             free: false,
             led,
             way: false,
+            apart: false,
         };
         self.stand(layout, on, cx).into_any_element()
     }
@@ -248,6 +281,8 @@ impl AnswerLayer {
             free: true,
             led: false,
             way: self.question.is_some(),
+            apart: layout.head.is_some()
+                && !matches!(layout.stands, Stands::Fact(_) | Stands::Said),
         };
         let small = self.later(layout, on);
         // What they moved stands last, and what it changes right under it.
@@ -257,6 +292,9 @@ impl AnswerLayer {
             let again = div().w(wide).child(again);
             div().pt(sight.scale.at(NEAR)).child(again)
         });
+        if on.apart {
+            return self.composed_apart(layout, on, (small, again), window, cx);
+        }
         let foot = match layout.stands {
             Stands::Coming => div().into_any_element(),
             Stands::Fact(_) | Stands::Said => {
@@ -273,24 +311,151 @@ impl AnswerLayer {
             .into_any_element()
     }
 
-    /// What it comes to, its things, and what is said after them.
-    fn stand(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
+    /// What it comes to, with the first of its things under it and all else
+    /// beside it, at the right.
+    fn composed_apart(
+        &mut self,
+        layout: &Layout,
+        on: On,
+        (small, again): (Option<Vec<foot::Leaf>>, Option<Div>),
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let s = on.sight.scale;
-        let road = on
-            .doc
-            .road
-            .clone()
-            .filter(|_| !matches!(layout.stands, Stands::Coming));
-        let choice = matches!(layout.stands, Stands::Choice { .. });
-        let shown = (layout.rest.iter().copied())
+        let (head, main) = self.head_and_main(layout, on, cx);
+        let ids = match layout.stands {
+            Stands::Coming | Stands::Page => &layout.plain,
+            _ => &layout.rest,
+        };
+        let road = on.doc.road.clone();
+        let road = road.filter(|_| !matches!(layout.stands, Stands::Coming));
+        let shown = (ids.iter().copied())
             .find_map(|id| Some((id, picture_of(on.doc, id)?)))
-            .filter(|_| choice);
-        // The steps stand beside a picture of what they lead to, where both
-        // have their room. It is as high as they are, so one alone is too low.
-        let abreast = shown.is_some()
-            && on.width >= super::road::ABREAST
-            && road.as_ref().is_some_and(|road| road.legs.len() > 1);
-        let (head, main) = match &layout.stands {
+            .filter(|_| road.is_some());
+        let mut ids: Vec<u16> = ids.clone();
+        ids.retain(|id| shown.as_ref().is_none_or(|(shown, _)| shown != id));
+        // With nothing else to hold against each other, what comes first under
+        // the words stands there too, and so do the steps to take.
+        let led = match layout.stands {
+            Stands::Coming | Stands::Page => beside::led(on.doc, &ids),
+            _ => 0,
+        };
+        let rest = ids.split_off(led);
+        let under = match &layout.stands {
+            Stands::Days { days, .. } => Some(self.days_under(days, on, cx)),
+            _ => self.others(&ids, false, on, cx).map(Div::into_any_element),
+        };
+        let mut all = Vec::new();
+        let mut steps = None;
+        if let Some(road) = &road {
+            let width = match main.is_some() || under.is_some() {
+                true => beside::STEPS,
+                false => super::road::alone(on.width),
+            };
+            let drawn = self.steps((on.doc.card, road), shown.map(|s| s.1), on.wide(width), cx);
+            match main.is_some() || under.is_some() {
+                true => all.extend(drawn),
+                false => steps = Some(drawn),
+            }
+        }
+        let mut beyond = self.beyond(layout, &rest, on, cx);
+        // The steps, and what to do next, stand with what there is to see and
+        // to do, and before what is only said.
+        let said = match on.told() {
+            true => beyond.len(),
+            false => (beyond.iter().position(|own| own.said)).unwrap_or(beyond.len()),
+        };
+        let mut next = said + all.len();
+        beyond.splice(said..said, all);
+        if next == 0 {
+            next = beyond.len();
+        }
+        let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
+        // The way on stands under what it goes on from, unless that is as
+        // high as the window already.
+        let high = matches!(layout.stands, Stands::Days { .. } | Stands::Note { .. });
+        let mut foot = None;
+        if self.has_foot(on, window.is_some()) {
+            let beside = high && !beyond.is_empty();
+            let wide = if beside { beside::PLACE } else { on.width };
+            let drawn = self.foot_of(small, on.wide(wide), window, cx);
+            match beside {
+                false => foot = Some(drawn),
+                true => beyond.insert(
+                    next,
+                    beside::Own {
+                        key: key("own-foot"),
+                        wide,
+                        least: 150.,
+                        said: false,
+                        name: None,
+                        line: None,
+                        part: self.came("own-foot"),
+                        drawn,
+                    },
+                ),
+            }
+        }
+        let by = (!on.way).then(|| self.based(layout, on, cx)).flatten();
+        let first = div()
+            .relative()
+            .flex_none()
+            .w(s.at(on.width))
+            .flex()
+            .flex_col()
+            .child(head)
+            .children(main.map(below))
+            .children(under.map(below))
+            .children(by.map(|el| div().pt(s.at(16.)).child(el)))
+            .children(again)
+            .children(
+                steps
+                    .into_iter()
+                    .flatten()
+                    .map(|own| below(own.drawn)),
+            )
+            .children(foot.map(below));
+        if beyond.is_empty() {
+            self.ends.borrow_mut().clear();
+            return first.into_any_element();
+        }
+        let name = layout.head.clone().unwrap_or_default();
+        let step = if on.both() {
+            text::display()
+        } else {
+            text::heading()
+        };
+        let long = self.even(&name, step, on.width, 4, cx);
+        let long = zephium_ui::parts::found::width(&name, step, cx).min(long);
+        let beside = beside::Beside {
+            all: beyond,
+            from: on.width - long + beside::BETWEEN - 16.,
+            level: f32::from(step.line) / 2.,
+            ink: on.sight.ink(false),
+            spots: self.spots.clone(),
+            sight: on.sight.frame(),
+            still: on.sight.look.reduce_motion || self.settled,
+            ends: self.ends.clone(),
+            before: on.width + beside::BETWEEN,
+            scale: s,
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap(s.at(beside::BETWEEN))
+            .child(first)
+            .child(beside)
+            .into_any_element()
+    }
+
+    /// What it comes to, and the things it holds up for that.
+    fn head_and_main(
+        &mut self,
+        layout: &Layout,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        match &layout.stands {
             Stands::Work { .. } => {
                 let (head, main) = self.see(layout, on, cx);
                 (head, Some(main))
@@ -313,6 +478,10 @@ impl AnswerLayer {
                 let main = self.parts(parts, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
+            Stands::Days { days, costs } if on.apart => {
+                let main = self.days_led((days, costs.as_ref()), on, cx);
+                (self.verdict(layout, on, cx), main)
+            }
             Stands::Days { days, costs } => {
                 let main = self.days((days, costs.as_ref()), on, cx);
                 (self.verdict(layout, on, cx), Some(main))
@@ -327,7 +496,27 @@ impl AnswerLayer {
             },
             Stands::Said => (self.sentence(&layout.words, on, cx), None),
             Stands::Coming | Stands::Page => (self.verdict(layout, on, cx), None),
-        };
+        }
+    }
+
+    /// What it comes to, its things, and what is said after them.
+    fn stand(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
+        let s = on.sight.scale;
+        let road = on
+            .doc
+            .road
+            .clone()
+            .filter(|_| !matches!(layout.stands, Stands::Coming));
+        let choice = matches!(layout.stands, Stands::Choice { .. });
+        let shown = (layout.rest.iter().copied())
+            .find_map(|id| Some((id, picture_of(on.doc, id)?)))
+            .filter(|_| choice);
+        // The steps stand beside a picture of what they lead to, where both
+        // have their room. It is as high as they are, so one alone is too low.
+        let abreast = shown.is_some()
+            && on.width >= super::road::ABREAST
+            && road.as_ref().is_some_and(|road| road.legs.len() > 1);
+        let (head, main) = self.head_and_main(layout, on, cx);
         let (below, after) = match layout.stands {
             Stands::Coming | Stands::Page => (&layout.plain, false),
             _ => (&layout.rest, true),
@@ -529,7 +718,9 @@ impl AnswerLayer {
 
     /// The words that carry it.
     fn told(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Option<Div> {
-        let (s, words) = (on.sight.scale, &layout.words);
+        let s = on.sight.scale;
+        let brief = on.apart.then(|| beside::brief(&layout.words).0);
+        let words = brief.as_ref().unwrap_or(&layout.words);
         if words.is_empty() {
             return None;
         }
@@ -557,12 +748,14 @@ impl AnswerLayer {
                 open: self.follows(cx),
                 scale: s,
             };
-            told.push(match super::written::of_block(on.doc, words) {
+            // It is written over as a whole, though it goes on beside this.
+            let whole = &layout.words[i];
+            told.push(match super::written::of_block(on.doc, whole) {
                 Some(block) => {
                     let place = Where {
                         block,
                         at: Spot::All,
-                        words: spoken(words),
+                        words: spoken(whole),
                     };
                     self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx)
                 }

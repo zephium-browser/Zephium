@@ -68,6 +68,8 @@ pub struct AnswerLayer {
     /// Site icons tuned to the appearance they are drawn on.
     pub(super) icons: crate::shell::icons::Icons,
     pub(super) looks: Looks,
+    /// How far to the right each column beside its first part reaches.
+    pub(super) ends: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
     /// The size of the way that leads to it.
@@ -332,6 +334,7 @@ impl AnswerLayer {
             icons: Default::default(),
             looks: Default::default(),
             extent: Default::default(),
+            ends: Default::default(),
             way_extent: Default::default(),
             way_measured: Default::default(),
             measured_at: Default::default(),
@@ -427,6 +430,7 @@ impl AnswerLayer {
                 came: std::mem::take(&mut self.came),
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
+                ends: std::mem::take(&mut self.ends),
                 way_extent: std::mem::take(&mut self.way_extent),
                 reads: std::mem::take(&mut self.reads),
                 landed: std::mem::take(&mut self.landed),
@@ -707,7 +711,33 @@ impl AnswerLayer {
         // On its way to another width it already counts as that wide, and the
         // last frame may have caught it there.
         let wide = super::sheet::wide(view).min(self.room);
-        Some(Rect::new(at.x, at.y, wide, size.y))
+        // What stands beside its first part is there as well.
+        let all = match view.stands {
+            Some(_) => wide.max(size.x),
+            None => wide,
+        };
+        Some(Rect::new(at.x, at.y, all, size.y))
+    }
+
+    /// How wide its first part is.
+    pub(in crate::shell) fn first_wide(&self) -> f32 {
+        let first = self.doc.as_ref().map(|(view, _)| super::sheet::wide(view));
+        first.map_or(0., |wide| wide.min(self.room))
+    }
+
+    /// How much of it can be seen in this width without cutting a column. The
+    /// first part always is.
+    pub(in crate::shell) fn whole_in(&self, room: f32) -> f32 {
+        let first = self.first_wide();
+        let ends = self.ends.borrow();
+        let seen = ends.iter().copied().filter(|end| *end <= room);
+        seen.fold(first, f32::max)
+    }
+
+    /// Whether something stands beside its first part.
+    pub(in crate::shell) fn is_spread(&self) -> bool {
+        let first = self.first_wide();
+        self.extent.get().is_some_and(|all| all.x > first + 1.)
     }
 
     /// Remembers where rows and bars were, so they travel to where they go,

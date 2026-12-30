@@ -11,7 +11,7 @@ use super::{fit, high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::{edge_layer, focus_ring, Outline, Reach, Relief};
 use crate::parts::card::{self, pane_edge};
 use crate::parts::{RunMark, RunState, Turning};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth, Step};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth, Look, Step};
 
 /// A page as it lies on the canvas: the line with its name, and what it looks
 /// like under that where there is a picture.
@@ -70,6 +70,7 @@ impl RenderOnce for PageSeen {
                     corner: card::pane_corner(),
                     scale: s,
                 };
+                let still = still.filled();
                 let edge = edge.absolute().top_0().left_0().size_full();
                 Some(
                     div()
@@ -102,6 +103,10 @@ impl RenderOnce for PageSeen {
             true => look.tone.overlay,
             false => look.tone.raised,
         };
+        // With nothing to be seen of it, its mark and its name are enough.
+        let Some(pane) = pane else {
+            return place.child(head).when(self.over, |el| el.bg(look.fill.quiet));
+        };
         place
             .bg(ground)
             .shadow(look.shadow(Depth::Control))
@@ -109,7 +114,7 @@ impl RenderOnce for PageSeen {
             .flex_col()
             .overflow_hidden()
             .child(head)
-            .children(pane)
+            .child(pane)
             .child(edge_layer(corner, look.edge(Relief::Raised, Reach::Panel)))
     }
 }
@@ -122,6 +127,8 @@ pub struct Taken {
     pub wide: f32,
     /// How far the pen has come. At nought nothing is taken yet.
     pub drawn: f32,
+    /// How far above the words the page ends they are from.
+    pub hangs: f32,
     pub scale: Scale,
 }
 
@@ -131,8 +138,18 @@ impl Taken {
     /// a letter.
     const PAST: f32 = 3.;
     const PEN: f32 = 1.4;
+    /// In the dark a marker is mud. There a line comes down from the page
+    /// beside the words: so far before them, as strong and as wide as this.
+    const BESIDE: f32 = 12.;
+    const STRONG: f32 = 0.75;
+    const LINE: f32 = 2.;
+
+    fn room(look: &Look) -> f32 {
+        if look.is_dark() { Self::BESIDE } else { 0. }
+    }
 
     pub fn height(words: &SharedString, wide: f32, most: usize, cx: &App) -> f32 {
+        let wide = wide - Self::room(&cx.look());
         let words = fit(words, Self::STEP(), wide, most, cx);
         high(Self::STEP(), lines(&words, Self::STEP(), wide, most, cx))
     }
@@ -184,7 +201,8 @@ impl RenderOnce for Taken {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let (s, step, most) = (self.scale, Self::STEP(), self.lines);
-        let words = fit(&self.words, step, self.wide, most, cx);
+        let room = Self::room(&look);
+        let words = fit(&self.words, step, self.wide - room, most, cx);
         let (drawn, marked): (f32, Hsla) = (self.drawn, look.taken);
         let ink = match drawn > 0. {
             true => look.ink.primary,
@@ -212,6 +230,25 @@ impl RenderOnce for Taken {
                 }
             },
         );
+        if room > 0. {
+            let hangs = s.at(self.hangs);
+            let line = canvas(
+                |_, _, _| (),
+                move |at, _, window, _| {
+                    let high = (at.size.height + hangs) * drawn.clamp(0., 1.);
+                    let wide = s.at(Self::LINE);
+                    let line = Bounds::new(at.origin - point(px(0.), hangs), area(wide, high));
+                    let ink = marked.alpha(Self::STRONG);
+                    window.paint_quad(fill(line, ink).corner_radii(wide / 2.));
+                },
+            );
+            return div()
+                .relative()
+                .w(s.at(self.wide))
+                .pl(s.at(room))
+                .child(line.absolute().top_0().left_0().size_full())
+                .child(say(words, step, most, ink, s));
+        }
         div()
             .relative()
             .w(s.at(self.wide))

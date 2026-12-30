@@ -119,6 +119,9 @@ impl Mode {
     }
 }
 
+/// What was found is seen for this long before all of a kind goes out of it.
+const STANDS: Duration = Duration::from_millis(600);
+
 /// What was asked, and how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Search {
@@ -231,6 +234,8 @@ struct Now {
     touched: bool,
     /// How the canvas lay when it was shown.
     sight: Option<Camera>,
+    /// All of a kind was asked for, and goes out of its branch by itself.
+    wants: Option<zephium_search::form::Grow>,
 }
 
 /// A search that was open when the person left its workspace. One that was
@@ -404,6 +409,8 @@ impl SearchLayer {
         self.fold_now(cx);
         self.origin = origin;
         self.room_is(room);
+        let wants = Some(&*search.query).filter(|_| search.mode == Mode::Everything);
+        let wants = wants.and_then(zephium_search::wants);
         let mut row = Row::new(search, card, Sheet::default());
         if said.is_some() {
             row.sheet = Arc::new(Sheet::default().answered(said.clone()));
@@ -433,6 +440,7 @@ impl SearchLayer {
             alone: false,
             touched: false,
             sight: None,
+            wants,
         });
         self.join_next(cx);
         self.slow = Some(cx.spawn(async move |this, cx| {
@@ -571,6 +579,7 @@ impl SearchLayer {
             alone: false,
             touched: false,
             sight: None,
+            wants: None,
         });
         self.arrive(cx);
     }
@@ -677,6 +686,37 @@ impl SearchLayer {
         self.meet(true, cx);
         self.arrive(cx);
         self.lay(cx);
+        self.show_what_was_asked(cx);
+    }
+
+    /// "obsidian images": all of them go out of their branch, once what was
+    /// found stands there and nobody went on to something else.
+    fn show_what_was_asked(&mut self, cx: &mut Context<Self>) {
+        let is_done = |now: &&mut Now| now.state == State::Done && now.shown.is_some();
+        let now = self.now.as_mut().filter(is_done);
+        let Some(of) = now.and_then(|now| now.wants.take()) else {
+            return;
+        };
+        let has_some = self.sheet().is_some_and(|sheet| match of {
+            zephium_search::form::Grow::Videos => !sheet.clips.is_empty(),
+            _ => !sheet.shots.is_empty(),
+        });
+        if !has_some {
+            return;
+        }
+        let row = self.now.as_ref().map(|now| now.row.search.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STANDS).await;
+            let _ = this.update(cx, |this, cx| {
+                let is_there = this.now.as_ref().is_some_and(|now| {
+                    !now.touched && !now.alone && Some(&now.row.search) == row.as_ref()
+                });
+                if is_there && this.laid.main.is_none() && !this.has_wall() {
+                    this.grow(of, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Shows what was found and asks for its pictures. The words wait for
