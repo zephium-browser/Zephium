@@ -1432,6 +1432,7 @@ fn render(
                     date: day.add_days(d),
                     time: time.map(String::from),
                     minutes: Some(if i == 2 { 45 } else { 30 }),
+                    project: None,
                     done: false,
                 })
                 .collect();

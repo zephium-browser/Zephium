@@ -6,7 +6,11 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::Size;
+use std::cell::RefCell;
+use std::rc::Weak;
 use zephium_ui::tokens::{space, text, ActiveLook as _};
+
+mod leaf;
 
 pub(super) fn note_step(source: &str) -> zephium_ui::tokens::Step {
     if source.starts_with("# ") {
@@ -41,6 +45,10 @@ pub struct NoteView {
     fits: bool,
     /// It lies where all of it is to be read, and not only how it begins.
     pub whole: bool,
+    /// The pictures in its words, which stand there by their number.
+    kept: Vec<leaf::Kept>,
+    /// The names and pictures of what lies around it.
+    board: Weak<RefCell<super::Board>>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -55,7 +63,14 @@ pub struct Grown(pub gpui::Pixels);
 impl EventEmitter<Grown> for NoteView {}
 
 impl NoteView {
-    pub fn new(text: gpui::SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        text: gpui::SharedString,
+        board: Weak<RefCell<super::Board>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut kept = Vec::new();
+        let text = leaf::fold(&text, &mut kept).map_or(text, Into::into);
         let (head, body) = match text.strip_prefix("# ") {
             Some(text) => {
                 let (head, body) = text.split_once('\n').unwrap_or((text, ""));
@@ -74,12 +89,21 @@ impl NoteView {
                 })
                 .default_value(body)
         });
-        let mut subs = vec![cx.subscribe(&state, |this: &mut Self, _, event, cx| {
-            if let InputEvent::Change = event {
-                this.typed = true;
-                cx.emit(Edited(this.text(cx)));
-            }
-        })];
+        let mut subs = vec![
+            cx.subscribe_in(
+                &state,
+                window,
+                |this: &mut Self, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.typed = true;
+                        cx.emit(Edited(this.text(cx)));
+                    }
+                    InputEvent::PressEnter { shift: false, .. } => this.next_line(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.on_release(|this, cx| this.let_go(cx)),
+        ];
         let head =
             head.map(|head| {
                 let input = cx.new(|cx| {
@@ -104,6 +128,8 @@ impl NoteView {
             typed: false,
             fits: false,
             whole: false,
+            kept,
+            board,
             _subs: subs,
         }
     }
@@ -111,6 +137,15 @@ impl NoteView {
     /// What is kept of it. A heading without words is none, unless there is
     /// nothing else yet.
     pub fn text(&self, cx: &gpui::App) -> gpui_base::input::Rope {
+        let text = self.short(cx);
+        if self.kept.is_empty() {
+            return text;
+        }
+        leaf::unfold(text.to_string(), &self.kept).into()
+    }
+
+    /// The same with its pictures by their number.
+    fn short(&self, cx: &gpui::App) -> gpui_base::input::Rope {
         let body = self.state.read(cx).text();
         let Some(head) = &self.head else {
             return body.clone();
@@ -157,6 +192,50 @@ impl NoteView {
         } else if self.fits && line * (rows + 1.) > room {
             cx.emit(Grown(whole - room + line * (rows + 1.)));
         }
+    }
+
+    /// A list goes on with the next line, and is over after an empty one.
+    fn next_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let at = state.selected_range().start;
+            let text = state.text().to_string();
+            let Some(above) = text.get(..at).and_then(|t| t.strip_suffix('\n')) else {
+                return;
+            };
+            let start = above.rfind('\n').map_or(0, |i| i + 1);
+            match leaf::goes_on(&above[start..]) {
+                Some(mark) if mark.is_empty() => {
+                    state.set_selected_range(start..at, cx);
+                    state.replace("", window, cx);
+                }
+                Some(mark) => state.insert(mark, window, cx),
+                None => {}
+            }
+        });
+    }
+
+    /// Ticks one of its lines, without writing in it.
+    pub(super) fn tick(
+        &mut self,
+        row: usize,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use zephium_ui::parts::inline::RopeExt as _;
+        let text = self.state.read(cx).text().clone();
+        let line = text.slice_line(row).to_string();
+        let lead = zephium_host::product::words::lead(&line);
+        let Some(at) = lead.mark.find('[') else {
+            return;
+        };
+        let at = text.line_start_offset(row) + at + 1;
+        let mut text = text.to_string();
+        text.replace_range(at..at + 1, if done { "x" } else { " " });
+        self.state
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        cx.emit(Edited(self.text(cx)));
+        cx.notify();
     }
 
     fn write_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -309,91 +388,10 @@ impl Render for NoteView {
                 )
                 .child(measure.absolute().top_0().left_0().size_full());
         }
-        use zephium_ui::parts::inline::RopeExt as _;
-        let words = self.text(cx);
-        // A column wraps at paragraph boundaries. Keep only the first column
-        // inside the card so a partial last line never pokes through the inset.
-        use zephium_ui::parts::Typed as _;
-        let mut preview = div()
-            .size_full()
-            .flex()
-            .flex_wrap()
-            .flex_col()
-            .overflow_hidden()
-            .gap(space::s4() * near);
-        if words.len() == 0 || words == "# " {
+        if self.is_empty(cx) {
             return note.text_color(look.ink.tertiary).child("Empty note");
         }
-        let (rows, most) = if self.whole { (256, 64) } else { (16, 4) };
-        for i in 0..words.lines_len().min(rows) {
-            let line = words.slice_line(i);
-            let line = line.chars().take(128 * most).collect::<String>();
-            let step = note_step(&line);
-            let mut row = div()
-                .w_full()
-                .lines(if i == 0 && line.starts_with("# ") {
-                    2
-                } else {
-                    most
-                })
-                .flex_none()
-                .text_size(step.size * near)
-                .line_height(step.line * near)
-                .font_weight(FontWeight(step.weight));
-            if line.is_empty() {
-                preview = preview.child(row.h(space::s4() * near));
-                continue;
-            }
-            if line == "---" {
-                preview = preview.child(row.h(zephium_ui::tokens::line::edge()).bg(look.ink.faint));
-                continue;
-            }
-            if line.starts_with("![") {
-                preview = preview.child(row.text_color(look.ink.secondary).child("Picture"));
-                continue;
-            }
-            let mut plain = String::new();
-            let mut spans = vec![];
-            if line.starts_with("> ") {
-                row = row
-                    .pl(space::s12() * near)
-                    .border_l_2()
-                    .border_color(look.ink.faint)
-                    .text_color(look.ink.secondary)
-            }
-            let source = if let Some(body) = line.strip_prefix("- [x] ") {
-                plain.push_str("✓  ");
-                body
-            } else if let Some(body) = line.strip_prefix("- [ ] ") {
-                plain.push_str("□  ");
-                body
-            } else if let Some(body) = line.strip_prefix("- ") {
-                plain.push_str("•  ");
-                body
-            } else {
-                &line
-            };
-            for run in zephium_host::product::paragraph(source) {
-                let start = plain.len();
-                plain.push_str(&run.text);
-                if plain.len() > start {
-                    spans.push((
-                        start..plain.len(),
-                        gpui::HighlightStyle {
-                            font_weight: run.bold.then_some(FontWeight::BOLD),
-                            font_style: run.italic.then_some(gpui::FontStyle::Italic),
-                            background_color: run.code.then_some(look.fill.quiet),
-                            underline: run.link.is_some().then_some(gpui::UnderlineStyle {
-                                thickness: zephium_ui::tokens::line::edge(),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    ))
-                }
-            }
-            preview = preview.child(row.child(gpui::StyledText::new(plain).with_highlights(spans)))
-        }
-        note.child(preview)
+        let leaf = self.leaf(zephium_ui::tokens::Near(near), cx);
+        note.child(leaf)
     }
 }

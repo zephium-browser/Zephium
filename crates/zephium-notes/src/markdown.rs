@@ -63,6 +63,8 @@ pub fn outline(markdown: &str) -> Outline {
     let mut phase = 0u8;
     let mut metadata = false;
     let mut depth = 0usize;
+    // The name of a picture is for finding it, and is not said.
+    let mut picture = false;
     for event in Parser::new_ext(markdown, options()) {
         let text = match &event {
             Event::Start(Tag::MetadataBlock(_)) => {
@@ -114,10 +116,12 @@ pub fn outline(markdown: &str) -> Outline {
                     }
                 }
                 depth += 1;
+                picture |= matches!(tag, Tag::Image { .. });
                 None
             }
             Event::End(tag) => {
                 depth = depth.saturating_sub(1);
+                picture &= !matches!(tag, TagEnd::Image);
                 if depth == 0 && phase == 1 {
                     phase = 2;
                     push_collapsed(&mut result.text, " ");
@@ -153,7 +157,7 @@ pub fn outline(markdown: &str) -> Outline {
         }
         match phase {
             1 => push_collapsed(&mut heading, text),
-            2 if preview.chars().count() <= PREVIEW_CHARS => {
+            2 if !picture && preview.chars().count() <= PREVIEW_CHARS => {
                 // What stood on lines of its own is told apart in one, too.
                 let apart = matches!(event, Event::End(TagEnd::Item | TagEnd::Heading(_)));
                 let last = preview.trim_end();
@@ -193,6 +197,11 @@ fn glance_at(result: &mut Outline, to: &str) {
         if tasks.len() < MAX_TASKS && !tasks.contains(&id) {
             tasks.push(id);
         }
+        return;
+    }
+    if result.glance.face.is_none() && to.starts_with("data:image/") {
+        // The picture itself is read where it is drawn.
+        result.glance.face = Some(NoteGlance::OWN_PICTURE.to_owned());
         return;
     }
     let shows = ["page:", "image:", "https://", "http://", "Pictures/"];
@@ -370,6 +379,15 @@ mod tests {
         );
         assert_eq!(outline.links, vec!["other note", "plans"]);
         assert!(outline.preview.contains("alias"));
+    }
+
+    #[test]
+    fn a_picture_in_the_words_is_the_face_and_not_said() {
+        let outline = outline("# Press\nBy the river.\n![Window](data:image/png;base64,QUJD)");
+        assert_eq!(outline.preview, "By the river.");
+        assert!(outline.text.contains("Window"));
+        let face = outline.glance.face.as_deref();
+        assert_eq!(face, Some(NoteGlance::OWN_PICTURE));
     }
 
     #[test]

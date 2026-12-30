@@ -187,8 +187,11 @@ impl Shell {
         self.commit_plan(Edit::Change(vec![id], change), cx);
     }
 
-    fn hour_lines(&self, grid: Grid, now: Option<u16>, cx: &Context<Self>) -> gpui::Div {
+    fn hour_lines(&self, cal: &Calendar, now: Option<u16>, cx: &Context<Self>) -> gpui::Div {
         let look = cx.look();
+        let grid = cal.grid;
+        let seen = -cal.scroll.offset().y;
+        let screen = cal.scroll.bounds().size.height;
         let mut sheet = div().absolute().inset_0();
         for h in 0..=24u16 {
             let top = inset() + y(h * HOUR);
@@ -207,10 +210,19 @@ impl Shell {
             if near || h == 24 {
                 continue;
             }
+            // An hour at an edge is seen whole or not at all.
+            let half = text::caption().line / 2.;
+            let near = (top - seen).min(seen + screen - top) / half - 1.;
+            let whole = if screen > Pixels::ZERO {
+                near.clamp(0., 1.)
+            } else {
+                1.
+            };
             sheet = sheet.child(
                 div()
                     .absolute()
-                    .top(top - text::caption().line / 2.)
+                    .top(top - half)
+                    .opacity(whole)
                     .left_0()
                     .step(text::caption())
                     .figures()
@@ -287,10 +299,15 @@ impl Shell {
         let two =
             !lies.under && area.height >= text::label().line + text::caption().line + space::s8();
         // A narrow column keeps its room for the name.
-        let marks = area.width >= size::table_row() * 3. && area.height >= text::label().line;
+        let marks = area.width >= size::table_row() * 4. && area.height >= text::label().line;
         let tight = !two;
+        // Its hour has gone by, and it was not done.
+        let today = self.today();
+        let gone = slot.day < today || slot.day == today && slot.to <= self.minute_now();
         let ink = if done {
             look.ink.tertiary
+        } else if gone && !held {
+            look.ink.secondary
         } else {
             look.ink.primary
         };
@@ -395,7 +412,8 @@ impl Shell {
             .gap(space::s8())
             .when(tight && !lies.under, |el| el.items_center())
             .when(lies.under, |el| el.items_start().pt(space::s2()))
-            .px(space::s8())
+            .pl(space::s12())
+            .pr(space::s8())
             .when(two, |el| el.py(space::s4()))
             .rounded(r)
             .overflow_hidden()
@@ -405,7 +423,6 @@ impl Shell {
             } else {
                 look.tone.raised
             })
-            .when(done && !held, |el| el.opacity(opacity::disabled() + 0.2))
             // The lines of the hours stay under it, so its fill lies on a ground.
             .child(
                 div()
@@ -415,6 +432,22 @@ impl Shell {
                     .when(!whole, |el| el.bg(look.fill.quiet))
                     .when(chosen || open, |el| el.bg(look.fill.quiet_on))
                     .group_hover(group.clone(), |el| el.bg(look.fill.quiet_hover)),
+            )
+            .child(
+                // The colour of its list.
+                div()
+                    .absolute()
+                    .left(space::s4())
+                    .top(space::s4())
+                    .bottom(space::s4())
+                    .w(space::s2() * 1.5)
+                    .rounded_full()
+                    .when(done, |el| el.opacity(opacity::disabled()))
+                    .bg(self
+                        .places
+                        .planner
+                        .list_named(t.project)
+                        .map_or(look.ink.faint, |(_, ink)| ink)),
             )
             .when(held, |el| {
                 el.child(edge_layer(r, look.edge(Relief::Raised, Reach::Panel)))
@@ -673,7 +706,7 @@ impl Shell {
             .flex_none()
             .w(grid.width())
             .h(high)
-            .child(self.hour_lines(grid, current, cx))
+            .child(self.hour_lines(cal, current, cx))
             .children(blocks)
             .children(
                 (grid.others > Pixels::ZERO)
@@ -727,6 +760,7 @@ impl Shell {
             layer = layer.child(stand(at, self.drawn_slot(slot, true, cx)));
         }
         if cal.whole
+            && !cal.beside
             && let Some(e) = self.places.planner.opened(At::Time)
         {
             layer = layer.child(self.opened_by_hour(cal, e, window, cx));
@@ -761,7 +795,7 @@ impl Shell {
         )
         .absolute()
         .size_0();
-        div()
+        let sheet = div()
             .id("hours")
             .role(gpui::Role::List)
             .aria_label("Hours")
@@ -772,7 +806,34 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&cal.scroll)
             .child(layer)
-            .child(follows)
+            .child(follows);
+        if !cal.whole {
+            return sheet.into_any_element();
+        }
+        // What goes on past an edge fades there, and is not cut.
+        let ground = look.tone.well;
+        let fade = |angle, high| {
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .h(high)
+                .bg(gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(ground, 0.),
+                    gpui::linear_color_stop(ground.opacity(0.), 1.),
+                ))
+        };
+        let above = cal.scroll.offset().y < Pixels::ZERO;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .min_h_0()
+            .child(sheet)
+            .when(above, |el| el.child(fade(180., space::s8()).top_0()))
+            .child(fade(0., space::s24()).bottom_0())
             .into_any_element()
     }
 
@@ -898,7 +959,13 @@ impl Shell {
                     } else {
                         look.ink.primary
                     })
-                    .child(Name::new(t.title.clone())),
+                    .map(|el| {
+                        if chip {
+                            el.one_line().child(t.title.clone())
+                        } else {
+                            el.child(Name::new(t.title.clone()))
+                        }
+                    }),
             )
             .when(late && !chip, |el| {
                 el.child(zephium_ui::parts::Dot(zephium_ui::parts::Tone::Bad))

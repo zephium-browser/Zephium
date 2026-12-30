@@ -20,7 +20,6 @@ mod chat;
 mod coders;
 mod devices;
 mod documents;
-mod drawn;
 mod evening;
 mod extensions;
 mod field;
@@ -81,7 +80,6 @@ const SCENES: &[(&str, Play)] = &[
     ("deeds", chat::deeds_alone),
     #[cfg(debug_assertions)]
     ("beside", talk::beside),
-    ("drawn", drawn::scenes),
     ("tasks", tools::tasks),
     ("tasks-beside", tools::beside),
     ("tasks-whole", tools::whole),
@@ -90,6 +88,7 @@ const SCENES: &[(&str, Play)] = &[
     ("empty-time", tools::empty_time),
     ("notebook", tools::notebook),
     ("writing", tools::writing),
+    ("note-card", tools::note_card),
     ("empty-notes", tools::empty_notes),
     ("bell", tools::bell),
     ("evening", evening::evening),

@@ -14,6 +14,7 @@ use zephium_host::product::{words, Book};
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::inline::{Rope, RopeExt};
 
+mod belongs;
 mod blank;
 mod commands;
 mod draw;
@@ -49,6 +50,10 @@ pub(super) struct Books {
     folder: Option<String>,
     before_folder: Option<super::Line>,
     note: Note,
+    around: belongs::Around,
+    /// The pictures out of the words of notes, as they were at that time.
+    faces: std::collections::HashMap<String, (String, Option<std::sync::Arc<gpui::RenderImage>>)>,
+    face_reads: Option<gpui::Task<()>>,
     listing: Option<gpui::Task<()>>,
     opening: Option<gpui::Task<()>>,
     action: Option<gpui::Task<()>>,
@@ -137,6 +142,21 @@ impl Desk for Shell {
     }
     fn wrote(&self, cx: &mut Context<Self>) {
         gpui::App::notify(cx, self.window_layer.entity_id());
+    }
+    fn under_name(&self, away: gpui::Pixels, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        self.note_facts(away, cx)
+    }
+    fn under_all(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        self.mentioned_in(cx)
+    }
+    fn draw_task(
+        &self,
+        row: usize,
+        id: ResourceId,
+        source: &str,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        Some(self.task_in_note(row, id, source, cx))
     }
     fn try_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.list_notes(false, w, cx)
@@ -273,6 +293,7 @@ impl Shell {
     fn note_written(&mut self, cx: &mut Context<Self>) {
         let note = &cx.global::<Written>().0;
         let b = &mut self.places.books;
+        b.around.is_old();
         let listed = b.items.iter().find(|item| item.id == note.id);
         let whole = !b.trash && b.mentions.is_none();
         let old = listed.map_or(whole, |item| item.revision != note.revision);

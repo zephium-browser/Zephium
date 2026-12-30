@@ -3227,6 +3227,40 @@ fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let text =
+            |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text(cx).to_string());
+        b.update(|s, w, cx| {
+            let note = s.notes[&id].0.clone();
+            note.update(cx, |n, cx| n.write_words("- [ ] milk", w, cx));
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(enter, cx)
+        })?;
+        b.cx.run_until_parked();
+        let now = text(b)?;
+        assert!(now.contains("- [ ] milk\n- [ ] "), "{now}");
+        let row = now
+            .lines()
+            .filter(|l| !l.starts_with("# ") && !l.is_empty());
+        let row = row.take_while(|l| !l.contains("milk")).count();
+        b.update(|s, w, cx| {
+            let note = s.notes[&id].0.clone();
+            note.update(cx, |n, cx| n.tick(row, true, w, cx));
+        })?;
+        let now = text(b)?;
+        assert!(now.contains("- [x] milk"), "{now}");
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        Ok(())
+    })
+}
+
+#[test]
 fn a_note_keeps_up_with_what_is_written_and_undo_leaves_its_height() -> anyhow::Result<()> {
     run(|b| {
         let id = notes(b, 1)?[0].0;

@@ -9,6 +9,7 @@ use crate::shell::places::words::{say_day, say_month, say_weekday};
 use gpui::{div, prelude::*, AnyElement};
 use zephium_ui::{
     parts::{
+        beside,
         place::{self, GroupHead},
         Button, ButtonKind, ButtonSize, Fold, Month, MonthDay, Typed as _,
     },
@@ -36,12 +37,19 @@ impl Shell {
             self.start_calendar_clock(cx);
         }
         let carried = cx.has_active_drag();
+        let (today, current) = (self.today(), self.minute_now());
         let cal = self.calendar();
-        cal.whole = !side;
+        if std::mem::replace(&mut cal.whole, !side) == side {
+            // It is another place, and opens there at the present hour.
+            cal.placed = false;
+            cal.place(today, current);
+        }
         if !carried {
             cal.over = None;
         }
         self.load_calendar(cx);
+        let open = self.places.planner.current_task();
+        self.look_for_notes(open, cx);
         let width = if side {
             room - space::s8() * 2.
         } else {
@@ -55,6 +63,16 @@ impl Shell {
             width
         };
         let days = self.calendar().days();
+        // One day leaves room for what is open of it, or waits for an hour.
+        let panel = whole::panel();
+        let beside = !side && days == 1 && wide - panel - space::s24() >= size::menu_wide() * 1.5;
+        self.calendar().beside = beside;
+        let waits = self.places.planner.calendar.as_ref().is_some_and(|cal| {
+            !cal.any_time(today).is_empty() || !self.without_a_day(cal).is_empty()
+        });
+        let aside = waits || self.places.planner.opened(At::Time).is_some();
+        let aside = self.beside_part("time-aside", beside && aside, window, cx);
+        let wide = wide - (panel + space::s24()) * if beside { aside } else { 0. };
         let own = if days == 1 && !side {
             let day = self.calendar().day;
             self.own_part(day)
@@ -117,6 +135,26 @@ impl Shell {
                 .into_any_element()
         };
         let writes = cal.writing.is_some();
+        let sheet = if beside {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(space::s24())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .w(wide)
+                        .h_full()
+                        .child(sheet),
+                )
+                .child(self.beside_the_day(panel, window, cx))
+                .into_any_element()
+        } else {
+            sheet
+        };
         let main = div()
             .flex()
             .flex_col()
@@ -264,8 +302,10 @@ impl Shell {
             .gap(space::s4())
             .child(title)
             .child(div().flex_1());
+        // In the card the way back takes the place of what is seldom asked for.
+        let away = side && !cal.shows(today);
         let bar = if side {
-            bar.when(!cal.shows(today), |el| el.child(now))
+            bar.when(away, |el| el.child(now))
         } else {
             let change = act(cx, move |s, _, cx| s.calendar_weeks(!weeks, cx));
             bar.child(
@@ -283,12 +323,14 @@ impl Shell {
             .child(place::period("calendar-mode", weeks, change))
             .child(div().w(space::s4()))
         };
-        bar.child(
-            icon("time-spent", Sign::Bars, "Time spent").on_press(act(cx, |s, w, cx| {
-                s.show_time_spent(true, cx);
-                s.focus_at(At::Time, w, cx);
-            })),
-        )
+        bar.when(!away, |el| {
+            el.child(
+                icon("time-spent", Sign::Bars, "Time spent").on_press(act(cx, |s, w, cx| {
+                    s.show_time_spent(true, cx);
+                    s.focus_at(At::Time, w, cx);
+                })),
+            )
+        })
         .child(
             place::split_button("beside-time", side)
                 .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Time, cx))),
@@ -414,15 +456,24 @@ impl Shell {
         if side && self.places.hours.dial_out() {
             return list.into_any_element();
         }
+        // Beside the hours of a day all of them have a place of their own.
+        if cal.beside {
+            return list.into_any_element();
+        }
         let empty = vec![];
         let tasks = cal.agenda.as_ref().map_or(&empty, |a| &a.tasks);
-        // The middle has a line of its own for them over the hours.
-        let here = tasks
-            .iter()
-            .filter(|t| side && t.time.is_none() && t.date == Some(cal.day));
-        let here: Vec<_> = here.map(|t| self.hourless(t, false, cx)).collect();
-        let mine = |t: &&p::Planned| t.date.is_none() && !self.work.is_away(t.id);
-        let loose: Vec<_> = tasks.iter().filter(mine).collect();
+        // The middle has a place of its own for them beside the hours.
+        let here = if side {
+            cal.any_time(self.today())
+        } else {
+            Vec::new()
+        };
+        let any = (!here.is_empty()).then(|| self.any_time_head(&here, cx));
+        let here: Vec<_> = here
+            .into_iter()
+            .map(|t| self.hourless(t, false, cx))
+            .collect();
+        let loose = self.without_a_day(cal);
         let open = cal.loose || !side;
         let count = loose.len();
         let rows = loose.into_iter().filter(|_| open);
@@ -443,7 +494,24 @@ impl Shell {
             };
             div().ml(-space::s4()).child(head)
         });
+        let bare = any.is_none() && head.is_none() && cal.agenda.is_some();
+        let bare = bare
+            && !tasks
+                .iter()
+                .any(|t| t.date.is_some_and(|day| cal.shows(day)));
+        let hint = bare.then(|| {
+            div()
+                .px(space::s8())
+                .step(text::small())
+                .text_color(cx.look().ink.tertiary)
+                .child("Press an hour to plan something")
+        });
         let most = size::row() * (FEW as f32 + 1.5)
+            + if any.is_some() {
+                beside::part_height()
+            } else {
+                Pixels::ZERO
+            }
             + if count > 0 {
                 place::row()
             } else {
@@ -451,9 +519,15 @@ impl Shell {
             };
         // Near an edge the list goes on past, a row is only half seen.
         let here = here.into_iter().map(|row| (size::row(), row));
+        let any = any.map(|head| (beside::part_height(), head));
         let head = head.map(|head| (place::row(), head.into_any_element()));
         let rows = rows.into_iter().map(|row| (size::row(), row));
-        let lines: Vec<_> = here.chain(head).chain(rows).collect();
+        let lines: Vec<_> = any
+            .into_iter()
+            .chain(here)
+            .chain(head)
+            .chain(rows)
+            .collect();
         let full: Pixels = lines.iter().map(|(high, _)| *high).sum();
         let gone = -cal.above.offset().y;
         let mut top = -gone;
@@ -487,7 +561,104 @@ impl Shell {
             })
             .when(!side, |el| el.flex_1())
             .children(lines);
-        list.child(lists).into_any_element()
+        list.children(hint).child(lists).into_any_element()
+    }
+
+    /// What a day is still to be found for.
+    fn without_a_day<'a>(&self, cal: &'a Calendar) -> Vec<&'a p::Planned> {
+        let tasks = cal.agenda.iter().flat_map(|a| &a.tasks);
+        tasks
+            .filter(|t| t.date.is_none() && !self.work.is_away(t.id))
+            .collect()
+    }
+
+    /// Over what has no hour, with the way to give it one.
+    fn any_time_head(&self, tasks: &[&p::Planned], cx: &Context<Self>) -> AnyElement {
+        let ids: Vec<_> = tasks.iter().map(|t| t.id).collect();
+        let find = Button::new("find-time", "Find time")
+            .kind(ButtonKind::Bare)
+            .size(ButtonSize::Small)
+            .on_press(act(cx, move |s, _, cx| s.find_time(ids.clone(), cx)));
+        beside::part(
+            "Any time",
+            tasks.len(),
+            Some(div().mr(-space::s4()).child(find).into_any_element()),
+            &cx.look(),
+        )
+        .into_any_element()
+    }
+
+    /// At the right of one day: the task that is open, and otherwise what
+    /// waits for an hour of it.
+    fn beside_the_day(
+        &self,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.places.planner.opened(At::Time).is_some();
+        let part = self.beside_part("time-aside-comes", open, window, cx);
+        let task = self.places.planner.opened(At::Time);
+        let task = task.map(|e| {
+            div()
+                .absolute()
+                .inset_0()
+                .left(space::s24() * (1. - part))
+                .right(-space::s24() * (1. - part))
+                .opacity(part)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("opened-by-day")
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        // The room its shadow needs.
+                        .m(-space::s24())
+                        .p(space::s24())
+                        .overflow_y_scroll()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_opened(e, true, window, cx)),
+                )
+        });
+        let cal = self.places.planner.calendar.as_ref();
+        let tasks = cal
+            .map(|cal| cal.any_time(self.today()))
+            .unwrap_or_default();
+        let loose = cal.map(|cal| self.without_a_day(cal)).unwrap_or_default();
+        let list = (part < 1. && !(tasks.is_empty() && loose.is_empty())).then(|| {
+            div()
+                .id("any-time")
+                .role(gpui::Role::List)
+                .aria_label("Any time")
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_y_scroll()
+                .opacity(1. - part)
+                .when(!tasks.is_empty(), |el| {
+                    el.child(self.any_time_head(&tasks, cx))
+                        .children(tasks.iter().map(|t| self.hourless(t, false, cx)))
+                })
+                .when(!loose.is_empty(), |el| {
+                    let head = beside::part("Without a day", loose.len(), None, &cx.look());
+                    el.child(
+                        div()
+                            .when(!tasks.is_empty(), |el| el.pt(space::s16()))
+                            .child(head),
+                    )
+                    .children(loose.iter().map(|t| self.hourless(t, false, cx)))
+                })
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w(wide)
+            .h_full()
+            .children(list)
+            .children(task)
+            .into_any_element()
     }
 
     /// The names of the days over their hours, and under each what it holds
@@ -550,6 +721,9 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|el| el.bg(look.fill.quiet))
                 .on_click(move |_, w, cx| open(w, cx));
+            if cal.beside {
+                continue;
+            }
             let few = if weeks { MOST } else { usize::MAX };
             let chips = here.into_iter().take(few);
             let chips: Vec<_> = chips.map(|t| self.hourless(t, weeks, cx)).collect();

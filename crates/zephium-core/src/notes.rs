@@ -54,6 +54,11 @@ pub struct NoteGlance {
     pub found: Option<String>,
 }
 
+impl NoteGlance {
+    /// The face of a note whose first picture lies in its words.
+    pub const OWN_PICTURE: &str = "own:picture";
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct NoteRecord {
     pub summary: NoteSummary,
