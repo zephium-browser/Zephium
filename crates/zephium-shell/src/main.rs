@@ -611,14 +611,19 @@ impl App {
             });
             // Every change of the look (appearance, system colours, reduced
             // motion or transparency) reaches the shell from here.
+            // The settings tell the shell by themselves, so what the window has
+            // is remembered here.
+            let mut was_dark = cx.look().is_dark();
             let look_sub = cx.observe_global::<zephium_ui::Look>(move |this, cx| {
                 let look = cx.look();
-                if this.shell.read(cx).look() != look {
+                if std::mem::replace(&mut was_dark, look.is_dark()) != look.is_dark() {
                     if let Some(material) = &material {
                         material.appearance(look.is_dark());
                     }
                     #[cfg(target_os = "macos")]
                     zephium_host::extensions::extension_appearance(look.is_dark());
+                }
+                if this.shell.read(cx).look() != look {
                     this.shell.update(cx, |s, cx| s.set_look(look, cx));
                 }
             });
