@@ -163,13 +163,17 @@ impl Sheet {
     pub(super) fn know_near(&mut self, query: &str, asks: Option<Asks>) {
         // A "Tesla Supercharger" is one of many that a company has, and not
         // the company.
-        let is_house = self.panel == Some(crate::answers::PanelKind::Company);
+        let is_house = match self.panel {
+            Some(kind) => kind == crate::answers::PanelKind::Company,
+            None => self.about.as_deref().is_some_and(crate::answers::is_house),
+        };
         let is_its = |place: &Place| {
             let (name, query) = (words::tokens(&place.name), words::tokens(query));
             name.starts_with(&query) && (!is_house || name.len() == query.len())
         };
         // The engine knows who that is by exactly this name.
-        let is_known = self.is_known(query) && asks.is_none();
+        let is_known = self.is_known(query) || is_house && self.official;
+        let is_known = is_known && asks.is_none();
         let its = self.near.as_ref().is_some_and(is_its);
         if is_known && !its && !self.list.is_empty() {
             self.nearby = std::mem::take(&mut self.list);

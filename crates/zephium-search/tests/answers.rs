@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use zephium_core::search::SearchEngine::Google;
+use zephium_search::form::{Computer, Form, Sort};
 use zephium_search::{
     answers::{read_answers, Answer, ConversionKind, PanelKind, TemperatureUnit},
     inspect_results, Access, Error, HiddenPage, Mode, PageFailure, Reading, Request, ResultsPage,
@@ -654,6 +655,17 @@ async fn a_company_is_not_one_of_its_places() {
     assert!(maker.near.is_none() && maker.nearby.len() == 2 && maker.thing);
     let shop = sheet_from("harbour", html("Pizza restaurant")).await;
     assert_eq!(shop.near.unwrap().name, "Harbour Pizza");
+    // The engine says nothing of it, and only its places are found.
+    let only = format!(
+        "<main><article><h2><a href='https://www.tesla.com/'>Tesla</a></h2>\
+         <p>All of it.</p></article></main><!--answers:[{}",
+        places.replace("Harbour Pizza", "Tesla Supercharger")
+    );
+    let tesla = sheet_from("tesla", only).await;
+    assert!(tesla.near.is_none() && tesla.nearby.len() == 2);
+    let form = Form::of(&tesla, Computer::Mac);
+    assert_eq!(form.sort, Sort::Company);
+    assert_eq!(form.crest(), Some(0));
 }
 
 #[tokio::test]

@@ -135,8 +135,8 @@ fn sort(id: &str) -> Option<PanelKind> {
     })
 }
 
-/// Without its facts one is known by what stands under its name.
-fn called(subtitle: Option<&str>) -> PanelKind {
+/// Whether that is said of a company: "Electric vehicle manufacturer".
+pub(crate) fn is_house(about: &str) -> bool {
     const HOUSES: [&str; 14] = [
         "company",
         "manufacturer",
@@ -153,12 +153,9 @@ fn called(subtitle: Option<&str>) -> PanelKind {
         "fabricante",
         "azienda",
     ];
-    let subtitle = subtitle.unwrap_or_default().to_lowercase();
-    let mut words = subtitle.split(|c: char| !c.is_alphanumeric());
-    match words.any(|word| HOUSES.contains(&word)) {
-        true => PanelKind::Company,
-        false => PanelKind::Other,
-    }
+    let about = about.to_lowercase();
+    let mut words = about.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| HOUSES.contains(&word))
 }
 
 /// "Release date: " is a release date, and "… · See more" leads elsewhere.
@@ -228,7 +225,11 @@ pub(super) fn read(row: &Value) -> Option<Panel> {
     });
     let subtitle = text(row, "subtitle", 160).map(|s| s.replace(" ‧ ", " · "));
     let panel = Panel {
-        kind: kind.unwrap_or_else(|| called(subtitle.as_deref())),
+        // Without its facts it is known by what stands under its name.
+        kind: kind.unwrap_or(match subtitle.as_deref().is_some_and(is_house) {
+            true => PanelKind::Company,
+            false => PanelKind::Other,
+        }),
         name: text(row, "name", 256)?,
         subtitle,
         text: text(row, "text", 2048),
