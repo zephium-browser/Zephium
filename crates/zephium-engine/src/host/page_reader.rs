@@ -19,8 +19,8 @@ use crate::page_reader::{
 };
 use crate::platform::imp::{schedule_content_policy_timeout, ContentPolicyTimeout};
 use crate::platform::page_recipe::{
-    mark_outcome, mark_place, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome, MarkTarget,
-    PageRecipe, PickState, MAX_MARKS,
+    mark_outcome, mark_place, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome,
+    MarkTarget, PageRecipe, PickState, MAX_MARKS,
 };
 
 #[cfg(target_os = "macos")]

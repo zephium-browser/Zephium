@@ -830,9 +830,21 @@ impl Form {
             .chain(own)
             // A house speaks to a country in its own language. Then what an
             // encyclopedia says of it is read, or the line over it is enough.
-            .chain(sheet.pages.iter().filter(|p| p.is_known_there()).filter_map(|p| p.text.as_ref()))
+            .chain(
+                sheet
+                    .pages
+                    .iter()
+                    .filter(|p| p.is_known_there())
+                    .filter_map(|p| p.text.as_ref()),
+            )
             .find(|words| !crate::tongue::is_foreign(words, &sheet.language))
-            .or_else(|| sheet.words.as_ref().or(own).filter(|_| sheet.about.is_none()))
+            .or_else(|| {
+                sheet
+                    .words
+                    .as_ref()
+                    .or(own)
+                    .filter(|_| sheet.about.is_none())
+            })
             .filter(|_| self.sort.is_one())
             .cloned();
         let has_age = sheet.facts.iter().any(|(_, value)| value.contains("(age"));
@@ -1033,7 +1045,8 @@ impl Form {
                     _ => "Shops",
                 }
                 .clone_into(&mut name);
-                grows = Some(Grow::Shops);
+                // What is not shown of them is what there is more of.
+                grows = (sheet.wares.len() > MOST).then_some(Grow::Shops);
                 (0..sheet.wares.len())
                     .map(At::Ware)
                     .filter(is_free)
@@ -1041,7 +1054,7 @@ impl Form {
             }
             Kind::Near => {
                 "Near you".clone_into(&mut name);
-                grows = Some(Grow::Places);
+                grows = (sheet.nearby.len() > MOST).then_some(Grow::Places);
                 (0..sheet.nearby.len()).map(At::Near).collect()
             }
             Kind::Table => {

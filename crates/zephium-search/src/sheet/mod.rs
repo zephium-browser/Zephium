@@ -426,6 +426,14 @@ impl Sheet {
         Self::told_to(subject, here).at(&jiff::Zoned::now(), person)
     }
 
+    /// What happened, as a page of news tells it.
+    pub(crate) fn stories(answers: &[Answer]) -> Vec<Page> {
+        let mut sheet = Self::default();
+        sheet.read_answers(answers);
+        sheet.pages.retain(|page| page.is_story);
+        sheet.pages
+    }
+
     /// The same for somebody with their own measures and dates.
     pub fn told_to(subject: &Subject, person: Option<crate::Person>) -> Self {
         let (query, note) = answered(subject);

@@ -1350,7 +1350,10 @@ impl Shell {
         // Close to the question first, and back once when its pages come.
         let alone = |this: &Self, cx: &gpui::App| {
             let layer = this.answer_layer.read(cx);
-            layer.question.is_some().then(|| layer.asked_alone().is_some())
+            layer
+                .question
+                .is_some()
+                .then(|| layer.asked_alone().is_some())
         };
         let (was, at) = (alone(self, cx), question.at);
         let reader = self.pages.borrow().search_pictures();

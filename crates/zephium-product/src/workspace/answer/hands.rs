@@ -457,7 +457,10 @@ mod tests {
         let line = || Hand::Tick("Print the ticket".into());
         a.by_hand(&line()).unwrap();
         assert_eq!(a.ticked(), ["Print the ticket"]);
-        assert_eq!(Layout::of(a.blocks(), &[], "").settled(&a).ticked, a.ticked());
+        assert_eq!(
+            Layout::of(a.blocks(), &[], "").settled(&a).ticked,
+            a.ticked()
+        );
         // It is no change of the words, so nothing is taken back by it.
         assert!(!a.goes_back());
         let kept: Answer = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();

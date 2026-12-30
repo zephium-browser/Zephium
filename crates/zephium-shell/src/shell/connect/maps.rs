@@ -664,6 +664,7 @@ impl Shell {
     pub(in crate::shell) fn read_spread(&mut self, e: &search::Spread, cx: &mut Context<Self>) {
         let kind = match e.of {
             zephium_search::form::Grow::Videos => zephium_search::Kind::Video,
+            zephium_search::form::Grow::News => zephium_search::Kind::News,
             _ => zephium_search::Kind::Image,
         };
         let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);

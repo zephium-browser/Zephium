@@ -13,8 +13,8 @@ use zephium_host::cards::runs::{Span, Style};
 use zephium_ui::parts::answer::Scale;
 use zephium_ui::parts::found::{paint_cable, width, Cable};
 
-use super::super::written::{between, heading, section};
 use super::super::road::RoadView;
+use super::super::written::{between, heading, section};
 use super::glide::Spots;
 use super::*;
 
@@ -341,8 +341,27 @@ fn is_text(block: &Block) -> bool {
     matches!(section(block), Some(Section::Text { .. })) || matches!(block.part, Part::Text { .. })
 }
 
+fn is_tasks(block: &Block) -> bool {
+    let style = match section(block) {
+        Some(Section::List { style, .. }) => style,
+        _ => return false,
+    };
+    matches!(style, Style::Tasks)
+}
+
 fn is_name(block: &Block) -> bool {
     matches!(section(block), Some(Section::Heading { .. }))
+}
+
+/// It says itself what it is of, so it can stand without a name.
+fn is_own(block: &Block) -> bool {
+    match section(block) {
+        Some(Section::Grid { columns, .. }) => {
+            let first = columns.first().map_or("", String::as_str);
+            columns.len() > 2 && first.split_whitespace().nth(1).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// What belongs together: a name and all that follows it, or a thing and the
@@ -353,10 +372,16 @@ fn grouped<'a>(blocks: &[&'a Block]) -> Vec<Vec<&'a Block>> {
         let anew = match groups.last() {
             None => true,
             Some(_) if is_name(block) => true,
+            // One that says itself what it is of goes its own way, with what is
+            // said about it, and so does what is left to do after it.
+            Some(group) if is_name(group[0]) && is_own(block) => group.len() > 1,
+            Some(group) if is_own(group[0]) && is_text(block) => group.len() > 1,
+            Some(group) if is_tasks(block) => !group.iter().all(|b| is_said(b)),
             Some(group) if is_name(group[0]) => false,
             // What is shown goes on with what was shown before it.
             Some(group) if super::sheets::pictured(block) => {
-                !group.iter().all(|b| super::sheets::pictured(b)) && !group.iter().all(|b| is_text(b))
+                !group.iter().all(|b| super::sheets::pictured(b))
+                    && !group.iter().all(|b| is_text(b))
             }
             Some(group) => group.iter().any(|b| !is_text(b)),
         };
@@ -423,7 +448,73 @@ fn measures(group: &[&Block]) -> (f32, f32) {
     (if group.iter().any(wide) { LARGE } else { PLACE }, needs)
 }
 
+/// About how high this stands, before it is laid out.
+fn guess(block: &Block) -> f32 {
+    match section(block) {
+        Some(Section::Heading { .. }) => 34.,
+        Some(Section::Text { .. }) => 88.,
+        Some(Section::List { items, .. }) => 34. * items.len() as f32,
+        Some(Section::Facts { items }) => 24. * items.len() as f32,
+        Some(Section::Grid { rows, .. }) => 40. + 46. * rows.len() as f32,
+        _ => 240.,
+    }
+}
+
+/// What needs more room across than a column has stands under the first part,
+/// where that ends early: the ids of the first such group. What `stood` there
+/// once stays, however long it gets.
+pub(super) fn under(
+    doc: &AnswerView,
+    layout: &Layout,
+    (led, rest): (&[u16], &[u16]),
+    stood: impl Fn(u16) -> bool,
+) -> Vec<u16> {
+    /// The headline with its two sentences, and the way to ask on.
+    const ALWAYS: f32 = 200. + 170.;
+    let find = |id: &u16| doc.blocks.iter().find(|block| block.id == *id);
+    let first: f32 = match &layout.stands {
+        Stands::Choice { things, table, .. } => {
+            let rows = find(table).map_or(200., guess);
+            let has_pictures = things.iter().any(|thing| thing.own);
+            rows + if has_pictures { 130. } else { 40. }
+        }
+        Stands::Coming | Stands::Page => led.iter().filter_map(find).map(guess).sum(),
+        _ => return Vec::new(),
+    };
+    let blocks: Vec<&Block> = rest.iter().filter_map(find).collect();
+    let mut groups = grouped(&blocks).into_iter();
+    let fits = |group: &Vec<&Block>| {
+        let high: f32 = group.iter().map(|block| guess(block)).sum();
+        measures(group).0 > PLACE && (stood(group[0].id) || ALWAYS + first + UNDER + high <= HIGH)
+    };
+    let group = groups.find(fits).unwrap_or_default();
+    group.iter().map(|block| block.id).collect()
+}
+
+/// What is left to see to: a list alone under its name at the very end.
+fn to_do(doc: &AnswerView, rest: &[u16]) -> Option<u16> {
+    let blocks = doc.blocks.iter().filter(|b| rest.contains(&b.id));
+    let blocks: Vec<&Block> = blocks.collect();
+    let last = grouped(&blocks).pop()?;
+    let is_left = matches!(last[..], [name, _] if is_name(name));
+    (doc.next.is_none() && is_left).then_some(last[0].id)
+}
+
 impl AnswerLayer {
+    /// One group under the first part, as wide as that.
+    pub(super) fn group_under(
+        &mut self,
+        ids: &[u16],
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // Notes that it stands here.
+        self.came(("under", *ids.first()?));
+        let full = Some(on.width);
+        let group = self.groups_of(ids, (true, None, full), on, cx).pop()?;
+        Some(group.drawn)
+    }
+
     /// All that stands beside the first part, in its order.
     pub(super) fn beyond(
         &mut self,
@@ -441,10 +532,10 @@ impl AnswerLayer {
             drawn: Some(id), ..
         } = layout.stands
         {
-            all.extend(self.groups_of(&[id], (told, false), on, cx));
+            all.extend(self.groups_of(&[id], (told, None, None), on, cx));
         }
-        let ends = on.doc.next.is_none();
-        let groups = self.groups_of(rest, (told, ends), on, cx);
+        let left = to_do(on.doc, rest);
+        let groups = self.groups_of(rest, (told, left, None), on, cx);
         if told {
             all.extend(groups);
             return all;
@@ -489,7 +580,7 @@ impl AnswerLayer {
     fn groups_of(
         &mut self,
         ids: &[u16],
-        (told, ends): (bool, bool),
+        (told, left, full): (bool, Option<u16>, Option<f32>),
         on: On,
         cx: &mut Context<Self>,
     ) -> Vec<Own> {
@@ -497,19 +588,17 @@ impl AnswerLayer {
         let blocks = on.doc.blocks.iter().filter(|b| ids.contains(&b.id));
         let blocks: Vec<&Block> = blocks.collect();
         let mut groups = grouped(&blocks);
-        let last = groups.last().map(|group| group[0].id);
         if !told {
             groups = seen_first(groups, on.open());
         }
         let mut out = Vec::with_capacity(groups.len());
         for group in &groups {
             let (wide, least) = measures(group);
+            let wide = full.unwrap_or(wide);
             let from = (on.sight, on.trace);
             let mut column = div().w(s.at(wide)).flex().flex_col();
             let mut before: Option<&Block> = None;
-            // A list alone under its name at the very end is what is left to
-            // see to.
-            let to_do = ends && last == Some(group[0].id) && matches!(group[..], [name, _] if is_name(name));
+            let to_do = left == Some(group[0].id);
             let mut empty = true;
             let mut shown = group.iter().copied().peekable();
             while let Some(block) = shown.next() {
@@ -563,7 +652,9 @@ impl AnswerLayer {
                 name: name.map(|name| width(name, heading(), cx).min(wide)),
                 line: line.map(f32::from),
                 part,
-                drawn: self.coming(("own", group[0].id), column, on.sight).into_any_element(),
+                drawn: self
+                    .coming(("own", group[0].id), column, on.sight)
+                    .into_any_element(),
             });
         }
         out
@@ -683,6 +774,47 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_that_says_what_it_is_of_goes_its_own_way() {
+        let block = |id: u16, section: Section| Block {
+            id,
+            part: Part::Written(section),
+        };
+        let text = |id| block(id, Section::Text { words: vec![] });
+        let grid = |id, first: &str| {
+            let columns = [first, "Guests say", "A night"].map(String::from).into();
+            block(
+                id,
+                Section::Grid {
+                    columns,
+                    rows: vec![],
+                    pick: None,
+                    heads: vec![],
+                    told: None,
+                    named: false,
+                    measures: vec![],
+                },
+            )
+        };
+        let tasks = |id| {
+            let (style, items) = (Style::Tasks, vec![]);
+            block(id, Section::List { style, items })
+        };
+        let name = |id| {
+            let text = "Sunday".into();
+            block(id, Section::Heading { text })
+        };
+        let ids = |first: &str| {
+            let blocks = [name(1), text(2), grid(3, first), text(4), tasks(5)];
+            let blocks: Vec<&Block> = blocks.iter().collect();
+            let groups = grouped(&blocks).into_iter();
+            let ids = groups.map(|group| group.iter().map(|b| b.id).collect::<Vec<_>>());
+            ids.collect::<Vec<_>>()
+        };
+        assert_eq!(ids("Where to stay"), [vec![1, 2], vec![3, 4], vec![5]]);
+        assert_eq!(ids("Hotel"), [vec![1, 2, 3, 4], vec![5]]);
+    }
+
+    #[test]
     fn what_can_be_seen_stands_before_what_is_only_said() {
         let block = |id: u16, section: Section| Block {
             id,
@@ -714,7 +846,10 @@ mod tests {
         let ids = |open: bool, most: usize| -> Vec<Vec<u16>> {
             let all: Vec<&Block> = all.iter().take(most).collect();
             let groups = seen_first(grouped(&all), open);
-            groups.iter().map(|g| g.iter().map(|b| b.id).collect()).collect()
+            groups
+                .iter()
+                .map(|g| g.iter().map(|b| b.id).collect())
+                .collect()
         };
         assert_eq!(ids(false, 7), [vec![3, 5, 4], vec![6, 7], vec![1, 2]]);
         // While it is written every one that stands keeps its place.

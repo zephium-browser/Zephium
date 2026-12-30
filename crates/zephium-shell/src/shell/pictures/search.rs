@@ -12,8 +12,8 @@ use std::sync::Arc;
 use zephium_core::search::SearchEngine;
 use zephium_host::product::CanvasEdit;
 use zephium_search::{
-    Access, HiddenPage, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source as _,
-    Subject,
+    Access, HiddenPage, Kind, PageFailure, Reading, Request, ResultsPage, ResultsSource,
+    Source as _, Subject,
 };
 
 /// A page of results, and the news to the same words.
@@ -870,6 +870,8 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
     let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
     let of = match press.as_str() {
         "Videos" => Grow::Videos,
+        "News" => Grow::News,
+        "Shops" => Grow::Shops,
         _ => Grow::Images,
     };
     for name in only.split(',').filter(|name| !name.is_empty()) {
@@ -916,13 +918,29 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
             println!("{name}: no wall");
             continue;
         };
-        let file = captures().join("tabs").join(format!("{name}-images.wall"));
-        if let (Grow::Images, Ok(tab)) = (of, std::fs::read_to_string(file)) {
+        let tab = match of {
+            Grow::Images => {
+                let file = captures().join("tabs").join(format!("{name}-images.wall"));
+                let tab = std::fs::read_to_string(file).ok();
+                tab.map(|tab| (Saved(format!("<main></main>{tab}"), None), Kind::Image))
+            }
+            Grow::News => {
+                let file = std::fs::read(captures().join(format!("{name}.news.json"))).ok();
+                let tab = file.and_then(|f| serde_json::from_slice::<serde_json::Value>(&f).ok());
+                tab.and_then(|tab| {
+                    let html = tab["snapshot"].as_str()?;
+                    let html = html.trim_start_matches(|c: char| c.is_ascii_digit());
+                    Some((Saved(String::new(), Some(with_marks(html))), Kind::News))
+                })
+            }
+            _ => None,
+        };
+        if let Some((tab, kind)) = tab {
             let page = HiddenPage {
-                reader: &Saved(format!("<main></main>{tab}"), None),
+                reader: &tab,
                 engine: original.engine().unwrap_or(SearchEngine::Google),
             };
-            let spread = page.spread(&original, zephium_search::Kind::Image);
+            let spread = page.spread(&original, kind);
             let (spread, subject) = tokio::runtime::Handle::current().block_on(spread)?;
             let urls = spread.pieces.iter().take(60);
             let urls = urls.filter_map(|p| Some(p.picture.as_ref()?.url.clone()));

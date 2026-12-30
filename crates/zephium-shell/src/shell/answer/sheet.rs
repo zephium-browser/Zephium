@@ -23,7 +23,7 @@ pub(super) const FACT: f32 = 460.;
 const READ: f32 = super::written::MEASURE + PAD * 2.;
 const WIDE: f32 = 880.;
 /// The room an answer may come to need, with the way that leads to it.
-pub(super) const WIDTH: f32 = super::stands::BROAD + super::stands::way::WHOLE;
+pub(super) const WIDTH: f32 = super::stands::SPREAD + super::stands::way::WHOLE;
 /// What the window keeps free beside the sheet.
 const AIR: f32 = 64.;
 /// So much smaller the pages and the answer may be to be seen together, and
@@ -410,10 +410,12 @@ impl AnswerLayer {
                 // Words break a little differently on the way to another
                 // nearness.
                 let is_still = measured_at.replace(s.0) == s.0;
-                if is_still && was.is_none_or(|was| {
-                    let off = was - size;
-                    off.x.abs().max(off.y.abs()) > 1.
-                }) {
+                if is_still
+                    && was.is_none_or(|was| {
+                        let off = was - size;
+                        off.x.abs().max(off.y.abs()) > 1.
+                    })
+                {
                     // Whoever keeps it in view hears how high it came out.
                     cx.defer(move |cx| {
                         let _ = layer.update(cx, |_, cx| cx.notify());

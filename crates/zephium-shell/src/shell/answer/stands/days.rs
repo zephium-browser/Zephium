@@ -191,41 +191,48 @@ impl AnswerLayer {
     ) -> Option<AnyElement> {
         let s = on.sight.scale;
         let mut taken = Vec::new();
-        let mut views = (days.iter()).filter_map(|day| self.view_of(day, &mut taken, on, cx));
-        let first = views.next();
-        // Each day has its own then.
-        let first = first.filter(|_| views.count() + 1 < days.len() || days.len() == 1);
-        // Beside each other, where there is both.
-        let both = first.is_some() && costs.is_some() && on.both();
+        let views = (days.iter()).filter_map(|day| self.view_of(day, &mut taken, on, cx));
+        let mut views: Vec<_> = views.collect();
+        if views.len() == days.len() && days.len() > 1 {
+            // Each day has its own then.
+            views.clear();
+        }
+        // Two beside each other: what they come to, and where they come to
+        // nothing, a second view. Until all is said the place stays free.
+        let both = !views.is_empty() && on.both();
+        let room = usize::from(both && costs.is_none() && !on.open());
+        views.truncate(1 + room);
         let each = match both {
             true => ((on.width - APART) / 2.).floor(),
             false => on.width,
         };
-        let view = first.map(|(n, mut still)| {
-            // It is where they go, and no thing to be seen alone.
-            if let Still::Ready { ground, .. } = &mut still {
-                *ground = None;
-            }
-            let plate = self.plate(n, still, None, on, cx);
-            let part = self.came("plate");
-            div()
-                .relative()
-                .flex_none()
-                .w(s.at(each))
-                .h(s.at((each * VIEW.0).min(VIEW.1)))
-                .child(plate.absolute().size_full().opacity(part))
-        });
+        let views: Vec<_> = (views.into_iter().enumerate())
+            .map(|(i, (n, mut still))| {
+                // It is where they go, and no thing to be seen alone.
+                if let Still::Ready { ground, .. } = &mut still {
+                    *ground = None;
+                }
+                let plate = self.plate(n, still, None, on, cx);
+                let part = self.came(("plate", i));
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(s.at(each))
+                    .h(s.at((each * VIEW.0).min(VIEW.1)))
+                    .child(plate.absolute().size_full().opacity(part))
+            })
+            .collect();
         let money = costs.map(|costs| {
             let money = self.money(costs, on.wide(each));
             let money = self.coming("money", money, on.sight);
             money.flex_none().w(s.at(each))
         });
-        (view.is_some() || money.is_some()).then(|| {
+        (!views.is_empty() || money.is_some()).then(|| {
             div()
                 .flex()
                 .when(!both, |el| el.flex_col())
                 .gap(s.at(if both { APART } else { 16. }))
-                .children(view)
+                .children(views)
                 .children(money)
                 .into_any_element()
         })

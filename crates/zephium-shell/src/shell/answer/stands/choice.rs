@@ -163,9 +163,11 @@ fn shares(said: &[String]) -> Vec<Option<f32>> {
     // A share has a whole of its own.
     let most = match first {
         Some((_, unit)) if unit == "%" => most.max(100.),
-        Some((_, unit)) if unit.starts_with('/') => {
-            unit[1..].parse().ok().filter(|of| *of >= most).unwrap_or(most)
-        }
+        Some((_, unit)) if unit.starts_with('/') => unit[1..]
+            .parse()
+            .ok()
+            .filter(|of| *of >= most)
+            .unwrap_or(most),
         _ => most,
     };
     let several = amounts.iter().flatten().count() > 1;

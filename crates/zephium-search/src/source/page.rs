@@ -265,6 +265,9 @@ impl HiddenPage<'_> {
 
     /// All pictures or videos of what `original` was about.
     pub async fn spread(&self, original: &Subject, kind: Kind) -> Result<(crate::Spread, Subject)> {
+        if kind == Kind::News {
+            return self.stories(original).await;
+        }
         let mut original = original.clone();
         let asked = original.request.clone();
         if kind == Kind::Image {
@@ -296,15 +299,45 @@ impl HiddenPage<'_> {
         Ok((all, found))
     }
 
+    /// Whether another page of the same search may be asked for.
+    fn goes_on(&self, original: &Subject) -> bool {
+        original.engine() == Some(self.engine)
+            && matches!(self.engine, SearchEngine::DuckDuckGo | SearchEngine::Google)
+            && original.request.depth == Depth::Engine
+            && original.request.parts.is_empty()
+            && !original.hits().is_empty()
+            && !original.folded()
+    }
+
+    /// All that happened of late with what `original` was about.
+    async fn stories(&self, original: &Subject) -> Result<(crate::Spread, Subject)> {
+        if self.engine != SearchEngine::Google || !self.goes_on(original) {
+            return Err(Error::Refused);
+        }
+        let mut tab = original.request.clone();
+        tab.parts = vec![Kind::News];
+        let news = self.load(&tab, false).await?;
+        let pages = crate::Sheet::stories(&news.answers);
+        let pieces: Vec<_> = pages.iter().map(crate::Piece::of_page).collect();
+        if pieces.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let mut found = original.clone();
+        let told = original.answers().iter().cloned().chain(news.answers);
+        found.answers = told.collect::<Vec<_>>().into();
+        found
+            .tiles
+            .extend(news.tiles.into_iter().map(std::sync::Arc::new));
+        let all = crate::Spread {
+            kind: Kind::News,
+            pieces,
+            subject: std::sync::Arc::new(found.clone()),
+        };
+        Ok((all, found))
+    }
+
     pub async fn read_tab(&self, original: &Subject, kind: Kind) -> Result<MediaTab> {
-        if original.engine() != Some(self.engine)
-            || !matches!(self.engine, SearchEngine::DuckDuckGo | SearchEngine::Google)
-            || original.request.depth != Depth::Engine
-            || !original.request.parts.is_empty()
-            || original.hits().is_empty()
-            || original.folded()
-            || !matches!(kind, Kind::Image | Kind::Video)
-        {
+        if !self.goes_on(original) || !matches!(kind, Kind::Image | Kind::Video) {
             return Err(Error::Refused);
         }
         let mut tab = original.request.clone();

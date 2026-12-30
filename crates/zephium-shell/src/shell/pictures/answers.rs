@@ -100,7 +100,8 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             url: url.map(Into::into),
             live: false,
             entered: page.entered,
-            picture: None,
+            // Not all of them are kept at once, and nobody reads one again here.
+            picture,
         });
     }
     let mut threads = Vec::new();

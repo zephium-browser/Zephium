@@ -344,6 +344,47 @@ async fn a_tab_of_films_says_where_each_is_and_who_made_it() {
 }
 
 #[tokio::test]
+async fn all_that_happened_of_late_is_read_where_the_engine_tells_it() {
+    struct News(std::sync::Mutex<Option<String>>);
+    impl ResultsSource for News {
+        fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+            *self.0.lock().unwrap() = url.query().map(str::to_owned);
+            Page(concat!(
+                "<main></main><!--answers:[",
+                r#"{"kind":"story","title":"The coast moves back a metre","#,
+                r#""publisher":"The Shore","published":"16 hours ago","#,
+                r#""url":"/goto?url=CAESone"},"#,
+                r#"{"kind":"story","title":"New walls against the sea","#,
+                r#""publisher":"Coast","url":"https://coast.org/news/walls"}]-->"#,
+            ))
+            .load(url)
+        }
+    }
+    const WEB: &str =
+        "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>";
+    let coast = |engine| read(engine, WEB, Request::new("coast", Mode::Everything));
+    let (found, elsewhere) = (coast(Google).await, coast(DuckDuckGo).await);
+    let (found, elsewhere) = (found.unwrap(), elsewhere.unwrap());
+    let reader = News(std::sync::Mutex::default());
+    let page = |engine| HiddenPage {
+        engine,
+        reader: &reader,
+    };
+    let (all, after) = page(Google).spread(&found, Kind::News).await.unwrap();
+    assert_eq!(reader.0.lock().unwrap().take().unwrap(), "q=coast&tbm=nws");
+    let clip = |i: usize| all.pieces[i].clip.as_ref().unwrap();
+    assert_eq!(all.pieces.len(), 2);
+    assert_eq!(clip(0).title, "The coast moves back a metre");
+    assert_eq!(clip(0).site, "The Shore");
+    assert_eq!(clip(0).when.as_deref(), Some("16 hours ago"));
+    assert_eq!(clip(1).title, "New walls against the sea");
+    assert_eq!(after.hits().len(), found.hits().len());
+    // The other one has no such page, and is not asked.
+    let none = page(DuckDuckGo).spread(&elsewhere, Kind::News).await;
+    assert!(none.is_err() && reader.0.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn pages_keep_the_engines_order_and_say_when_they_were_written() {
     let found = read(
         Google,

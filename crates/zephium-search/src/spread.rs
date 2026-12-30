@@ -53,6 +53,25 @@ impl Piece {
         }
     }
 
+    /// Something that happened, a thing that is sold or a place to go, with
+    /// what is asked first of such a one.
+    pub fn of_page(page: &crate::Page) -> Self {
+        let told = page.price.clone().into_iter().chain(page.rated());
+        let told: Vec<String> = told.collect();
+        let clip = crate::Clip {
+            id: page.id.clone(),
+            url: page.url.clone(),
+            title: page.title.clone(),
+            by: told.join(" · "),
+            site: page.site.clone(),
+            icon: page.icon.clone(),
+            when: page.when.clone().or_else(|| page.open.clone()),
+            length: None,
+            picture: page.picture.clone(),
+        };
+        Self::of_clip(&clip)
+    }
+
     /// One the page of results has already.
     pub fn of_shot(shot: &crate::Shot) -> Self {
         let (url, title) = shot.page.clone().unzip();

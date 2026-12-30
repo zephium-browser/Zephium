@@ -163,11 +163,31 @@ pub(crate) fn asks(query: &str) -> Option<Asks> {
 }
 
 const IMAGES: &[&str] = &[
-    "images", "pictures", "photos", "pics", "wallpapers", "bilder", "fotos", "imágenes", "imagens",
-    "immagini", "afbeeldingen", "zdjęcia", "obrazy", "картинки", "фото", "зображення",
+    "images",
+    "pictures",
+    "photos",
+    "pics",
+    "wallpapers",
+    "bilder",
+    "fotos",
+    "imágenes",
+    "imagens",
+    "immagini",
+    "afbeeldingen",
+    "zdjęcia",
+    "obrazy",
+    "картинки",
+    "фото",
+    "зображення",
 ];
 const VIDEOS: &[&str] = &[
-    "videos", "vidéos", "vídeos", "filmy", "filmiki", "видео", "відео",
+    "videos",
+    "vidéos",
+    "vídeos",
+    "filmy",
+    "filmiki",
+    "видео",
+    "відео",
 ];
 
 /// Of what kind all there is of a thing is asked for: "obsidian images",

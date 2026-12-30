@@ -206,17 +206,13 @@ impl RenderOnce for Lines {
                             ),
                     ),
                 };
-                div()
-                    .flex()
-                    .items_start()
-                    .child(mark)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(done == Some(true), |el| el.opacity(opacity::disabled()))
-                            .child(said),
-                    )
+                div().flex().items_start().child(mark).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(done == Some(true), |el| el.opacity(opacity::disabled()))
+                        .child(said),
+                )
             }),
         )
     }

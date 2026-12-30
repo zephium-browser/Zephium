@@ -17,8 +17,10 @@ use gpui::{
 use url::Url;
 use zephium_canvas::model::search::{next, wall, Way, PAD};
 use zephium_canvas::{clock, settle};
+use zephium_core::search::SearchEngine;
+use zephium_host::cards::runs::regional;
 use zephium_search::form::Grow;
-use zephium_search::Piece;
+use zephium_search::{Page, Piece};
 use zephium_ui::parts::found::{
     say, ClipCard, Pane, Press, Scale, Shelf, Shot, Still, WallButton, WallName, WallTold,
 };
@@ -231,8 +233,9 @@ pub(super) struct Gallery {
 }
 
 impl Gallery {
+    /// Each is told by a still and the words under it, as a film is.
     fn is_films(&self) -> bool {
-        self.of == Grow::Videos
+        self.of != Grow::Images
     }
 
     /// The picture of a piece at its place, scrolled as it is.
@@ -375,10 +378,46 @@ impl SearchLayer {
     /// Whether all there is of a branch can be shown beside it.
     pub(super) fn may_grow(&self, of: Grow) -> bool {
         let reader = self.reads.reader.as_ref();
-        matches!(of, Grow::Images | Grow::Videos)
-            && self.has_room()
-            && reader.is_some_and(|reader| reader.has_films())
-            && self.subject().is_some_and(|s| s.engine().is_some())
+        let engine = self.subject().and_then(|s| s.engine());
+        let is_asked = match of {
+            Grow::Images | Grow::Videos => engine.is_some(),
+            // Only one of them has a page of news that can be read.
+            Grow::News => engine == Some(SearchEngine::Google),
+            // All of those came with the search, and none is asked for.
+            Grow::Places | Grow::Shops => return self.has_room(),
+        };
+        self.has_room() && reader.is_some_and(|reader| reader.has_films()) && is_asked
+    }
+
+    /// The walls there are here, by whose names one goes from one to the next.
+    pub(super) fn walls_of(&self) -> Vec<Grow> {
+        let formed = self.laid.form.as_ref();
+        let branches = || formed.iter().flat_map(|formed| &formed.form.branches);
+        let is_there = |of: Grow| {
+            matches!(of, Grow::Images | Grow::Videos)
+                || self.has_grown(Some(of))
+                || branches().any(|branch| branch.grows == Some(of))
+        };
+        let all = Grow::ALL.into_iter();
+        all.filter(|of| is_there(*of) && self.may_grow(*of))
+            .collect()
+    }
+
+    /// What was found of it with the search.
+    fn found_of(sheet: &Sheet, of: Grow) -> Vec<Piece> {
+        let stories = || sheet.pages.iter().filter(|page| page.is_story);
+        let told = |page: &Page| {
+            let mut page = page.clone();
+            page.price = page.price.as_deref().map(regional);
+            Piece::of_page(&page)
+        };
+        match of {
+            Grow::Images => sheet.shots.iter().map(Piece::of_shot).collect(),
+            Grow::Videos => sheet.clips.iter().map(Piece::of_clip).collect(),
+            Grow::News => stories().map(Piece::of_page).collect(),
+            Grow::Places => sheet.nearby.iter().map(told).collect(),
+            Grow::Shops => sheet.wares.iter().map(told).collect(),
+        }
     }
 
     /// Something can stand beside the search.
@@ -455,10 +494,7 @@ impl SearchLayer {
             return;
         };
         let branch = self.in_branch(of);
-        let mut pieces: Vec<Piece> = match of {
-            Grow::Videos => (sheet.clips.iter().map(Piece::of_clip)).collect(),
-            _ => sheet.shots.iter().map(Piece::of_shot).collect(),
-        };
+        let mut pieces = Self::found_of(&sheet, of);
         pieces.retain(|piece| !self.is_gap(piece));
         let place = |piece: &Piece| branch.iter().position(|(id, _)| *id == piece.id);
         pieces.sort_by_key(|piece| place(piece).unwrap_or(usize::MAX));
@@ -471,7 +507,7 @@ impl SearchLayer {
         self.walls.tickets += 1;
         let ticket = self.walls.tickets;
         let known = self.known_wall(of);
-        let is_known = known.is_some();
+        let is_known = known.is_some() || matches!(of, Grow::Places | Grow::Shops);
         let subject_of_wall = known.map(|(more, subject)| {
             merge(&mut pieces, more);
             subject
@@ -1387,6 +1423,8 @@ impl SearchLayer {
         let words = match (gallery.of, gallery.pieces.is_empty()) {
             (Grow::Videos, false) => "The other videos didn’t come.",
             (Grow::Videos, true) => "The videos didn’t come.",
+            (Grow::News, false) => "The other news didn’t come.",
+            (Grow::News, true) => "The news didn’t come.",
             (_, false) => "The other pictures didn’t come.",
             (_, true) => "The pictures didn’t come.",
         };
@@ -1589,7 +1627,7 @@ impl SearchLayer {
         let scale = sight.scale;
         let y = gallery.at.origin.y - OVER - WallName::HEIGHT;
         let mut x = gallery.at.origin.x - 10.;
-        for of in [Grow::Images, Grow::Videos] {
+        for of in self.walls_of() {
             let hold = Hold::Wall(of);
             let name = WallName {
                 name: of.name().into(),
@@ -1671,7 +1709,7 @@ impl SearchLayer {
     }
 
     /// Whether the rest of it came, once that is known.
-    #[cfg(feature = "check-app")]
+    #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn wall_came(&self) -> Option<bool> {
         let gallery = self.walls.open.as_ref()?;
         (gallery.came != Came::Asked).then_some(gallery.came == Came::Whole)

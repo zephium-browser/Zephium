@@ -339,7 +339,9 @@ impl Shell {
                 let lines = stands::way::ON / 2.;
                 match both.size.x <= seen {
                     true => both,
-                    // From the lines that lead to it, as far as one can read.
+                    // All of it alone, or from the lines that lead to it as
+                    // far as one can read.
+                    false if answer.size.x <= seen => answer,
                     false => Rect::new(
                         answer.origin.x - lines,
                         answer.origin.y,
@@ -368,6 +370,8 @@ impl Shell {
         stand.view(area, |left| match whole.size.x {
             wide if wide <= sheet::FACT => left * ABOVE,
             wide if wide >= area.free.size.x => OPEN,
+            // Beside each other they are as high as they will be.
+            _ if layer.is_measured() && layer.is_spread() => (left * ABOVE).min(2. * MOST),
             _ => (left * ABOVE).min(MOST),
         })
     }

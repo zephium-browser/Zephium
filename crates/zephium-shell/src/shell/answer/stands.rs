@@ -43,6 +43,8 @@ pub(super) use renewed::Renewed;
 /// has more in it, and from where on its things stand side by side.
 const OPENS: f32 = 700.;
 pub(in crate::shell) const BROAD: f32 = 1108.;
+/// All of one with two columns beside its first part.
+pub(super) const SPREAD: f32 = OPENS + 2. * (beside::BETWEEN + beside::PLACE);
 pub(super) const BOTH: f32 = 680.;
 /// Words are read in lines no longer than this.
 const LINE: f32 = 800.;
@@ -340,7 +342,11 @@ impl AnswerLayer {
             Stands::Coming | Stands::Page => beside::led(on.doc, &ids),
             _ => 0,
         };
-        let rest = ids.split_off(led);
+        let mut rest = ids.split_off(led);
+        let stood = |id: u16| self.came.contains_key(&key(("under", id)));
+        let wide = beside::under(on.doc, layout, (&ids, &rest), stood);
+        rest.retain(|id| !wide.contains(id));
+        let wide = self.group_under(&wide, on, cx);
         let under = match &layout.stands {
             Stands::Days { days, .. } => Some(self.days_under(days, on, cx)),
             _ => self.others(&ids, false, on, cx).map(Div::into_any_element),
@@ -406,14 +412,10 @@ impl AnswerLayer {
             .child(head)
             .children(main.map(below))
             .children(under.map(below))
+            .children(wide.map(below))
             .children(by.map(|el| div().pt(s.at(16.)).child(el)))
             .children(again)
-            .children(
-                steps
-                    .into_iter()
-                    .flatten()
-                    .map(|own| below(own.drawn)),
-            )
+            .children(steps.into_iter().flatten().map(|own| below(own.drawn)))
             .children(foot.map(below));
         if beyond.is_empty() {
             self.ends.borrow_mut().clear();

@@ -105,7 +105,9 @@ impl RenderOnce for PageSeen {
         };
         // With nothing to be seen of it, its mark and its name are enough.
         let Some(pane) = pane else {
-            return place.child(head).when(self.over, |el| el.bg(look.fill.quiet));
+            return place
+                .child(head)
+                .when(self.over, |el| el.bg(look.fill.quiet));
         };
         place
             .bg(ground)
@@ -145,7 +147,11 @@ impl Taken {
     const LINE: f32 = 2.;
 
     fn room(look: &Look) -> f32 {
-        if look.is_dark() { Self::BESIDE } else { 0. }
+        if look.is_dark() {
+            Self::BESIDE
+        } else {
+            0.
+        }
     }
 
     pub fn height(words: &SharedString, wide: f32, most: usize, cx: &App) -> f32 {
