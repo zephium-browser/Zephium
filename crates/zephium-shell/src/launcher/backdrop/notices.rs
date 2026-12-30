@@ -175,8 +175,13 @@ unsafe extern "system" fn message(
                 window.wake.close();
                 window.detach();
             }
-            WM_WTSSESSION_CHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE
-            | WM_DWMCOMPOSITIONCHANGED | WM_POWERBROADCAST | WM_DPICHANGED => {
+            WM_WTSSESSION_CHANGE
+            | WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DISPLAYCHANGE
+            | WM_DWMCOMPOSITIONCHANGED
+            | WM_POWERBROADCAST
+            | WM_DPICHANGED => {
                 let _ = window.wake.try_send(());
             }
             _ => {}

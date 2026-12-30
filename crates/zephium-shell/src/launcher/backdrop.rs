@@ -16,8 +16,8 @@ use windows::Win32::{
     System::WinRT::Composition::ICompositorDesktopInterop,
 };
 use windows::UI::Composition::{
-    Core::CompositorController, Desktop::DesktopWindowTarget, CompositionRoundedRectangleGeometry,
-    Compositor, ContainerVisual, SpriteVisual,
+    CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, Core::CompositorController,
+    Desktop::DesktopWindowTarget, SpriteVisual,
 };
 use windows_numerics::{Vector2, Vector3};
 use zephium_host::cards::CompositionQueue;
@@ -401,6 +401,9 @@ mod tests {
             pieces: [Record(&order, "line"), Record(&order, "piece")],
             target: Record(&order, "target"),
         });
-        assert_eq!(order.into_inner(), ["target", "line", "piece", "compositor"]);
+        assert_eq!(
+            order.into_inner(),
+            ["target", "line", "piece", "compositor"]
+        );
     }
 }
