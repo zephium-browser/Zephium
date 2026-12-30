@@ -62,6 +62,11 @@ impl Shell {
         let reduce = self.reduce();
         let (before, sight) = (self.settled_well().size.width, self.seen_across(cx));
         self.tools.aside.turn(open, reduce);
+        let reader = open.then(|| self.pages.borrow().search_pictures());
+        self.dialogue.update(cx, |d, cx| match reader {
+            Some(reader) => d.set_reader(reader),
+            None => d.put_away(cx),
+        });
         self.bear_sides(before, cx);
         self.give_way(open, sight, cx);
         self.moves(cx);
@@ -84,9 +89,13 @@ impl Shell {
         self.tell_dialogue(cx);
         if self.aside_out() {
             self.keep_asking(window, cx);
+            self.keep_hanging(window, cx);
         }
         let open = self.aside_out();
         let talks = self.front.talk.is_some();
+        if !open && !self.tools.aside.moving() {
+            self.companion.home = None;
+        }
         if !open && talks && !self.tools.aside.moving() {
             self.front.talk = None;
         }

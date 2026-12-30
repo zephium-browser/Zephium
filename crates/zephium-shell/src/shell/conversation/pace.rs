@@ -181,6 +181,11 @@ impl Telling {
         }
     }
 
+    /// All of it, on the screen or not.
+    pub fn parts(&self) -> &[Arc<Section>] {
+        self.reading.parts()
+    }
+
     /// The words of it that are on the screen.
     pub fn told(&self) -> String {
         let seen = self.seen();

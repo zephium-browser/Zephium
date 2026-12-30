@@ -1406,7 +1406,7 @@ impl Shell {
         reviewed.is_some()
     }
     /// Asks once per site for the icons results and sources are drawn with.
-    fn ask_icons(&mut self, urls: Vec<String>) {
+    pub(in crate::shell) fn ask_icons(&mut self, urls: Vec<String>) {
         for url in urls {
             let Some(site) = media::site(&url) else {
                 continue;
@@ -1546,8 +1546,11 @@ impl Shell {
         if let Some(ask) = result {
             // One that ended in the meantime has nothing left to stop.
             let stops = matches!(i, Stop(_) | Cancel(_));
-            self.then(m::Ask::Run(ask), move |s, d, _, cx| {
+            self.then(m::Ask::Run(ask), move |s, d, w, cx| {
                 if d.is_none() && !(stops && !s.connected.agent.live) {
+                    // It goes on, so nothing may say that it stops.
+                    s.connected.agent.projected = None;
+                    s.restore_agent(w, cx);
                     s.notice("The run could not accept that change", cx)
                 }
             });

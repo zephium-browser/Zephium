@@ -237,6 +237,14 @@ pub fn small(state: State, side: Pixels) -> gpui::Div {
     kept(chosen(), state, SMALL, side)
 }
 
+/// The chosen one, as large as the place it is given.
+pub fn filling(state: State) -> gpui::Div {
+    let picture = picture(chosen(), state, SMALL);
+    gpui::div()
+        .size_full()
+        .children(picture.map(|picture| img(ImageSource::Render(picture)).size_full()))
+}
+
 /// The chosen one at the start of a row that asks it.
 pub fn lead() -> Lead {
     face(chosen(), State::Rests).map_or(Lead::Sign(zephium_ui::sign::Sign::Agent), Lead::Picture)
@@ -325,6 +333,19 @@ impl Creature {
         };
         this.shown = this.still();
         this
+    }
+
+    /// One that takes its picture with it when it goes.
+    pub fn visiting(kin: Kin, side: Pixels, cx: &mut App) -> gpui::Entity<Self> {
+        use gpui::AppContext as _;
+        cx.new(|cx| {
+            let gone = cx.on_release(|it: &mut Self, cx| {
+                it.play = None;
+                it.show(None, cx);
+            });
+            gone.detach();
+            Self::new(kin, State::Sleeps, side)
+        })
     }
 
     pub fn state(&self) -> State {

@@ -16,6 +16,7 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+mod chat;
 mod coders;
 mod devices;
 mod documents;
@@ -72,6 +73,8 @@ const SCENES: &[(&str, Play)] = &[
     ("source-added", field::added),
     ("asking-film", field::film),
     ("talk", talk::scenes),
+    ("chat", chat::scenes),
+    ("told", chat::told),
     #[cfg(debug_assertions)]
     ("beside", talk::beside),
     ("tasks", tools::tasks),

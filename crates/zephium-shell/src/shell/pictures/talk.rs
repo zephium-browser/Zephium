@@ -188,11 +188,10 @@ fn waits(s: &mut Shell, cx: &mut Context<Shell>) {
         ),
     ];
     s.dialogue.update(cx, |d, cx| {
-        d.bring(None, cx);
+        d.forget(cx);
         for (run, asked, came) in turns {
             d.pretend(run.into(), asked.into(), (None, None), came);
         }
-        d.bring(Some(1_u128.into()), cx);
     });
 }
 
@@ -282,13 +281,9 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         });
     })?;
     tell(shots, |s, _, cx| {
-        s.dialogue.update(cx, |d, cx| d.bring(None, cx))
+        s.dialogue.update(cx, |d, cx| d.forget(cx))
     })?;
     shots.take("07-page")?;
-    tell(shots, |s, _, cx| {
-        s.dialogue
-            .update(cx, |d, cx| d.bring(Some(1_u128.into()), cx))
-    })?;
     tell(shots, |s, _, cx| talks(s, None, Some(page), cx))?;
     shots.take("08-page-said")?;
     // One it composed comes word by word as well.

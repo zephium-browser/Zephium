@@ -277,13 +277,11 @@ impl<H: Capture> Check<'_, H> {
         self.tapped_turn(talk::SECOND).await?;
         self.voice_tap()?;
         self.voice_step("voice follow up", |s| {
-            let a = &s.connected.agent;
-            s.talking_here()
-                && s.place == Place::Open(page)
-                && a.done
-                && !a.live
+            let run = talk::beside(s, page);
+            s.place == Place::Open(page)
+                && run.is_some_and(|run| !run.live)
                 && agent.calls() == before + 2
-                && a.document.as_ref().is_some_and(|d| {
+                && run.and_then(|run| run.document.as_ref()).is_some_and(|d| {
                     d.request() == talk::SECOND
                         && d.sources
                             .iter()

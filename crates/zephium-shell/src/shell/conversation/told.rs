@@ -1,7 +1,6 @@
 //! What the conversation is told: the runs of this workspace, and of each
 //! what is worth saying beside the canvas or a page.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,7 +9,7 @@ use zephium_host::cards::runs::{self as runs, Activity, RunView, Section, Span, 
 use zephium_host::product as p;
 use zephium_ui::sign::Sign;
 
-use super::dialogue::{Came, Did, Fault, Listed};
+use super::dialogue::{Came, Did, Fault, Listed, Read};
 use crate::media;
 use crate::model::{CardId, ResourceId};
 use crate::shell::answer::{self, AnswerView, Remedy, RunIntent};
@@ -44,23 +43,6 @@ impl PartialEq for Seen {
         let words = |s: &Self| (s.said.clone(), s.fault.clone());
         Arc::ptr_eq(&self.cards, &o.cards) && seen(self) == seen(o) && words(self) == words(o)
     }
-}
-
-/// The run each question and each answer on the canvas belongs to.
-fn answers(cards: &Cards) -> HashMap<CardId, ResourceId> {
-    let of = |card: &p::Card| {
-        if let p::CardKind::AgentSession(run) = card.kind {
-            return Some((card.id, run));
-        }
-        let (p::CardKind::Answer(_), p::Origin::Agent(session)) = (&card.kind, card.origin) else {
-            return None;
-        };
-        match cards.get(&session)?.kind {
-            p::CardKind::AgentSession(run) => Some((card.id, run)),
-            _ => None,
-        }
-    };
-    cards.values().filter_map(of).collect()
 }
 
 /// The whole answer, where it is no more than a sentence or two.
@@ -132,7 +114,6 @@ impl Shell {
         // Another page numbers what an answer rests on in another way.
         let turned = before.as_ref().is_none_or(|b| b.page != seen.page);
         let mut asked = Vec::new();
-        let answers = answers(&state.canvas.run_cards);
         for card in state.canvas.run_cards.values() {
             let p::CardKind::AgentSession(run) = card.kind else {
                 continue;
@@ -148,7 +129,6 @@ impl Shell {
                 run,
                 asked: SharedString::from(card.title.clone()),
                 page,
-                after: self.goes_on_from(run, card, &answers),
             });
         }
         let now = cx.background_executor().now();
@@ -165,6 +145,13 @@ impl Shell {
                 })
             })
             .collect();
+        let named = news.iter().flat_map(|(_, _, (_, came))| {
+            let read = came.reads.iter().map(|read| read.url.clone());
+            let view = came.view.iter().flat_map(|view| &view.sources);
+            read.chain(view.filter_map(|s| Some(s.url.as_ref()?.to_string())))
+        });
+        let named = named.collect();
+        self.ask_icons(named);
         let kept: Vec<_> = asked
             .iter()
             .filter_map(|Listed { run, .. }| {
@@ -225,28 +212,6 @@ impl Shell {
         Some(Fault { what, helps })
     }
 
-    /// The run this was asked after, or whose answer was at hand then: this
-    /// goes on from it.
-    fn goes_on_from(
-        &self,
-        run: ResourceId,
-        card: &p::Card,
-        answers: &HashMap<CardId, ResourceId>,
-    ) -> Option<ResourceId> {
-        let tasks = &self.store.state.attention.tasks;
-        let with = tasks.get(&run).map(|(task, _)| task.context.cards.iter());
-        let with = with.into_iter().flatten().copied();
-        let from = match card.origin {
-            p::Origin::Card(id) => Some(id),
-            _ => None,
-        };
-        let of = |id: CardId| answers.get(&id).copied();
-        with.chain(from)
-            .filter_map(of)
-            .filter(|of| *of != run && !self.works_outside(*of))
-            .max()
-    }
-
     /// What the page was called when this was asked beside it.
     fn asked_about(&self, page: CardId, row: &RunView) -> Option<SharedString> {
         let read = row.document.as_ref().and_then(|doc| {
@@ -289,6 +254,11 @@ impl Shell {
             },
             read,
             did,
+            reads: match row.live && aside {
+                true => self.reads(row),
+                false => vec![],
+            },
+            made: vec![],
             short,
             lies,
             streaming: match aside {
@@ -312,6 +282,42 @@ impl Shell {
             true => said_of(row),
             false => doing(row, &self.store),
         }
+    }
+
+    /// The pages it is at, the latest first, with the words it takes.
+    fn reads(&self, row: &RunView) -> Vec<Read> {
+        let read = |url: &str, title: &str, words: &str| {
+            let site = SharedString::from(media::site_name(url)?);
+            Some(Read {
+                url: url.to_owned(),
+                title: match zephium_core::item::title_without_site(
+                    title.trim(),
+                    media::site(url).as_deref().unwrap_or_default(),
+                ) {
+                    "" => site.clone(),
+                    title => title.to_owned().into(),
+                },
+                site,
+                words: answer::short(words.trim(), 400).into(),
+            })
+        };
+        let mut reads: Vec<Read> = (row.findings.iter().rev())
+            .filter_map(|(url, (_, title, words))| read(url, title, words))
+            .collect();
+        for step in row.activity.iter().rev() {
+            let (Activity::Read(card, ..) | Activity::Visited(card)) = step else {
+                continue;
+            };
+            let Some(url) = self.card_url(*card) else {
+                continue;
+            };
+            if !reads.iter().any(|r| r.url == url) {
+                let title = self.card(*card).map(|c| c.title.as_str());
+                reads.extend(read(&url, title.unwrap_or_default(), ""));
+            }
+        }
+        reads.truncate(4);
+        reads
     }
 
     /// What it did on the way, and in a few words how much that was.

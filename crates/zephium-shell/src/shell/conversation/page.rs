@@ -66,8 +66,15 @@ impl Page {
         page
     }
 
-    /// The `n`th part of a message alone.
-    pub fn part(&self, id: u64, n: usize, seen: &Seen) -> Option<AnyElement> {
+    /// The `n`th part of a message alone. The first words are shown as
+    /// `first` makes them.
+    pub fn part(
+        &self,
+        id: u64,
+        n: usize,
+        seen: &Seen,
+        first: impl Fn(&Section) -> Section,
+    ) -> Option<AnyElement> {
         let all = |n: usize| match seen.whole.get(n) {
             Some(part) => Some(&**part),
             None => seen.last.as_ref().filter(|_| n == seen.whole.len()),
@@ -75,6 +82,9 @@ impl Page {
         let part = all(n)?;
         let before = n.checked_sub(1).and_then(all);
         let gap = before.map_or(gpui::px(0.), |b| between(b, part));
+        let text = |s: &Section| matches!(s, Section::Text { .. });
+        let own = (text(part) && !(0..n).filter_map(all).any(text)).then(|| first(part));
+        let part = own.as_ref().unwrap_or(part);
         let drawn = self.section(place(id, n), part, text::reading())?;
         let drawn = div().min_w_0().pt(self.scale.of(gap)).child(drawn);
         Some(drawn.into_any_element())
@@ -83,11 +93,6 @@ impl Page {
     /// One part by itself.
     pub fn said(&self, section: &Section) -> Option<AnyElement> {
         self.section(0, section, text::reading())
-    }
-
-    /// The same, where the words are set already.
-    pub fn told(&self, runs: Vec<Run>) -> AnyElement {
-        self.prose(0, runs, text::reading()).into_any_element()
     }
 
     fn prose(&self, id: u16, runs: Vec<Run>, step: Step) -> Prose {
