@@ -48,6 +48,7 @@ impl Pictures {
         Self { films, ..self }
     }
 
+    /// Whether a site that nobody has opened yet may be asked at all.
     pub fn has_films(&self) -> bool {
         self.films
     }

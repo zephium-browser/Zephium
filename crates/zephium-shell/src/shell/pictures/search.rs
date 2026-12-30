@@ -127,7 +127,14 @@ fn looks(name: &str, subject: &Subject) -> Looks {
     let shots = sheet.shots.iter().map(|s| &s.picture).take(12);
     let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
     let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
-    let icons = sheet.pages.iter().filter_map(|p| p.icon.as_ref());
+    let beside = sheet
+        .wares
+        .iter()
+        .chain(&sheet.about_it)
+        .chain(&sheet.nearby);
+    let pages = pages.chain(beside.clone().filter_map(|p| p.picture.as_ref()));
+    let icons = sheet.pages.iter().chain(beside);
+    let icons = icons.filter_map(|p| p.icon.as_ref());
     let urls: Vec<url::Url> = shots
         .chain(pages)
         .chain(clips)
@@ -137,22 +144,27 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
         .cloned()
         .collect();
-    pictures_at(name, urls)
+    pictures_at(name, urls, 640)
 }
 
-/// Pictures from their files, and those without one as the product reads them,
-/// kept in memory only.
-fn pictures_at(name: &str, urls: Vec<url::Url>) -> Looks {
+/// Pictures from their files, and those without one as the product reads them.
+/// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
+fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
     let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
-    let decode = |bytes: &[u8]| crate::media::decode(bytes, 800);
+    let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
+    let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);
+    let kept = kept.filter(|folder| folder.is_dir());
+    let file_of = |url: &url::Url| {
+        let name = format!("{:016x}", search::key(url.as_str()));
+        kept.as_ref().map(|folder| folder.join(name))
+    };
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
-        match files
-            .get(url.as_str())
-            .and_then(|file| std::fs::read(file).ok())
-        {
+        let file = files.get(url.as_str()).map(PathBuf::from);
+        let file = file.or_else(|| file_of(&url));
+        match file.and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),
             None => missing.push(url),
         }
@@ -185,8 +197,62 @@ fn pictures_at(name: &str, urls: Vec<url::Url>) -> Looks {
         println!("{name}: {} of {all} pictures, ms {times:?}", there.len());
         there
     });
+    for (url, bytes, _) in &fetched {
+        if let Some(file) = file_of(url) {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
     let read = fetched.into_iter();
     out.extend(read.filter_map(|(url, bytes, _)| Some((url, decode(&bytes)?))));
+    out
+}
+
+/// What the pages that stand large say of themselves, read as the product
+/// reads it and kept beside the pictures.
+fn leads(
+    name: &str,
+    subject: &Subject,
+) -> Vec<(zephium_search::Page, zephium_search::Told, Looks)> {
+    let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let sheet = zephium_search::Sheet::new(subject);
+    let mut out = Vec::new();
+    for page in search::SearchLayer::leading_pages(&sheet) {
+        let Some(door) = page.door.clone() else {
+            println!("{name}: no door to {}", page.site);
+            continue;
+        };
+        let file = folder.join(format!("{:016x}.told", search::key(door.url.as_str())));
+        let there = std::fs::read(&file).ok();
+        let told: Option<zephium_search::Told> = match there {
+            Some(there) => serde_json::from_slice(&there).unwrap_or_default(),
+            None => {
+                let began = std::time::Instant::now();
+                let told = tokio::runtime::Handle::current().block_on(async {
+                    let reader = zephium_host::cards::public_pictures().await;
+                    let reader = reader.with_films(true);
+                    let read = reader.told(&door, &page.title, page.text.as_deref());
+                    tokio::time::timeout(Duration::from_secs(8), read).await
+                });
+                let told = told.ok().and_then(Result::ok);
+                println!(
+                    "{name}: {} said {} parts, picture {}, in {} ms",
+                    door.url,
+                    told.as_ref().map_or(-1, |told| told.words.len() as i64),
+                    told.as_ref().is_some_and(|told| told.picture.is_some()),
+                    began.elapsed().as_millis()
+                );
+                let _ = std::fs::write(&file, serde_json::to_vec(&told).unwrap_or_default());
+                told
+            }
+        };
+        if let Some(told) = told {
+            let url = told.picture.iter().map(|picture| picture.url.clone());
+            let looks = pictures_at(name, url.collect(), 1280);
+            out.push((page, told, looks));
+        }
+    }
     out
 }
 
@@ -258,6 +324,7 @@ pub(in crate::shell) fn show(
         .map_err(refused)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);
+    let leads = leads(name, &subject);
     bench.update(|s, _, cx| {
         s.search.update(cx, |layer, cx| {
             if late {
@@ -269,7 +336,13 @@ pub(in crate::shell) fn show(
             }
         });
         s.fill_map(card, prepared, cx);
-        s.search.update(cx, |layer, cx| layer.finish(None, cx));
+        s.search.update(cx, |layer, cx| {
+            layer.finish(None, cx);
+            for (page, told, image) in leads {
+                let image = image.into_iter().next().map(|(_, image)| image);
+                layer.prime_told(&page, told, image, cx);
+            }
+        });
     })?;
     Ok((card, looks))
 }
@@ -441,7 +514,7 @@ pub(super) fn guided(shots: &mut Shots) -> anyhow::Result<()> {
                 layer.step_pictures()
             })
         })?;
-        for (url, image) in pictures_at(name, pictures) {
+        for (url, image) in pictures_at(name, pictures, 640) {
             shots.bench.update(|s, _, cx| {
                 s.search.update(cx, |layer, cx| layer.prime(url, image, cx));
             })?;
@@ -565,6 +638,7 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
     };
     let voice = |v: &serde_json::Value| {
         Some(Page {
+            door: None,
             id: text(&v["url"])?,
             url: url(&v["url"])?,
             at: url(&v["url"]),
@@ -659,6 +733,35 @@ fn open(
             s.pages.borrow_mut().pictures.insert(card, large);
             s.board.borrow_mut().media.set_picture(card, small, cx);
         })?;
+    }
+    Ok(())
+}
+
+/// A page opened from what was found while everything makes room for it, and
+/// closed again.
+pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        still(shots)?;
+        let card = ask(shots.bench, name, None)?;
+        shots.take(&format!("{name}-1"))?;
+        let page = shots
+            .bench
+            .update(|s, _, cx| s.search.read(cx).first_page())?;
+        let Some((title, url)) = page else { continue };
+        let from = shots.bench.update(|s, _, cx| s.search.read(cx).here())?;
+        open(shots.bench, card, &title, &url, name)?;
+        shots.bench.update(|s, _, cx| s.show_search(cx))?;
+        shots.rest()?;
+        for part in [2, 4, 6, 8] {
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| {
+                    layer.glide_at(&from, part as f32 / 10., cx);
+                });
+            })?;
+            shots.film(&format!("{name}-2-{part}"), 1)?;
+        }
+        shots.take(&format!("{name}-3"))?;
     }
     Ok(())
 }

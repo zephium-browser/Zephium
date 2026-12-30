@@ -140,7 +140,10 @@ impl Shell {
         };
         let face = Button::icon("agent-face", Sign::Agent, name);
         // It says how its work stands, also while its place is closed.
-        let face = match creature::face(creature::chosen(), self.face_state()) {
+        let state = self.face_state();
+        #[cfg(test)]
+        let state = super::pictures::form::state().unwrap_or(state);
+        let face = match creature::face(creature::chosen(), state) {
             Some(picture) => face.face(picture),
             None => face,
         };
@@ -187,6 +190,8 @@ impl Shell {
         }
         let card = self.aside_at(whole);
         let content = self.speaking_place(card.size, cx);
+        #[cfg(test)]
+        let content = super::pictures::form::side(cx).unwrap_or(content);
         let el = div().absolute().inset_0().child(
             div()
                 .id("aside")

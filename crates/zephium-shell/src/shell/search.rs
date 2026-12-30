@@ -9,6 +9,7 @@
 //! `zephium_ui::parts::found`.
 
 mod draw;
+mod form;
 mod hand;
 mod ink;
 mod keys;
@@ -19,6 +20,7 @@ pub(super) mod reads;
 mod rows;
 mod several;
 mod steps;
+mod told;
 mod weather;
 
 pub use ink::Picture;
@@ -284,6 +286,7 @@ pub struct SearchLayer {
     /// Retained across workspace changes, scoped to this window.
     presented: std::collections::VecDeque<CardId>,
     reads: reads::Reads,
+    leads: told::Leads,
     laid: place::Laid,
     /// The canvas it stands on, clear of everything over it.
     pub(super) room: Point,
@@ -338,6 +341,7 @@ impl SearchLayer {
             earlier: false,
             presented: Default::default(),
             reads: Default::default(),
+            leads: Default::default(),
             laid: Default::default(),
             room: Point::default(),
             breadth: Breadth::default(),
@@ -442,6 +446,7 @@ impl SearchLayer {
         self.slow = None;
         let marks = self.marks_of_now();
         self.leave_other(cx);
+        self.leads.stop();
         self.reads.leave(self.card(), cx);
         self.reads.clear(&marks, cx);
         let Some(Now { mut row, run, .. }) = self.now.take() else {
@@ -579,6 +584,7 @@ impl SearchLayer {
     /// Whether pictures are still on their way.
     pub fn reading(&self) -> bool {
         self.reads.reading()
+            || self.leads.is_coming()
             || self.laid.moving()
             || self
                 .now

@@ -4,6 +4,7 @@
 //! Coordinates begin at the column's top left corner.
 
 mod fit;
+pub mod form;
 mod pair;
 mod steps;
 mod stills;
@@ -757,6 +758,15 @@ pub enum Spot {
     /// What a page says of one of them: which row, and which of the two.
     Held(usize, usize),
     Foot(usize),
+    /// The picture of the thing itself, which is its own page seen before it
+    /// is opened.
+    Own,
+    /// All there is of one branch.
+    Grow(usize),
+    /// Somebody who is in it.
+    Cast(usize),
+    /// What is asked next.
+    Turn(usize),
     /// An earlier search.
     Past(usize),
 }

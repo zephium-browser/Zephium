@@ -292,6 +292,15 @@ deepseek = "#4d6bfe"
 groq = "#f55036"
 cerebras = "#f15a29"
 
+# Where people write, in the colours those places are known by.
+[posts]
+discord = "#5865f2"
+facebook = "#0866ff"
+instagram = "#e4405f"
+linkedin = "#2178d4"
+reddit = "#ff4500"
+telegram = "#229ed9"
+
 # Seven steps of one face. No step is told apart by size alone.
 [text]
 # Counts, times, key hints.
@@ -320,6 +329,9 @@ typed = { size = 19, line = 28, weight = 400 }
 about = { size = 14, line = 20, weight = 400 }
 named = { size = 14, line = 20, weight = 500 }
 figure = { size = 52, line = 64, weight = 500 }
+# On the canvas: the name of a thing that was looked for, and what it is.
+grand = { size = 56, line = 62, weight = 600 }
+tale = { size = 20, line = 28, weight = 400 }
 # The typeface, which comes with the app. It has the weights 400, 500 and 600.
 family = "Geist"
 

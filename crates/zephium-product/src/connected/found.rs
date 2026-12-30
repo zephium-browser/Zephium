@@ -210,6 +210,35 @@ fn answer(a: &Answer) -> Option<Item> {
                 all.iter().skip(1).map(one).collect::<Vec<_>>().join("; "),
             )
         }
+        Answer::Market(m) => {
+            let facts = m
+                .facts
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}"));
+            item(
+                format!("{} {}, {} ({})", m.price, m.unit, m.change, m.percent),
+                m.when
+                    .clone()
+                    .into_iter()
+                    .chain(facts)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        }
+        Answer::Table(t) => {
+            let one = |row: &zephium_search::answers::TableRow| {
+                let values = t.columns.iter().zip(&row.values);
+                let values = values.map(|(name, value)| format!("{name} {value}"));
+                let values = values.collect::<Vec<_>>().join(", ");
+                format!("{}. {} ({values})", row.place, row.name)
+            };
+            let title = match t.name.is_empty() {
+                true => "Standings",
+                false => &t.name,
+            };
+            let rows = t.rows.iter().map(one).collect::<Vec<_>>();
+            item(title.into(), rows.join("; "))
+        }
         Answer::Video(_)
         | Answer::TopStory(_)
         | Answer::Pictures(_)

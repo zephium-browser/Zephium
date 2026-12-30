@@ -143,6 +143,24 @@ impl Locale {
 
 /// Where a site of this name is at home, if only one has it.
 pub(crate) fn home(name: &str) -> Option<Url> {
+    // Names an engine has for them, which are not their own, or which more
+    // than one goes by.
+    let known = match name {
+        "X" => "x.com",
+        "HBO MAX" | "HBO Max" | "Max" => "www.hbomax.com",
+        "Apple TV" | "Apple TV+" => "tv.apple.com",
+        "Amazon Prime Video" => "www.primevideo.com",
+        "Disney Plus" => "www.disneyplus.com",
+        "SkyShowtime" => "www.skyshowtime.com",
+        "Canal+" => "www.canalplus.com",
+        "Google Play Movies & TV" => "play.google.com",
+        "PlayStation Store" => "store.playstation.com",
+        "Epic Games Store" => "store.epicgames.com",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return Url::parse(&format!("https://{known}/")).ok();
+    }
     match exact(name)[..] {
         [site] => site.url(),
         _ => None,
