@@ -398,12 +398,12 @@ function answerSnapshot(find, listed, sized, thumb, siteMark) {
       const part = select(one, selector);
       return (part && joined(parts(part, 48, null, unseen), 48)) || undefined;
     };
-    const img = select(one, "img.HsbbGb"), source = img ? attribute(img, "src") : "";
+    const img = select(one, "img.HsbbGb"), source = attribute(img, "data-src") || attribute(img, "src");
     const whole = source.length <= 8192 && apply(test, /^(?:https:|data:image\/(?:jpeg|png|webp);)/, [source]);
     return {
       name: read(one, ".gkQHve", 256), price: seen(".lmQWe"), note: seen(".FG68Ac"),
       rating: seen(".yi40Hd"), raters: seen(".RDApEe"),
-      picture: (whole ? source : photo(img) || thumb(img)) || undefined,
+      picture: (whole ? source : listed(attribute(img, "id")) || thumb(img)) || undefined,
     };
   });
   if (goods.length) add({ kind: "goods", all: goods });

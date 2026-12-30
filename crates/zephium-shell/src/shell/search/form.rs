@@ -1205,7 +1205,7 @@ impl SearchLayer {
                 out.stem = true;
                 out.least = 3;
             }
-            Kind::Wares if !frame.slim && self.seen_wares(branch, sheet).len() >= 3 => {
+            Kind::Wares if !frame.slim && self.seen_wares(branch, sheet).len() >= 2 => {
                 let across = if right > 420. { 3 } else { 2 };
                 let wide = cells(across, 1.)[0].size.x;
                 let high = Goods::height(wide);

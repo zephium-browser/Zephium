@@ -586,10 +586,15 @@ fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
 }
 
 impl Form {
-    /// The page whose mark it goes by: what is used and who makes it are known
-    /// by one, a person or a tower is not.
+    /// The page whose mark it goes by: what is used, who makes it and what has
+    /// a place of its own are known by one, a person is not, nor a tower that
+    /// is seen large.
     pub fn crest(&self) -> Option<usize> {
-        let has = matches!(self.sort, Sort::App | Sort::Company | Sort::Game);
+        let has = match self.sort {
+            Sort::App | Sort::Company | Sort::Game | Sort::Thing => true,
+            Sort::Place => !matches!(self.large, Large::Shot(_) | Large::Clip(_)),
+            _ => false,
+        };
         self.own.filter(|_| has)
     }
 

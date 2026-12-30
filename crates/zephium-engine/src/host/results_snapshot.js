@@ -815,7 +815,9 @@ function results(engine, tileLimit) {
       // tell that they are places.
       const named = ":has(.ZhosBf):has(.oYQBg)";
       // Airlines come one after another, and their marks after them.
-      const early = state !== "complete" && (apply(test, /"airline":/, [answers]) ||
+      // What a company sells comes last of all.
+      const house = apply(test, /"id":"kc:\/(?:organization|business)/, [answers]) && !apply(test, /"kind":"goods"/, [answers]);
+      const early = state !== "complete" && (house || apply(test, /"airline":/, [answers]) ||
         find('#search a.ngTNl[href^="/goto?"]' + named) && !find("#search [role=button]" + named));
       if (state === "loading" || undrawn || early || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
