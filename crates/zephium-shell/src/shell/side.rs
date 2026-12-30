@@ -433,7 +433,7 @@ impl Shell {
                 .icon(id, site.as_deref())
                 .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
         };
-        let name = if self.store.unsaved(card) {
+        let name = if self.store.unsaved_edits(card) {
             format!("Unsaved · {title}")
         } else {
             title

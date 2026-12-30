@@ -1230,6 +1230,7 @@ impl RetirementGate {
             | event @ EngineEvent::NavigationFailed { id, .. }
             | event @ EngineEvent::NavigationFailureReported { id, .. }
             | event @ EngineEvent::NativeNavigationRefused { id, .. }
+            | event @ EngineEvent::PageScroll { id, .. }
             | event @ EngineEvent::ZoomSettled { id, .. }
             | event @ EngineEvent::ZoomGesture { id, .. }
             | event @ EngineEvent::NativeActionFailed { id, .. }

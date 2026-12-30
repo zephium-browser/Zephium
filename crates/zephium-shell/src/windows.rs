@@ -100,6 +100,7 @@ struct Session {
     last_regular: ProfileId,
     last_closed: Option<WindowRecord>,
     cleanup_notice: Option<&'static str>,
+    missed_positions: MissedPositions,
     clean: bool,
     check: bool,
     dispatcher: Dispatcher,
@@ -352,6 +353,7 @@ impl Desktop {
                 restoring: saved.clone(),
                 last_closed: None,
                 cleanup_notice,
+                missed_positions: MissedPositions::default(),
                 last_regular: core.profile().id(),
                 clean: true,
                 check,
@@ -1496,6 +1498,9 @@ impl Desktop {
                 ready.notices.insert(link.profile, ids);
             }
         }
+        link.host
+            .borrow_mut()
+            .final_positions(Instant::now() + POSITION_WAIT);
         let (writer, saved, save) = link.save(cx, Some(s.rescues.clone()));
         #[cfg(windows)]
         let reopen_downloads = s
@@ -1543,7 +1548,7 @@ impl Desktop {
         s.saves.retain(|save| save.0.peek().is_none());
         s.saves.push(save.clone());
         let was_private = link.private;
-        let drain = link.finish(writer);
+        let drain = link.finish(writer, s.missed_positions.clone());
 
         let closing = Closing::new(async move {
             let saved = save.wait().await;
@@ -1667,10 +1672,8 @@ impl Desktop {
             }
             let (deadline, _) = owner.begin_shutdown();
             if let Some(session) = &owner.0.borrow().session {
+                session.ask_positions();
                 for link in &session.windows {
-                    // Queue every committed view before hiding any of them.
-                    // No window waits for another window's callbacks.
-                    link.host.borrow_mut().save_positions();
                     // SW_HIDE would otherwise abandon starting surfaces via
                     // the visibility observer while their constructors pump.
                     let _ = link.app.update(cx, |app, _| app.live = false);
@@ -1836,6 +1839,8 @@ impl Desktop {
         let written = self.finish_launcher(cx);
         let mut state = self.0.borrow_mut();
         let mut session = state.session.take()?;
+        #[cfg(not(windows))]
+        session.ask_positions();
         session.saves.extend(written);
         session.clean &= progress.check(settled);
         let pending = std::mem::take(&mut state.pending);
@@ -1846,8 +1851,6 @@ impl Desktop {
         zephium_host::cards::stop_previews();
         let mut saved = Vec::new();
         let mut private = Vec::new();
-        #[cfg(windows)]
-        let missed = Rc::new(std::cell::Cell::new(false));
         for link in session.windows.drain(..) {
             let (writer, row, save) = link.save(cx, Some(session.rescues.clone()));
             if let Some(row) = row {
@@ -1862,24 +1865,7 @@ impl Desktop {
             } else {
                 None
             };
-            #[cfg(windows)]
-            let finish = {
-                let reads = link.host.borrow_mut().finish_positions();
-                let missed = missed.clone();
-                async move {
-                    // Share the view-settling cutoff. The remaining half is
-                    // for teardown, including entry into the process wait.
-                    let until = deadline - SHUTDOWN_WORK / 2;
-                    if tokio::time::timeout_at(until.into(), reads).await.is_err()
-                        && !missed.replace(true)
-                    {
-                        eprintln!("Browser shutdown incomplete: position not saved");
-                    }
-                    link.close_and_finish(writer).await
-                }
-            };
-            #[cfg(not(windows))]
-            let finish = link.finish(writer);
+            let finish = link.finish(writer, session.missed_positions.clone());
             if let Some(profile) = retiring {
                 // Both partitions have their own close clock. A slow normal
                 // writer or another private window must not consume it.
@@ -1910,14 +1896,7 @@ impl Desktop {
         };
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(session.shutdown(
-            private,
-            record,
-            deadline,
-            progress,
-            #[cfg(windows)]
-            missed,
-        ));
+        let closing = Closing::new(session.shutdown(private, record, deadline, progress));
         state.closing = Some(closing.clone());
         Some(closing)
     }
@@ -2040,10 +2019,9 @@ impl Link {
         });
         (writer, saved, closing)
     }
-    async fn finish(self, writer: Option<Writer>) -> bool {
-        let reads = self.host.borrow_mut().final_positions();
-        let positions = tokio::time::timeout(Duration::from_secs(1), reads).await;
-        self.close_and_finish(writer).await && positions.is_ok()
+    async fn finish(self, writer: Option<Writer>, missed: MissedPositions) -> bool {
+        let reads = self.host.borrow_mut().finish_positions();
+        missed.drain(reads, self.close_and_finish(writer)).await
     }
 
     async fn close_and_finish(self, writer: Option<Writer>) -> bool {
@@ -2388,7 +2366,31 @@ async fn private_stop_saves_layout_despite_a_stalled_writer_and_never_overwrites
     }
 }
 
+const POSITION_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Default)]
+struct MissedPositions(Rc<std::cell::Cell<usize>>);
+
+impl MissedPositions {
+    async fn drain(
+        &self,
+        reads: impl Future<Output = usize>,
+        close: impl Future<Output = bool>,
+    ) -> bool {
+        let missed = reads.await;
+        self.0.set(self.0.get().saturating_add(missed));
+        close.await
+    }
+}
+
 impl Session {
+    fn ask_positions(&self) {
+        let until = Instant::now() + POSITION_WAIT;
+        for link in &self.windows {
+            link.host.borrow_mut().final_positions(until);
+        }
+    }
+
     #[cfg(windows)]
     fn watch_private_close(&self, only: Option<ProfileId>, cx: &gpui::App) {
         let mut private = self
@@ -2514,13 +2516,10 @@ impl Session {
         record: impl Future<Output = std::result::Result<bool, tokio::task::JoinError>>,
         deadline: Instant,
         progress: ShutdownProgress,
-        #[cfg(windows)] missed: Rc<std::cell::Cell<bool>>,
     ) -> bool {
         let drain = progress.clone();
         let private = Closing::new(Closing::drain_all(private));
         let barrier = private.clone();
-        #[cfg(windows)]
-        let positions_missed = &missed;
         let normal = Closing::after_saves(
             self.saves,
             record,
@@ -2540,12 +2539,6 @@ impl Session {
                 drain.enter(ShutdownStep::Pages);
                 clean &= drain.check(Closing::drain_all(self.retiring).await);
                 clean &= drain.check(barrier.wait().await);
-                // A missing sample affects the session marker and exit status,
-                // never the page, private erasure or pending-link receipts.
-                #[cfg(windows)]
-                {
-                    clean &= !positions_missed.get();
-                }
                 while let Some(mut profile) = self.profiles.pop() {
                     if !clean {
                         profile.marker.take();
@@ -2585,8 +2578,9 @@ impl Session {
         if zephium_host::diagnostics::log_dir().is_some() {
             progress.enter(ShutdownStep::Diagnostics);
             let timing = progress.clone();
+            let missed = self.missed_positions.0.get();
             let _ = tokio::task::spawn_blocking(move || {
-                zephium_host::diagnostics::finish(clean);
+                zephium_host::diagnostics::finish(clean, missed);
                 zephium_host::diagnostics::shutdown_timing(&timing, clean, false);
             })
             .await;
@@ -2599,19 +2593,13 @@ impl Session {
             let _ = listener.await;
         }
         if flags().any(|a| a == "--check-app") {
+            let missed = self.missed_positions.0.get();
+            if missed > 0 {
+                println!("Browser shutdown missed positions {missed}");
+            }
             zephium_host::diagnostics::shutdown_timing(&progress, clean, true);
         }
         if !clean {
-            // A missed sample has its own line. Still report any other failure.
-            #[cfg(windows)]
-            if !missed.get()
-                || progress
-                    .steps()
-                    .is_some_and(|(_, failure)| failure.is_some())
-            {
-                report_incomplete(&progress);
-            }
-            #[cfg(not(windows))]
             report_incomplete(&progress);
         } else if flags().any(|a| a == "--check-app") {
             println!("PASS clean quit");
@@ -2706,6 +2694,38 @@ fn disconnected_monitor_and_smaller_work_area_keep_the_titlebar_reachable() {
         fit([600., 500., 1800., 880.], area, true),
         [-1024., 32., 1024., 720.]
     );
+}
+
+#[tokio::test]
+async fn one_missed_position_keeps_the_process_verdict_and_first_failure() {
+    for (outcome, expected) in [
+        (ShutdownOutcome::Clean, true),
+        (ShutdownOutcome::Unclean, false),
+    ] {
+        let missed = MissedPositions::default();
+        let counts = missed.clone();
+        let progress = ShutdownProgress::watch();
+        let clean = Closing::after_saves(
+            vec![Closing::new(async { true })],
+            async { Ok(true) },
+            progress.clone(),
+            |saved, drain| async move {
+                let closed = counts
+                    .drain(async { 1 }, async {
+                        drain.enter(ShutdownStep::EngineProcesses);
+                        drain.check(matches!(outcome, ShutdownOutcome::Clean))
+                    })
+                    .await;
+                saved && closed
+            },
+        )
+        .await;
+        assert_eq!(missed.0.get(), 1);
+        assert_eq!(clean, expected);
+        assert!(
+            progress.steps().unwrap().1 == (!expected).then_some(ShutdownStep::EngineProcesses)
+        );
+    }
 }
 
 #[tokio::test]

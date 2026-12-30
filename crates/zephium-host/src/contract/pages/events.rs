@@ -66,6 +66,33 @@ impl MainThread {
             return out;
         }
         match event {
+            PageScroll {
+                id,
+                navigation,
+                position,
+            } => {
+                if let Some(card) = self.page_of(id)
+                    && let Some(p) = self.pages.get(&card)
+                    && p.presented == Some(navigation)
+                    && p.pending.is_none()
+                    && p.document.is_none()
+                    && !p.url.is_empty()
+                {
+                    self.positions.scroll(card, &p.url, position);
+                }
+                return out;
+            }
+            ZoomSettled {
+                id,
+                applied_scale: scale,
+                succeeded: true,
+                ..
+            }
+            | ZoomGesture { id, scale } => {
+                if let Some(card) = self.page_of(id) {
+                    self.positions.zoomed(card, scale);
+                }
+            }
             PageNotification {
                 id,
                 navigation,
@@ -102,6 +129,7 @@ impl MainThread {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.state.url != url
                     {
+                        self.positions.navigated(page, p.document.is_none());
                         p.presented = None;
                         p.playback = Default::default();
                         let state = Arc::make_mut(&mut p.state);
@@ -157,6 +185,9 @@ impl MainThread {
                     && p.presented != Some(navigation)
                     && p.pending != Some(navigation)
                 {
+                    if p.presented.is_some() {
+                        self.positions.navigated(page, false);
+                    }
                     self.refresh = true;
                     p.pending = Some(navigation);
                     let state = Arc::make_mut(&mut p.state);
@@ -554,6 +585,7 @@ impl MainThread {
             | NativeNavigationRefused { id, .. }
             | NavigationFailed { id, .. }
             | FindResult { id, .. }
+            | PageScroll { id, .. }
             | ZoomSettled { id, .. }
             | ZoomGesture { id, .. }
             | MediaChanged { id, .. }

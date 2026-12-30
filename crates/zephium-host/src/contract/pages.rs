@@ -499,7 +499,7 @@ impl MainThread {
             let _ = self.engine.exit_fullscreen(item);
         }
         self.cancel_icon(id);
-        self.positions.transferred(id);
+        self.positions.transfer(id, &mut to.positions);
         self.frame.remove(&id);
         self.items.remove(&item);
         self.children.retain(|_, c| c.opener != item);
@@ -1169,6 +1169,7 @@ impl MainThread {
         if own.is_none() && !zephium_core::navigation::is_allowed_str(url) {
             return false;
         }
+        self.sample(id);
         self.core.withdraw(id);
         // A view is made for sites or for one extension, never for both.
         if cfg!(target_os = "macos")
@@ -1195,6 +1196,7 @@ impl MainThread {
 
     pub fn back(&mut self, id: CardId) {
         if let Some(item) = self.resident(id).map(|p| p.item) {
+            self.sample(id);
             self.core.withdraw(id);
             let _ = self.engine.go_back(item);
         }
@@ -1202,6 +1204,7 @@ impl MainThread {
 
     pub fn forward(&mut self, id: CardId) {
         if let Some(item) = self.resident(id).map(|p| p.item) {
+            self.sample(id);
             self.core.withdraw(id);
             let _ = self.engine.go_forward(item);
         }
@@ -1219,6 +1222,7 @@ impl MainThread {
             return self.reload(id);
         }
         if let Some(item) = self.resident(id).map(|p| p.item) {
+            self.sample(id);
             self.stopped.remove(&id);
             self.core.withdraw(id);
             let _ = self.engine.hard_reload(item);
@@ -1255,6 +1259,7 @@ impl MainThread {
         self.stopped.remove(&id);
         self.publish();
         if let Some(item) = self.resident(id).map(|p| p.item) {
+            self.sample(id);
             self.core.withdraw(id);
             let _ = self.engine.reload(item);
         }
@@ -1474,7 +1479,7 @@ impl MainThread {
     fn hide_unused(&mut self) {
         for (id, p) in &mut self.pages {
             if p.shown && !self.frame.contains(id) {
-                self.positions.sample(&self.engine, *id, p);
+                self.positions.sample(&self.engine, *id, p, false);
                 p.shown = false;
                 p.frames = 0;
                 self.core.show(*id, false);
