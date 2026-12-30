@@ -2,6 +2,7 @@
 //! what was said above, one field at its foot, and between them what waits.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -49,6 +50,7 @@ struct Begins {
 
 #[derive(Default)]
 pub(in crate::shell) struct Speech {
+    opening: Option<Rc<Passage>>,
     line: Option<(Entity<TextareaState>, Subscription)>,
     /// What the conversation was last told.
     pub(super) seen: Option<Seen>,
@@ -69,6 +71,19 @@ pub(in crate::shell) struct Speech {
     /// An answer came while the chat was closed.
     pub(in crate::shell) found: bool,
 }
+
+pub(in crate::shell) enum PassageNotice {
+    Unavailable,
+    Open(Rc<Passage>),
+}
+
+pub(in crate::shell) struct Passage {
+    source: CardId,
+    url: String,
+    quote: String,
+}
+
+const ELSEWHERE: &str = "This passage was on another page";
 
 impl Speech {
     #[cfg(test)]
@@ -839,13 +854,15 @@ impl Shell {
         let page = self.open_page_id()?;
         let talk = self.front.talk.as_ref()?;
         let tools = &self.front.tools;
-        let stopped = self.page_state(page).is_some_and(|p| p.failed || p.gone);
+        let state = self.page_state(page);
         let about = tools.about.as_ref();
         if self.store.link.private {
             Some("Agents are off in private windows. You can still find text on this page.")
         } else if !self.store.state.canvas.bindings.cards.contains_key(&page) {
             Some("This app has no workspace card. Open the page in a workspace to ask about it.")
-        } else if stopped {
+        } else if state.is_some_and(|p| p.failed) {
+            Some("This page couldn’t be opened. Check the address or reload it to ask a question.")
+        } else if state.is_some_and(|p| p.gone) {
             Some("This page stopped. Copy its link or reload it to ask a question.")
         } else if self.companion.left_out.contains(&page) {
             None
@@ -859,7 +876,7 @@ impl Shell {
                     false => "No readable text here. Paste a passage to ask about it.",
                 },
             )
-        } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
+        } else if tools.epoch == 0 && state.is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if about.is_none() {
             talk.reads_long().then_some("Reading the page…")
@@ -1153,33 +1170,67 @@ impl Shell {
         let i = usize::from(n).wrapping_sub(1);
         let row = self.store.state.runs.entries.get(&run);
         let view = (self.dialogue.read(cx).came(run)).and_then(|(_, came)| came.view.clone());
+        let says = view.as_ref().and_then(|view| view.own_words(n));
         let found = row.and_then(|row| row.document.as_ref()).and_then(|doc| {
             let source = doc.sources.get(i)?;
             let (url, _) = source.page.as_ref()?;
             // Of a page it read as a whole only its own words can be found.
-            let says = view.as_ref().and_then(|view| view.own_words(n));
             let words = says.unwrap_or(&source.text);
-            let quote = words[..words.floor_char_boundary(2048)].to_owned();
-            Some((source.card, url.clone(), quote))
+            Some((Some(source.card), url.as_str(), words, source.entered))
         });
-        // One that is no longer held says at least where it was.
+        // A saved answer can still carry the page's own words.
         let found = found.or_else(|| {
             let source = view.as_ref()?.sources.get(i)?;
-            Some((source.card?, source.url.clone()?.to_string(), String::new()))
+            Some((
+                source.card,
+                source.url.as_deref().unwrap_or_default(),
+                says.unwrap_or_default(),
+                source.entered,
+            ))
         });
-        let Some((card, url, quote)) = found else {
+        let Some((card, url, words, entered)) = found else {
             return;
         };
-        let page = self.open_page_id();
-        if Some(card) == page {
-            let current =
-                crate::shell::page::talk::same_page(self.page_address(card).as_deref(), &url);
-            if !current {
-                if goes {
-                    self.notice("This passage belongs to the previous page.", cx);
-                }
-                return;
+        let quote = words[..words.floor_char_boundary(2048)].to_owned();
+        let url = url.to_owned();
+        if goes {
+            self.front.passage = None;
+            if self.notices.passage.is_some() {
+                self.quiet(cx);
             }
+        }
+        let Some(card) = card else {
+            if goes {
+                self.passage_notice(PassageNotice::Unavailable, cx);
+            }
+            return;
+        };
+        let here = Some(card) == self.open_page_id();
+        let visiting = goes && self.store.state.canvas.bindings.pages.contains(&card);
+        if url.is_empty()
+            || (here || visiting)
+                && !crate::shell::page::talk::same_page(self.page_address(card).as_deref(), &url)
+        {
+            if goes {
+                let offer = if self.passage_card(card)
+                    && let Some(url) = self.passage_url(&url, entered)
+                {
+                    PassageNotice::Open(Rc::new(Passage {
+                        source: card,
+                        url,
+                        quote,
+                    }))
+                } else {
+                    PassageNotice::Unavailable
+                };
+                self.passage_notice(offer, cx);
+            }
+            return;
+        }
+        if goes {
+            self.companion.opening = None;
+        }
+        if here {
             let epoch = self.front.tools.epoch;
             self.ask_page(
                 PageAsk::Passage {
@@ -1192,7 +1243,165 @@ impl Shell {
         } else if goes && self.card(card).is_some() {
             self.open_card(card, w, cx)
         } else if goes {
-            self.open_page(url, m::Origin::Field);
+            if let Some(url) = self.passage_url(&url, entered) {
+                self.open_page(url, m::Origin::Field);
+            } else {
+                self.passage_notice(PassageNotice::Unavailable, cx);
+            }
+        }
+    }
+
+    fn passage_notice(&mut self, offer: PassageNotice, cx: &mut Context<Self>) {
+        self.say_once(ELSEWHERE.into(), Sign::Page, cx);
+        self.notices.passage = Some(offer);
+    }
+
+    fn passage_url(&self, url: &str, entered: bool) -> Option<String> {
+        if entered
+            || self.store.link.private
+            || self.store.link.temporary
+            || !zephium_core::product::valid_url(url)
+        {
+            return None;
+        }
+        zephium_core::navigation::external_target(url)
+            .filter(|url| !zephium_core::navigation::is_loopback(url))
+            .map(String::from)
+    }
+
+    fn passage_card(&self, card: CardId) -> bool {
+        let bindings = &self.store.state.canvas.bindings;
+        !self.store.link.sealed()
+            && bindings.pages.contains(&card)
+            && !bindings.anonymous.contains(&card)
+            && !self.local_pdf(card)
+            && self.card(card).is_some()
+    }
+
+    pub(in crate::shell) fn open_passage(
+        &mut self,
+        passage: &Rc<Passage>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.notices.passage, Some(PassageNotice::Open(current)) if Rc::ptr_eq(current, passage))
+        {
+            return;
+        }
+        self.quiet(cx);
+        let source = passage.source;
+        if !self.passage_card(source) {
+            return self.passage_notice(PassageNotice::Unavailable, cx);
+        }
+        let beside = self.beside_cards();
+        let visible = self.place.card().into_iter().chain(beside);
+        if let Some(id) = std::iter::once(source).chain(visible).find(|&id| {
+            self.passage_card(id)
+                && self
+                    .page_address(id)
+                    .is_some_and(|url| same_address(&url, &passage.url))
+        }) {
+            self.companion.opening = None;
+            return self.show_passage(id, passage, w, cx);
+        }
+        // A second press while the child is being saved shares that open.
+        let waiting = self.companion.opening.replace(passage.clone());
+        if waiting.is_some_and(|p| p.source == source && p.url == passage.url) {
+            return;
+        }
+        let url = passage.url.clone();
+        let front = self.front_card();
+        let open = m::Ask::Edit(m::Intent::Open {
+            content: m::Open::Page {
+                url: url.clone(),
+                title: String::new(),
+            },
+            origin: m::Origin::Card(source),
+        });
+        self.then_page(open, true, move |s, done, w, cx| {
+            let Some(passage) = s
+                .companion
+                .opening
+                .take_if(|p| p.source == source && p.url == url)
+            else {
+                return;
+            };
+            if s.front_card() != front || !s.passage_card(source) {
+                return;
+            }
+            let Some(id) = done
+                .and_then(|d| d.card)
+                .filter(|&id| id != source && s.passage_card(id))
+            else {
+                return s.passage_notice(PassageNotice::Unavailable, cx);
+            };
+            s.show_passage(id, &passage, w, cx);
+        });
+    }
+
+    fn show_passage(
+        &mut self,
+        id: CardId,
+        passage: &Passage,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = passage.source;
+        let beside = self.beside_cards();
+        let visible = |card| self.place.card() == Some(card) || beside.contains(&card);
+        if visible(source) && visible(id) && self.front.beside.is_some() {
+            self.enter_side(id, w, cx);
+        } else {
+            if self.place.card() != Some(source) {
+                self.show_page(source, w, cx);
+            }
+            if id != source {
+                self.put_beside(id, w, cx);
+            }
+        }
+        self.follow_page(cx);
+        if self.front.card == Some(id) {
+            self.front.passage = Some((passage.url.clone(), passage.quote.clone()));
+            self.find_passage(cx);
+        }
+    }
+
+    /// The page load and its presentation arrive on separate feeds. Whichever
+    /// comes last sends the quote once, using that document's own epoch.
+    pub(in crate::shell) fn find_passage(&mut self, cx: &mut Context<Self>) {
+        let Some((url, _)) = &self.front.passage else {
+            return;
+        };
+        let Some(id) = self
+            .front
+            .card
+            .filter(|id| Some(*id) == self.open_page_id())
+        else {
+            return;
+        };
+        let Some(page) = self.page_state(id) else {
+            return;
+        };
+        if page.failed || page.gone || (!page.url.is_empty() && !same_address(&page.url, url)) {
+            self.front.passage = None;
+            return;
+        }
+        if page.loading
+            || page.url.is_empty()
+            || !self.front.tools.presented
+            || self.front.tools.epoch == 0
+        {
+            return;
+        }
+        if let Some((_, quote)) = self.front.passage.take() {
+            self.ask_page(
+                PageAsk::Passage {
+                    quote,
+                    scroll: true,
+                    epoch: self.front.tools.epoch,
+                },
+                cx,
+            );
         }
     }
 
@@ -1219,4 +1428,9 @@ impl Shell {
             _ => State::Rests,
         }
     }
+}
+
+/// A fragment locates words within a document. A query can select a different document.
+fn same_address(address: &str, source: &str) -> bool {
+    address.split('#').next() == source.split('#').next()
 }
