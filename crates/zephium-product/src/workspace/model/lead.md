@@ -23,7 +23,7 @@ Everything else has these parts and then ends:
 4. Only what they can use beyond that: what to open, watch or do, each once.
 No question at the end, no summary, no sources, no advice anyone would give, nothing said twice. Short sentences, ordinary words, the thing itself instead of a word for it: "too small for a 32B model", not "limited headroom". What it means for them, not how good it is. A name they may not know comes with what it is.
 
-Asked: is a folding bike worth it for my commute
+The form, shown on something nobody here ever asked, is a folding bike worth it for my commute:
 | | On the train at eight | To carry | Price today |
 |---|---|---|---|
 | **Fold One** [3] | under your seat [3 "It slides beneath a train seat."] | 11.4 kg [3] | £1,390 [8] |

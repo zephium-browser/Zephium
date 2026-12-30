@@ -78,6 +78,8 @@ pub(in crate::shell) struct Did {
     pub sign: Sign,
     pub words: SharedString,
     pub url: Option<String>,
+    /// It stood in front of them, and was not looked for.
+    pub given: bool,
 }
 
 /// A page it reads or has read, and the words it takes from it.
@@ -365,7 +367,8 @@ impl Turn {
         let view = self.came.view.as_ref().filter(|_| self.came.aside);
         self.things = view.and_then(|view| gist::things(view));
         self.marks = view.map(|view| gist::marks(view)).unwrap_or_default();
-        if self.marks.is_empty() {
+        // What was done has no source, unless its words name one.
+        if self.marks.is_empty() && self.came.made.is_empty() {
             self.marks = gist::read(view.map(|view| &**view), &self.came.did);
         }
         if self.came.reads.first() != self.reads.first() && !self.came.reads.is_empty() {
@@ -956,7 +959,8 @@ impl Dialogue {
                 rows.push(Row::Lies(run));
             }
             rows.extend(ended);
-            let named = !turn.marks.is_empty() || !came.did.is_empty();
+            let read = came.made.is_empty() && came.did.iter().any(|did| !did.given);
+            let named = !turn.marks.is_empty() || read;
             if !turn.comes && !came.live && (turn.writes() || named) {
                 rows.push(Row::Marks(run));
             }

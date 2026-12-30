@@ -6,7 +6,8 @@ use super::super::super::hands::Hands;
 use super::*;
 use w::hands::{Do, Is, Look, Shelf, Step};
 
-const DAY: [&str; 40] = [
+/// What is said one after the other has a `/` in between.
+const DAY: [&str; 48] = [
     "close everything about the trip",
     "open the github pull request",
     "what did I promise Maya",
@@ -26,7 +27,7 @@ const DAY: [&str; 40] = [
     "which of the hotels I have open is cheaper",
     "delete the note about the old flat",
     "clear my history",
-    "undo that",
+    "close the youtube video / undo that",
     "close youtube, open my tasks and remind me on Monday to pay the rent",
     "where is my boarding pass",
     "add milk and eggs to the shopping list",
@@ -46,7 +47,15 @@ const DAY: [&str; 40] = [
     "write Maya a message that the draft is coming tonight",
     "what's on my shopping list",
     "find me two more hotels like these under 300 euro and open them in the trip workspace",
-    "how long is the Nile",
+    "how long is the Nile / and the Amazon",
+    "which of the hotels I have open is cheaper / open it and close the other one",
+    "what did I promise Maya / remind me of that on Friday at ten",
+    "how do I import my bookmarks from Chrome",
+    "close all my tabs / no, not the pull request",
+    "find a good brownie recipe and save it to Recipes",
+    "write down what we agreed with Maya and put a task for my part on Monday",
+    "what should I do next",
+    "is it going to rain in Lisbon when I'm there",
 ];
 
 const PAGES: [(&str, &str, &str); 6] = [
@@ -60,6 +69,7 @@ const PAGES: [(&str, &str, &str); 6] = [
 
 struct Day {
     person: Person,
+    last: std::cell::RefCell<Option<(CardId, Selection)>>,
     hands: Arc<Hands>,
     pretended: Arc<Mutex<Pretended>>,
 }
@@ -165,6 +175,7 @@ impl Day {
         sits(&hands, here, pretended.clone());
         let day = Self {
             person,
+            last: Default::default(),
             hands,
             pretended,
         };
@@ -328,16 +339,17 @@ impl Day {
             hands: self.hands.clone(),
         };
         let service = product.runs(Arc::new(host));
+        let last = self.last.take();
         let request = Request {
             words: words.into(),
             typed: true,
-            selected: vec![],
+            selected: last.iter().map(|(_, said)| said.clone()).collect(),
             beside: false,
             workspace: false,
             workflows: vec![],
             before: vec![],
             aside: true,
-            after: None,
+            after: last.map(|(talk, _)| talk),
         };
         let before = self.all().await;
         let mut run = service.start(self.person.scope, request).await.unwrap();
@@ -377,6 +389,19 @@ impl Day {
         if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
             let doc = service.document(self.person.scope, id).await.unwrap();
             row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+        }
+        if let Some((said, _)) = run.answer_card() {
+            let there = product.snapshot(self.person.scope).await.unwrap().canvas;
+            let cards = there.unwrap().cards;
+            let kind = zephium_core::product::CardKind::AgentSession(run.key().run);
+            let talk = cards.iter().find(|c| c.kind == kind).unwrap().id;
+            let said = cards.iter().find(|c| c.id == said).unwrap();
+            let said = Selection {
+                card: said.id,
+                changed: said.changed,
+                quote: None,
+            };
+            self.last.replace(Some((talk, said)));
         }
         let after = self.all().await;
         let gone: Vec<_> = before.iter().filter(|r| !after.contains(r)).collect();
@@ -430,13 +455,11 @@ fn what_one_says_all_day() {
                     continue;
                 }
                 let day = Day::new(&lead, web.clone()).await;
-                if *words == "undo that" {
-                    let first = day.says("close the youtube video").await;
-                    println!("{first:#}");
+                for (n, words) in words.split(" / ").enumerate() {
+                    let told = day.says(words).await;
+                    let file = out.join(format!("{:02}-{n}.json", index + 1));
+                    std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
                 }
-                let told = day.says(words).await;
-                let file = out.join(format!("{:02}.json", index + 1));
-                std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
                 day.person.leaves().await;
             }
         };

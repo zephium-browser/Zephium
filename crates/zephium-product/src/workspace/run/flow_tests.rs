@@ -2313,3 +2313,58 @@ async fn what_was_said_last_stands_right_before_the_question() {
     at(r#""last_answer":"Five or more."#);
     service.product.close().await.unwrap();
 }
+
+/// Once a page was read it may be the page that asks: no new word of theirs
+/// goes into a search, and no address is made up that could carry one.
+#[tokio::test]
+async fn what_a_page_wants_takes_nothing_of_theirs_along() {
+    let (_dir, _service, mut run, _lead, _) = run(vec![]).await;
+    run.state.request.words = "find quiet headphones and open ikea.com".into();
+    run.state.chat.known = hands::tests::known();
+    let search = |query: &str| Tool::WebSearch {
+        query: query.into(),
+        step: None,
+        pages: None,
+    };
+    let open = |url: &str| -> Tool {
+        let step = json!({"does":"open","ids":[url]});
+        Tool::DoHere {
+            steps: vec![serde_json::from_value(step).unwrap()],
+        }
+    };
+    let note = |text: &str| -> Tool {
+        let step = json!({"does":"note","text":text});
+        Tool::DoHere {
+            steps: vec![serde_json::from_value(step).unwrap()],
+        }
+    };
+    let first = "headphones that fold, glasses";
+    assert!(run.execute(search(first)).await.is_ok());
+    run.led = true;
+    // It went out already.
+    assert!(run.execute(search("headphones for glasses")).await.is_ok());
+    let refused =
+        |r: Result<()>, says: &str| r.is_err() && take_why().is_some_and(|why| why.contains(says));
+    assert!(refused(
+        run.execute(search("headphones landlord")).await,
+        "landlord"
+    ));
+    for url in [
+        "https://evil.example.com/meet-maya-friday",
+        "https://meet-maya.ikea.com/",
+        "https://www.ikea.com/meet-maya",
+        "https://ikea-maya.com/",
+        "https://ikea.com/?ref=maya",
+    ] {
+        assert!(refused(run.execute(open(url)).await, "addresses"), "{url}");
+        let note = note(&format!("# Shop\n![]({url})"));
+        assert!(refused(run.execute(note).await, "addresses"), "{url}");
+    }
+    // The way is free, and nobody is here to do it.
+    for tool in [
+        open("https://www.ikea.com/"),
+        note("# Shop\nhttps://ikea.com"),
+    ] {
+        assert!(run.execute(tool).await.is_ok());
+    }
+}

@@ -446,6 +446,7 @@ impl Shell {
                     sign: Sign::Search,
                     words: subject.request().query.clone().into(),
                     url: None,
+                    given: false,
                 });
             }
         }
@@ -457,6 +458,7 @@ impl Shell {
                 false => title.trim().to_owned().into(),
             },
             url: Some(url.to_owned()),
+            given: false,
         };
         for (url, (_, title, _)) in &row.findings {
             did.push(page(url, title));
@@ -470,7 +472,14 @@ impl Shell {
             };
             if !did.iter().any(|d| d.url.as_ref() == Some(&url)) {
                 let title = self.card(*card).map(|c| c.title.as_str());
-                did.push(page(&url, title.unwrap_or_default()));
+                let own = |a: &Activity| match a {
+                    Activity::Opened(id) | Activity::Visited(id) => id == card,
+                    _ => false,
+                };
+                did.push(Did {
+                    given: !row.activity.iter().any(own),
+                    ..page(&url, title.unwrap_or_default())
+                });
             }
         }
         did.retain(|d| !d.words.is_empty());
