@@ -362,10 +362,15 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 rusqlite::params_from_iter(&patterns),
             )?;
             let mut inside = conn.prepare_cached("SELECT words FROM page_words WHERE url=?1")?;
+            let mut folder = conn.prepare_cached("SELECT title FROM bookmarks WHERE id=?1")?;
             for node in nodes.iter_mut().take(EXCERPTS) {
                 let url = node.url.as_deref().unwrap_or_default();
+                let within: String = match node.parent {
+                    Some(parent) => folder.query_row([parent], |row| row.get(0))?,
+                    None => String::new(),
+                };
                 if zephium_core::words::holds(
-                    &format!("{} {url} {}", node.title, node.kept.why),
+                    &format!("{} {url} {} {within}", node.title, node.kept.why),
                     query,
                 ) {
                     continue;
