@@ -358,11 +358,42 @@ impl Walk<'_> {
 }
 
 impl Walk<'_> {
+    async fn pages_front(&mut self, field: bool) -> Result<()> {
+        let handle = self.eyes[0].handle;
+        handle.update(self.cx, |_, w, cx| {
+            cx.activate(true);
+            w.activate_window();
+        })?;
+        let start = Instant::now();
+        let mut opened = false;
+        while start.elapsed() < Duration::from_secs(4) {
+            if system::foreground(handle, self.cx)?
+                && handle.update(self.cx, |_, w, _| w.is_window_active())?
+            {
+                if !field {
+                    return Ok(());
+                }
+                if !opened {
+                    self.at(0).update(|s, w, cx| s.new_field(w, cx))?;
+                    system::focus_shell(handle, self.cx)?;
+                    opened = true;
+                }
+                if self.at(0).update(|s, w, cx| s.field.focused(w, cx))? {
+                    return Ok(());
+                }
+            }
+            self.pause(35).await;
+        }
+        self.told("pages-not-in-front").await?;
+        anyhow::bail!("not in front")
+    }
+
     pub(super) async fn hidden_pages(&mut self, port: u16) -> Result<()> {
         use crate::pages::runs::replay::hidden::{Case, Run};
         use gpui::Focusable as _;
+        use zephium_page_surface::{check_reads, closed_reads};
 
-        self.front(0).await?;
+        self.pages_front(false).await?;
         ensure!(self
             .at(0)
             .update(|s, _, _| s.store.link.temporary && !s.store.link.private)?);
@@ -383,14 +414,13 @@ impl Walk<'_> {
                 .wait("run host ready", |s| s.runs().is_some())
                 .await?
         );
+        self.pages_front(true).await?;
         let lost = Rc::new(Cell::new(false));
         let _focus = self.at(0).update(|s, w, cx| {
-            s.new_field(w, cx);
             let field = s.field.input.read(cx).focus_handle(cx);
             let lost = lost.clone();
             cx.on_blur(&field, w, move |_, _, _| lost.set(true))
         })?;
-        self.pause(100).await;
         for (case, name) in [
             (Case::Two, "pages-two"),
             (Case::Stop, "pages-stop"),
@@ -403,13 +433,15 @@ impl Walk<'_> {
                 .context("missing runs")?;
             ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
             ensure!(self.told(name).await? == "ok");
-            let mut run = Run::start(runs, port, case)
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+            let expected = closed_reads() + if case == Case::Two { 2 } else { 1 };
+            let mut run = Run::start(runs, case, |partition| check_reads(partition, port))
                 .await
                 .ok()
                 .context("start read")?;
             if matches!(case, Case::Stop | Case::Quit) {
                 ensure!(self.told("pages-loading").await? == "ok");
-                ensure!(!run.ended().ok().context("early end")? && !run.closed());
+                ensure!(!run.ended().ok().context("early end")? && closed_reads() != expected);
                 ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
                 if case == Case::Quit {
                     record("native complete", true);
@@ -426,7 +458,7 @@ impl Walk<'_> {
                 self.pause(10).await;
             }
             let end = Instant::now();
-            while !run.closed() {
+            while closed_reads() != expected {
                 ensure!(
                     end.elapsed() < Duration::from_secs(2),
                     "controller still open"

@@ -160,6 +160,23 @@ pub(in crate::shell::check) fn foreground(
 }
 
 #[cfg(windows)]
+pub(super) fn focus_shell(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn SetFocus(hwnd: isize) -> isize;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: take the keyboard back from the control page only in our own foreground window.
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            SetFocus(hwnd);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(super) fn find_letter(handle: AnyWindowHandle, cx: &mut AsyncApp, ch: char) -> Result<()> {
     #[link(name = "user32")]
     unsafe extern "system" {

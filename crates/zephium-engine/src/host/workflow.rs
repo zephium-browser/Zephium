@@ -353,9 +353,10 @@ static CHECK_READS: std::sync::OnceLock<Partition> = std::sync::OnceLock::new();
 static CLOSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
-pub fn check_reads(partition: Partition) -> bool {
+pub fn check_reads(partition: Partition, port: u16) -> bool {
     matches!(partition, Partition::Ephemeral(_))
-        && crate::page_reader::CAMERA_REPLAY.get().is_some()
+        && port != 0
+        && *crate::page_reader::CAMERA_REPLAY.get_or_init(|| port) == port
         && *CHECK_READS.get_or_init(|| partition) == partition
 }
 

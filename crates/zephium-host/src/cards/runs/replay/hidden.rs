@@ -1,6 +1,5 @@
 //! A scripted turn owns the reads until it answers or the run stops.
 use super::*;
-use zephium_engine::workflow;
 use zephium_public_fetch::PublicReader;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,20 +80,21 @@ impl WorkModelClient for Reads {
 pub struct Run {
     session: Session,
     reads: Arc<Reads>,
-    before: usize,
 }
 
 impl Run {
-    pub async fn start(runs: Runs, port: u16, case: Case) -> Result<Self> {
+    pub async fn start(
+        runs: Runs,
+        case: Case,
+        prepare: impl FnOnce(Partition) -> bool,
+    ) -> Result<Self> {
+        let partition = runs.search.partition();
         if !matches!(runs.partition, Partition::Ephemeral(_))
-            || runs.partition == runs.search.partition()
-            || port == 0
-            || *page_reader::CAMERA_REPLAY.get_or_init(|| port) != port
-            || !workflow::check_reads(runs.search.partition())
+            || runs.partition == partition
+            || !prepare(partition)
         {
             return Err(Error::Invalid);
         }
-        let before = workflow::closed_reads();
         let (send, key) = watch::channel(None);
         let reads = Arc::new(Reads {
             runs: runs.clone(),
@@ -118,11 +118,7 @@ impl Run {
             .await?;
         send.send(Some(session.key))
             .map_err(|_| Error::Unavailable)?;
-        Ok(Self {
-            session,
-            reads,
-            before,
-        })
+        Ok(Self { session, reads })
     }
 
     pub fn stop(&self) -> Result<()> {
@@ -159,9 +155,5 @@ impl Run {
                 Err(TryRecvError::Disconnected) => return Err(Error::Unavailable),
             }
         }
-    }
-
-    pub fn closed(&self) -> bool {
-        workflow::closed_reads() == self.before + if self.reads.case == Case::Two { 2 } else { 1 }
     }
 }
