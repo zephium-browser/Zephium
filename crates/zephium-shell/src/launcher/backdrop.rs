@@ -5,7 +5,7 @@ mod notices;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{Context, Pixels, Task, UnderlayPhase, Window};
+use gpui::{Context, Pixels, Subscription, Task, UnderlayPhase, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::Interface as _;
 use windows::Win32::{
@@ -36,6 +36,7 @@ pub(super) struct Backdrop {
 
 struct Live {
     _changes: Task<()>,
+    _visibility: Subscription,
     tree: Option<Rc<Tree>>,
     notices: Notices,
     _queue: Rc<CompositionQueue>,
@@ -45,20 +46,32 @@ struct Live {
 }
 
 impl Backdrop {
-    pub fn new(window: &Window, cx: &mut Context<Launcher>) -> Option<Self> {
+    pub fn new(window: &mut Window, cx: &mut Context<Launcher>) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
         else {
             return None;
         };
         let hwnd = HWND(handle.hwnd.get() as _);
         let generation = window.underlay_generation();
-        let live = generation.and_then(|_| Live::new(hwnd, cx));
+        let live = generation.and_then(|_| Live::new(hwnd, window, cx));
         Some(Self {
             hwnd,
             generation,
             last: None,
             live,
         })
+    }
+
+    fn target(&self) -> Option<&Target> {
+        let target = &self.live.as_ref()?.tree.as_ref()?.target;
+        (target.window.alive.get() && !target.detached.get()).then_some(target)
+    }
+
+    #[cfg(feature = "measure")]
+    pub fn committed(&self) -> bool {
+        self.target()
+            .and_then(|target| target.shown.get())
+            .is_some_and(|shapes| shapes.iter().any(|s| s.width > 0. && s.height > 0.))
     }
 
     pub fn lay(&mut self, high: Pixels, window: &mut Window, cover: f32) -> bool {
@@ -109,8 +122,8 @@ impl Backdrop {
                 live.tree = Tree::new(&live.notices.window).map(Rc::new);
             }
         }
-        if (changed || refresh)
-            && let Some(tree) = &live.tree
+        if let Some(tree) = &live.tree
+            && (changed || refresh || tree.target.shown.get() != Some(shapes))
             && tree.prepare(shapes, refresh, generation, window).is_err()
         {
             live.tree = None;
@@ -120,7 +133,7 @@ impl Backdrop {
 }
 
 impl Live {
-    fn new(hwnd: HWND, cx: &mut Context<Launcher>) -> Option<Self> {
+    fn new(hwnd: HWND, window: &mut Window, cx: &mut Context<Launcher>) -> Option<Self> {
         let build = windows_version::OsVersion::current().build;
         if build < 22000 || std::env::var_os("ZEPHIUM_NO_MATERIAL").is_some() {
             return None;
@@ -128,6 +141,16 @@ impl Live {
         let queue = CompositionQueue::current()?;
         let (wake, changes) = async_channel::bounded(1);
         let notices = Notices::new(hwnd, wake)?;
+        // The first swap runs before the popup is shown.
+        let visibility = cx.observe_window_visibility(window, |launcher, state, _, cx| {
+            if state.is_visible()
+                && let Some(backdrop) = &launcher.backdrop
+                && let Some(target) = backdrop.target()
+                && target.shown.get() != backdrop.last
+            {
+                cx.notify();
+            }
+        });
         let task = cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
                 let updated = this.update(cx, |launcher, cx| {
@@ -149,6 +172,7 @@ impl Live {
         });
         Some(Self {
             _changes: task,
+            _visibility: visibility,
             tree: None,
             notices,
             _queue: queue,

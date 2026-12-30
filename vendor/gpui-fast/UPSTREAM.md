@@ -23,8 +23,9 @@ paint order decides what covers a page on both platforms.
 
 - On Windows, `windows_underlay` reserves the lower composition target.
   The window reports when the renderer has replaced the upper one.
-  Carry a pending underlay change with the scene until the swap succeeds
-  or a newer change or target replaces it.
+  Keep the pending underlay on the root scene through rounded clip
+  compilation and retained draws until the swap succeeds or a newer
+  change or target replaces it.
 
 `gpui-fast`:
 

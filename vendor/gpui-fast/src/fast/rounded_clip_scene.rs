@@ -139,6 +139,8 @@ pub(crate) fn compile(scene: &mut Scene) {
         "balanced rounded clips"
     );
     let mut compiled = stack.pop().unwrap();
+    #[cfg(windows)]
+    compiled.underlay.set(scene.underlay.take());
     compiled.paint_operations = operations;
     compiled.fast_popups = popups;
     compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);

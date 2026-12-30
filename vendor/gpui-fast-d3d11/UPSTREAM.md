@@ -40,7 +40,8 @@ on the same device uses a different gamma, contrast or subpixel order.
 - Carry the window's choice of topmost composition target through renderer
   creation and device recovery. Other windows keep the lower target.
   For a single surface, notify the underlay just before the swap and
-  report whether the swap chain accepted the frame.
+  report whether the swap chain accepted the frame. Exercise the same
+  order on a rounded window after occlusion, with and without a redraw.
 
 ## Caption regression
 

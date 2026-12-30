@@ -218,11 +218,12 @@ impl Panel {
         launcher.read(cx).notes.note.body()
     }
 
-    /// What the last frame used, while the launcher is open.
+    /// Whether the system has accepted a non-empty ground.
     #[cfg(all(windows, feature = "measure"))]
     pub fn material(&self, cx: &App) -> Option<bool> {
         let launcher = self.0.shown.borrow().as_ref()?.launcher.upgrade()?;
-        Some(launcher.read(cx).material)
+        let backdrop = launcher.read(cx).backdrop.as_ref();
+        Some(backdrop.is_some_and(super::backdrop::Backdrop::committed))
     }
 
     #[cfg(test)]
