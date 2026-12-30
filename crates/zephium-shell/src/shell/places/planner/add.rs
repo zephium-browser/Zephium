@@ -12,7 +12,7 @@ use zephium_ui::{
     parts::{
         adding::{Adding, Fact, Field},
         beside::{dot, Day, Days, Find},
-        inline, Button, ButtonKind, ButtonSize, Typed as _, Weight,
+        inline, Button, ButtonKind, ButtonSize, StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{radius, size, space, text, ActiveLook as _, People},
@@ -41,6 +41,9 @@ pub(super) struct Chosen {
     priority: Option<Priority>,
     deadline: Option<Option<Date>>,
     minutes: Option<Option<u32>>,
+    /// The part of its list, and the column of the board.
+    pub(super) heading: Option<String>,
+    pub(super) state: Option<p::TaskState>,
     /// What unfolded last, so that it is still there while it folds.
     last: Option<Part>,
 }
@@ -199,13 +202,16 @@ impl Shell {
                 }
                 c.repeat = Some(repeat);
             }
-            Change::Project(list, _) => {
-                c.list = Some(list);
+            Change::Project(list, heading) => {
+                (c.list, c.heading) = (Some(list), heading);
                 folds = true;
             }
             Change::Priority(priority) => {
                 c.priority = Some(priority);
                 folds = true;
+            }
+            Change::MoveTo(state) => {
+                c.state = Some(state).filter(|s| *s != p::TaskState::Ready);
             }
             Change::Deadline(day) => c.deadline = Some(day),
             Change::Duration(minutes) => c.minutes = Some(minutes),
@@ -486,6 +492,21 @@ impl Shell {
                 .on_press(turn(Part::Priority))
                 .into_any_element(),
         );
+
+        let state = lines::STATES
+            .iter()
+            .find(|(state, _)| Some(*state) == c.state);
+        fields.extend(state.map(|(state, name)| {
+            let mark = StandMark::new(draw::stand(*state, false));
+            Field::new("add-state", Sign::Task, "Status", *name)
+                .lead(Some(mark.into_any_element()))
+                .known(true)
+                .on_press(act(cx, |s, _, cx| {
+                    s.places.planner.chosen.state = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        }));
 
         if let Some(card) = plan.card.or(self.front_page()) {
             let with = plan.card.is_some();

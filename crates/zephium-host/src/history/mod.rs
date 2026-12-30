@@ -10,10 +10,7 @@ use std::{
 };
 pub use visits::Visits;
 use zephium_core::{
-    ports::{
-        engine::Partition,
-        store::{HistoryVisit, ImportedVisit, Store},
-    },
+    ports::store::{HistoryVisit, ImportedVisit, Store},
     product::*,
 };
 use zephium_store::{SqliteStore, VisitEdit, VisitSpan};
@@ -183,7 +180,9 @@ impl History {
     }
     pub(crate) fn new(
         store: Arc<SqliteStore>,
-        partition: Partition,
+        id: ProfileId,
+        // A session that is thrown away at the end keeps them until then.
+        private: bool,
         product: Product,
         zoom: std::sync::Weak<crate::page_tools::Zoom>,
     ) -> Self {
@@ -191,10 +190,22 @@ impl History {
         let mut taken: Vec<ImportedVisit> = Vec::new();
         let mut closed: Vec<ClosedStep> = Vec::new();
         Self(Owner::new(HistoryPage::default(), move |work, old| {
-            if matches!(partition, Partition::Ephemeral(_)) {
-                return Err("Private pages don’t keep history.");
+            if private {
+                // There is nothing to find, which is no fault.
+                return match work {
+                    Work::Ask(HistoryAsk::Find(find)) => Ok(HistoryPage {
+                        find,
+                        loaded: true,
+                        ..Default::default()
+                    }),
+                    Work::Ask(HistoryAsk::Days(moments)) => Ok(HistoryPage {
+                        days: (moments, Vec::new()),
+                        ..old.clone()
+                    }),
+                    Work::Ask(HistoryAsk::More | HistoryAsk::Close) => Ok(old.clone()),
+                    _ => Err("Private pages don’t keep history."),
+                };
             }
-            let id = partition.profile();
             let read = |query: &str, start, end, before, limit: usize| {
                 store
                     .visits_by_time(

@@ -4377,3 +4377,42 @@ fn who_talks_keeps_the_keyboard() -> anyhow::Result<()> {
         b.update(|s, w, cx| assert!(!s.speaks_here(w, cx)))
     })
 }
+
+/// Whatever says something, only the newest line is there.
+#[test]
+fn a_newer_notice_takes_the_place_of_the_older() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.notice("Couldn’t open this page. Try again.", cx);
+            s.say(
+                zephium_ui::sign::Sign::Bookmark,
+                "Kept in your bookmarks",
+                None,
+                cx,
+            );
+            assert!(s.notices.message.is_none() && s.says("Kept in your bookmarks"));
+            s.confirmed("Link copied", cx);
+            assert!(s.notices.message.is_some() && !s.says("Kept in your bookmarks"));
+        })
+    })
+}
+
+/// A private window has no history, and that is not a fault.
+#[test]
+fn history_in_a_private_window_is_calm() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.store.link.private = true;
+            s.show_tool(tools::Tool::History, w, cx);
+        })?;
+        b.settle(|_| true, |_| true)?;
+        b.update(|s, _, _| {
+            assert!(s.notices.message.is_none());
+            assert!(s
+                .everyday
+                .view
+                .as_ref()
+                .is_none_or(|v| !v.history.value.loaded));
+        })
+    })
+}

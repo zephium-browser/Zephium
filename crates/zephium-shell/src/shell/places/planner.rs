@@ -15,6 +15,7 @@ use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
 mod add;
 mod beside;
+mod board;
 mod calendar;
 mod draw;
 mod gives;
@@ -22,6 +23,7 @@ mod lines;
 mod menus;
 mod opened;
 pub(in crate::shell) mod who;
+mod whole;
 
 pub(super) use calendar::{hour_from_now, now};
 pub(super) use draw::page_mark;
@@ -126,9 +128,8 @@ pub(super) struct Planner {
     lines: Vec<Line>,
     /// Groups that are not as they start: open, or folded.
     turned: Vec<Group>,
-    /// How high the open task is, and the one that has just been put away.
+    /// How high the open task is.
     high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
-    folded: Option<(ResourceId, gpui::Pixels, usize)>,
     turns: usize,
     /// The month a day is picked in.
     month: Option<Date>,
@@ -166,7 +167,8 @@ pub(super) struct Planner {
     scroll: Option<ListState>,
     selected: Vec<ResourceId>,
     anchor: Option<ResourceId>,
-    gap: Option<ResourceId>,
+    /// What is carried, and where it would come to stand.
+    carried: board::Carried,
     seats: Seats,
     command: Option<&'static str>,
     pub(super) paste: Vec<Written>,
@@ -182,6 +184,11 @@ impl Shell {
     pub(in crate::shell) fn task_named(&self, title: &str) -> Option<ResourceId> {
         let mut rows = self.places.planner.rows().iter();
         rows.find(|t| t.title.starts_with(title)).map(|t| t.id)
+    }
+    /// Where it stands in the window.
+    pub(in crate::shell) fn task_seat(&self, title: &str) -> Option<gpui::Bounds<Pixels>> {
+        let id = self.task_named(title)?;
+        self.places.planner.seats.borrow().get(&id).copied()
     }
     /// An agent works on it, without one.
     pub(in crate::shell) fn agent_works(
@@ -288,7 +295,7 @@ impl Planner {
     fn lies_over(&self) -> bool {
         match self.opened_at {
             At::Time => self.calendar.as_ref().is_some_and(|c| c.whole),
-            _ => self.on_board,
+            _ => false,
         }
     }
 
@@ -456,6 +463,11 @@ impl Planner {
                 duration: w.duration,
                 labels: w.labels,
                 someday: w.later,
+                heading: self
+                    .chosen
+                    .heading
+                    .clone()
+                    .filter(|_| w.list == self.project().map(|p| p.id)),
                 ..Default::default()
             }),
             context: p::TaskContext {
@@ -690,6 +702,7 @@ impl Shell {
             self.places.today_badge.key = Some((scope, self.store.state.attention.revision, today));
             self.places.today_badge.show(&page, today);
         }
+        plan.carried = Default::default();
         let read = page.revision;
         self.places
             .ticks
@@ -839,6 +852,9 @@ impl Shell {
                     None => drop(s.places.ticks.remove(i)),
                 }
             }
+            if done.is_none() {
+                s.places.planner.carried = Default::default();
+            }
             if let Some(done) = done {
                 s.places.sending.last = done.revision;
                 if Some(s.store.scope().0) == scope {
@@ -872,6 +888,8 @@ impl Shell {
                 Change::Before(List::Anytime, before) => self.places.planner.before_any(id, before),
                 change => change,
             };
+            let carried = &mut self.places.planner.carried;
+            carried.lands = carried.id.is_some();
             self.change_tasks(id, change, cx);
         }
     }
@@ -1049,9 +1067,12 @@ impl Shell {
                 Edit::Add(tasks, after)
             }
         };
+        let mut then = None;
         if command.is_none() {
             let plan = &mut self.places.planner;
             if let Edit::Add(tasks, _) = &edit {
+                let ids = || tasks.iter().map(|t| t.id).collect();
+                then = plan.chosen.state.map(|to| (ids(), Change::MoveTo(to)));
                 plan.fresh = tasks.iter().map(|t| t.id).collect();
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor()
@@ -1069,6 +1090,10 @@ impl Shell {
             self.places.planner.quote.clear();
         }
         self.commit_plan(edit, cx);
+        if let Some((ids, change)) = then {
+            let base = self.store.state.revision;
+            self.send_plan(base, Edit::Change(ids, change), None, cx);
+        }
         if self.finish_command(cx) {
             self.focus_at(At::Tasks, window, cx);
         } else {
