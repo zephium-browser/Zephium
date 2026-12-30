@@ -488,6 +488,13 @@ impl Known {
         if asked.does == Do::Open && (place || alone) {
             asked.ids = vec![std::mem::take(&mut asked.to)];
         }
+        // "In a new tab" is where a page goes anyway, and no workspace.
+        if nameless(&asked.to) {
+            if asked.does == Do::Move {
+                return Err("Give the new workspace a name, or an id of one that is there.".into());
+            }
+            asked.to.clear();
+        }
         // A place is named like an id, wherever it is written.
         if asked.ids.is_empty() && asked.does == Do::Open && !asked.text.is_empty() {
             asked.ids.push(std::mem::take(&mut asked.text));
@@ -687,6 +694,25 @@ fn one_line(words: &str, most: usize) -> String {
     zephium_core::work::context::truncate(&words, most).0
 }
 
+/// Words for a place that say nothing of which one.
+fn nameless(to: &str) -> bool {
+    const EMPTY: [&str; 10] = [
+        "a",
+        "the",
+        "new",
+        "tab",
+        "page",
+        "window",
+        "workspace",
+        "here",
+        "front",
+        "current",
+    ];
+    let mut words = to.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|word| EMPTY.iter().any(|empty| word.eq_ignore_ascii_case(empty)))
+}
+
 pub(super) fn tools(add: &mut dyn FnMut(&str, &str, serde_json::Value)) {
     use serde_json::json;
     let string = json!({"type":"string"});
@@ -771,6 +797,15 @@ pub(super) mod tests {
         let to = |to| asked(json!({"does":"open","to":to})).unwrap();
         assert_eq!(to("ikea.com").with, [Is::Page("https://ikea.com".into())]);
         assert_eq!(to("The move").named.as_deref(), Some("The move"));
+        // A model says "new" for a tab. No workspace is made of that word.
+        for word in ["new", "New tab", "here"] {
+            let step = json!({"does":"open","ids":["ikea.com"],"to":word});
+            let step = asked(step).unwrap();
+            assert_eq!((step.named, step.to), (None, None));
+            assert!(asked(json!({"does":"move","ids":["p1"],"to":word})).is_err());
+        }
+        let kept = asked(json!({"does":"open","ids":["ikea.com"],"to":"New kitchen"}));
+        assert_eq!(kept.unwrap().named.as_deref(), Some("New kitchen"));
     }
 
     /// Only what is gone for good is asked about, and what a page could have

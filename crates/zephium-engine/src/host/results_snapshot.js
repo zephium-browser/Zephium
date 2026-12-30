@@ -528,7 +528,7 @@ function results(engine, tileLimit) {
       out += '<a href="' + escape(href) + '"><img src="' + escape(picture) + '" alt=""></a>';
     return out;
   }
-  const hits = images || videos ? null : apply(all, doc, [layout.hits]);
+  const hits = images || (videos && engine !== "google") ? null : apply(all, doc, [layout.hits]);
   const mixed = engine === "google" && hits;
   // What a row is, and the widest box that holds no other row.
   function row(hit) {
@@ -581,7 +581,7 @@ function results(engine, tileLimit) {
   };
   room.page = share(room.page, 20);
   room.story = share(room.story, 8);
-  room.video = share(room.video, 6);
+  room.video = share(room.video, videos ? 20 : 6);
   room.post = share(room.post, 8);
   let html = "<main>",
     kept = 0;
@@ -796,6 +796,13 @@ function results(engine, tileLimit) {
     try { answers = answerSnapshot(find, listed, sized, thumb, siteMark); } catch {}
   }
   if (answers) pending = 0;
+  if (images) {
+    let wall = "";
+    try { wall = wallSnapshot(engine, find, lately, omit); } catch {}
+    if (wall) return "0" + html + "</main>" + wall;
+    if (apply(ready, doc, []) !== "complete") pending++;
+  }
+  if (videos && engine === "google" && !kept && apply(ready, doc, []) !== "complete") pending++;
   if (engine === "google" && !images && !videos) {
     const state = apply(ready, doc, []);
     // Pictures and prices come after their rows, and so do the hours of the

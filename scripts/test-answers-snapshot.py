@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/zephium-search/tests/fixtures/answers"
 HOST = ROOT / "crates/zephium-engine/src/host"
 SCRIPTS = "\n".join((HOST / name).read_text(encoding="utf-8")
-                    for name in ("results_snapshot.js", "answers_snapshot.js"))
+                    for name in ("results_snapshot.js", "answers_snapshot.js", "walls_snapshot.js"))
 PROJECT = """
 html => {
   const page = new DOMParser().parseFromString(html, "text/html");
