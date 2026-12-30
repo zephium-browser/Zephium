@@ -475,6 +475,7 @@ impl Shell {
         let current = self.workspace();
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
         let mut model = SidebarModel {
+            width: Some(self.tools.width()),
             // The person's apps stay with the person.
             apps: if self.store.link.private {
                 Vec::new()

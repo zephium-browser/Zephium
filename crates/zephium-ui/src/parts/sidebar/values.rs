@@ -166,6 +166,8 @@ impl SidebarRow {
 /// Everything the sidebar shows.
 #[derive(Clone, Default)]
 pub struct SidebarModel {
+    /// How wide it is, where that is not as usual.
+    pub width: Option<Pixels>,
     pub apps: Vec<SidebarApp>,
     pub space: SharedString,
     /// The window keeps nothing, and its sidebar says so.

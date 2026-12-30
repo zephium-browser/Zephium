@@ -118,7 +118,7 @@ impl Shell {
         let amount = (here as f32 - i as f32).signum();
         let amount = if i == here { 0. } else { amount };
         let mut spring = Spring::with(f32::from(self.swipe_offset()), motion::SELECT);
-        spring.set(f32::from(size::card()) * amount, false);
+        spring.set(f32::from(self.tools.width()) * amount, false);
         self.side.swipe.hand = None;
         self.side.swipe.destination = (i != here).then_some(space);
         self.side.swipe.landing = Some(spring);
@@ -227,14 +227,14 @@ impl Shell {
         };
         let dx = hand.x;
         if self.adjacent(-dx.signum() as isize).is_none() {
-            let limit = f32::from(size::card()) * 0.16;
+            let limit = f32::from(self.tools.width()) * 0.16;
             return px(dx / (1. + dx.abs() / limit));
         }
         px(dx)
     }
 
     pub(super) fn dot_travel(&self) -> f32 {
-        let offset = -self.swipe_offset() / size::card();
+        let offset = -self.swipe_offset() / self.tools.width();
         let places = &self.store.state.places;
         if let Some(dest) = self.side.swipe.destination
             && let Some(i) = places.spaces.iter().position(|s| s.id == dest)
@@ -281,6 +281,7 @@ impl Shell {
             );
         }
         Some(SidebarModel {
+            width: Some(self.tools.width()),
             space: space.name.clone().into(),
             rows,
             ..Default::default()
@@ -292,7 +293,7 @@ impl Shell {
         let Some(hand) = self.side.swipe.hand.take() else {
             return;
         };
-        let width = f32::from(size::card());
+        let width = f32::from(self.tools.width());
         let (step, speed) = hand.release(cx.background_executor().now(), width);
         let dest = self
             .adjacent(step)
@@ -332,7 +333,7 @@ impl Shell {
             ScrollDelta::Lines(_) if wheel => e.delta.pixel_delta(size::row()),
             _ => return,
         };
-        let width = f32::from(size::card());
+        let width = f32::from(self.tools.width());
         if e.touch_phase == TouchPhase::Started
             && delta.y != px(0.)
             && delta.x.abs() <= delta.y.abs()

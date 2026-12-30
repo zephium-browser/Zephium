@@ -753,6 +753,8 @@ numbers! {
         tool_step: Pixels,
         tool_icon: Pixels,
         card: Pixels,
+        card_least: Pixels,
+        card_most: Pixels,
         agent: Pixels,
         corner: Pixels,
         rim: Pixels,

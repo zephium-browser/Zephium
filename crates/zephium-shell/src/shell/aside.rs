@@ -31,7 +31,7 @@ impl Shell {
 
     /// Whether the card stands beside the page rather than over it.
     fn stands_aside(&self) -> bool {
-        let kept = (size::card() + size::rim()) * self.tools.kept.goal();
+        let kept = (self.tools.settled_width() + size::rim()) * self.tools.kept.goal();
         px(self.size.0) - size::tools() - size::rim() - kept - room() >= px(PAGE)
     }
 

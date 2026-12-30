@@ -6,6 +6,7 @@
 //! content in [`Shell::card_of`]. Until then its button opens it whole.
 
 mod near;
+mod pull;
 #[cfg(test)]
 mod tests;
 
@@ -186,12 +187,18 @@ pub(in crate::shell) struct Tools {
     pub(super) person_asked: usize,
     /// How far the system's buttons reach into the window from the left.
     pub(super) corner: Pixels,
+    pull: pull::Pull,
     #[cfg(windows)]
     pub(super) fullscreen: bool,
 }
 
 impl Tools {
-    pub(super) fn new(hidden: bool, pins: &PreferenceValue, cx: &mut Context<Shell>) -> Self {
+    pub(super) fn new(
+        hidden: bool,
+        pins: &PreferenceValue,
+        wide: &PreferenceValue,
+        cx: &mut Context<Shell>,
+    ) -> Self {
         let way = |there: bool| {
             let way = Opening::sidebar();
             if there {
@@ -217,6 +224,7 @@ impl Tools {
             bell: Bell::new(cx),
             person_asked: 0,
             corner: px(0.),
+            pull: pull::Pull::new(wide),
             #[cfg(windows)]
             fullscreen: false,
         }
@@ -259,9 +267,10 @@ fn top() -> Pixels {
 }
 
 /// Where the sidebar lies in a window, whether it is kept or only came out.
-pub(super) fn card(window: Size<Pixels>) -> Bounds<Pixels> {
+pub(super) fn card(window: Size<Pixels>, wide: Pixels) -> Bounds<Pixels> {
     let layout = Layout {
         window,
+        card: wide,
         out: 1.,
         ..Layout::default()
     };
@@ -293,7 +302,7 @@ impl Shell {
     /// How far to the right the side reaches now.
     pub(super) fn side_end(&self) -> Pixels {
         if self.card_out() {
-            size::tools() + size::card()
+            size::tools() + self.tools.settled_width()
         } else {
             size::tools()
         }
@@ -342,7 +351,7 @@ impl Shell {
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(test)]
         if let Some(draw) = self.tools.drawn[0] {
-            return draw(self, size::card(), window, cx);
+            return draw(self, self.tools.width(), window, cx);
         }
         match tool {
             Tool::Home => self.home_card(window, cx),
@@ -351,7 +360,7 @@ impl Shell {
                     return div().into_any_element();
                 };
                 self.arrive_once(panel, window, cx);
-                let body = self.panel_body(panel, size::card(), true, window, cx);
+                let body = self.panel_body(panel, self.tools.width(), true, window, cx);
                 div()
                     .size_full()
                     .pb(space::s8())
@@ -502,7 +511,7 @@ impl Shell {
             return Zone::Away;
         }
         if self.tools.over {
-            let on = at.x < card(whole).right() + space::s12();
+            let on = at.x < card(whole, self.tools.width()).right() + space::s12();
             return if on { Zone::Card } else { Zone::Away };
         }
         // Who goes for the bell or their own picture wants a press there.
@@ -890,7 +899,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let card = card(window.viewport_size());
+        let card = card(window.viewport_size(), self.tools.width());
         let seen = sheet.bounds;
         let tool = self.tools.tool;
         let content = self.card_of(tool, window, cx);
@@ -958,6 +967,9 @@ impl Shell {
         ];
         if seen.size.width < card.size.width {
             parts.push(kit::corner(sheet).into_any_element());
+        }
+        if self.card_out() && seen.size.width >= card.size.width {
+            parts.push(self.pull_edge(card, cx).into_any_element());
         }
         if tool == Tool::Home {
             parts.extend(self.beside_home(card, cx));

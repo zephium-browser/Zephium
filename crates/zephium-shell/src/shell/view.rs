@@ -44,6 +44,7 @@ impl Shell {
         let mut moving = self.tools.kept.step(now);
         moving |= self.tools.out.step(now);
         moving |= self.tools.aside.step(now);
+        moving |= self.tools.step_width(now);
         for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }

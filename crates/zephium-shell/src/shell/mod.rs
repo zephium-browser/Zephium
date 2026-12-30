@@ -814,6 +814,7 @@ impl Shell {
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
         let mut resolution = None;
         let pins = settings.value(Preference::Tools);
+        let wide = settings.value(Preference::Width);
         subs.push(cx.observe_in(
             &canvas,
             window,
@@ -872,7 +873,7 @@ impl Shell {
             field,
             blank: blank::Blank::default(),
             side,
-            tools: tools::Tools::new(hidden, &pins, cx),
+            tools: tools::Tools::new(hidden, &pins, &wide, cx),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
