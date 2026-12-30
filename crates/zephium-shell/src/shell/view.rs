@@ -111,7 +111,7 @@ impl Shell {
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
-        let head = self.render_head(well, cx);
+        let head = self.render_head(well, drawn.covers, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some();
