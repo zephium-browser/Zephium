@@ -22,50 +22,109 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GA_ROOTOWNER, SW_SHOWNORMAL,
 };
 
-/// DownloadStarting has no gesture flag. Match a single recent top-level
-/// navigation in the same controller, never a page message or pointer timer.
+/// Gesture evidence is top-level only. A frame navigation can establish
+/// the requested address, but never consent to a download.
 #[derive(Clone, Default)]
-pub(in crate::host) struct Click(Rc<RefCell<Option<(String, Instant)>>>);
+pub(in crate::host) struct Click {
+    gesture: Rc<RefCell<Option<(String, Instant)>>>,
+    request: Rc<RefCell<Option<DownloadNavigation>>>,
+}
+
+struct DownloadNavigation {
+    id: u64,
+    original: RetryAddress,
+    target: RetryAddress,
+    started: Instant,
+}
+
 impl Click {
     pub(in crate::host) fn observe(&self, core: &ICoreWebView2) -> windows_core::Result<()> {
-        let slot = self.clone();
-        let handler =
-            webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                slot.0.take();
-                let Some(args) = args else { return Ok(()) };
-                let mut user = windows_core::BOOL::default();
-                let mut redirect = windows_core::BOOL::default();
-                let mut uri = PWSTR::null();
-                // The navigation callback owns the event and returns CoTaskMem text.
-                unsafe {
-                    args.IsUserInitiated(&mut user)?;
-                    args.IsRedirected(&mut redirect)?;
-                    if !user.as_bool() || redirect.as_bool() {
-                        return Ok(());
+        for frame in [false, true] {
+            let slot = self.clone();
+            let handler =
+                webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    let previous = slot.request.take();
+                    if !frame {
+                        slot.gesture.take();
                     }
-                    args.Uri(&mut uri)?;
+                    let Some(args) = args else { return Ok(()) };
+                    let mut user = windows_core::BOOL::default();
+                    let mut redirect = windows_core::BOOL::default();
+                    let mut id = 0;
+                    let mut uri = PWSTR::null();
+                    unsafe {
+                        if !frame {
+                            args.IsUserInitiated(&mut user)?;
+                        }
+                        args.IsRedirected(&mut redirect)?;
+                        args.NavigationId(&mut id)?;
+                        args.Uri(&mut uri)?;
+                    }
+                    if let Some(url) = take_string(uri, zephium_core::navigation::MAX_URL_BYTES)
+                        && !url.starts_with("data:")
+                    {
+                        slot.request.replace(DownloadNavigation::observe(
+                            previous,
+                            id,
+                            redirect.as_bool(),
+                            &url,
+                        ));
+                        if !frame && user.as_bool() && !redirect.as_bool() {
+                            slot.gesture.replace(Some((url, Instant::now())));
+                        }
+                    }
+                    Ok(())
+                }));
+            unsafe {
+                if frame {
+                    core.add_FrameNavigationStarting(&handler, &mut 0)?;
+                } else {
+                    core.add_NavigationStarting(&handler, &mut 0)?;
                 }
-                if let Some(url) = take_string(uri, zephium_core::navigation::MAX_URL_BYTES)
-                    && !url.starts_with("data:")
-                {
-                    slot.0.replace(Some((url, Instant::now())));
-                }
-                Ok(())
-            }));
+            }
+        }
         let committed = self.clone();
         let clear = webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, _| {
-            committed.0.take();
+            committed.gesture.take();
+            committed.request.take();
             Ok(())
         }));
-        unsafe {
-            core.add_NavigationStarting(&handler, &mut 0)?;
-            core.add_ContentLoading(&clear, &mut 0)
+        unsafe { core.add_ContentLoading(&clear, &mut 0) }
+    }
+
+    fn take(&self, uri: &str) -> (bool, Option<RetryAddress>) {
+        let clicked = self
+            .gesture
+            .take()
+            .is_some_and(|(url, when)| url == uri && when.elapsed() < Duration::from_secs(5));
+        let request = self.request.take().and_then(|r| r.for_operation(uri));
+        (clicked, request)
+    }
+}
+
+impl DownloadNavigation {
+    fn observe(previous: Option<Self>, id: u64, redirect: bool, uri: &str) -> Option<Self> {
+        let target = RetryAddress::parse(uri)?;
+        if redirect {
+            let mut chain = previous.filter(|chain| chain.id == id)?;
+            chain.target = target;
+            Some(chain)
+        } else {
+            Some(Self {
+                id,
+                original: target.clone(),
+                target,
+                started: Instant::now(),
+            })
         }
     }
-    fn take(&self, uri: &str) -> bool {
-        self.0
-            .take()
-            .is_some_and(|(url, when)| url == uri && when.elapsed() < Duration::from_secs(5))
+
+    // DownloadStarting has no navigation id. Require a recent, exact target
+    // in this controller. Never substitute the operation URI for a lost chain.
+    fn for_operation(self, uri: &str) -> Option<RetryAddress> {
+        (self.started.elapsed() < Duration::from_secs(5)
+            && self.target == RetryAddress::parse(uri)?)
+        .then_some(self.original)
     }
 }
 
@@ -571,8 +630,8 @@ impl Downloads {
         let Some(origin) = source_origin(&uri, controller) else {
             return;
         };
-        let clicked =
-            click.take(&uri) || (initial_open && ask.as_ref().is_some_and(|a| a.opened_by_click));
+        let (clicked, retry) = click.take(&uri);
+        let clicked = clicked || (initial_open && ask.as_ref().is_some_and(|a| a.opened_by_click));
         let site = match self.site_admission(partition.profile(), ask, &origin, clicked) {
             super::site::SiteAdmission::Refuse => return,
             super::site::SiteAdmission::Open => None,
@@ -636,7 +695,13 @@ impl Downloads {
                 if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
                     // The pause the person asked for. One nobody asked for
                     // falls through and ends the transfer as any other stop.
+                    let mut resumable = windows::core::BOOL::default();
+                    let can_resume = unsafe { operation.CanResume(&mut resumable) }.is_ok()
+                        && resumable.as_bool();
                     if manager.user_paused(id) {
+                        if !can_resume {
+                            manager.release_transfer(id, Some(DownloadError::Unavailable));
+                        }
                         return Ok(());
                     }
                 }
@@ -708,13 +773,14 @@ impl Downloads {
             staging_identity: None,
             identity: None,
             writer: Some(writer),
+            restart: None,
             writer_released: false,
             insecure,
         };
         self.active.borrow_mut().insert(
             id,
             Transfer {
-                retry: super::retry_address(&uri),
+                retry,
                 partition,
                 record,
                 native: Native {
@@ -896,6 +962,8 @@ impl Downloads {
                 self.terminal(id, DownloadState::Cancelled, error);
                 return;
             }
+            let clear_pause = transfer.paused_for_exit()
+                && transfer.deadline.phase != DecisionPhase::ReleasingPause;
             transfer.cancelling = true;
             transfer.record.state = DownloadState::Cancelling;
             transfer.record.revision += 1;
@@ -906,8 +974,12 @@ impl Downloads {
                 transfer.destination_reply.take(),
                 transfer.panel.take(),
                 transfer.panel_lease.take(),
+                clear_pause,
             )
         };
+        if entry.4 {
+            self.persist(id);
+        }
         if let Some(panel) = entry.2 {
             cancel_directory(&panel);
         }
@@ -974,6 +1046,7 @@ impl Downloads {
             }
             return Err(DownloadError::Unavailable);
         }
+        self.checkpoint_pause(id);
         Ok(())
     }
 
@@ -1039,6 +1112,9 @@ impl Downloads {
                 || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED)
             || !can_resume.as_bool()
         {
+            if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                self.release_transfer(id, Some(DownloadError::Unavailable));
+            }
             return Err(DownloadError::Unavailable);
         }
         // No RefCell borrow crosses a COM call. Resume retains the original
@@ -1055,8 +1131,11 @@ impl Downloads {
         } else {
             return Err(DownloadError::Invalid);
         }
+        self.persist(id);
         if unsafe { operation.Resume() }.is_err() {
-            self.pause(id, DownloadError::Unavailable);
+            if self.pause(id, DownloadError::Unavailable) {
+                self.release_transfer(id, Some(DownloadError::Unavailable));
+            }
             return Err(DownloadError::Unavailable);
         }
         self.ensure_timer();
@@ -1166,8 +1245,9 @@ impl Downloads {
                 .ok()?
                 .iter()
                 .filter_map(|(&id, transfer)| {
-                    runs_after_close(transfer.authorized, transfer.record.state)
-                        .then_some((transfer.partition.profile(), id))
+                    (runs_after_close(transfer.authorized, transfer.record.state)
+                        && !transfer.paused_for_exit())
+                    .then_some((transfer.partition.profile(), id))
                 })
                 .collect(),
         )
@@ -1182,7 +1262,7 @@ impl Downloads {
             .borrow()
             .iter()
             .filter(|(_, transfer)| {
-                transfer.record.state == DownloadState::Paused
+                transfer.paused_for_exit()
                     && transfer.native.permit.same_generation(&view.event_permit)
             })
             .map(|(id, transfer)| {
@@ -1193,7 +1273,7 @@ impl Downloads {
             })
             .collect();
         for (id, cause) in paused {
-            self.cancel(id, Some(cause));
+            self.release_transfer(id, Some(cause));
         }
         if self.stopping.get()
             || !self.active.borrow().values().any(|transfer| {
@@ -1327,8 +1407,13 @@ impl Downloads {
                     continue;
                 }
                 self.record_failure("writer exit unconfirmed");
-                transfer.record.state = DownloadState::Interrupted;
-                transfer.record.error = Some(DownloadError::Unavailable);
+                if transfer.deadline.phase == DecisionPhase::ReleasingPause {
+                    transfer.record.state = DownloadState::PausedRestart;
+                    transfer.record.error = None;
+                } else {
+                    transfer.record.state = DownloadState::Interrupted;
+                    transfer.record.error = Some(DownloadError::Unavailable);
+                }
                 transfer.record.writer_released = false;
                 transfer.record.revision += 1;
                 transfer.persisting_terminal = true;
@@ -1347,6 +1432,29 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_requires_an_unbroken_navigation_to_its_target() {
+        let asked = "http://example.org/export/42";
+        let final_url = "https://cdn.example.org/report";
+        let start = || DownloadNavigation::observe(None, 1, false, asked);
+        let redirect = |previous| DownloadNavigation::observe(previous, 1, true, final_url);
+        assert_eq!(
+            start().unwrap().for_operation(asked),
+            RetryAddress::parse(asked)
+        );
+        assert_eq!(
+            redirect(start()).unwrap().for_operation(final_url),
+            RetryAddress::parse(asked)
+        );
+        assert!(redirect(None).is_none());
+        assert!(redirect(start()).unwrap().for_operation(asked).is_none());
+        assert!(DownloadNavigation::observe(start(), 2, true, final_url).is_none());
+        let signed = "https://cdn.example.org/report?signature=secret";
+        assert!(redirect(DownloadNavigation::observe(None, 1, false, signed)).is_none());
+        assert!(redirect(DownloadNavigation::observe(start(), 1, true, signed)).is_none());
+        assert!(start().unwrap().for_operation(signed).is_none());
+    }
 
     #[test]
     fn quit_preempts_progress_sampling_without_postponing_a_pending_reply() {

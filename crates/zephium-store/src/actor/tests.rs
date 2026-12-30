@@ -4435,6 +4435,7 @@ fn downloads_are_profile_scoped_and_recover_interrupted_native_ownership() {
         staging_identity: None,
         identity: None,
         writer: None,
+        restart: None,
         writer_released: false,
         insecure: false,
     };
@@ -4508,6 +4509,7 @@ fn clearing_downloads_forgets_finished_records_and_keeps_live_ones() {
         staging_identity: None,
         identity: None,
         writer: None,
+        restart: None,
         writer_released: false,
         insecure: false,
     };
@@ -4558,6 +4560,7 @@ fn clearing_downloads_since_keeps_older_and_live_records() {
         staging_identity: None,
         identity: None,
         writer: None,
+        restart: None,
         writer_released: false,
         insecure: false,
     };

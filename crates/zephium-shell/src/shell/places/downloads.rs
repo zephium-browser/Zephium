@@ -24,7 +24,10 @@ use crate::shell::downloads::{size as amount, status, DownloadIntent, Downloadin
 use crate::shell::Shell;
 
 fn over(d: &Downloading) -> bool {
-    matches!(d.got, Got::Done | Got::Failed(_) | Got::Stopped)
+    matches!(
+        d.got,
+        Got::Done | Got::Failed(_) | Got::Stopped | Got::PausedRestart | Got::NeedsLink
+    )
 }
 
 impl Shell {
@@ -72,13 +75,22 @@ impl Shell {
         let Some(d) = self.got(cx).get(row).and_then(|&i| self.downloads.get(i)) else {
             return;
         };
-        if !matches!(d.got, Got::Done | Got::Failed(_) | Got::Stopped) {
+        if !over(d) {
             return;
         }
         self.clear_downloads(vec![d.clone()], cx);
     }
 
-    fn clear_downloads(&mut self, gone: Vec<Downloading>, cx: &mut Context<Self>) {
+    fn clear_downloads(&mut self, mut gone: Vec<Downloading>, cx: &mut Context<Self>) {
+        // A released pause may own a request address. Don't retain it for Undo.
+        gone.retain(|d| {
+            if d.got.paused() {
+                self.download_intent(DownloadIntent::Dismiss(d.id.clone()), cx);
+                false
+            } else {
+                true
+            }
+        });
         let words = match gone.as_slice() {
             [] => return,
             [one] => format!("“{}” is off the list. The file stays.", one.name),
@@ -401,7 +413,7 @@ impl Shell {
                 .action(tool(
                     "got-on",
                     Sign::Play,
-                    "Go on",
+                    "Resume",
                     DownloadIntent::Resume(id.clone()),
                 ))
                 .action(tool(
@@ -410,6 +422,14 @@ impl Shell {
                     "Stop downloading",
                     DownloadIntent::Cancel(id),
                 )),
+            Got::NeedsLink => row.action(clear()),
+            Got::PausedRestart => row
+                .answer(
+                    Button::new(("got-restart", n), "Start again")
+                        .size(ButtonSize::Small)
+                        .on_press(press(DownloadIntent::Restart(id))),
+                )
+                .action(clear()),
             Got::Held => row
                 .answer(
                     Button::new(("got-keep", n), "Keep")

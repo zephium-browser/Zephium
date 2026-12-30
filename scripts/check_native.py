@@ -97,7 +97,7 @@ def reopen_site(site):
     return Local
 
 
-def stopped(root, out):
+def stopped(root, out, restart=None):
     from contextlib import closing
     import sqlite3
 
@@ -106,13 +106,18 @@ def stopped(root, out):
         return False
     with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         rows = db.execute("""
-            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity')
+            SELECT terminal, json_extract(payload, '$.state'), json_extract(payload, '$.identity'),
+                   json_extract(payload, '$.restart')
             FROM downloads WHERE json_extract(payload, '$.filename') = 'journal.txt'
         """).fetchall()
-    return rows in ([(1, "cancelled", None)], [(1, "interrupted", None)])
+        if db.execute("SELECT 1 FROM download_cleanup WHERE json_type(payload, '$.restart') IS NOT NULL LIMIT 1").fetchone():
+            return False
+    if restart is not None:
+        return rows == [(1, "paused_restart", None, restart)]
+    return rows in ([(1, "cancelled", None, None)], [(1, "interrupted", None, None)])
 
 
-def reopen(binary, out, env, root):
+def reopen(binary, out, env, root, paused=False):
     from concurrent.futures import ThreadPoolExecutor
     import threading
     import quit_windows
@@ -121,6 +126,8 @@ def reopen(binary, out, env, root):
     address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/window"
     wake = threading.Event()
     lock = root / ".store-lock"
+    if paused:
+        env = dict(env, ZEPHIUM_CHECK_PAUSE="1")
     first_env = dict(env, ZEPHIUM_CHECK_REOPEN="first")
     second_env = dict(env, ZEPHIUM_CHECK_REOPEN="second", ZEPHIUM_QUIT_WITH="reopen")
 
@@ -174,7 +181,8 @@ def reopen(binary, out, env, root):
                       and all("PASS " + step in old.log.splitlines() for step in required)
                       and "PASS previous session closed" in new.log.splitlines()
                       and "PASS address visible" in new.log.splitlines()
-                      and "PASS partial stopped" in new.log.splitlines() and stopped(root, out))
+                      and ("PASS partial paused" if paused else "PASS partial stopped") in new.log.splitlines()
+                      and stopped(root, out, f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/journal.txt" if paused else None))
             print(old.summary(), "PASS native reopen" if passed else "FAIL native reopen")
             return int(not passed)
 
@@ -525,17 +533,18 @@ def ready(binary, env, world):
 
 def run(binary, out, part, environment, site):
     erasing = part.startswith("erase-") and part[6:] in ERASURE
-    if not erasing and part not in (*QUIT, *STEPS, "reopen", "ready"):
+    reopening = part in ("reopen", "paused")
+    if not erasing and part not in (*QUIT, *STEPS, "ready") and not reopening:
         raise SystemExit("Unknown native check")
     with tempfile.TemporaryDirectory(prefix="zn-") as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
         world.root.mkdir()
-        quitting = part in QUIT or part == "reopen"
-        kind = "download" if part == "reopen" else part
+        quitting = part in QUIT or reopening
+        kind = "download" if reopening else part
         local = site if quitting else fixtures(site, world)
-        if part == "reopen":
+        if reopening:
             local = reopen_site(site)
         with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
@@ -544,8 +553,8 @@ def run(binary, out, part, environment, site):
                 return erase(binary, env, world, part[6:])
             if part == "ready":
                 return ready(binary, env, world)
-            if part == "reopen":
-                return reopen(binary, out, env, world.root)
+            if reopening:
+                return reopen(binary, out, env, world.root, paused=part == "paused")
             if quitting:
                 import quit_windows
                 began = time.monotonic()
