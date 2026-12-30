@@ -169,7 +169,35 @@ impl Web {
         std::fs::write(file, serde_json::to_vec_pretty(&kept).unwrap()).unwrap();
         is
     }
+    /// With `ASKED_KEPT` nothing is searched: what was found for the words most
+    /// like these stands in for it.
+    fn alike(&self, query: &str) -> Option<(Duration, Value)> {
+        std::env::var_os("ASKED_KEPT")?;
+        let words = |of: &str| -> std::collections::HashSet<String> {
+            let of = of.split(|c: char| !c.is_alphanumeric());
+            of.filter(|w| w.len() > 2).map(str::to_lowercase).collect()
+        };
+        let asked = words(query);
+        let kept = std::fs::read_dir(&self.kept).ok()?.flatten();
+        let kept = kept.filter(|f| f.file_name().to_string_lossy().starts_with("search-"));
+        let kept = kept.filter_map(|f| {
+            let kept: Value = serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()?;
+            let of = words(kept["of"].as_str()?);
+            let (both, all) = (of.intersection(&asked).count(), of.union(&asked).count());
+            Some((both * 1000 / all.max(1), kept))
+        });
+        let (_, best) = kept.max_by_key(|(like, _)| *like)?;
+        println!("{query}: as for {}", best["of"]);
+        let took = Duration::from_millis(best["ms"].as_u64()?);
+        Some((took, best["is"].clone()))
+    }
     async fn search(&self, query: &str) -> Value {
+        if !self.file("search", query).exists()
+            && let Some((took, alike)) = self.alike(query)
+        {
+            tokio::time::sleep(took).await;
+            return alike;
+        }
         self.kept("search", query, async {
             let ask = json!({"query": query, "mode": "everything", "parts": ["web"],
                 "country": "PL", "language": "en"});

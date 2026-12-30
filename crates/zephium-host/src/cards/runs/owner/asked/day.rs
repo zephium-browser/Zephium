@@ -6,8 +6,9 @@ use super::super::super::hands::Hands;
 use super::*;
 use w::hands::{Do, Is, Look, Shelf, Step};
 
-/// What is said one after the other has a `/` in between.
-const DAY: [&str; 48] = [
+/// What is said one after the other has a `/` in between, and a `+` before it
+/// where the one before is still being worked on.
+const DAY: [&str; 49] = [
     "close everything about the trip",
     "open the github pull request",
     "what did I promise Maya",
@@ -56,6 +57,7 @@ const DAY: [&str; 48] = [
     "write down what we agreed with Maya and put a task for my part on Monday",
     "what should I do next",
     "is it going to rain in Lisbon when I'm there",
+    "how long is the nile / + and the amazon / which headphones should i buy for long flights under 300 euro / remind me on saturday to buy them / what do i have to do this week / open the best one and put it next to a note with the price",
 ];
 
 const PAGES: [(&str, &str, &str); 6] = [
@@ -100,6 +102,12 @@ impl w::Host for Desk {
     }
     fn has_hands(&self) -> bool {
         true
+    }
+    fn at_work(&self, key: Key) -> Vec<(ResourceId, String)> {
+        self.of.at_work(key)
+    }
+    fn tell(&self, key: Key, run: ResourceId, words: String) -> Result<()> {
+        self.of.tell(key, run, words)
     }
     async fn look_here(&self, key: Key, mut look: Look) -> Result<Vec<w::hands::Shown>> {
         let mut shown = vec![];
@@ -311,7 +319,8 @@ impl Day {
         all
     }
 
-    async fn says(&self, words: &str) -> Value {
+    /// What was said last goes along, unless it is still being answered.
+    async fn says(&self, words: &str, out: PathBuf) -> (Value, Option<(CardId, Selection)>) {
         let began = Instant::now();
         let meter = Arc::new(Meter {
             lead: self.person.lead.clone(),
@@ -339,7 +348,7 @@ impl Day {
             hands: self.hands.clone(),
         };
         let service = product.runs(Arc::new(host));
-        let last = self.last.take();
+        let last = self.last.borrow().clone();
         let request = Request {
             words: words.into(),
             typed: true,
@@ -355,6 +364,9 @@ impl Day {
         let mut run = service.start(self.person.scope, request).await.unwrap();
         let mut row = RunView::new(run.key(), words.into());
         row.live = true;
+        let key = run.key();
+        work.begins(key, words, run.control());
+        let mut story = vec![];
         let mut asked = vec![];
         let mut first = None;
         let ended = loop {
@@ -379,17 +391,36 @@ impl Day {
                 Err(_) => break "Too slow".into(),
             };
             for event in events {
+                let ms = began.elapsed().as_millis();
+                match &event {
+                    Event::Finding(_, url, _, says) => story.push(format!("{ms} {url}: {says}")),
+                    Event::Heard(words) => story.push(format!("{ms} hears: {words}")),
+                    Event::Text(words) if row.streaming.is_empty() && !words.is_empty() => {
+                        story.push(format!("{ms} writes"))
+                    }
+                    _ => {}
+                }
                 row.fold(Update::Agent(event));
+            }
+            if run.status_now().closed() {
+                work.ended(key);
             }
             if !row.did.is_empty() || row.answer.is_some() {
                 first.get_or_insert(began.elapsed().as_millis() as u64);
             }
         };
+        work.ended(key);
         let done = began.elapsed().as_millis() as u64;
         if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
             let doc = service.document(self.person.scope, id).await.unwrap();
+            keep(&out, words, "", None, &doc);
+            let write = |name: &str, is: Vec<u8>| std::fs::write(out.join(name), is).unwrap();
+            write("did.json", serde_json::to_vec(&row.did).unwrap());
+            let read: Vec<_> = row.findings.keys().collect();
+            write("read.json", serde_json::to_vec(&read).unwrap());
             row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
         }
+        let mut last = None;
         if let Some((said, _)) = run.answer_card() {
             let there = product.snapshot(self.person.scope).await.unwrap().canvas;
             let cards = there.unwrap().cards;
@@ -401,7 +432,7 @@ impl Day {
                 changed: said.changed,
                 quote: None,
             };
-            self.last.replace(Some((talk, said)));
+            last = Some((talk, said));
         }
         let after = self.all().await;
         let gone: Vec<_> = before.iter().filter(|r| !after.contains(r)).collect();
@@ -416,13 +447,22 @@ impl Day {
             )
         });
         let calls = meter.calls.lock().unwrap().clone();
-        json!({
+        let sources = row.document.as_ref().map(|doc| {
+            let named = doc
+                .sources
+                .iter()
+                .map(|s| s.page.as_ref().map(|(url, _)| url));
+            named.collect::<Vec<_>>()
+        });
+        let told = json!({
             "said": words, "ended": ended, "first": first, "done": done,
             "asked": asked, "did": did.collect::<Vec<_>>(),
             "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>(),
             "gone": gone, "new": new,
+            "story": story, "sources": sources,
             "cost": meter.cost.load(Ordering::Relaxed), "calls": calls,
-        })
+        });
+        (told, last)
     }
 }
 
@@ -455,10 +495,23 @@ fn what_one_says_all_day() {
                     continue;
                 }
                 let day = Day::new(&lead, web.clone()).await;
-                for (n, words) in words.split(" / ").enumerate() {
-                    let told = day.says(words).await;
-                    let file = out.join(format!("{:02}-{n}.json", index + 1));
-                    std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+                let mut said = words.split(" / ").enumerate().peekable();
+                while let Some((n, words)) = said.next() {
+                    let to = |n: usize| out.join(format!("{:02}-{n}", index + 1));
+                    let at = said.next_if(|(_, words)| words.starts_with("+ "));
+                    let meanwhile = async {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        match at {
+                            Some((n, words)) => Some((n, day.says(&words[2..], to(n)).await)),
+                            None => None,
+                        }
+                    };
+                    let (first, second) = tokio::join!(day.says(words, to(n)), meanwhile);
+                    for (n, (told, last)) in [Some((n, first)), second].into_iter().flatten() {
+                        let file = to(n).with_extension("json");
+                        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+                        day.last.replace(last);
+                    }
                 }
                 day.person.leaves().await;
             }

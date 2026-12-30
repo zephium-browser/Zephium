@@ -607,6 +607,7 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
         panic!("no message")
     };
     assert!(matches!(&parts[0], WorkModelPart::Text(t) if t.contains("Only electric ones")));
+    assert!(matches!(&parts[1], WorkModelPart::Text(t) if t.contains("first stays asked")));
     control.stop().unwrap();
     while !run.state.status.closed() {
         run.advance(&lead).await.unwrap();
@@ -1420,7 +1421,7 @@ async fn words_about_other_work_reach_it_as_they_were_said() {
     let trip = ResourceId::generate();
     service.host.works.lock().unwrap().push(trip);
     script.0.lock().unwrap().extend([
-        (0, vec![("tell_work", json!({"work":1}))]),
+        (0, vec![("tell_work", json!({"work":1,"does":"changes"}))]),
         (0, vec![("say", json!("It looks for June now."))]),
     ]);
     let mut june = service.start(scope, talk("rather in June")).await.unwrap();
@@ -1433,6 +1434,19 @@ async fn words_about_other_work_reach_it_as_they_were_said() {
     };
     assert!(asked(0).contains("a trip in May") && offered(0));
 
+    // The same asked about something else is none of its business.
+    service.host.works.lock().unwrap().push(trip);
+    let other = json!({"work":1,"does":"asks_another"});
+    script.0.lock().unwrap().extend([
+        (0, vec![("tell_work", other)]),
+        (0, vec![("say", json!("**October** suits Rome."))]),
+    ]);
+    let mut rome = service.start(scope, talk("and to Rome?")).await.unwrap();
+    through(&mut rome, &lead).await;
+    assert_eq!(service.host.told.lock().unwrap().len(), 1);
+    assert!(asked(3).contains("a question of its own") && rome.has_answer());
+    service.host.works.lock().unwrap().clear();
+
     // Nothing else goes on by now, so there is nobody to tell.
     script
         .0
@@ -1441,13 +1455,13 @@ async fn words_about_other_work_reach_it_as_they_were_said() {
         .extend([(0, vec![("say", json!("**12**"))])]);
     let mut sum = service.start(scope, talk("7 + 5")).await.unwrap();
     through(&mut sum, &lead).await;
-    assert!(!asked(2).contains("at_work") && !offered(2));
+    assert!(!asked(4).contains("at_work") && !offered(4));
 
     // Once it has read something of its own, a page may have led it there.
     service.host.works.lock().unwrap().push(trip);
     script.0.lock().unwrap().extend([
         look(),
-        (0, vec![("tell_work", json!({"work":1}))]),
+        (0, vec![("tell_work", json!({"work":1,"does":"changes"}))]),
         (0, vec![("say", json!("# Take the second kettle [2]"))]),
     ]);
     let mut kettle = service.start(scope, talk("a kettle")).await.unwrap();
@@ -2405,4 +2419,67 @@ async fn a_question_is_looked_up_with_things_of_theirs_on_the_canvas() {
     run.state.recalled.push(ResourceId::generate());
     assert!(run.execute(search("quiet earbuds weight")).await.is_err());
     service.product.close().await.unwrap();
+}
+
+/// What was read or listed before can be opened in the next sentence, by the
+/// address it has. One nobody ever saw stays shut.
+#[tokio::test]
+async fn a_page_of_the_answer_before_can_be_opened() {
+    let answer = vec![("say", json!("# Take the second kettle [2]"))];
+    let (_dir, service, mut first, lead, _) = run(vec![look(), (0, answer)]).await;
+    while !first.status_now().closed() {
+        first.advance(&lead).await.unwrap();
+    }
+    let read = &first.state.sources;
+    let read: Vec<_> = read.iter().filter_map(|s| s.page.clone()).collect();
+    let mut next = go_on(&service, &first, "open the best one").await;
+    let seen = &next.state.earlier.seen;
+    assert_eq!(seen[0], (read[0].1.clone(), read[0].0.clone()));
+    let listed = seen
+        .iter()
+        .find(|(_, url)| read.iter().all(|r| r.0 != *url));
+    let listed = listed.expect("a result nobody read").1.clone();
+    // Theirs was looked at as well.
+    next.state.chat.known = hands::tests::known();
+    next.led = true;
+    let open = |url: &str| -> Tool {
+        let step = json!({"does":"open","ids":[url]});
+        Tool::DoHere {
+            steps: vec![serde_json::from_value(step).unwrap()],
+        }
+    };
+    for url in [&read[0].0, &listed] {
+        let done = next.execute(open(url)).await;
+        assert!(done.is_ok(), "{url}: {:?}", take_why());
+        next.pending = None;
+    }
+    let made_up = format!("{}?of=maya", read[0].0);
+    for url in ["https://kettle.example.com/best", &made_up] {
+        assert!(next.execute(open(url)).await.is_err(), "{url}");
+    }
+    service.product.close().await.unwrap();
+}
+
+/// A page that loads whole is waited for as long as nobody else says what it
+/// costs, and not a moment longer than it is worth after that.
+#[tokio::test]
+async fn a_price_that_is_known_is_not_waited_for() {
+    let (_dir, _service, mut run, _lead, _) = run(vec![]).await;
+    run.state.request.words = "a kettle under 40 €".into();
+    let now = std::time::Instant::now();
+    run.turn = None;
+    (run.work.since, run.work.opened) = (Some(now), Some(now));
+    run.work
+        .opening
+        .insert("https://shop.example.com/".into(), None);
+    run.work.jobs.spawn(std::future::pending());
+    let waits = |run: &Run<Web>| run.late().unwrap() - now;
+    for _ in 0..3 {
+        run.state.sources.push(page("It boils in 3 minutes."));
+    }
+    assert_eq!(waits(&run), Duration::from_secs(15));
+    run.state.sources.push(page("Kettle 3, today 39.50 €"));
+    assert_eq!(waits(&run), Duration::from_secs(15));
+    run.state.sources.push(page("Kettle 4 for 35 €"));
+    assert_eq!(waits(&run), Duration::from_secs(6));
 }

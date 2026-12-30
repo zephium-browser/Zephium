@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{RenderImage, SharedString};
-use zephium_host::cards::runs::{self, spoken, Place, Section, Span, Stands};
+use zephium_host::cards::runs::{self, spoken, Activity, Place, Section, Span, Stands};
 
 use super::dialogue::Did;
 use crate::media;
@@ -392,15 +392,19 @@ pub(super) fn marks(view: &AnswerView) -> Vec<Mark> {
     out
 }
 
-/// The pages it read, where it names none of them by itself.
-pub(super) fn read(view: Option<&AnswerView>, did: &[Did]) -> Vec<Mark> {
-    let sources = view.into_iter().flat_map(|view| &view.sources);
-    let sources = sources.filter_map(|source| source.url.clone());
-    // The page in front of them is named only by words that came from it.
+/// The pages it read for this answer, where it names none of them by itself.
+/// One that only came along from the answer before is named by words alone
+/// that rest on it, and so is the page in front of them.
+pub(super) fn read(view: Option<&AnswerView>, steps: &[Activity], did: &[Did]) -> Vec<Mark> {
     let given = |url: &str| {
         let mut given = did.iter().filter(|did| did.given);
         given.any(|did| did.url.as_deref() == Some(url))
     };
+    let sources = steps.iter().filter_map(|step| match step {
+        Activity::Read(_, n) => view?.sources.get(usize::from(*n).checked_sub(1)?),
+        _ => None,
+    });
+    let sources = sources.filter_map(|source| source.url.clone());
     let sources = sources.filter(|url| !given(url));
     let pages = did.iter().filter(|did| !did.given);
     let pages = pages.filter_map(|did| Some(did.url.clone()?.into()));
@@ -545,8 +549,38 @@ mod tests {
             page("https://www.britannica.com/place/Nile-River"),
             page("https://www.britannica.com/place/Africa"),
         ];
-        let read = read(None, &did);
-        assert_eq!(read.len(), 1);
-        assert_eq!((read[0].n, read[0].url.is_some()), (0, true));
+        let marks = read(None, &[], &did);
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].n, marks[0].url.is_some()), (0, true));
+
+        // What the answer before had read is not where their tasks are from.
+        let source = |url: &str| answer::Source {
+            card: None,
+            site: "".into(),
+            icon: None,
+            title: "".into(),
+            url: Some(url.to_owned().into()),
+            live: false,
+            entered: false,
+            picture: None,
+        };
+        let view = AnswerView {
+            card: CardId::generate(),
+            asked: "".into(),
+            blocks: vec![],
+            sources: vec![
+                source("https://www.idealo.de/"),
+                source("https://www.nasa.gov/"),
+            ],
+            next: None,
+            said: None,
+            stands: None,
+            road: None,
+        };
+        assert!(read(Some(&view), &[], &[]).is_empty());
+        let steps = [Activity::Read(CardId::generate(), 2)];
+        let own = read(Some(&view), &steps, &[]);
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].url.as_deref(), Some("https://www.nasa.gov/"));
     }
 }

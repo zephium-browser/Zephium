@@ -259,6 +259,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     parts.push(Text(boundary.evidence(entry.to_string())));
                 }
             }
+            // Without its address a page of before can be spoken of and not opened.
+            let seen = self.state.earlier.seen.iter();
+            let seen = seen.filter(|(title, _)| !title.is_empty()).take(SEEN);
+            let seen: Vec<_> = seen
+                .map(|(title, url)| json!({"title":title,"address":url}))
+                .collect();
+            if self.host.has_hands() && self.state.request.typed && !seen.is_empty() {
+                let seen = json!({ "seen_before": seen });
+                parts.push(Text(boundary.evidence(seen.to_string())));
+            }
             if !self.actions.is_empty() {
                 let offers = self.actions.iter().enumerate().map(|(index,a)|json!({"index":index,"source":a.source,"effect":a.action.effect,"preview":a.action.preview})).collect::<Vec<_>>();
                 parts.push(Text(
@@ -430,7 +440,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
-            chat.messages.push(User(vec![Text(words.clone())]));
+            chat.messages
+                .push(User(vec![Text(words.clone()), Text(TOLD.into())]));
         }
         chat.corrections = self.state.corrections.len();
         chat.bound(150 * 1024)
@@ -465,6 +476,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
 const AS_IT_STANDS: &str =
     "The answer as it stands now, with what they changed in it themselves:\n";
+/// So many pages and results of before are called by their address.
+const SEEN: usize = 20;
+const TOLD: &str = "They say this while you work on what they asked. What they asked first stays asked: the answer is still to that, with this in it. Leave out only what they take back.";
 const REPLIED: &str = "They read your answer and say this to it. It holds from now on, in place of what you went by or asked at its end. Look up what it changes and what you do not have yet, and keep what still holds, with its pages. Then write the whole answer again as if you had known it from the start. It takes the place of the one that stands there, so not a word about a change.";
 
 #[cfg(test)]

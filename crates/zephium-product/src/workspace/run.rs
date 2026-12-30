@@ -88,6 +88,9 @@ pub(super) struct Earlier {
     pub sources: usize,
     /// It was written from the person's own cards.
     private: bool,
+    /// Pages and results that were seen until then, with what they are called:
+    /// each may be opened, whatever else was looked at.
+    pub seen: Vec<(String, String)>,
     /// What was looked at of theirs until then.
     #[serde(skip)]
     known: hands::Known,
@@ -96,6 +99,7 @@ pub(super) struct Earlier {
 /// What earlier answers may bring along, so there is room for new pages.
 const MAX_EARLIER: usize = 40 * 1024;
 const MAX_EARLIER_WORDS: usize = 8 * 1024;
+const MAX_EARLIER_SEEN: usize = 160;
 
 /// So often a run begins anew where another changed the same meanwhile.
 const MOST_ANEW: usize = 3;
@@ -185,6 +189,25 @@ impl State {
             }
         }
         Ok(out)
+    }
+    /// Every address that came from outside or stood in what it goes on from,
+    /// those with a name first.
+    fn seen_until_now(&self) -> Vec<(String, String)> {
+        let outside = |s: &&Source| s.page.is_some() || matches!(s.kind, CardKind::Search(_));
+        let sources = || self.sources.iter().filter(outside);
+        let pages = sources().filter_map(|s| s.page.clone());
+        let pages = pages.map(|(url, title)| (title, url));
+        let lists = sources().filter(|s| s.page.is_none());
+        let hits = lists.flat_map(|s| evidence::hits(&s.text));
+        let hits = hits.map(|hit| (hit.title, hit.url.to_string()));
+        let told = sources().flat_map(|s| hands::addresses(&s.text));
+        let told = (self.tried.iter().map(String::as_str)).chain(told);
+        let told = told.map(|url| (String::new(), url.to_owned()));
+        let all = pages.chain(hits).chain(self.earlier.seen.iter().cloned());
+        all.chain(told)
+            .filter(|(_, url)| safe(url, 2048) && valid_url(url))
+            .map(|(title, url)| (truncate(&title, 160).0, url))
+            .collect()
     }
     /// Whether the run already asked for this address.
     pub(super) fn seen(&self, url: &url::Url) -> bool {
@@ -278,6 +301,7 @@ impl State {
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
                 && self.tried.len() <= 64
+                && self.earlier.seen.len() <= MAX_EARLIER_SEEN
                 && self.depth.len() <= 64
                 && self.entered.len() <= 8
                 && self.entered.iter().all(|s| safe(s, 256))
@@ -775,6 +799,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let state = self.answered(scope, s.card).await?;
         earlier.cards.push(s.card);
         earlier.private |= state.given();
+        for (title, url) in state.seen_until_now() {
+            let known = earlier.seen.iter().any(|(_, u)| *u == url);
+            if !known && earlier.seen.len() < MAX_EARLIER_SEEN {
+                earlier.seen.push((title, url));
+            }
+        }
         let mut words = state.written()?;
         for did in state.did.iter().filter(|did| did.done) {
             let undone = if did.undone { ", taken back since" } else { "" };

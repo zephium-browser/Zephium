@@ -1162,7 +1162,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.pending = Some((id, Pending::Here(steps)));
                 self.log(Activity::Asked(card, Effect::Here));
             }
-            Tool::TellWork { work } => {
+            Tool::TellWork { work, does } => {
+                if does == model::ToWork::AsksAnother {
+                    return Err(why(
+                        "Then it is a question of its own. That work goes on as it is: answer this one yourself, and read it with what was asked there."
+                            .into(),
+                    ));
+                }
                 let others = &self.state.chat.others;
                 let other = work.checked_sub(1).and_then(|n| others.get(n)).copied();
                 let other = other.ok_or_else(|| why("There is no such work".into()))?;
@@ -1303,6 +1309,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let read = self.state.sources.iter().filter(|s| public(s));
         hands::addresses(&words).any(same)
             || self.state.tried.iter().any(|u| same(u))
+            || self.state.earlier.seen.iter().any(|(_, u)| same(u))
             || read.into_iter().any(|s| {
                 s.page.as_ref().is_some_and(|(u, _)| same(u)) || hands::addresses(&s.text).any(same)
             })
