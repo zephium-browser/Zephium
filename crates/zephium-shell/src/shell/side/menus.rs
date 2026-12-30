@@ -8,7 +8,7 @@ use zephium_ui::tokens::size;
 
 use super::{keys, UNNAMED};
 use crate::model::{self as m, CardId, Destination, Intent, WorkspaceId};
-use crate::shell::{Place, Shell};
+use crate::shell::Shell;
 
 /// The most workspaces a card can be moved to from its menu.
 const MOVES: usize = 8;
