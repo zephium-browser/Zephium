@@ -135,13 +135,10 @@ impl SearchLayer {
         let Some((_, layout)) = &self.laid.open else {
             return vec![];
         };
+        let count = layout.pages.len();
         self.sheet().map_or_else(Vec::new, |sheet| {
-            sheet
-                .pages
-                .iter()
-                .take(layout.pages.len())
-                .map(|p| key(&p.id))
-                .collect()
+            let shown = self.spoken_order(count).into_iter();
+            shown.map(|i| key(&sheet.pages[i].id)).collect()
         })
     }
 
@@ -150,10 +147,13 @@ impl SearchLayer {
         let Some((_, layout)) = &self.laid.open else {
             return vec![];
         };
-        let pages = self.sheet().into_iter().flat_map(|sheet| &sheet.pages);
-        pages
-            .take(layout.pages.len())
-            .map(|p| {
+        let Some(sheet) = self.sheet() else {
+            return vec![];
+        };
+        let shown = self.spoken_order(layout.pages.len()).into_iter();
+        shown
+            .map(|i| {
+                let p = &sheet.pages[i];
                 let site = p.url.host_str().unwrap_or_default();
                 (
                     p.title.to_string(),
@@ -161,6 +161,15 @@ impl SearchLayer {
                 )
             })
             .collect()
+    }
+
+    /// The results one can ask for by their number. In a form not all of them
+    /// stand there.
+    fn spoken_order(&self, count: usize) -> Vec<usize> {
+        match &self.laid.form {
+            Some(_) => self.shown_pages(),
+            None => (0..count).collect(),
+        }
     }
 
     pub(in crate::shell) fn spoken_result(
@@ -175,13 +184,11 @@ impl SearchLayer {
         let Some(&expected) = before.get(i) else {
             return false;
         };
+        let count = self.laid.open.as_ref().map_or(0, |(_, s)| s.pages.len());
+        let Some(i) = self.spoken_order(count).get(i).copied() else {
+            return false;
+        };
         if !self.is_shown()
-            || self
-                .laid
-                .open
-                .as_ref()
-                .and_then(|(_, sheet)| sheet.pages.get(i))
-                .is_none()
             || self
                 .thing(Spot::Page(i))
                 .is_none_or(|(id, ..)| id != expected)
@@ -245,7 +252,9 @@ impl SearchLayer {
                 }
             }
             // What has no page here is looked for by its name.
-            Spot::Page(_) | Spot::Mark(_) | Spot::Side(..) if self.ask_of(spot).is_some() => {
+            Spot::Page(_) | Spot::Mark(_) | Spot::Side(..) | Spot::Cast(_) | Spot::Turn(_)
+                if self.ask_of(spot).is_some() =>
+            {
                 if let Some(query) = self.ask_of(spot) {
                     let next = Search {
                         query: query.into(),
@@ -314,6 +323,10 @@ impl SearchLayer {
                 now.more = false;
                 self.lay(cx);
             }
+            Some(Below::Rest) => {
+                now.ways = !now.ways;
+                self.lay(cx);
+            }
             Some(Below::Again) => {
                 cx.emit(Again(now.row.search.clone(), zephium_search::Depth::Engine));
             }
@@ -376,8 +389,13 @@ impl SearchLayer {
         match spot {
             Spot::Page(i) => sheet.pages.get(i)?.ask.clone(),
             Spot::Mark(i) => sheet.figures.get(i)?.ask.clone(),
+            Spot::Cast(i) => sheet.people.get(i).cloned(),
+            Spot::Turn(i) => {
+                let formed = self.laid.form.as_ref()?;
+                formed.form.turns.get(i).map(|(_, words)| words.clone())
+            }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                Beside::Wares => sheet.wares.get(i)?.ask.clone(),
+                kind @ (Beside::Wares | Beside::Near) => kind.pages(sheet)?.get(i)?.ask.clone(),
                 _ => None,
             },
             _ => None,
@@ -438,8 +456,12 @@ impl SearchLayer {
                     let offer = sheet.offers.get(i)?;
                     (key(&offer.id), &offer.url, offer.shop.clone().into(), None)
                 }
-                Beside::Wares | Beside::Asks => return None,
+                Beside::Wares | Beside::Asks | Beside::Near => return None,
             },
+            Spot::Own => {
+                let (key, url, name) = self.own_thing(sheet)?;
+                (key, url, name, None)
+            }
             Spot::Name
             | Spot::Foot(_)
             | Spot::Past(_)
@@ -451,6 +473,9 @@ impl SearchLayer {
             | Spot::Step(_)
             | Spot::Kind(_)
             | Spot::Film
+            | Spot::Grow(_)
+            | Spot::Cast(_)
+            | Spot::Turn(_)
             | Spot::Missing => return None,
         })
     }

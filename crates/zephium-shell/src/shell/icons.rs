@@ -24,6 +24,8 @@ pub struct Icons {
     colours: RefCell<Cache<usize, Coloured, { 2 << 20 }>>,
     /// The marks that come with the app, by site.
     marks: RefCell<std::collections::HashMap<String, Option<Arc<RenderImage>>>>,
+    /// Those of places where people write, in their own colours.
+    posts: RefCell<std::collections::HashMap<&'static str, Arc<RenderImage>>>,
 }
 
 impl Icons {
@@ -42,6 +44,34 @@ impl Icons {
                 named.find_map(crate::media::bundled_mark).map(Arc::new)
             })
             .clone()
+    }
+
+    /// The mark of a place where people write, in the colour it is known by.
+    pub fn own(&self, host: &str) -> Option<Arc<RenderImage>> {
+        use zephium_ui::tokens::Posts;
+        let posts = Posts::marks();
+        let all = [
+            ("discord.com", posts.discord),
+            ("facebook.com", posts.facebook),
+            ("instagram.com", posts.instagram),
+            ("linkedin.com", posts.linkedin),
+            ("reddit.com", posts.reddit),
+            ("telegram.org", posts.telegram),
+        ];
+        let is = |site: &str| {
+            let before = host.strip_suffix(site);
+            before.is_some_and(|before| before.is_empty() || before.ends_with('.'))
+        };
+        let icon = self.bundled(host.strip_prefix("www.").unwrap_or(host))?;
+        let Some((site, ink)) = all.into_iter().find(|(site, _)| is(site)) else {
+            return Some(icon);
+        };
+        let mut posts = self.posts.borrow_mut();
+        if !posts.contains_key(site) {
+            let inked = Arc::new(crate::media::render(in_ink(&pixels(&icon)?, ink)));
+            posts.insert(site, inked);
+        }
+        posts.get(site).cloned()
     }
 
     /// What a site is coloured, if its icon has a colour at all.
@@ -167,6 +197,19 @@ pub fn adapt(icon: &RenderImage, dark: bool) -> Option<RenderImage> {
         )
     };
     Some(crate::media::render(out))
+}
+
+/// A mark of one tone, in another. Its light parts stay light.
+fn in_ink(img: &RgbaImage, ink: gpui::Hsla) -> RgbaImage {
+    let ink = gpui::Rgba::from(ink);
+    let mut out = img.clone();
+    for p in out.pixels_mut() {
+        let light = f32::from(p[0].max(p[1]).max(p[2])) / 255.;
+        for (c, own) in p.0.iter_mut().zip([ink.r, ink.g, ink.b]) {
+            *c = ((own + (1. - own) * light) * 255.) as u8;
+        }
+    }
+    out
 }
 
 /// A mark with little colour, in the opposite tone.

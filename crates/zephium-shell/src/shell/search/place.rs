@@ -48,6 +48,8 @@ pub(super) enum Beside {
     Voices,
     Clips,
     Asks,
+    /// Its shops that are near.
+    Near,
 }
 
 impl Beside {
@@ -60,6 +62,7 @@ impl Beside {
             Self::Voices => "People say",
             Self::Clips => "Videos",
             Self::Asks => "People ask",
+            Self::Near => "Near you",
         }
     }
     /// The pages it stands for, where it does.
@@ -68,7 +71,21 @@ impl Beside {
             Self::About => Some(&sheet.about_it),
             Self::Voices => Some(&sheet.voices),
             Self::Wares => Some(&sheet.wares),
+            Self::Near => Some(&sheet.nearby),
             _ => None,
+        }
+    }
+    /// What one of them goes by for good.
+    fn id(self, sheet: &Sheet, i: usize) -> &str {
+        match self {
+            Self::Added(_) => &sheet.brought[i].page.id,
+            Self::About => &sheet.about_it[i].id,
+            Self::Offers => &sheet.offers[i].id,
+            Self::Wares => &sheet.wares[i].id,
+            Self::Voices => &sheet.voices[i].id,
+            Self::Clips => &sheet.clips[i].id,
+            Self::Asks => &sheet.asks[i],
+            Self::Near => &sheet.nearby[i].id,
         }
     }
     fn most(self) -> usize {
@@ -76,9 +93,23 @@ impl Beside {
             Self::Offers => 5,
             Self::Added(_) => 6,
             Self::Voices | Self::Clips => 3,
-            Self::About | Self::Wares | Self::Asks => 4,
+            Self::About | Self::Wares | Self::Asks | Self::Near => 4,
         }
     }
+    /// Everything there is beside the pages, all of it.
+    pub fn every(sheet: &Sheet) -> Vec<(Self, usize)> {
+        let all = [
+            (Self::About, sheet.about_it.len()),
+            (Self::Offers, sheet.offers.len()),
+            (Self::Wares, sheet.wares.len()),
+            (Self::Voices, sheet.voices.len()),
+            (Self::Clips, sheet.clips.len()),
+            (Self::Asks, sheet.asks.len()),
+            (Self::Near, sheet.nearby.len()),
+        ];
+        all.into_iter().filter(|(_, count)| *count > 0).collect()
+    }
+
     fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
         // What others ask of a thing says nothing about it.
         let asks = if sheet.thing { 0 } else { sheet.asks.len() };
@@ -109,6 +140,8 @@ pub(super) enum Below {
     More(usize),
     Fewer,
     Again,
+    /// What is not needed often.
+    Rest,
     Engine,
     Deeper,
     /// It reads what was found and goes on from there.
@@ -136,6 +169,7 @@ impl Below {
             // The same place takes them back.
             Self::More(_) | Self::Fewer => "more",
             Self::Again => "again",
+            Self::Rest => "rest",
             Self::Engine => "engine",
             Self::Deeper => "deeper",
             Self::Agent => "agent",
@@ -190,6 +224,8 @@ pub(super) struct Laid {
     pub below: Vec<Below>,
     /// How much of the open one has room in the window.
     fit: Option<model::Fit>,
+    /// The thing or the question in its own form, where it stands in one.
+    pub form: Option<super::form::Formed>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
     /// The names of their rows stand before the columns, or over them.
@@ -201,7 +237,7 @@ pub(super) struct Laid {
     pub band: Vec<usize>,
     /// The addresses of the same and the shape each place was given, so that
     /// all of it stays as it was when more becomes known.
-    order: Vec<(Url, f32)>,
+    pub order: Vec<(Url, f32)>,
     /// Pictures of the thing are on their way, and only they can tell how
     /// each is shaped. Their place is kept as it will be.
     pub awaited: bool,
@@ -227,6 +263,15 @@ impl Laid {
         self.order.clear();
         self.band.clear();
         self.kept.clear();
+    }
+
+    /// As if this much of its movement were over.
+    #[cfg(test)]
+    pub(super) fn hold(&mut self, part: f32) {
+        let at = Instant::now().checked_sub(motion::lead().mul_f32(part));
+        if let (Some(glide), Some(at)) = (&mut self.glide, at) {
+            glide.at = at;
+        }
     }
 
     pub(super) fn moving(&self) -> bool {
@@ -255,6 +300,11 @@ fn around() -> f32 {
 pub(super) fn breadth(room: Point) -> Breadth {
     // The room is already clear of the edges.
     Breadth::of(room.x - around())
+}
+
+/// How wide a form may be in this room.
+pub(super) fn clear(room: Point) -> f32 {
+    room.x - around()
 }
 
 pub(super) fn within(corner: Point, r: Rect) -> Rect {
@@ -297,7 +347,7 @@ impl SearchLayer {
         model::sheet(&plan)
     }
 
-    fn below(&self) -> Vec<Below> {
+    pub(super) fn below(&self) -> Vec<Below> {
         let Some(now) = &self.now else {
             return Vec::new();
         };
@@ -486,6 +536,12 @@ impl SearchLayer {
     pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
         if self.laid.awaited {
             return self.lay(cx);
+        }
+        if self.laid.form.is_some() {
+            if self.now.as_ref().is_some_and(|now| !now.touched) {
+                self.lay(cx);
+            }
+            return cx.notify();
         }
         if let Some(halves) = &mut self.laid.halves {
             let mut is_seen = false;
@@ -712,7 +768,7 @@ impl SearchLayer {
                             let picture = self.picture(ware.picture.as_ref());
                             Some(Self::ware_row(ware, picture, still, one).height(side, cx))
                         }
-                        Beside::Voices | Beside::About => {
+                        Beside::Voices | Beside::About | Beside::Near => {
                             let row = Self::voice_row(kind.pages(sheet)?.get(i)?, still, one);
                             Some(row.height(side, cx))
                         }
@@ -786,6 +842,7 @@ impl SearchLayer {
         let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
         self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
         self.laid.fit = None;
+        self.laid.form = None;
         let is_both = self.both().is_some();
         let has_steps = self.has_steps();
         if is_both {
@@ -819,6 +876,12 @@ impl SearchLayer {
             true => self.lay_both(cx),
             false if self.now.is_none() => None,
             false if has_steps => self.lay_steps(cx),
+            false
+                if main.is_none()
+                    && let Some(place) = self.lay_form(cx) =>
+            {
+                Some(place)
+            }
             false => Some(self.fitted(main.is_some(), cx)),
         };
         let open = self.now.iter().map(|now| &now.row);
@@ -1093,6 +1156,36 @@ impl SearchLayer {
                 let id = salted("foot", below.key());
                 out.push((Spot::Foot(i), id, within(*corner, *r)));
             }
+        } else if let (Some((corner, _)), Some(now), Some(_)) =
+            (&self.laid.open, &self.now, &self.laid.form)
+        {
+            out.push((
+                Spot::Name,
+                row_key(&now.row),
+                within(*corner, self.form_name()),
+            ));
+            let sheet = &now.row.sheet;
+            for (spot, r) in self.name_form(*corner) {
+                let id = match spot {
+                    Spot::Page(i) => salted("page", &sheet.pages[i].id),
+                    Spot::Shot(n) => salted("shot", &sheet.shots[self.laid.band[n]].id),
+                    Spot::Jump(i) => salted("jump", &sheet.jumps[i].id),
+                    Spot::Side(g, i) => {
+                        let kind = self.laid.sides[g].0;
+                        salted(kind.name(), kind.id(sheet, i))
+                    }
+                    Spot::Mark(i) => salted("mark", &i.to_string()),
+                    Spot::Meet(i) => salted("meet", &i.to_string()),
+                    Spot::Cast(i) => salted("cast", &i.to_string()),
+                    Spot::Turn(i) => salted("turn", &i.to_string()),
+                    Spot::Grow(i) => salted("grow", &i.to_string()),
+                    Spot::Foot(i) => salted("foot", self.laid.below[i].key()),
+                    Spot::Steps => salted("steps", ""),
+                    Spot::Own => salted("own", ""),
+                    _ => continue,
+                };
+                out.push((spot, id, r));
+            }
         } else if let (Some((corner, place)), Some(now)) = (&self.laid.open, &self.now) {
             let here = |r: &Rect| within(*corner, *r);
             let sheet = &now.row.sheet;
@@ -1136,15 +1229,7 @@ impl SearchLayer {
             }
             for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
                 for (i, r) in rows.iter().enumerate() {
-                    let id = match kind {
-                        Beside::Added(_) => &sheet.brought[i].page.id,
-                        Beside::About => &sheet.about_it[i].id,
-                        Beside::Offers => &sheet.offers[i].id,
-                        Beside::Wares => &sheet.wares[i].id,
-                        Beside::Voices => &sheet.voices[i].id,
-                        Beside::Clips => &sheet.clips[i].id,
-                        Beside::Asks => &sheet.asks[i],
-                    };
+                    let id = kind.id(sheet, i);
                     out.push((Spot::Side(g, i), salted(kind.name(), id), here(r)));
                 }
             }
@@ -1155,7 +1240,7 @@ impl SearchLayer {
         self.laid.spots = out.into();
     }
 
-    pub(super) fn here(&self) -> HashMap<u64, Rect> {
+    pub(in crate::shell) fn here(&self) -> HashMap<u64, Rect> {
         self.laid
             .spots
             .iter()

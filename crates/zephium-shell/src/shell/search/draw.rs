@@ -11,7 +11,7 @@ use gpui::{
 use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{heading, Scale, Shelf, Shot, Still};
+use zephium_ui::parts::found::{cables, heading, Cable, Scale, Shelf, Shot, Still};
 use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How the canvas lies under the window in this frame.
@@ -60,6 +60,18 @@ impl SearchLayer {
             .bundled(host.strip_prefix("www.").unwrap_or(host))
     }
 
+    /// The same for a place where people write, which is known by its colour.
+    pub(super) fn place_icon(
+        &self,
+        site: &str,
+        url: &Url,
+        icon: Option<&Url>,
+    ) -> Option<Arc<RenderImage>> {
+        let own = zephium_search::form::posts_at(site);
+        let own = own.and_then(|host| self.icons.own(host));
+        own.or_else(|| self.site_icon(url, icon))
+    }
+
     pub(super) fn picture(&self, picture: Option<&Found>) -> Still {
         let Some(url) = picture.map(|p| &p.url) else {
             return Still::None;
@@ -74,6 +86,16 @@ impl SearchLayer {
             None if self.laid.kept.contains(url) => Still::Coming,
             None => Still::None,
         }
+    }
+
+    /// The same for one that was read from the page itself.
+    pub(super) fn still_at(&self, url: Url) -> Still {
+        self.picture(Some(&Found {
+            url,
+            width: None,
+            height: None,
+            shape: None,
+        }))
     }
 
     pub(super) fn shelf(&self, spot: Spot) -> Shelf {
@@ -128,6 +150,9 @@ impl SearchLayer {
         }
         if self.has_steps() && !matches!(spot, Spot::Foot(_)) {
             return self.step_face(spot, shelf, scale);
+        }
+        if self.laid.form.is_some() && !matches!(spot, Spot::Foot(_)) {
+            return self.form_face(spot, room, scale, dark);
         }
         if spot == Spot::Name {
             let mut head = self.head(shelf, scale)?;
@@ -194,7 +219,7 @@ impl SearchLayer {
                 (way.into_any_element(), name)
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                kind @ (Beside::Voices | Beside::About) => {
+                kind @ (Beside::Voices | Beside::About | Beside::Near) => {
                     let mut row = Self::voice_row(kind.pages(sheet)?.get(i)?, shelf, scale);
                     row.wide = words;
                     let name = row.title.clone();
@@ -266,6 +291,10 @@ impl SearchLayer {
                 (way.into_any_element(), name.into())
             }
             Spot::Name
+            | Spot::Own
+            | Spot::Grow(_)
+            | Spot::Cast(_)
+            | Spot::Turn(_)
             | Spot::Foot(_)
             | Spot::Past(_)
             | Spot::Half(_)
@@ -294,6 +323,34 @@ impl SearchLayer {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {
                     let el = placed(div(), sight.at(at)).opacity(come).child(el);
+                    out.push(el.into_any_element());
+                }
+            }
+        } else if let (Some((corner, _)), Some(formed)) = (&self.laid.open, &self.laid.form) {
+            let corner = *corner;
+            let ends = |cable: &Vec<Point>, ink| {
+                let at = |p: &Point| {
+                    let world = self.world(Rect::new(corner.x + p.x, corner.y + p.y, 0., 0.));
+                    let at = sight.at(world).origin;
+                    gpui::point(px(at.x), px(at.y))
+                };
+                Cable {
+                    points: cable.iter().map(at).collect(),
+                    ink,
+                    dot: false,
+                }
+            };
+            let stems = formed.stems.iter().map(|stem| ends(stem, look.stem));
+            let lines = formed.cables.iter().map(|cable| ends(cable, look.link));
+            let lines: Vec<Cable> = stems.chain(lines).collect();
+            let layer = div().absolute().top_0().left_0().size_full().opacity(come);
+            out.push(layer.child(cables(lines, sight.scale)).into_any_element());
+            for (told, at) in &formed.told {
+                let place = self.world(at.translated(corner));
+                if sight.seen.overlaps(place)
+                    && let Some(el) = self.form_told(*told, at.size, sight.scale, &look, cx)
+                {
+                    let el = placed(div(), sight.at(place)).opacity(come).child(el);
                     out.push(el.into_any_element());
                 }
             }
@@ -415,7 +472,10 @@ impl SearchLayer {
 
     /// Whether anything still comes in or glides.
     fn moving(&mut self, look: &Look) -> bool {
-        self.glides() && !look.reduce_motion || self.arrived(look) < 1. || self.reads.fading()
+        self.glides() && !look.reduce_motion
+            || self.arrived(look) < 1.
+            || self.reads.fading()
+            || self.told_fading()
     }
 }
 
