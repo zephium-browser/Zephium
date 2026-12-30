@@ -1,5 +1,6 @@
 use super::*;
 use gpui::SharedString;
+mod said;
 mod view;
 mod work;
 use crate::pages::runs::Selection;
@@ -15,6 +16,12 @@ pub(super) struct Active {
     /// Connected, so there is something to mute.
     open: bool,
     history: String,
+    /// What is said and answered now. What was before stands in the talk.
+    now: said::Exchange,
+    /// It was told something of theirs.
+    private: bool,
+    /// Where they talk.
+    scope: zephium_core::product::Scope,
     incomplete: bool,
     draft: Option<SharedString>,
     proposal: Option<work::Proposal>,
@@ -254,6 +261,9 @@ impl Shell {
             muted: false,
             open: false,
             history: String::new(),
+            now: Default::default(),
+            private: false,
+            scope: self.store.scope().0,
             incomplete: false,
             draft: None,
             asks: Asks::No,
@@ -346,8 +356,12 @@ impl Shell {
                 }
                 if zephium_host::voice::contains_recognized_secret(&words) {
                     active.incomplete |= complete;
-                    return;
+                    return self.said_secret(own, cx);
                 }
+                self.said_words(own, &words, complete, cx);
+                let Some(active) = &mut self.voice.live else {
+                    return;
+                };
                 if complete {
                     if own && let Some(t) = &mut active.turn {
                         t.view.heard = words.clone();
@@ -405,6 +419,7 @@ impl Shell {
             }
             Event::Hearing => {
                 active.replied = false;
+                self.said_again();
                 let point =
                     (self.place == Place::Canvas).then(|| self.drop_world(w.mouse_position(), cx));
                 let turn = Turn::capture(self, point, cx);
@@ -468,6 +483,7 @@ impl Shell {
                 }
                 active.replied = true;
                 let text = label(call.action);
+                self.said_call(cx);
                 let turn = self.voice.live.as_mut().and_then(|a| a.turn.take());
                 let mut status = Status::Unavailable;
                 if let Some(turn) = turn.filter(|t| t.valid(self, cx)) {
@@ -480,6 +496,7 @@ impl Shell {
                         }
                     }
                 }
+                self.said_done(call.action, status);
                 call.finish(status);
                 if matches!(status, Status::Unavailable) {
                     REFUSED

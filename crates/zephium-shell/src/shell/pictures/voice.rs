@@ -24,6 +24,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
 pub(super) fn heard(shots: &mut Shots) -> anyhow::Result<()> {
     use super::chat::{ago, looks, said, say, FLIGHTS};
     use super::window::{fill, tell};
+    use crate::shell::conversation::dialogue::Came;
     fill(shots)?;
     tell(shots, |s, w, cx| {
         looks(s, cx);
@@ -74,5 +75,21 @@ pub(super) fn heard(shots: &mut Shots) -> anyhow::Result<()> {
         happen(s, vec![Event::Waiting], w, cx);
         happen(s, sounds(true).collect(), w, cx);
     })?;
-    shots.take("20-writes")
+    shots.take("20-writes")?;
+    // The voice is gone, and what was said stands in the talk.
+    tell(shots, |s, w, cx| {
+        s.cancel_voice(cx);
+        s.write_here("", w, cx);
+        for (ago, asked, told) in [
+            (ago(0, 0), "And on a train?", "The Sony, by a little. Low noise is what it is best at, and it weighs almost nothing in your bag."),
+            (ago(0, 0), "Do they fold?", "The Sony folds. The Bose only turns flat, so its case is wider."),
+        ] {
+            let came = Came {
+                did: vec![],
+                ..said(told)
+            };
+            say(s, ago, asked, came, cx);
+        }
+    })?;
+    shots.take("21-kept")
 }

@@ -27,6 +27,9 @@ pub(super) struct VoiceState {
     /// It is said into something else than the chat, though that is open.
     pub(super) away: bool,
     keys: Option<Subscription>,
+    /// What was put into the talk.
+    #[cfg(test)]
+    kept: Vec<zephium_host::cards::runs::Said>,
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(super) script: Option<Arc<dyn Conversation>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -168,6 +171,8 @@ impl Shell {
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         self.clear_voice_input();
+        // Closing it loses nothing of what was said.
+        self.keep_said(false, cx);
         self.voice.live = None;
         self.voice.job = None;
         self.voice.keys = None;
@@ -397,7 +402,8 @@ impl Shell {
         if let Some(live) = self.voice.live.as_mut().filter(|l| l.answer == Some(id)) {
             live.answer = None;
             if !zephium_host::voice::contains_recognized_secret(&words) {
-                live.session.announce(words)
+                live.session.announce(words);
+                self.said_answer(cx);
             }
             return;
         }
