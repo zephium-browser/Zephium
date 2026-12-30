@@ -440,6 +440,90 @@ fn its_own_picture_has_a_place_before_it_comes_and_none_if_it_does_not() -> anyh
     })
 }
 
+#[test]
+fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    use zephium_search::{Piece, Subject};
+    super::super::bench::run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            // They are never asked for anything here.
+            let runtime = tokio::runtime::Handle::current();
+            let reader = |films| {
+                let reader = runtime.block_on(zephium_host::cards::public_pictures());
+                Some(reader.with_films(films))
+            };
+            let (private, reader) = (reader(false), reader(true));
+            s.search.update(cx, |layer, cx| {
+                let there = |layer: &SearchLayer| {
+                    let mut all = layer.laid.spots.iter().map(|(spot, _, r)| (*spot, *r));
+                    let grow = all.clone().find(|(spot, _)| matches!(spot, Spot::Grow(_)));
+                    (grow, all.find(|(spot, _)| *spot == Spot::Shot(1)))
+                };
+                // In a private window nothing more is asked for.
+                layer.set_reader(private);
+                let urls = pictured(layer, 8, Some(600), cx)?;
+                assert!(there(layer).0.is_none());
+                layer.set_reader(reader);
+                for url in &urls {
+                    let image = crate::media::render(image::RgbaImage::new(600, 600));
+                    layer.prime(url.clone(), image, cx);
+                }
+                layer.lay(cx);
+                let before = there(layer);
+                let (Some((grow, _)), Some(_)) = before else {
+                    anyhow::bail!("no branch of pictures: {:?}", layer.laid.spots);
+                };
+                layer.press(grow, cx);
+                let (ticket, count) = layer.wall_state().unwrap_or_default();
+                assert!(layer.is_spread() && layer.is_beside() && count == 8);
+                assert_eq!(there(layer), (None, None));
+                // All of them stand beside the search.
+                let size = layer.page_size();
+                let slot = layer.slot_in_wall(key("/0")).unwrap_or_default();
+                assert!(slot.origin.x > 40. + layer.laid.slim && slot.size.x > 0.);
+                // What comes goes on after them, each only once.
+                let piece = |url: &str| -> anyhow::Result<Piece> {
+                    let url: url::Url = url.parse()?;
+                    let picture = zephium_search::Picture {
+                        url: url.clone(),
+                        width: Some(900),
+                        height: Some(600),
+                        shape: None,
+                    };
+                    let mut piece = Piece::of_clip(&film(&url));
+                    (piece.clip, piece.picture, piece.full) = (None, Some(picture), Some(url));
+                    Ok(piece)
+                };
+                let more = [urls[0].as_str(), "https://pictures.example/new"];
+                let more = more.map(piece).into_iter().collect::<Result<Vec<_>, _>>()?;
+                let subject: Arc<Subject> = found("eiffel tower", &[("tower.example/", "Tower")])?;
+                let came = |more| Some((more, reads::Prepared::new((*subject).clone())));
+                layer.fill_wall(ticket + 1, came(more.clone()), cx);
+                assert_eq!(layer.wall_state(), Some((ticket, 8)));
+                layer.fill_wall(ticket, came(more), cx);
+                assert_eq!(layer.wall_state(), Some((ticket, 9)));
+                assert_eq!(layer.slot_in_wall(key("/0")), Some(slot));
+                assert_eq!(layer.page_size(), size);
+                // From the large one to the wall, and from there to the search.
+                layer.press_piece(8, cx);
+                assert!(layer.wall_key("left", false, cx) && layer.step_out(cx));
+                assert!(layer.is_spread());
+                assert!(layer.wall_key("escape", false, cx) && !layer.is_spread());
+                assert_eq!(there(layer), before);
+                assert!(!layer.step_out(cx) && layer.wall_state().is_none());
+                // It is known now, and gone with its search.
+                layer.grow(Grow::Images, cx);
+                assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
+                layer.set_reader(None);
+                look(layer, "descale a kettle", KETTLES, cx)?;
+                assert!(layer.wall_state().is_none() && !layer.is_beside());
+                Ok(())
+            })
+        })?
+    })
+}
+
 fn films(layer: &SearchLayer) -> Vec<Rect> {
     let spots = layer.laid.spots.iter();
     spots
