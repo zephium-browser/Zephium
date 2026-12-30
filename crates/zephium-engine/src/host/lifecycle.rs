@@ -308,7 +308,13 @@ impl EngineHost {
             if tracing {
                 crate::erasure_check::step("close called");
             }
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
+            let workflow = view.workflow;
             let (debt, policy_cleanup_failed) = view.close_explicit();
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
+            if workflow && debt.is_none() && !policy_cleanup_failed {
+                super::workflow::read_closed(profile);
+            }
             #[cfg(all(debug_assertions, feature = "check-app"))]
             if tracing {
                 crate::erasure_check::step("close returned");

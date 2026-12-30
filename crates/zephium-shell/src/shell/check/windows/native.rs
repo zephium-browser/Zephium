@@ -356,3 +356,87 @@ impl Walk<'_> {
         Ok(())
     }
 }
+
+impl Walk<'_> {
+    pub(super) async fn hidden_pages(&mut self, port: u16) -> Result<()> {
+        use crate::pages::runs::replay::hidden::{Case, Run};
+        use gpui::Focusable as _;
+
+        self.front(0).await?;
+        ensure!(self
+            .at(0)
+            .update(|s, _, _| s.store.link.temporary && !s.store.link.private)?);
+        ensure!(self.told("pages-control").await? == "ok");
+        let url = format!("{}window", self.url);
+        let page = self.at(0).enter(&url).await?;
+        ensure!(
+            self.at(0)
+                .wait("control presented", |s| {
+                    title(s, page) == "Walking map" && s.pages.borrow().presented(page)
+                })
+                .await?
+        );
+        ensure!(self.told("pages-shown").await? == "ok");
+        self.at(0).fresh().await?;
+        ensure!(
+            self.at(0)
+                .wait("run host ready", |s| s.runs().is_some())
+                .await?
+        );
+        let lost = Rc::new(Cell::new(false));
+        let _focus = self.at(0).update(|s, w, cx| {
+            s.new_field(w, cx);
+            let field = s.field.input.read(cx).focus_handle(cx);
+            let lost = lost.clone();
+            cx.on_blur(&field, w, move |_, _, _| lost.set(true))
+        })?;
+        self.pause(100).await;
+        for (case, name) in [
+            (Case::Two, "pages-two"),
+            (Case::Stop, "pages-stop"),
+            (Case::Failed, "pages-failed"),
+            (Case::Quit, "pages-quit"),
+        ] {
+            let runs = self
+                .at(0)
+                .update(|s, _, _| s.runs())?
+                .context("missing runs")?;
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+            ensure!(self.told(name).await? == "ok");
+            let mut run = Run::start(runs, port, case)
+                .await
+                .ok()
+                .context("start read")?;
+            if matches!(case, Case::Stop | Case::Quit) {
+                ensure!(self.told("pages-loading").await? == "ok");
+                ensure!(!run.ended().ok().context("early end")? && !run.closed());
+                ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+                if case == Case::Quit {
+                    record("native complete", true);
+                    self.cx.update(crate::request_quit);
+                    // Keep the receiver alive while shutdown stops the run.
+                    let _ = tokio::time::timeout(Duration::from_secs(25), run.draining()).await;
+                    return Ok(());
+                }
+                run.stop().ok().context("stop read")?;
+            }
+            let start = Instant::now();
+            while !run.ended().ok().context("read outcome")? {
+                ensure!(start.elapsed() < Duration::from_secs(40), "run timeout");
+                self.pause(10).await;
+            }
+            let end = Instant::now();
+            while !run.closed() {
+                ensure!(
+                    end.elapsed() < Duration::from_secs(2),
+                    "controller still open"
+                );
+                self.pause(5).await;
+            }
+            let elapsed = end.elapsed().as_micros();
+            ensure!(self.told(&format!("pages-closed-{elapsed}")).await? == "ok");
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+        }
+        anyhow::bail!("quit missed")
+    }
+}

@@ -9,6 +9,9 @@ use tokio::{
 };
 use zephium_core::work::model::*;
 
+#[cfg(all(windows, feature = "pages-check"))]
+pub mod hidden;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Replay {
     Complete,
@@ -224,7 +227,7 @@ impl WorkModelClient for Script {
     }
 }
 
-fn model(client: Arc<Script>) -> LeadModel {
+fn model(client: Arc<dyn WorkModelClient>) -> LeadModel {
     LeadModel {
         page: None,
         client,

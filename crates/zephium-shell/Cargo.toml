@@ -24,6 +24,7 @@ check-app = [
     "zephium-search/check-pages",
     "gpui/test-support", "gpui_platform/test-support",
     "zephium-host/notice-check",
+    "zephium-host/pages-check",
 ]
 
 [build-dependencies]

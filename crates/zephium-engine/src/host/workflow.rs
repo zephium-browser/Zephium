@@ -259,6 +259,11 @@ impl EngineHost {
     // Only the engine's anonymous card partition can read a public place.
     // An ordinary private window never qualifies.
     fn public_watch(&self, partition: Partition, url: &str) -> bool {
+        #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+        if CHECK_READS.get() == Some(&partition) {
+            return self.public_cards.contains(&partition.profile())
+                && crate::page_reader::camera_page(url);
+        }
         matches!(partition, Partition::Ephemeral(id) if self.public_cards.contains(&id))
             && crate::page_reader::public_target(url)
     }
@@ -340,6 +345,30 @@ impl EngineHost {
     fn current(&self, d: &Document) -> bool {
         self.document(d.profile, d.tab, d.hidden).as_ref() == Some(d)
     }
+}
+
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+static CHECK_READS: std::sync::OnceLock<Partition> = std::sync::OnceLock::new();
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+static CLOSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub fn check_reads(partition: Partition) -> bool {
+    matches!(partition, Partition::Ephemeral(_))
+        && crate::page_reader::CAMERA_REPLAY.get().is_some()
+        && *CHECK_READS.get_or_init(|| partition) == partition
+}
+
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub(super) fn read_closed(profile: ProfileId) {
+    if CHECK_READS.get() == Some(&Partition::Ephemeral(profile)) {
+        CLOSED.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub fn closed_reads() -> usize {
+    CLOSED.load(Ordering::Acquire)
 }
 
 #[cfg(all(debug_assertions, feature = "check-app"))]

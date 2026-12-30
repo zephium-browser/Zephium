@@ -1,0 +1,264 @@
+"""Observe the checkout process and its descendants without terminating them."""
+import ctypes as c
+from ctypes import wintypes as w
+from contextlib import contextmanager, ExitStack
+import subprocess
+
+from check_pages import CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Evidence, Host, Top, require
+
+kernel = c.WinDLL("kernel32", use_last_error=True)
+user = c.WinDLL("user32", use_last_error=True)
+dwm = c.WinDLL("dwmapi")
+handle, hwnd, dword = w.HANDLE, w.HWND, w.DWORD
+pointer = c.POINTER
+visit = c.WINFUNCTYPE(w.BOOL, hwnd, w.LPARAM)
+notify = c.WINFUNCTYPE(None, handle, dword, hwnd, w.LONG, w.LONG, dword, dword)
+
+
+class Gui(c.Structure):
+    _fields_ = [("size", dword), ("flags", dword), ("active", hwnd), ("focus", hwnd),
+                ("other", hwnd * 4), ("caret", w.RECT)]
+
+
+class Members(c.Structure):
+    _fields_ = [("assigned", dword), ("count", dword), ("pids", c.c_size_t * 256)]
+
+
+def bind(function, result, *args):
+    function.argtypes, function.restype = args, result
+    return function
+
+
+job_create = bind(kernel.CreateJobObjectW, handle, c.c_void_p, w.LPCWSTR)
+assign = bind(kernel.AssignProcessToJobObject, w.BOOL, handle, handle)
+query = bind(kernel.QueryInformationJobObject, w.BOOL, handle, c.c_int, pointer(Members), dword,
+             pointer(dword))
+in_job = bind(kernel.IsProcessInJob, w.BOOL, handle, handle, pointer(w.BOOL))
+close = bind(kernel.CloseHandle, w.BOOL, handle)
+open_process = bind(kernel.OpenProcess, handle, dword, w.BOOL, dword)
+times = bind(kernel.GetProcessTimes, w.BOOL, handle, *([pointer(w.FILETIME)] * 4))
+image_name = bind(kernel.QueryFullProcessImageNameW, w.BOOL, handle, dword, w.LPWSTR, pointer(dword))
+wait = bind(kernel.WaitForSingleObject, dword, handle, dword)
+resume = bind(c.WinDLL("ntdll").NtResumeProcess, w.LONG, handle)
+open_thread = bind(kernel.OpenThread, handle, dword, w.BOOL, dword)
+thread_process = bind(kernel.GetProcessIdOfThread, dword, handle)
+hook = bind(user.SetWinEventHook, handle, dword, dword, handle, notify, dword, dword, dword)
+unhook = bind(user.UnhookWinEvent, w.BOOL, handle)
+peek = bind(user.PeekMessageW, w.BOOL, pointer(w.MSG), hwnd, w.UINT, w.UINT, w.UINT)
+dispatch = bind(user.DispatchMessageW, c.c_ssize_t, pointer(w.MSG))
+windows = bind(user.EnumWindows, w.BOOL, visit, w.LPARAM)
+children = bind(user.EnumChildWindows, w.BOOL, hwnd, visit, w.LPARAM)
+owner = bind(user.GetWindowThreadProcessId, dword, hwnd, pointer(dword))
+foreground = bind(user.GetForegroundWindow, hwnd)
+gui_info = bind(user.GetGUIThreadInfo, w.BOOL, dword, pointer(Gui))
+visible = bind(user.IsWindowVisible, w.BOOL, hwnd)
+window = bind(user.GetWindow, hwnd, hwnd, w.UINT)
+style = bind(user.GetWindowLongW, w.LONG, hwnd, c.c_int)
+class_name = bind(user.GetClassNameW, c.c_int, hwnd, w.LPWSTR, c.c_int)
+rectangle = bind(user.GetWindowRect, w.BOOL, hwnd, pointer(w.RECT))
+attribute = bind(dwm.DwmGetWindowAttribute, w.LONG, hwnd, dword, pointer(dword), dword)
+region = bind(user.GetWindowRgn, c.c_int, hwnd, handle)
+gdi = c.WinDLL("gdi32")
+create_region = bind(gdi.CreateRectRgn, handle, *([c.c_int] * 4))
+delete_region = bind(gdi.DeleteObject, w.BOOL, handle)
+
+
+class Tree:
+    def __init__(self, stack):
+        self.job = job_create(None, None)
+        require(self.job, "create observation job")
+        stack.callback(close, self.job)
+        self.stack = stack
+        self.pinned = {}
+        self.browser_seen = False
+
+    def identity(self, pid):
+        if pid in self.pinned:
+            process, birth = self.pinned[pid]
+            if wait(process, 0) == 258:
+                return pid, birth
+        if pid not in self.members():
+            return None
+        process = open_process(0x101000, False, pid)  # synchronize and query
+        if not process:
+            return None
+        try:
+            member = w.BOOL()
+            if not in_job(process, self.job, c.byref(member)) or not member:
+                return None
+            stamp = [w.FILETIME() for _ in range(4)]
+            require(times(process, *map(c.byref, stamp)), "process creation time")
+            birth = stamp[0].dwHighDateTime << 32 | stamp[0].dwLowDateTime
+            path = c.create_unicode_buffer(32768)
+            size = dword(len(path))
+            require(image_name(process, 0, path, c.byref(size)), "process identity")
+            self.browser_seen |= path.value.lower().endswith("\\msedgewebview2.exe")
+            require(len(self.pinned) < 256, "process limit")
+            self.stack.callback(close, process)
+            self.pinned[pid] = process, birth
+            process = None
+            return pid, birth
+        finally:
+            if process:
+                close(process)
+
+    def members(self):
+        rows = Members()
+        require(query(self.job, 3, c.byref(rows), c.sizeof(rows), None)
+                and rows.assigned == rows.count <= len(rows.pids), "incomplete process list")
+        return set(rows.pids[:rows.count])
+
+    def refresh(self):
+        for pid in self.members():
+            require(self.identity(pid) or pid not in self.members(), "unverified process")
+
+    def empty(self):
+        self.refresh()
+        return not self.members() and all(wait(p, 0) == 0 for p, _ in self.pinned.values())
+
+
+def rect(h):
+    r = w.RECT()
+    require(rectangle(h, c.byref(r)), "window bounds")
+    return r.left, r.top, r.right, r.bottom
+
+
+def name(h):
+    value = c.create_unicode_buffer(256)
+    require(class_name(h, value, len(value)), "window class")
+    return value.value
+
+
+class Watch:
+    def __init__(self, stack, tree, root):
+        self.tree, self.root = tree, root
+        self.proof = Evidence()
+        self.known = {}
+        self.error = None
+        self.content = (0, 0, 0, 0)
+        self.clip = create_region(0, 0, 0, 0)
+        require(self.clip, "create region")
+        stack.callback(delete_region, self.clip)
+        self.callback = notify(self.event)
+        # Descendants can show a window before the next process enumeration.
+        # Filter at dispatch, before reading any window data.
+        for first, last in ((CREATE, SHOW), (FOCUS, FOCUS), (FOREGROUND, FOREGROUND)):
+            token = hook(first, last, None, self.callback, 0, 0, 0)  # WINEVENT_OUTOFCONTEXT
+            require(token, "install window hook")
+            stack.callback(unhook, token)
+
+    def row(self, h):
+        if style(h, -16) & 0x40000000:  # WS_CHILD
+            # Composed pages show their transparent accessibility site.
+            kind = name(h)
+            bridge = kind.lower() == "static" and style(h, -20) & 0x08200020 == 0x08200020
+            if not bridge and kind != "WRY_WEBVIEW":
+                return None
+            return Host(bool(visible(h)), rect(h), region(h, self.clip), bridge)
+        cloak = dword()
+        shown = bool(visible(h))
+        result = attribute(h, 14, c.byref(cloak), c.sizeof(cloak))  # DWMWA_CLOAKED
+        require(not shown or result == 0, "window cloak state")
+        return Top(shown, bool(window(h, 4)), style(h, -20), bool(cloak.value))
+
+    def event(self, _, event, h, obj, child, thread, stamp):
+        if not h or (event in (CREATE, SHOW, DESTROY) and (obj or child)):
+            return
+        try:
+            if event == DESTROY:
+                key = self.known.pop((thread, h), None)
+                if key:
+                    self.proof.event(event, key, None, self.content)
+                return
+            pid = dword()
+            window_thread = owner(h, c.byref(pid))
+            if not window_thread or (window_thread != thread and event in (CREATE, SHOW)):
+                # A flash can end before the out-of-context callback arrives.
+                if event in (SHOW, FOCUS, FOREGROUND) and self.proof.case:
+                    require((thread, h) not in self.known, "lost window event")
+                    sender = open_thread(0x0800, False, thread)
+                    if sender:
+                        try:
+                            require(not self.tree.identity(thread_process(sender)), "unresolved window event")
+                        finally:
+                            close(sender)
+                return
+            identity = self.tree.identity(pid.value)
+            if identity is None:
+                return
+            key = (*identity, h)
+            row = None if event in (FOREGROUND, FOCUS) else self.row(h)
+            if row:
+                require(len(self.known) < 4096, "window limit")
+                self.known[thread, h] = key
+            self.proof.event(event, key, row, self.content)
+        except Exception as error:
+            self.error = error
+
+    def pump(self):
+        message = w.MSG()
+        for _ in range(1024):
+            if not peek(c.byref(message), None, 0, 0, 1):
+                break
+            dispatch(c.byref(message))
+        if self.error:
+            raise self.error
+
+    def sample(self):
+        self.tree.refresh()
+        tops, hosts = {}, {}
+        main = None
+        focus = Gui(c.sizeof(Gui))
+
+        @visit
+        def collect(h, _):
+            nonlocal main
+            try:
+                pid = dword()
+                thread = owner(h, c.byref(pid))
+                if not thread or pid.value not in self.tree.pinned:
+                    return True
+                identity = self.tree.identity(pid.value)
+                if identity is None:
+                    return True
+                key = (*identity, h)
+                row = self.row(h)
+                if isinstance(row, Top):
+                    tops[key] = row
+                    if identity == self.root and row.visible and name(h) == "GpuiFast::Window":
+                        main = key
+                        self.content = rect(h)
+                        if self.proof.case:
+                            require(gui_info(thread, c.byref(focus)), "field focus state")
+                elif row:
+                    hosts[key] = row
+                return True
+            except Exception as error:
+                self.error = error
+                return False
+
+        require(windows(collect, 0), "enumerate windows")
+        for key in tops:
+            children(key[-1], collect, 0)
+        if self.error:
+            raise self.error
+        focused = main and main == self.proof.main and foreground() == focus.focus == main[-1]
+        self.proof.sample(tops, hosts, self.content, focused)
+        return tops, hosts, main
+
+
+@contextmanager
+def observe(binary, env):
+    with ExitStack() as stack:
+        tree = Tree(stack)
+        app = subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=4)
+        process = int(app._handle)
+        try:
+            require(assign(tree.job, process), "assign observation job")
+            root = tree.identity(app.pid)
+            require(root, "shell identity")
+            watch = Watch(stack, tree, root)
+        finally:
+            require(resume(process) == 0, "resume shell")
+        yield app, tree, watch

@@ -231,6 +231,20 @@ impl Product {
         self.writer.archive_session(key, archived).await
     }
     pub(crate) fn sessions(&self) -> outside::Sessions {
+        #[cfg(all(windows, debug_assertions, feature = "pages-check"))]
+        if std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("pages")
+            && std::env::args_os()
+                .take_while(|a| a != "--")
+                .any(|a| a == "--check-app")
+            && std::env::args_os()
+                .take_while(|a| a != "--")
+                .any(|a| a == "--temporary")
+        {
+            let sessions =
+                outside::Sessions::new(self.writer.clone(), zephium_agents::HostConfig::Fake);
+            println!("PASS scripted sessions");
+            return sessions;
+        }
         outside::Sessions::new(
             self.writer.clone(),
             zephium_agents::HostConfig::Native(Default::default()),

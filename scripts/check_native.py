@@ -534,9 +534,15 @@ def ready(binary, env, world):
 def run(binary, out, part, environment, site):
     erasing = part.startswith("erase-") and part[6:] in ERASURE
     reopening = part in ("reopen", "paused")
-    if not erasing and part not in (*QUIT, *STEPS, "ready") and not reopening:
+    if not erasing and part not in (*QUIT, *STEPS, "ready", "pages") and not reopening:
         raise SystemExit("Unknown native check")
-    with tempfile.TemporaryDirectory(prefix="zn-") as temp:
+    if part == "pages":
+        import check_pages
+        pages = check_pages.Site()
+        directory = pages.directory()
+    else:
+        directory = tempfile.TemporaryDirectory(prefix="zn-")
+    with directory as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
@@ -544,11 +550,15 @@ def run(binary, out, part, environment, site):
         quitting = part in QUIT or reopening
         kind = "download" if reopening else part
         local = site if quitting else fixtures(site, world)
+        if part == "pages":
+            local = pages.handler(site, world)
         if reopening:
             local = reopen_site(site)
         with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
                        ZEPHIUM_CHECK_MARK=world.mark)
+            if part == "pages":
+                return check_pages.run(binary, env, pages)
             if erasing:
                 return erase(binary, env, world, part[6:])
             if part == "ready":
