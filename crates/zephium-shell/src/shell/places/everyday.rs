@@ -191,6 +191,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.settle_cleared(cx);
+        // Both stand in one place, and the newer takes it.
+        self.quiet(cx);
         let leaves = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.unsay(cx));
@@ -234,6 +236,12 @@ impl Shell {
             return None;
         }
         Some(said)
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn says(&self, words: &str) -> bool {
+        self.current_notice()
+            .is_some_and(|said| said.words == words)
     }
 
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -379,6 +387,7 @@ impl Shell {
                 .size(ButtonSize::Small)
                 .on_press(act(cx, |this, _, cx| this.unsay(cx))),
         );
+        let over = over + self.lasting_notices();
         Some(
             div()
                 .absolute()

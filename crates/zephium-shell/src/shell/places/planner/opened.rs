@@ -85,17 +85,6 @@ impl Shell {
         {
             self.send_plan(editor.base, Edit::Update(editor.task), None, cx);
         }
-        let plan = &mut self.places.planner;
-        if let Some(id) = self
-            .places
-            .hands
-            .tasks
-            .cursor
-            .filter(|_| plan.editor.is_none() && plan.opened_at == At::Tasks)
-        {
-            plan.turns += 1;
-            plan.folded = Some((id, plan.high.get(), plan.turns));
-        }
         cx.notify();
         true
     }
@@ -352,7 +341,6 @@ impl Shell {
         let id = task.id;
         let plan = &mut self.places.planner;
         plan.high.take();
-        plan.folded = None;
         plan.turns += 1;
         let turn = plan.turns;
         if !steps {

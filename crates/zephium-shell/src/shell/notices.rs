@@ -64,6 +64,7 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
+        self.unsay(cx);
         self.notices.link = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
@@ -87,6 +88,21 @@ impl Shell {
         self.notices.passage = None;
         self.notices.message = None;
         cx.notify();
+    }
+
+    /// The room of the lines that stay while something is wrong. What is said
+    /// for a moment stands over them.
+    pub(super) fn lasting_notices(&self) -> Pixels {
+        let unsaved = self.store.state.pending.warning.is_some();
+        let board = self.board.borrow();
+        let stays = unsaved
+            || self
+                .shown_card()
+                .is_some_and(|card| board.interruptions.contains_key(&card));
+        if !stays {
+            return Pixels::ZERO;
+        }
+        px(self.notices.height.get()).max(size::control_l()) + space::s8()
     }
 
     /// Both lines in the middle of the content's foot, over a bar that may

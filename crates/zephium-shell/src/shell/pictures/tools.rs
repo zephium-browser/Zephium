@@ -356,6 +356,122 @@ pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("17-back")
 }
 
+/// Presses at a place, or lets go there.
+fn hand(shots: &mut Shots, at: gpui::Point<gpui::Pixels>, down: bool) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let button = gpui::MouseButton::Left;
+            let event = if down {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            };
+            w.dispatch_event(event, cx);
+        })?;
+    Ok(())
+}
+
+/// Carries what is held to a place.
+fn carry(shots: &mut Shots, to: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+    shots
+        .bench
+        .cx
+        .update_window(shots.bench.window, |_, w, cx| {
+            let moved = gpui::MouseMoveEvent {
+                position: to,
+                pressed_button: Some(gpui::MouseButton::Left),
+                ..Default::default()
+            };
+            w.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        })?;
+    Ok(())
+}
+
+/// All tasks in the middle: the list, one of them open, and the board.
+pub(super) fn whole(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    seed(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.take("01-list")?;
+    let open = |shots: &mut Shots, name: &'static str| {
+        shots.bench.update(|s, w, cx| {
+            if let Some(id) = s.task_named(name) {
+                s.unfold(id, false, w, cx)
+            }
+        })
+    };
+    open(shots, "Choose the headphones")?;
+    shots.film("02-opens", 8)?;
+    shots.take("03-open")?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
+    shots.film("04-closes", 8)?;
+    let middle = |shots: &mut Shots, name: &str| {
+        let seat = shots.bench.read(|s| s.task_seat(name));
+        seat.map(|b| b.center())
+            .ok_or_else(|| anyhow::anyhow!("no place for {name}"))
+    };
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(shots, to)?;
+    shots.film("05-carried", 6)?;
+    shots.take("06-carried")?;
+    hand(shots, to, false)?;
+    shots.film("07-lands", 6)?;
+    shots.take("08-landed")?;
+    shots.bench.update(|s, _, cx| s.tasks_on_board(cx))?;
+    shots.take("09-board")?;
+    let from = middle(shots, "Reply to the landlord")?;
+    let to = middle(shots, "Choose the headphones")?;
+    hand(shots, from, true)?;
+    carry(
+        shots,
+        from + gpui::point(
+            zephium_ui::tokens::space::s8(),
+            zephium_ui::tokens::space::s8(),
+        ),
+    )?;
+    shots.rest()?;
+    carry(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+    )?;
+    shots.film("10-carried", 8)?;
+    shots.take("11-carried")?;
+    hand(
+        shots,
+        to - gpui::point(gpui::Pixels::ZERO, zephium_ui::tokens::space::s24()),
+        false,
+    )?;
+    shots.film("12-lands", 8)?;
+    shots.take("13-landed")?;
+    open(shots, "Prepare the winter catalogue")?;
+    shots.take("14-board-open")
+}
+
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;

@@ -685,7 +685,8 @@ impl Profile {
             system,
             history: Arc::new(crate::history::History::new(
                 store.clone(),
-                partition,
+                partition.profile(),
+                private,
                 product.clone(),
                 Arc::downgrade(&zoom),
             )),
