@@ -12,9 +12,9 @@ use gpui::{
 
 use super::place::apart;
 use super::{Handler, Held, Pointer, Touch, Typed as _};
-use crate::material::{edge_layer, focus_ring, Lit as _, Reach, Relief};
+use crate::material::{edge_layer, focus_ring, Edge, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
+use crate::tokens::{line, radius, size, space, text, ActiveLook as _, Depth, Look, Mode};
 
 /// The least width of one.
 fn least() -> Pixels {
@@ -214,13 +214,20 @@ impl RenderOnce for Tile {
                 // Each is told its size: a picture's own never counts.
                 let mut place = |wide: Pixels, high: Pixels, round: Pixels| {
                     let picture = inside.next();
+                    let light = look.mode == Mode::Light && matches!(picture, Some(Some(_)));
                     let place = div().flex_none().w(wide).h(high).rounded(round);
                     place
+                        .relative()
                         .when(picture.is_some(), |el| el.bg(look.fill.quiet))
                         .children(picture.flatten().map(|p| {
                             let seen = img(p).w(wide).h(high).aspect_ratio(wide / high);
                             seen.object_fit(gpui::ObjectFit::Cover).rounded(round)
                         }))
+                        // A white page would have no edge on a light card.
+                        .when(light, |el| {
+                            let edge = Edge::closed(look.ink.primary.opacity(0.08), line::edge());
+                            el.child(edge_layer(round, edge))
+                        })
                 };
                 let (gap, all) = (space::s4(), self.wide - space::s8() * 2.);
                 let low = picture_height(self.wide) * 0.33;

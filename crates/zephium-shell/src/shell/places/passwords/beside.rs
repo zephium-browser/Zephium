@@ -72,9 +72,11 @@ impl Shell {
                         "Your passwords can’t be opened",
                         "The key to them is not on this computer.",
                     )
-                    .action(Button::new("passwords-why", "See more").on_press(
-                        act(cx, |s, _, cx| s.show_settings(SettingsGroup::Passwords, cx)),
-                    )),
+                    .action(
+                        Button::new("passwords-why", "What to do").on_press(act(cx, |s, _, cx| {
+                            s.show_settings(SettingsGroup::Passwords, cx)
+                        })),
+                    ),
                 ),
                 Lock::Unread => None,
                 _ if !words.is_empty() => Some(Empty::new(

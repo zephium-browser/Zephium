@@ -7,8 +7,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, RenderImage, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderImage, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_core::ids::ExtensionInstallId;
 use zephium_host::extensions::{requested, Extension, ExtensionAsk, Extensions, SiteAccess};
@@ -60,14 +60,14 @@ macro_rules! worth {
 
 /// Each was used here before it came on this list.
 const WORTH: &[Worth] = worth! {
-    "nngceckbapebfimnlniiiahkandclblb" "bitwarden" "Bitwarden" "Your passwords, on every device"
+    "nngceckbapebfimnlniiiahkandclblb" "bitwarden" "Bitwarden" "Your passwords everywhere"
     "aeblfdkhhhdcdjpifhhbdiojplfjncoa" "1password" "1Password" "Fills in passwords and cards"
     "bhghoamapcdpbohphigoooaddinpkbai" "authenticator" "Authenticator" "Codes for two-step sign-in"
-    "kbfnbcaeplbcioakkpcpgfkobkghlhen" "grammarly" "Grammarly" "Checks your English as you type"
+    "kbfnbcaeplbcioakkpcpgfkobkghlhen" "grammarly" "Grammarly" "Checks what you write"
     "oldceeleldhonbafppcapldpdifcinji" "languagetool" "LanguageTool" "Checks over 30 languages"
     "aapbdbdomjkkjkaonfhkkikfgjllcleb" "google-translate" "Google Translate" "Translates what you select"
     "eimadpbcbfnmbkopoojfekhnkhdbieeh" "dark-reader" "Dark Reader" "Makes every site dark"
-    "chphlpgkkbolifaimnlloiipkdnihall" "onetab" "OneTab" "Turns your open pages into a list"
+    "chphlpgkkbolifaimnlloiipkdnihall" "onetab" "OneTab" "Open pages as one list"
     "dbepggeogbaibhgnhhndojpepiihcmeb" "vimium" "Vimium" "The web by keyboard"
     "mnjggcdmjocbbbhaepdhchncahnbgone" "sponsorblock" "SponsorBlock" "Skips sponsors in videos"
     "nffaoalbilbmmfgbnbgppjihopabppdk" "video-speed-controller" "Video Speed Controller" "Any video at any speed"
@@ -94,7 +94,7 @@ fn reach(e: &Extension) -> String {
         SiteAccess::Sites { sites } => {
             format!("Works on {}", super::settings_owned::listed(sites))
         }
-        SiteAccess::Click => "Works on a page when you press it".into(),
+        SiteAccess::Click => "Works when you click it".into(),
     }
 }
 
@@ -104,7 +104,7 @@ fn state(e: &Extension) -> (String, Tone) {
     if let Some(why) = e.failure.as_ref().filter(|_| e.enabled) {
         (format!("Couldn’t start. {why}"), Tone::Bad)
     } else if e.held.is_some() {
-        let words = "A new version waits, because it asks for more";
+        let words = "The new version asks for more access";
         (words.into(), Tone::Wait)
     } else if !e.enabled {
         ("Off".into(), Tone::Plain)
@@ -678,15 +678,15 @@ impl Shell {
             })
             .children(sites.map(|sites| fact("Works on", sites)))
             .child(fact(
-                "It can",
+                "Access",
                 if may.is_empty() {
-                    lines(&["Work without seeing your pages".into()])
+                    lines(&["None to your pages".into()])
                 } else {
                     lines(&may)
                 },
             ))
             .when(!e.limitations.is_empty(), |el| {
-                el.child(fact("Not in Zephium", lines(&e.limitations)))
+                el.child(fact("Doesn’t work here yet", lines(&e.limitations)))
             })
             .when(!e.shortcuts.is_empty(), |el| {
                 let keys = div().flex().flex_col().gap(space::s6()).children(keys);
@@ -972,11 +972,7 @@ fn picture(
     cx: &Context<Shell>,
 ) -> AnyElement {
     match found {
-        Some(image) => img(image)
-            .flex_none()
-            .size(side)
-            .rounded(side * 0.22)
-            .into_any_element(),
+        Some(image) => zephium_ui::parts::seen(image, side, &cx.look()),
         None => {
             let look = cx.look();
             let first: String = name.chars().take(1).flat_map(char::to_uppercase).collect();

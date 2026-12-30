@@ -439,7 +439,9 @@ impl Lead {
                 .size(size::icon_m())
                 .color(ink)
                 .into_any_element(),
-            Self::Picture(picture) => slot.child(seen(picture, look)).into_any_element(),
+            Self::Picture(picture) => slot
+                .child(seen(picture, size::favicon(), look))
+                .into_any_element(),
             Self::Maker(maker) => slot
                 .child(
                     crate::maker::MakerMark::new(maker)
@@ -470,12 +472,13 @@ pub fn site(picture: Arc<RenderImage>) -> Img {
 
 /// The same on a light ground where it would be lost: an icon drawn in black
 /// on nothing, in a dark window.
-fn seen(picture: Arc<RenderImage>, look: &Look) -> AnyElement {
+pub fn seen(picture: Arc<RenderImage>, side: Pixels, look: &Look) -> AnyElement {
     if look.mode != crate::tokens::Mode::Dark || !black(&picture) {
-        return site(picture).into_any_element();
+        let picture = img(picture).flex_none().size(side);
+        return picture.rounded(side / 4.).into_any_element();
     }
-    let side = size::favicon();
     div()
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()

@@ -52,7 +52,7 @@ pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
-    site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
+    seen, site, to_render, AppIcon, AppTile, Badge, Dot, KeyHint, Lead, Private, Progress, RunMark,
     RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};

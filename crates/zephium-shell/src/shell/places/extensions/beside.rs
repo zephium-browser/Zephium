@@ -67,7 +67,7 @@ impl Shell {
         }
         let groups = [
             (Group::Here, "On this page"),
-            (Group::Press, "When you press them"),
+            (Group::Press, "When clicked"),
             (
                 Group::Other,
                 if site.is_some() {
