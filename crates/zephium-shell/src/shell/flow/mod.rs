@@ -305,7 +305,9 @@ impl StopView {
             Some(page) => ("On", format!("{}, {page}", self.site).into()),
             None => ("On", self.site.clone()),
         });
-        let why = self.why.clone().map(|why| ("Why", why));
+        // Of what is theirs it is said right under the question.
+        let why = self.why.clone().filter(|_| self.kind != Consequence::Here);
+        let why = why.map(|why| ("Why", why));
         let target = self.target.clone().map(|target| (self.kind.to(), target));
         let cost = self.cost.clone().map(|cost| ("Cost", cost));
         [on, cost, why, target].into_iter().flatten().collect()

@@ -419,7 +419,7 @@ impl Dialogue {
             }
             Row::Asks(_) => {
                 let asks = came.asks.as_ref()?;
-                self.asks(run, (asks, came.decide), n, cx)
+                self.asks(run, (asks, came), n, cx)
             }
             Row::Part(_, part, before) => {
                 let view = came.view.clone()?;
@@ -842,7 +842,7 @@ impl Dialogue {
     fn asks(
         &self,
         run: ResourceId,
-        (asks, decide): (&Asks, bool),
+        (asks, came): (&Asks, &Came),
         n: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -851,7 +851,7 @@ impl Dialogue {
         let says = SharedString::from(asks.question.clone());
         let says = trace.words(says, HEAD(), 6, look.ink.primary, Scale(1.));
         let answers = asks.answers.iter().enumerate().map(|(i, answer)| {
-            let reply = match decide {
+            let reply = match came.decide {
                 true => TalkIntent::Decide(run, i == 0),
                 false => TalkIntent::Reply(run, answer.clone()),
             };
@@ -861,11 +861,18 @@ impl Dialogue {
         });
         let answers: Vec<_> = answers.collect();
         let line = div().flex().flex_wrap().gap(space::s8());
+        let why = came.why.clone().map(|why| {
+            div()
+                .step(text::small())
+                .text_color(look.ink.secondary)
+                .child(why)
+        });
+        let says = div().flex().flex_col().gap(space::s4()).child(says);
         div()
             .flex()
             .flex_col()
             .gap(space::s12())
-            .child(says)
+            .child(says.children(why))
             // Room for what a button casts, which the list would cut.
             .child(line.pb(space::s8()).children(answers))
             .into_any_element()

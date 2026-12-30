@@ -1,7 +1,7 @@
 //! The stop before a step that sends, buys or deletes: what it is about to
 //! do and where, and the answers. Return never allows it.
 
-use gpui::Context;
+use gpui::{Context, SharedString};
 use zephium_ui::parts::{Ask, Button, ButtonKind, Check, Checked};
 
 use super::FlowIntent;
@@ -70,10 +70,10 @@ impl Shell {
         };
         let mut sheet = Ask::new(("stop", serial as usize), s.kind.sign(), s.step.clone())
             .tone(s.kind.tone())
-            .means(if manual {
-                "Complete this step yourself, then continue."
-            } else {
-                s.kind.means()
+            .means(match &s.why {
+                _ if manual => "Complete this step yourself, then continue.".into(),
+                Some(why) if s.kind == super::Consequence::Here => why.clone(),
+                _ => SharedString::from(s.kind.means()),
             })
             .aside(button(
                 "stop-stop",

@@ -144,6 +144,8 @@ pub(in crate::shell) struct Came {
     pub streaming: Arc<str>,
     /// What it has to know from them, and waits for.
     pub asks: Option<Asks>,
+    /// Why it asks before it does it.
+    pub why: Option<SharedString>,
     /// How it ended, where it did not come to its end.
     pub ended: Option<SharedString>,
     /// It can be taken up again where it stopped.

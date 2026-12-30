@@ -463,6 +463,14 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
         "Note",
         vec![note("Headphones", "The Bose was softer.")],
     );
+    let price = did(
+        Do::Note,
+        "Note, beside mediamarkt.pl",
+        vec![note(
+            "Sony WH-1000XM6 price",
+            "1,247 zł black, 1,249 zł blue or silver, 1,228 zł pink",
+        )],
+    );
     let room = thing(Is::Workspace(9.into()), "Lisbon", "", "");
     let moved = [vec![room], THREE.iter().copied().map(page).collect()].concat();
     let moved = did(Do::Move, "New workspace", moved);
@@ -492,6 +500,9 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
     let three = "Close the headphones, write down that the Bose was softer and remind me tomorrow at nine to call the bank";
     show(shots, 101, three, vec![closed, bose, bank], "")?;
     shots.take("e2-three")?;
+    let beside = "put the best one next to a note with the price";
+    show(shots, 105, beside, vec![price], "")?;
+    shots.take("e6-beside")?;
     show(shots, 102, "Undo that", vec![back], "")?;
     shots.take("e3-back")?;
     let left = "One stayed. The page of the tax office is about something else.";
@@ -507,6 +518,7 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
         let came = Came {
             aside: true,
             decide: true,
+            why: Some("This can’t be taken back.".into()),
             asks: Some(Asks {
                 question: "Clear all of your history?".into(),
                 answers: vec!["Go ahead".into(), "Leave it".into()],

@@ -262,6 +262,8 @@ impl Shell {
         let here = row.permission.as_deref();
         let here = here.filter(|q| aside && q.effect == runs::Effect::Here);
         let decide = here.is_some();
+        let why = here.filter(|q| !q.why.is_empty());
+        let why = why.map(|q| q.why.clone().into());
         let asks = match here {
             Some(q) => Some(Asks {
                 question: format!("{}?", q.preview),
@@ -289,6 +291,7 @@ impl Shell {
             back: row.did.iter().any(|receipt| receipt.back),
             made: row.did.iter().map(|receipt| self.made(receipt)).collect(),
             decide,
+            why,
             quiet,
             short,
             lies,

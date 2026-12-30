@@ -429,7 +429,8 @@ pub struct Made {
     pub lead: AnyElement,
     pub name: SharedString,
     pub line: Option<SharedString>,
-    /// When it is due, or how it stands.
+    /// When it is due, how it stands, or where it is. What is long goes under
+    /// the name, which needs the room.
     pub end: SharedString,
     /// The sites of several pages, before that.
     pub marks: Vec<Arc<RenderImage>>,
@@ -451,6 +452,9 @@ impl RenderOnce for Made {
 }
 
 impl Made {
+    /// So many letters fit beside a name in the narrowest talk.
+    const BESIDE: usize = 15;
+
     fn row(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
@@ -460,6 +464,18 @@ impl Made {
         let line = self.line.filter(|line| !line.is_empty()).map(|words| {
             div()
                 .lines(3)
+                .step(text::small())
+                .text_color(look.ink.secondary)
+                .child(words)
+        });
+        let long = self.end.chars().count() > Self::BESIDE;
+        let (under, end) = match long {
+            true => (Some(self.end), None),
+            false => (None, Some(self.end).filter(|end| !end.is_empty())),
+        };
+        let under = under.map(|words| {
+            div()
+                .one_line()
                 .step(text::small())
                 .text_color(look.ink.secondary)
                 .child(words)
@@ -495,19 +511,18 @@ impl Made {
                             })
                             .child(self.name),
                     )
+                    .children(under)
                     .children(line),
             )
             .when(!self.marks.is_empty(), |el| el.child(Marks(self.marks)))
-            .when(!self.end.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .step(text::small())
-                        .figures()
-                        .text_color(look.ink.secondary)
-                        .child(self.end),
-                )
-            })
+            .children(end.map(|end| {
+                div()
+                    .flex_none()
+                    .step(text::small())
+                    .figures()
+                    .text_color(look.ink.secondary)
+                    .child(end)
+            }))
             .when(self.lit, |el| el.child(ring(corner, look.ink.secondary)))
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(corner, &look))
