@@ -119,9 +119,6 @@ impl Mode {
     }
 }
 
-/// What was found is seen for this long before all of a kind goes out of it.
-const STANDS: Duration = Duration::from_millis(600);
-
 /// What was asked, and how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Search {
@@ -409,7 +406,7 @@ impl SearchLayer {
         self.fold_now(cx);
         self.origin = origin;
         self.room_is(room);
-        let wants = Some(&*search.query).filter(|_| search.mode == Mode::Everything);
+        let wants = (search.mode == Mode::Everything).then_some(&*search.query);
         let wants = wants.and_then(zephium_search::wants);
         let mut row = Row::new(search, card, Sheet::default());
         if said.is_some() {
@@ -706,7 +703,9 @@ impl SearchLayer {
         }
         let row = self.now.as_ref().map(|now| now.row.search.clone());
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(STANDS).await;
+            cx.background_executor()
+                .timer(zephium_ui::motion::FOUND_STANDS)
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let is_there = this.now.as_ref().is_some_and(|now| {
                     !now.touched && !now.alone && Some(&now.row.search) == row.as_ref()

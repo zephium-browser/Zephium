@@ -559,6 +559,11 @@ impl AnswerLayer {
             self.failures = false;
             self.landed.clear();
             self.forget_reads(cx);
+            // What was asked may be there before the run that works at it.
+            if let Some(q) = self.question.take() {
+                self.note_landed(&q, q.done || cx.look().reduce_motion);
+                self.question = Some(q);
+            }
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -569,8 +574,10 @@ impl AnswerLayer {
     /// Whether what the answer comes to can be read in this view.
     fn reads(&self, sight: &Sight) -> bool {
         self.bounds().is_some_and(|answer| {
+            // Its headline and what is said first. The rest stands beside it.
             let high = answer.size.y.min(200.);
-            let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+            let wide = answer.size.x.min(self.first_wide());
+            let says = Rect::new(answer.origin.x, answer.origin.y, wide, high);
             let at = sight.camera.project(says, sight.view);
             let (from, to) = (sight.view.origin, sight.view.end());
             sight.camera.zoom() >= 0.5

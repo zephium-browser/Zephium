@@ -317,17 +317,32 @@ impl HiddenPage<'_> {
         let mut tab = original.request.clone();
         tab.parts = vec![Kind::News];
         let news = self.load(&tab, false).await?;
-        let pages = crate::Sheet::stories(&news.answers);
-        let pieces: Vec<_> = pages.iter().map(crate::Piece::of_page).collect();
-        if pieces.is_empty() {
+        let mut pages = crate::Sheet::stories(&news.answers);
+        if pages.is_empty() {
             return Err(Error::Unavailable);
         }
+        // Its rows have the marks of the papers and a small picture of each.
+        let mut rows = Subject::new(original.request.clone())?;
+        let _ = collect(&mut rows, news.layer, None);
+        for page in pages.iter_mut().filter(|page| page.picture.is_none()) {
+            let mut shown = rows.shown.iter();
+            let own = shown.find(|shown| shown.of.as_ref() == Some(&page.url));
+            page.picture = own.map(|shown| crate::Picture {
+                url: shown.picture.clone(),
+                width: None,
+                height: None,
+                shape: None,
+            });
+        }
+        let pieces = pages.iter().map(crate::Piece::of_page).collect();
         let mut found = original.clone();
         let told = original.answers().iter().cloned().chain(news.answers);
         found.answers = told.collect::<Vec<_>>().into();
+        found.stills = rows.take_stills();
+        let tiles = news.tiles.into_iter().map(std::sync::Arc::new);
         found
             .tiles
-            .extend(news.tiles.into_iter().map(std::sync::Arc::new));
+            .extend(rows.take_tiles().into_iter().chain(tiles));
         let all = crate::Spread {
             kind: Kind::News,
             pieces,

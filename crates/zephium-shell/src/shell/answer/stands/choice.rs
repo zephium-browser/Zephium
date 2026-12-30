@@ -85,19 +85,21 @@ fn figures(words: &str) -> usize {
     };
     let mut end = plain(words);
     let short = (1..=3).contains(&end) && words[..end].chars().all(|c| c.is_ascii_digit());
-    while short {
+    if !short {
+        return end;
+    }
+    loop {
         let rest = &words[end..];
         let Some(air) = rest.chars().next().filter(|c| c.is_whitespace()) else {
-            break;
+            return end;
         };
         let next = &rest[air.len_utf8()..];
         let three = next.bytes().take_while(u8::is_ascii_digit).count() == 3;
         if !three {
-            break;
+            return end;
         }
         end += air.len_utf8() + plain(next);
     }
-    end
 }
 
 /// An amount and what it is an amount of: "100,000 events", "$9".
@@ -781,7 +783,7 @@ mod tests {
 
     #[test]
     fn thousands_and_marks_are_read_as_people_write_them() {
-        let of = |words: &str| measured(words).map(|(n, unit)| (n, unit));
+        let of = |words: &str| measured(words);
         assert_eq!(of("1 299,00 zł"), Some((1299., "zł".into())));
         assert_eq!(of("1\u{a0}247 zł"), Some((1247., "zł".into())));
         assert_eq!(of("2 100 events").map(|a| a.0), Some(2100.));

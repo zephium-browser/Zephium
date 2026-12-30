@@ -142,7 +142,11 @@ pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
         ),
         engine,
     };
-    let request = Request::new(&query, zephium_search::Mode::Everything);
+    // The saved pages were asked for in this language.
+    let request = Request {
+        language: "en".into(),
+        ..Request::new(&query, zephium_search::Mode::Everything)
+    };
     let search = page.search(request, Access::Private, |_| {});
     Ok(tokio::runtime::Handle::current().block_on(search)?)
 }

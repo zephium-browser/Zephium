@@ -350,7 +350,9 @@ async fn all_that_happened_of_late_is_read_where_the_engine_tells_it() {
         fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
             *self.0.lock().unwrap() = url.query().map(str::to_owned);
             Page(concat!(
-                "<main></main><!--answers:[",
+                "<main><article><h2><a href='/goto?url=CAESone' data-result-kind='story' ",
+                "data-result-still='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=='>",
+                "The coast moves back a metre</a></h2></article></main><!--answers:[",
                 r#"{"kind":"story","title":"The coast moves back a metre","#,
                 r#""publisher":"The Shore","published":"16 hours ago","#,
                 r#""url":"/goto?url=CAESone"},"#,
@@ -374,6 +376,8 @@ async fn all_that_happened_of_late_is_read_where_the_engine_tells_it() {
     assert_eq!(reader.0.lock().unwrap().take().unwrap(), "q=coast&tbm=nws");
     let clip = |i: usize| all.pieces[i].clip.as_ref().unwrap();
     assert_eq!(all.pieces.len(), 2);
+    // The small picture beside a row belongs to what is told there.
+    assert!(clip(0).picture.is_some() && clip(1).picture.is_none());
     assert_eq!(clip(0).title, "The coast moves back a metre");
     assert_eq!(clip(0).site, "The Shore");
     assert_eq!(clip(0).when.as_deref(), Some("16 hours ago"));

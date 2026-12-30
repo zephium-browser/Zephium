@@ -403,7 +403,7 @@ fn is_said(block: &Block) -> bool {
 /// words, and then those of words alone. While it is written the last one
 /// may still become the one or the other, and words wait for the end, so that
 /// nothing that stands is moved.
-fn seen_first<'a>(groups: Vec<Vec<&'a Block>>, open: bool) -> Vec<Vec<&'a Block>> {
+fn seen_first(groups: Vec<Vec<&Block>>, open: bool) -> Vec<Vec<&Block>> {
     let (seen, said): (Vec<_>, Vec<_>) = groups
         .into_iter()
         .partition(|group| !group.iter().all(|b| is_said(b)));

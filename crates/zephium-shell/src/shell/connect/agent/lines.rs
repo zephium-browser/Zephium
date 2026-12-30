@@ -2,12 +2,9 @@
 //! to the line and marks it, and how it looks there is what stays of it.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use super::*;
 
-/// So long a page takes to go to a line and to mark it.
-const GOES: Duration = Duration::from_millis(900);
 /// As many addresses are remembered as gone to.
 const MOST: usize = 128;
 
@@ -44,7 +41,9 @@ impl Shell {
                 if !found.await.unwrap_or(false) {
                     return;
                 }
-                cx.background_executor().timer(GOES).await;
+                cx.background_executor()
+                    .timer(zephium_ui::motion::LINE_GOES)
+                    .await;
                 // A question of the site may lie over the page. Then its own
                 // picture says more.
                 let clear = this.update(cx, |this, _| this.pages.borrow().clear_at(page));
