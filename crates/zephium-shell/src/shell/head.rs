@@ -357,8 +357,9 @@ mod tests {
 
     #[test]
     fn each_end_loses_one_whole_tool_at_a_time() {
-        let well = line(px(120.), px(1100.));
         let button = size::control_m();
+        let well = line(button * 4., button * 36.);
+        let bit = button / 100.;
         let private = button * 2.5;
         let media = button * 2.;
         let left = well.left() + private + space::s16();
@@ -367,8 +368,8 @@ mod tests {
         let start = left + button * 4.;
         let end = right - button * 2.;
         assert_eq!(slots(start, end), (4, 2));
-        assert_eq!(slots(start - px(0.25), end), (3, 2));
-        assert_eq!(slots(start, end + px(0.25)), (4, 1));
+        assert_eq!(slots(start - bit, end), (3, 2));
+        assert_eq!(slots(start, end + bit), (4, 1));
         assert_eq!(slots(left + button, right - button), (1, 1));
         assert_eq!(slots(left, right), (0, 0));
     }

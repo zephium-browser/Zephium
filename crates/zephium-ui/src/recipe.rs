@@ -320,7 +320,7 @@ impl Recipe {
             // On black, light starts at 144 and dark reaches 67. With the
             // same desktop share, white adds at most 255 - 144 to either.
             let grey = if dark { 67. + (255. - 144.) } else { 144. };
-            let base = gpui::hsla(0., 0., grey / 255., 1.);
+            let base = grey_of(grey);
             base.blend(t.material.opacity(look.sidebar_cover))
         } else {
             t.well
@@ -374,6 +374,14 @@ impl Recipe {
         }
         #[cfg(windows)]
         launcher_tint(look);
+    }
+}
+
+/// A grey as the screen counts it, from 0 to 255.
+fn grey_of(step: f32) -> Hsla {
+    Hsla {
+        l: step / 255.,
+        ..gpui::black()
     }
 }
 
@@ -612,7 +620,7 @@ mod tests {
             let start = if look.is_dark() { 67. } else { 144. };
             for desktop in 0..=255 {
                 let grey = start + 111. * desktop as f32 / 255.;
-                let bg = gpui::hsla(0., 0., grey / 255., 1.).blend(wash);
+                let bg = grey_of(grey).blend(wash);
                 for text in [
                     ink.primary,
                     ink.name,

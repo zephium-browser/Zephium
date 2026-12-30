@@ -241,12 +241,12 @@ impl Shell {
 fn open_field_clears_the_face_before_the_windows_buttons() {
     use zephium_ui::parts::{field::Hang, ground::Layout};
 
-    for width in [px(900.), px(1602. / 1.25), px(1920.)] {
+    for width in [900., 1602. / 1.25, 1920.].map(px) {
         let captions = width - size::caption_button() * 3.;
         let face = face_before(captions);
         for (kept, out) in [(0., 0.), (0., 1.), (1., 1.)] {
             let layout = Layout {
-                window: gpui::size(width, px(800.)),
+                window: gpui::size(width, width),
                 kept,
                 out,
                 ..Layout::default()
