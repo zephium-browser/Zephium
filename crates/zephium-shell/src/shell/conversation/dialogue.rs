@@ -1273,7 +1273,10 @@ impl Render for Dialogue {
         div()
             .id("page-talk")
             .role(gpui::Role::Log)
-            .aria_label("Conversation with the agent")
+            .aria_label(format!(
+                "Conversation with {}",
+                crate::shell::creature::called()
+            ))
             .relative()
             .size_full()
             .child(rows)

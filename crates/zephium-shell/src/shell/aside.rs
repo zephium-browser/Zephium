@@ -133,7 +133,11 @@ impl Shell {
         }
         let at = self.face_at(width);
         let open = self.aside_out();
-        let name = if open { "Close the agent" } else { "Agent" };
+        let name = if open {
+            format!("Close {}", creature::called())
+        } else {
+            creature::ask().to_string()
+        };
         let face = Button::icon("agent-face", Sign::Agent, name);
         // It says how its work stands, also while its place is closed.
         let face = match creature::face(creature::chosen(), self.face_state()) {
@@ -187,7 +191,7 @@ impl Shell {
             div()
                 .id("aside")
                 .role(gpui::Role::Complementary)
-                .aria_label("Agent")
+                .aria_label(creature::called())
                 .absolute()
                 .left(card.left())
                 .top(card.top())

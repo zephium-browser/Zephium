@@ -47,6 +47,17 @@ static float3 head(constant U& u) { return float3(-.17,.21,.16) + u.neck; }
 static float body(constant U& u, float3 p) {
   if (u.who == 1) {
     float k=.11; float3 up = u.neck;
+    // Small, it is drawn closer together and rounder: a cloud of few words.
+    if (u.small>1.) {
+      k=.06;
+      float d = length(p-float3(-.02,-.12,.10))-.55;
+      d = smin(d, length(p-float3(-.53,-.20,.06)-up*.25)-.36, k);
+      d = smin(d, length(p-float3(.52,-.21,.06)+up*.25)-.35, k);
+      d = smin(d, length(p-float3(-.22,.30,-.02)-up)-.44, k);
+      d = smin(d, length(p-float3(.31,.22,-.02)-up*.8)-.37, k);
+      float fl = -(p.y+.50); float h = max(.30-abs(d-fl),0.)/.30;
+      return max(d,fl)+h*h*.30*.25;
+    }
     float d = length(p-float3(-.02,-.10,.08))-.60;
     d = smin(d, length(p-float3(-.60,-.24,.02)-up*.25)-.40, k);
     d = smin(d, length(p-float3(.62,-.26,0)+up*.25)-.38, k);
@@ -79,8 +90,8 @@ static float wingD(constant U& u, float3 p) {
   return e;
 }
 static float furred(constant U& u, float3 p, float d, float eye) {
-  float lng = (u.who==1?.045:.05)*(u.small>1.?.8:1.);
-  if (u.who==1 && d<.12) d -= .035*(fbm(p*5.,2)-.4);
+  float lng = (u.who==1?.045:.05)*(u.small>1.?(u.who==1?.6:.8):1.);
+  if (u.who==1 && u.small<=1. && d<.12) d -= .035*(fbm(p*5.,2)-.4);
   if (d > lng+.01) return d-lng;
   float3 n = bodyN(u,p,.004), comb = u.who==1?float3(.2,-.3,0):float3(.5,-.8,-.1);
   float3 q = p-n*d-comb*(max(d,0.)*.9);
@@ -106,7 +117,7 @@ static Hit mapAt(constant U& u, float3 w) {
   float3 p = home(u,w); Hit b={1e3,FUR}; float eye=1e3;
   for (int i=0;i<2;i++) {
     float3 c=i?u.eyeB:u.eyeA; if (c.z<-5.) continue;
-    float3 r=(u.who==1?float3(.072,.105,.05):u.who==0?float3(.076,.082,.062):u.who==3?float3(.055,.082,.02):float3(.066,.098,.03))*u.small;
+    float3 r=(u.who==1?float3(.078,.114,.05):u.who==0?float3(.076,.082,.062):u.who==3?float3(.055,.082,.02):float3(.066,.098,.03))*u.small;
     float3 f=i?u.toB:u.toA, side=normalize(cross(float3(0,1,0),f)), up=cross(f,side), q=p-c;
     q=float3(dot(q,side),dot(q,up),dot(q,f)); q=rz3(q,-(u.who==3?.42+u.lean:u.roll));
     if (q.x*q.x+q.y*q.y+q.z*q.z > .09) { eye=min(eye,length(q)-.15); if (length(q)-.15<b.d) b={length(q)-.15,EYE}; continue; }
@@ -144,7 +155,11 @@ static float3 normalAt(constant U& u, float3 p, float e) {
   return normalize(k0*mapAt(u,p+k0*e).d+k1*mapAt(u,p+k1*e).d+k2*mapAt(u,p+k2*e).d+k3*mapAt(u,p+k3*e).d);
 }
 static float3 coatAt(constant U& u, float3 p) {
-  if (u.who==1) return hex(0xE0E2E6);
+  if (u.who==1) {
+    // On white, only its own shade tells a small cloud from the ground.
+    if (u.small>1.) return mix(hex(0xF0F2F5),hex(0xA3AAB7),sm(.25,-.55,p.y));
+    return hex(0xE0E2E6);
+  }
   float3 h=p-head(u), f=u.face;
   // The markings of the head go where the head goes.
   float3 hs=normalize(cross(float3(0,1,0),f)), hu=cross(f,hs); hu=hu*cos(u.roll)-hs*sin(u.roll); h.y=dot(h,hu);
@@ -235,8 +250,8 @@ kernel void settle(constant U& u [[buffer(0)]], device float4* out [[buffer(1)]]
     float3 v=normalize(f*cos(a)+side*(sin(a)*s)+up*.10); float x=dot(v,side), y=dot(v,up), sn=sin(u.roll), c=cos(u.roll);
     v=f*dot(v,f)+side*(c*x-sn*y)+up*(sn*x+c*y); o=head(u)+v*1.2; d=-v; }
   else if (u.who==3) { float3 q=float3(s*.17+u.face.x*.07,.05+u.face.y*.10,0); o=kiteOut(u,q+float3(0,0,1)); d=normalize(kiteOut(u,q)-o); }
-  else { float x=u.who==1?0.:-.10, y=u.who==1?-.06:.06, w=u.who==1?.20:.19; float2 e=float2(s*w*(1.+.12*(u.small-1.)),0.); float sn=sin(u.roll), c=cos(u.roll);
-    o=float3(x+e.x*c-e.y*sn+u.face.x*.22, y+e.x*sn+e.y*c+u.face.y*.18, 2.); d=float3(0,0,-1); }
+  else { bool near=u.who==1 && u.small>1.; float x=u.who==1?0.:-.10, y=near?-.03:u.who==1?-.06:.06, w=u.who==1?.20:.19; float2 e=float2(s*w*(1.+.12*(u.small-1.)),0.); float sn=sin(u.roll), c=cos(u.roll);
+    o=float3(x+e.x*c-e.y*sn+u.face.x*.22, y+e.x*sn+e.y*c+u.face.y*(!near?.18:u.face.y<0.?.10:.24), 2.); d=float3(0,0,-1); }
   float t=0.;
   for (int k=0;k<260;k++) { float3 p=o+d*t; float b;
     if (u.who<2) b=body(u,p);
@@ -248,6 +263,7 @@ kernel void settle(constant U& u [[buffer(0)]], device float4* out [[buffer(1)]]
   if (u.who==3) { // Each eye lies on its own side of the fold.
     float3 l=float3(i?.60:-.60,.22,-.20), bt=float3(0,-.72,-.12), cc=float3(0,.22,.06), nn=normalize(cross(cc-l,bt-l)); if (nn.z<0.) nn=-nn;
     f=normalize(kiteOut(u,nn)-kiteOut(u,float3(0.))); }
+  if (u.who==1 && u.lid<.3) f=normalize(float3(0,0,1)+bodyN(u,o+d*t,.01)*1.6);
   out[i*2+1]=float4(f,0);
 }
 kernel void draw(constant U& u [[buffer(0)]], device float4* acc [[buffer(1)]], constant int2& pass [[buffer(2)]], uint2 g [[thread_position_in_grid]]) {
