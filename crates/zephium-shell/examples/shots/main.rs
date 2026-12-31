@@ -3216,6 +3216,7 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         outcome: Some(Outcome {
             line: s(line),
             picture,
+            ended_ms: None,
             when: Some(s(when)),
         }),
         ..TaskRow::new(id.into(), s(title), Done)

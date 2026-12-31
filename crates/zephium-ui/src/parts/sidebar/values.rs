@@ -171,9 +171,7 @@ impl SidebarRow {
     /// group while its arrow says so.
     pub(super) fn is_open(&self, current: Option<u128>) -> bool {
         match self.key {
-            RowKey::Workspace(id) | RowKey::Day(id) => self
-                .arrow
-                .unwrap_or(current == Some(id) || !self.inside.is_empty()),
+            RowKey::Workspace(id) | RowKey::Day(id) => self.arrow.unwrap_or(current == Some(id)),
             _ => self.arrow.unwrap_or(true),
         }
     }

@@ -73,9 +73,7 @@ impl Shell {
                 .action(self.read_again(cx)),
             )
         } else if looked.is_empty() {
-            let how = "Every page you open is here from then on, to find again by a word, a day \
-                 or its site.";
-            Some(Empty::new("No pages yet", how).offers(vec![self.bring_offer(cx)]))
+            Some(Empty::new("Pages you open are here", ""))
         } else {
             let how = if looked.days.is_some() {
                 "Try another day, or fewer words."

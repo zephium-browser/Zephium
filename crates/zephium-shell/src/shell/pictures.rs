@@ -107,6 +107,7 @@ const SCENES: &[(&str, Play)] = &[
     ("library-history", library::history),
     ("library-downloads", library::downloads),
     ("library-bookmarks", library::bookmarks),
+    ("library-week", library::week),
     ("library-long", library::long),
     ("library-moves", library::moves),
     ("library-passwords", library::passwords),

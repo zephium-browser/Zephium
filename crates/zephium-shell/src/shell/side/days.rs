@@ -47,7 +47,15 @@ impl Shell {
         let row = |past: &zephium_core::product::PastDay| {
             let lead = Lead::Leaf(past.day.day());
             let mut row = SidebarRow::new(day_key(past.workspace), called(past.day, today), lead);
-            row.about = (!past.about.is_empty()).then(|| past.about.join(", ").into());
+            // What got finished is remembered best, then where one was.
+            let told: Vec<&str> = past
+                .done
+                .iter()
+                .take(1)
+                .chain(&past.about)
+                .map(|s| &**s)
+                .collect();
+            row.about = (!told.is_empty()).then(|| told.join(", ").into());
             row
         };
         let mut rows = vec![SidebarRow::new(

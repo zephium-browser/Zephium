@@ -21,10 +21,10 @@ use zephium_ui::{
 
 /// How to write a task, by example: its words, what is understood of them,
 /// and what comes of it.
-const EXAMPLES: [(&str, &str, &str); 3] = [
-    ("Dentist", "Friday 9:00", "Stands in your day at nine"),
-    ("Water the plants", "every Sunday", "Comes back by itself"),
-    ("Paint the hall", "someday", "Waits, and never gets late"),
+const EXAMPLES: [(&str, &str); 3] = [
+    ("Dentist", "Friday at 9:00"),
+    ("Water the plants", "every Sunday"),
+    ("Paint the hall", "someday"),
 ];
 
 fn small(id: &'static str, sign: Sign, name: &'static str) -> Button {
@@ -563,9 +563,10 @@ impl Shell {
         if any || !matches!(plan.list, List::Today | List::Inbox) {
             return None;
         }
-        let example = |(i, (name, known, means)): (usize, &(&'static str, &'static str, &str))| {
+        let example = |(i, (name, known)): (usize, &(&'static str, &'static str))| {
             let words = format!("{name} {known}");
-            Offer::new(("example", i), *name, means.to_string(), "")
+            Offer::new(("example", i), *name, "", "")
+                .lead(zephium_ui::parts::StandMark::new(Default::default()))
                 .known(*known)
                 .on_press(act(cx, move |s, w, cx| {
                     s.focus_line(At::Tasks, w, cx);
@@ -575,7 +576,7 @@ impl Shell {
         };
         let examples = EXAMPLES.iter().enumerate().map(example).collect();
         Some(
-            Empty::new("Write it the way you say it", "")
+            Empty::new("For example", "")
                 .offers(examples)
                 .into_any_element(),
         )

@@ -6,7 +6,8 @@ use zephium_ui::parts::Cover;
 use zephium_ui::tokens::People;
 
 /// So long without a visit, and a workspace steps back.
-const LONG: i64 = 14 * 24 * 60 * 60 * 1000;
+const LONG: i64 = 14 * DAY;
+const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Fewer of them than this stay where they are.
 const SOME: usize = 3;
 /// The row of those that stepped back. No month has this number.
@@ -77,6 +78,12 @@ impl Shell {
             true => t.title.clone(),
             false => t.detail.clone(),
         };
+        // A result nobody looked at for days is not what goes on.
+        let since = i64::from(today.epoch_days() - 1) * DAY;
+        let ended = |t: &TaskRow| {
+            let ended = t.outcome.as_ref().and_then(|of| of.ended_ms);
+            ended.is_some_and(|ended| ended >= since)
+        };
         let told = here.filter_map(|t| {
             Some(match t.state {
                 TaskState::Waiting => (Matters::Waits, said(t)),
@@ -90,7 +97,7 @@ impl Shell {
                         None => (Matters::Due, format!("Today: {}", t.title).into()),
                     }
                 }
-                TaskState::Done if t.fresh => {
+                TaskState::Done if t.fresh && ended(t) => {
                     (Matters::Finished, format!("Finished: {}", t.title).into())
                 }
                 _ => return None,
@@ -102,7 +109,7 @@ impl Shell {
     /// Those that nobody was in for weeks and nothing goes on in, in one row
     /// at the end of the others.
     pub(super) fn rest_unused(&self, rows: &mut Vec<SidebarRow>) {
-        let now = i64::from(self.today().epoch_days()) * 86_400_000;
+        let now = i64::from(self.today().epoch_days()) * DAY;
         let places = &self.store.state.places;
         let rests = |row: &SidebarRow| {
             let RowKey::Workspace(id) = row.key else {
@@ -128,6 +135,7 @@ impl Shell {
         let key = RowKey::Month(RESTING);
         let mut row = SidebarRow::new(key, self.tr("Not used lately"), Lead::Sign(Sign::Canvas));
         row.arrow = Some(self.side.months.contains(&RESTING));
+        row.end = Some(back.len().to_string().into());
         row.inside = back;
         for inside in &mut row.inside {
             // There they are plain rows again.

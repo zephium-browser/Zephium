@@ -92,7 +92,12 @@ impl Shell {
         let bare = self.everyday.kept.nodes.is_empty()
             && (!find.is_empty() || stand == Stand::Front)
             && (read || failed);
-        let none = bare.then(|| self.no_bookmarks(wide, failed, !find.is_empty(), cx));
+        let room = if side {
+            width - beside::pad() * 2.
+        } else {
+            wide
+        };
+        let none = bare.then(|| self.no_bookmarks(room, failed, !find.is_empty(), cx));
         let alone = none.is_some() && find.is_empty() && !failed;
 
         let mut above = vec![self.bookmarks_top(side, stand, &find, cx)];
@@ -218,7 +223,7 @@ impl Shell {
                 check.sign(Sign::Offline),
                 self.item(
                     "bring-more",
-                    "Bring from another browser",
+                    "Import from another browser",
                     cx,
                     |s, _, cx| s.show_bringing(cx),
                 )

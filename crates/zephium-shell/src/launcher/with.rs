@@ -134,7 +134,7 @@ impl Launcher {
             } else if self.notes.is_wide() {
                 return "Find another note".into();
             } else if self.notes.is_open() {
-                return "Find a note, or start one".into();
+                return "Find or start a note".into();
             } else if self.tasks.is_new() {
                 return "What is to be done".into();
             } else if self.tasks.is_open() {

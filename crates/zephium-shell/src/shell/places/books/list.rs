@@ -211,8 +211,7 @@ impl Shell {
         self.sort_notes();
         let folder = self.places.books.folder.is_some();
         let whole = self.places.open == Some(super::super::Panel::Notes);
-        let asks = self.note_asks();
-        let line = self.line(At::Notes, asks, Self::note_enter, window, cx);
+        let line = self.line(At::Notes, super::blank::ASKS, Self::note_enter, window, cx);
         let look = cx.look();
         let b = &self.places.books;
         let whole_list = !b.trash && b.mentions.is_none();
@@ -275,8 +274,12 @@ impl Shell {
         });
         if alone && self.nothing_written() && b.listing.is_none() && b.note.error.is_none() {
             // The middle has the page where the card has the list.
-            let begins = (!side || !whole)
-                .then(|| Empty::new("Begin with one of these", "").offers(self.beginnings(cx)));
+            let begins = (!side || !whole).then(|| {
+                Empty::new(
+                    "Notes you write are here",
+                    "On the canvas they lie beside the pages they are about.",
+                )
+            });
             return div()
                 .flex()
                 .flex_col()

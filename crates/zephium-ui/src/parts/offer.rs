@@ -1,20 +1,20 @@
-//! What a place could hold, before it does. Everything that isn't there yet is
-//! drawn in one way, wherever it stands: as its own outline, in dashes. Where
-//! something of the person's own fits, it lies in the outline already, and one
-//! press keeps it.
+//! What a place could hold, before it does: something of the person's own, or
+//! an example that looks as the thing itself will. One press makes it so.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, img, AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 
 use super::marks::pictured;
 use super::{AppIcon, Handler, Held, Tooltip, Touch, Typed as _, Warm};
-use crate::material::{focus_ring, mix};
-use crate::tokens::{radius, size, space, text, ActiveLook as _, Look};
+use crate::material::{edge_layer, focus_ring, mix, Reach, Relief};
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
 /// The dashes of something that isn't there yet, clearer under the pointer.
 pub fn dashes(warm: Warm, look: &Look) -> Hsla {
@@ -31,6 +31,8 @@ pub struct Offer {
     known: SharedString,
     about: SharedString,
     does: SharedString,
+    marks: Vec<Arc<RenderImage>>,
+    raised: bool,
     press: Option<Handler>,
 }
 
@@ -49,12 +51,24 @@ impl Offer {
             known: SharedString::default(),
             about: about.into(),
             does: does.into(),
+            marks: Vec::new(),
+            raised: false,
             press: None,
         }
     }
     /// What is understood of its name.
     pub fn known(mut self, known: impl Into<SharedString>) -> Self {
         self.known = known.into();
+        self
+    }
+    /// The pictures of where it comes from, each a little over the one before.
+    pub fn marks(mut self, marks: Vec<Arc<RenderImage>>) -> Self {
+        self.marks = marks;
+        self
+    }
+    /// The one thing here to press, so it lies on a piece of its own.
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
         self
     }
     pub fn lead(mut self, lead: impl IntoElement) -> Self {
@@ -92,11 +106,20 @@ impl RenderOnce for Offer {
             .px(space::s8())
             .when(two, |el| el.py(space::s6()))
             .rounded(radius::groove())
-            .border_1()
-            .border_dashed()
-            .border_color(dashes(warm, &look))
-            .bg(look.fill.quiet.opacity(warm.heat * 0.6))
+            .map(|el| match self.raised {
+                true => el
+                    .p(space::s12())
+                    .gap(space::s12())
+                    .bg(mix(look.raised.tile, look.raised.tile_hover, warm.heat))
+                    .shadow(look.shadow(Depth::Control))
+                    .child(edge_layer(
+                        radius::groove(),
+                        look.edge(Relief::Raised, Reach::Control),
+                    )),
+                false => el.bg(look.fill.quiet.opacity(warm.heat)),
+            })
             .children(self.lead)
+            .when(!self.marks.is_empty(), |el| el.child(lapped(self.marks)))
             .child(
                 div()
                     .flex_1()
@@ -146,7 +169,17 @@ impl RenderOnce for Offer {
     }
 }
 
-/// A place that could be pinned: a tile in dashes with its icon in it.
+/// Icons that lie over each other a little.
+fn lapped(marks: Vec<Arc<RenderImage>>) -> impl IntoElement {
+    let marks = marks.into_iter().enumerate().map(|(n, mark)| {
+        img(mark)
+            .size(size::icon_l() + space::s4())
+            .when(n > 0, |el| el.ml(-space::s8()))
+    });
+    div().flex().flex_none().children(marks)
+}
+
+/// A place that could be pinned: a flat tile with its icon in it.
 #[derive(IntoElement)]
 pub struct OfferTile {
     id: ElementId,
@@ -195,10 +228,7 @@ impl RenderOnce for OfferTile {
             .w(self.width.unwrap_or(size::control_l().into()))
             .h(size::control_l())
             .rounded(radius::groove())
-            .border_1()
-            .border_dashed()
-            .border_color(dashes(warm, &look))
-            .bg(look.fill.quiet.opacity(warm.heat * 0.6))
+            .bg(look.fill.quiet.opacity(0.7 + 0.3 * warm.heat))
             .child(div().opacity(0.6 + 0.4 * warm.heat).child(pictured(
                 self.icon,
                 size::icon_l(),

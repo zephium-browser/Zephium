@@ -2,14 +2,17 @@
 //! to their owners, the list's cursor, and the line that says what was done
 //! and takes it back.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     div, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled, Window,
+    RenderImage, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
+use zephium_host::bookmarks::Browser;
 use zephium_host::contract::{Ask, Frame, Outcome, Refusal};
 use zephium_host::owner;
 use zephium_host::settings::SettingChange;
@@ -40,6 +43,12 @@ struct Said {
 pub(in crate::shell) struct Everyday {
     /// Since when it was asked what they come back to.
     pub(super) asked_back: Option<i64>,
+    #[cfg(test)]
+    pub(in crate::shell) pretends_back: Vec<zephium_host::history::CameBack>,
+    /// Whether it was asked which other browsers are here, and their own
+    /// icons, or nothing where the system has none.
+    pub(in crate::shell) asked_browsers: bool,
+    pub(in crate::shell) browsers: HashMap<Browser, Option<Arc<RenderImage>>>,
     pub view: Option<std::sync::Arc<Frame>>,
     /// What the last frame brought. `view` runs ahead of it once a change is
     /// answered, and still has to be told as news.

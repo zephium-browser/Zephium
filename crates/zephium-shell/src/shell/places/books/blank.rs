@@ -8,17 +8,18 @@ use gpui_component::input::InputState;
 use zephium_ui::{
     parts::{
         adding::{Adding, Field},
-        inline,
-        offer::Offer,
-        Button, ButtonKind, ButtonSize, Typed as _,
+        inline, Button, ButtonKind, ButtonSize, Typed as _,
     },
-    sign::{Glyph, Sign},
+    sign::Sign,
     tokens::{size, space, text, ActiveLook as _},
 };
 
 use super::super::act;
 use super::note::command;
 use super::*;
+
+/// What the line over the list is for.
+pub(super) const ASKS: &str = "Find or start a note";
 
 impl Shell {
     /// Nothing is kept, and nothing is open to write in.
@@ -64,18 +65,6 @@ impl Shell {
                             .step(text::reading())
                             .text_color(look.ink.secondary)
                             .child("Write a note"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::s6())
-                            .mx(-space::s8())
-                            .pt(space::s16())
-                            .max_w(size::ask())
-                            // A press on one of them is not one on the page.
-                            .occlude()
-                            .children(self.beginnings(cx)),
                     ),
             )
             .on_click(cx.listener(|s, _, w, cx| s.start_note("", w, cx)))
@@ -93,14 +82,6 @@ impl Shell {
     fn begin_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.start_note("", w, cx);
         self.set_block("- [ ] ", w, cx);
-    }
-
-    /// What its line says: there is nothing to find before the first one.
-    pub(super) fn note_asks(&self) -> &'static str {
-        match self.nothing_written() {
-            true => "Start a note",
-            false => "Find a note, or start one",
-        }
     }
 
     /// Where a note is looked for or begun, in the piece a task is added in.
@@ -151,46 +132,12 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let words = inline::words(line, self.note_asks(), text::about());
+        let words = inline::words(line, ASKS, text::about());
         Adding::new("note-card", words)
             .writes(writes)
             .fields(fields)
             .end(end.kind(ButtonKind::Bare).size(ButtonSize::Small))
             .on_focus(act(cx, |s, w, cx| s.focus_line(At::Notes, w, cx)))
             .into_any_element()
-    }
-
-    /// Notes that could stand here, by example.
-    pub(super) fn beginnings(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let look = cx.look();
-        let sign = |sign| {
-            Glyph::new(sign)
-                .size(size::icon_m())
-                .color(look.ink.secondary)
-        };
-        let begin = |id: &'static str, name: &'static str, about: &'static str, mark, words| {
-            Offer::new(id, name, about, "")
-                .lead(sign(mark))
-                .on_press(act(cx, move |s, w, cx| {
-                    s.read_note(command(String::from(words)), w, cx)
-                }))
-                .into_any_element()
-        };
-        vec![
-            begin(
-                "begin-list",
-                "Shopping",
-                "A list to tick off",
-                Sign::Task,
-                "# Shopping\n- [ ] ",
-            ),
-            begin(
-                "begin-talk",
-                "What we talked about",
-                "Type @ for a person, a page or a task",
-                Sign::Person,
-                "# What we talked about\n",
-            ),
-        ]
     }
 }

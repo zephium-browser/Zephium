@@ -292,7 +292,7 @@ fn turned(
         let seen = (0.5 - away).clamp(0., 1.);
         if seen <= 0. {
             let fades = (1. - away / (round * SHADE)).max(0.);
-            return image::Rgba([0, 0, 0, (fades.powi(3) * 0.3 * 255.) as u8]);
+            return image::Rgba([0, 0, 0, (fades.powi(3) * 0.22 * 255.) as u8]);
         }
         if let Some(ground) = ground {
             let part = |at: f32| ((at + side / 2.) / side, 0.5 / page.wide as f32);

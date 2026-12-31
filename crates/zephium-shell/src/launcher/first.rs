@@ -245,7 +245,7 @@ impl Launcher {
             let mut does = vec![
                 self.deed_for(
                     "begin-import",
-                    "Bring in your browser",
+                    "Import from another browser",
                     "",
                     cx,
                     |this, window, cx| this.begin(0, window, cx),

@@ -91,7 +91,27 @@ pub(super) fn screens(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// The left side as it stands after some use: run with `ZEPHIUM_LIFE`.
+/// Agents that work: scenes have none that could.
+fn working(shots: &mut Shots) -> anyhow::Result<()> {
+    let steps = [
+        ("Reproduce the crash", "Exporting a three hour file"),
+        ("Check whether the desk lamp", "Reading the shop in Kraków"),
+        ("Watch the price", "Comparing 4 shops"),
+    ];
+    shots.bench.update(|s, _, cx| {
+        for task in &mut s.places.tasks.tasks {
+            let step = steps.iter().find(|(name, _)| task.title.starts_with(name));
+            if let Some((_, step)) = step {
+                task.state = crate::shell::places::TaskState::Running;
+                task.detail = (*step).into();
+            }
+        }
+        cx.notify();
+    })
+}
+
 pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
+    working(shots)?;
     shots.take("01-today")?;
     for (name, step) in [("Pottery", "02-film"), ("Flat", "03-flat")] {
         shots.bench.update(|s, w, cx| {
@@ -102,6 +122,7 @@ pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
             }
         })?;
         shots.rest()?;
+        working(shots)?;
         shots.take(step)?;
     }
     shots.bench.update(|s, _, cx| {
@@ -141,6 +162,7 @@ pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
 /// Every tool in the card before anything is in it, on the first day or, with
 /// `ZEPHIUM_LIFE`, with what the person could keep.
 pub(super) fn empties(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| s.picture_browsers(cx))?;
     shots.take("00-home")?;
     for (step, panel) in [
         ("01-tasks", Panel::Tasks),
@@ -187,6 +209,7 @@ pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
         }
         s.side.tells = vec![(2, "zephium/zephium: review asked for by Tom", "09:40")];
     })?;
+    shots.rest()?;
     // Some of them were left alone for weeks.
     shots.bench.update(|s, _, cx| {
         let places = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).places);

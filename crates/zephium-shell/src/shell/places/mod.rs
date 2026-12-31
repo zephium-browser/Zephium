@@ -173,6 +173,7 @@ pub struct Outcome {
     pub picture: Option<Arc<RenderImage>>,
     /// When it ended, in words: "07:40", "Yesterday".
     pub when: Option<SharedString>,
+    pub ended_ms: Option<i64>,
 }
 
 impl TaskRow {

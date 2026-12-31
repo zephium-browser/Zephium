@@ -766,6 +766,8 @@ impl Shell {
             if stands == 1 && !side {
                 return add(lines, nodes, some);
             }
+            // The way to one more fills up a line and never begins one.
+            let more = more && (some.is_empty() || !some.len().is_multiple_of(stands));
             let from = nodes.len();
             nodes.extend_from_slice(some);
             let all = some.len() + usize::from(more);

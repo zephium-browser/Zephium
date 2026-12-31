@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use gpui::{div, AnyElement, Context, IntoElement, ParentElement as _, Styled as _};
+use gpui::{
+    div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, RenderImage, Styled as _,
+};
 use zephium_core::bookmarks::ImportNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::contract::Ask;
@@ -12,9 +14,8 @@ use zephium_host::history::{CameBack, HistoryAsk};
 use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::offer::{Offer, OfferTile};
 use zephium_ui::parts::place::Empty;
-use zephium_ui::parts::{AppIcon, Button};
-use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{size, space, ActiveLook as _};
+use zephium_ui::parts::{AppIcon, Button, ListRow, Typed as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::act;
 use super::start::KNOWN;
@@ -28,8 +29,17 @@ const LIVED_IN: u32 = 3;
 /// So many tiles make one line.
 const LINE: usize = 4;
 
-fn folder_wide(room: gpui::Pixels) -> gpui::Pixels {
-    folder::two(room.min(size::card())).1 * 1.3
+/// Another browser here, with its icon where the system has one.
+type Known = (&'static str, Option<Arc<RenderImage>>);
+
+/// "From Chrome and Safari".
+fn from(browsers: &[Known]) -> String {
+    let names: Vec<&str> = browsers.iter().map(|(name, _)| *name).collect();
+    match names.split_last() {
+        Some((last, [])) => format!("From {last}"),
+        Some((last, rest)) => format!("From {} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 impl Shell {
@@ -37,6 +47,10 @@ impl Shell {
     pub(in crate::shell) fn came_back(&mut self, cx: &mut Context<Self>) -> Arc<[CameBack]> {
         if self.store.link.private {
             return Arc::default();
+        }
+        #[cfg(test)]
+        if !self.everyday.pretends_back.is_empty() {
+            return self.everyday.pretends_back.clone().into();
         }
         let since = self
             .today()
@@ -71,71 +85,120 @@ impl Shell {
         pages.cloned().collect()
     }
 
-    /// Bookmarks, before there are any: a collection in dashes with the pages
-    /// they came back to in it, and one press that keeps it.
-    pub(super) fn first_bookmarks(&mut self, width: gpui::Pixels, cx: &mut Context<Self>) -> Empty {
+    /// Bookmarks, before there are any: what they came back to lately, or
+    /// else what they have in the browser they used before.
+    pub(super) fn first_bookmarks(&mut self, width: Pixels, cx: &mut Context<Self>) -> Empty {
+        let wide = width.min(size::ask());
         let mut pages = self.unkept(cx);
         pages.truncate(folder::OUT);
-        let bring = self.bring_offer(cx);
-        if pages.len() < 2 {
-            let how = match self.keys_of("bookmark.add") {
-                Some(keys) => format!("Press {keys} on a page you want to come back to."),
-                None => "Keep a page you want to come back to.".into(),
-            };
-            let new = Folder::none_yet("first-collection", folder_wide(width), "New collection")
-                .on_press(act(cx, |s, w, cx| s.new_collection(None, w, cx)));
-            return Empty::new("No bookmarks yet", how).offers(vec![new.into_any_element(), bring]);
+        if pages.len() >= 2 {
+            return self.week_offer(pages, wide, cx);
         }
-        let many = match pages.len() {
-            2 => "these two pages",
-            _ => "these three pages",
+        let how = match self.keys_of("bookmark.add") {
+            Some(keys) => format!("{keys} keeps the page you are on."),
+            None => String::new(),
         };
+        let browsers = self.browsers(cx);
+        if browsers.is_empty() {
+            return Empty::new("Pages you keep are here", how);
+        }
+        let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
+        let folder = Folder::new(
+            "first-import",
+            wide,
+            "Import your bookmarks",
+            from(&browsers),
+        )
+        .pages(marks.collect())
+        .on_press(act(cx, |s, _, cx| s.show_bringing(cx)));
+        Empty::new("Pages you keep are here", how).offers(vec![folder.into_any_element()])
+    }
+
+    /// A collection of what they came back to, which is there once they say so.
+    fn week_offer(&mut self, pages: Vec<CameBack>, wide: Pixels, cx: &mut Context<Self>) -> Empty {
+        let look = cx.look();
         let papers = pages
             .iter()
             .filter_map(|page| self.looks_out(&page.url, cx));
         let papers = papers.collect();
-        let (kept, again) = (pages.clone(), pages.clone());
+        let rows = pages.iter().enumerate().map(|(n, page)| {
+            let site = crate::media::site(&page.url).unwrap_or_default();
+            let lead = self.site_lead(&page.url, &page.title);
+            let (url, title) = (page.url.clone(), page.title.clone());
+            // The name has the room before the site.
+            let site = div()
+                .max_w(size::card() * 0.4)
+                .one_line()
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .child(site);
+            ListRow::new(("came-back", n), page.title.clone())
+                .lead(lead.draw(look.ink.secondary, &look))
+                .end(site)
+                .on_press(act(cx, move |s, w, cx| {
+                    s.open_from_place(url.clone(), title.clone(), w, cx)
+                }))
+                .into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        let (kept, again) = (pages.clone(), pages);
+        let count = format!("{} pages", kept.len());
+        let folder = Folder::new("this-week", wide, "This week", count)
+            .pages(papers)
+            .on_press(act(cx, move |s, _, cx| s.keep_week(again.clone(), cx)));
         let keep = act(cx, move |s, _, cx| s.keep_week(kept.clone(), cx));
-        let folder = Folder::new(
-            "this-week",
-            folder_wide(width),
-            "This week",
-            format!("{} pages", pages.len()),
-        )
-        .pages(papers)
-        .on_press(act(cx, move |s, _, cx| s.keep_week(again.clone(), cx)));
-        Empty::new(
-            format!("You came back to {many}"),
-            "Keep them, and they are here tomorrow.",
-        )
-        .offers(vec![
+        Empty::new("You came back to these this week", "").offers(vec![
             folder.into_any_element(),
             div()
                 .flex()
+                .flex_col()
+                .pt(space::s8())
+                .children(rows)
+                .into_any_element(),
+            div()
+                .flex()
                 .px(space::s8())
-                .pt(space::s4())
-                .pb(space::s12())
+                .pt(space::s8())
                 .child(Button::new("keep-week", "Keep them").on_press(keep))
                 .into_any_element(),
-            bring,
         ])
     }
 
-    /// What another browser has, as long as it could still be brought.
-    pub(super) fn bring_offer(&self, cx: &Context<Self>) -> AnyElement {
-        Offer::new(
-            "offer-bring",
-            "Bring what you have",
-            "From the browser you used before",
-            "",
-        )
-        .lead(
-            Glyph::new(Sign::Download)
-                .size(size::icon_m())
-                .color(cx.look().ink.secondary),
-        )
-        .on_press(act(cx, |s, _, cx| s.show_bringing(cx)))
-        .into_any_element()
+    /// The other browsers on this computer with their icons. It is asked once,
+    /// and only for whom there is still something to import.
+    fn browsers(&mut self, cx: &mut Context<Self>) -> Vec<Known> {
+        if self.store.link.private {
+            return Vec::new();
+        }
+        // Scenes and checks never look into this computer.
+        if !std::mem::replace(&mut self.everyday.asked_browsers, true) && !cfg!(test) {
+            self.browse_then(
+                Ask::Bookmarks(BookmarkAsk::Discover),
+                |s, _, cx| s.read_app_icons(cx),
+                cx,
+            );
+        }
+        let known = self.everyday.browsers.iter();
+        let mut known: Vec<Known> = known
+            .map(|(browser, mark)| (browser.name(), mark.clone()))
+            .collect();
+        known.sort_by_key(|(name, _)| *name);
+        known.truncate(folder::OUT);
+        known
+    }
+
+    fn import_offer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let browsers = self.browsers(cx);
+        let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
+        let about = match browsers.is_empty() {
+            true => "Bookmarks, history and passwords".into(),
+            false => from(&browsers),
+        };
+        Offer::new("offer-import", "Import from another browser", about, "")
+            .marks(marks.collect())
+            .raised()
+            .on_press(act(cx, |s, _, cx| s.show_bringing(cx)))
+            .into_any_element()
     }
 
     fn keep_week(&mut self, pages: Vec<CameBack>, cx: &mut Context<Self>) {
@@ -195,49 +258,28 @@ impl Shell {
     }
 
     /// What could stand in Home while there is no workspace: one for what
-    /// they are at today, or else a place to begin one.
+    /// they are at today, or on the first day what they had before.
     pub(in crate::shell) fn offered_places(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let places = &self.store.state.places;
         if self.store.link.private || places.active.iter().any(|row| row.day.is_none()) {
             return Vec::new();
         }
-        let look = cx.look();
-        let sign = |sign| {
-            Glyph::new(sign)
-                .size(size::icon_m())
-                .color(look.ink.secondary)
-        };
-        let mut out = Vec::new();
+        let first = places.days.is_empty();
         let largest = self.is_today().then(|| self.largest_subject()).flatten();
-        match largest {
-            Some((name, cards)) => {
-                let about = format!("{} pages today. Give it its own workspace.", cards.len());
-                let called = name.to_string();
-                out.push(
-                    Offer::new("offer-subject", name, about, "")
-                        .lead(sign(Sign::Canvas))
-                        .on_press(act(cx, move |s, w, cx| {
-                            s.subject_to_workspace(called.clone(), cards.clone(), w, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
-            None => out.push(
-                Offer::new(
-                    "offer-workspace",
-                    "New workspace",
-                    "For a trip, a purchase or a project",
-                    "",
-                )
-                .lead(sign(Sign::Add))
-                .on_press(act(cx, |s, w, cx| s.create_workspace(w, cx)))
-                .into_any_element(),
-            ),
+        if let Some((name, cards)) = largest {
+            let about = format!("{} pages today", cards.len());
+            let called = name.to_string();
+            let offer = Offer::new("offer-subject", name, about, "Make it a workspace")
+                .raised()
+                .on_press(act(cx, move |s, w, cx| {
+                    s.subject_to_workspace(called.clone(), cards.clone(), w, cx)
+                }));
+            return vec![offer.into_any_element()];
         }
-        if places.days.is_empty() {
-            out.push(self.bring_offer(cx));
+        match first {
+            true => vec![self.import_offer(cx)],
+            false => Vec::new(),
         }
-        out
     }
 
     fn subject_to_workspace(
@@ -250,6 +292,37 @@ impl Shell {
         let space = self.store.state.places.space;
         let to = Destination::New { space, name };
         self.enqueue(m::Ask::Edit(Intent::Move { cards, to }));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// Two other browsers with icons drawn here: a picture never looks into
+    /// this computer.
+    pub(in crate::shell) fn picture_browsers(&mut self, cx: &mut Context<Self>) {
+        use zephium_host::bookmarks::Browser;
+        let icon = |inner: [u8; 3], outer: [u8; 3]| {
+            let side = 96u32;
+            let pixels = image::RgbaImage::from_fn(side, side, |x, y| {
+                let at = |n: u32| n as f32 + 0.5 - side as f32 / 2.;
+                let away = at(x).hypot(at(y));
+                let [r, g, b] = if away < 17. {
+                    inner
+                } else if away < 22. {
+                    [250; 3]
+                } else {
+                    outer
+                };
+                image::Rgba([b, g, r, ((46. - away).clamp(0., 1.) * 255.) as u8])
+            });
+            Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+        };
+        self.everyday.browsers = [
+            (Browser::Chrome, icon([66, 133, 244], [52, 168, 83])),
+            (Browser::Safari, icon([230, 72, 60], [40, 150, 240])),
+        ]
+        .into();
         cx.notify();
     }
 }

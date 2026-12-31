@@ -32,7 +32,7 @@ impl Launcher {
                 let words = answer.map_or("See it".into(), |answer| answer.0);
                 asks.map(|asks| format!("{asks} {words}").into())
             }
-            At::Begin(0) => Some("Bring in your browser".into()),
+            At::Begin(0) => Some("Import from another browser".into()),
             At::Begin(_) => Some("Write a note".into()),
             At::Next(i) if self.next_thing(i).is_none() => match self.next.get(i) {
                 Some(super::first::Next::Waits(other)) => {

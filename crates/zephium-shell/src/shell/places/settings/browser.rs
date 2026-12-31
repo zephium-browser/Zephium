@@ -355,7 +355,7 @@ impl Shell {
                     "import-browser",
                     "Import from Zephium 1.0 or another browser",
                 )
-                .about("You choose what to bring over.")
+                .about("You choose what to import.")
                 .control(
                     Button::new("bring-settings", "Import…")
                         .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
