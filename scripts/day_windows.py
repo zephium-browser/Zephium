@@ -7,7 +7,9 @@ import math
 from pathlib import Path
 import re
 import runpy
+import secrets
 import subprocess
+import threading
 import time
 
 import pages_windows as win
@@ -25,6 +27,9 @@ STRIP = ("WEBVIEW2_",)
 KINDS = ("shell", "browser", "renderer", "gpu", "utility", "crashpad")
 NOTES = (
     "Windows job members. Working sets can share pages. Memory is in bytes.",
+    "Frame counts intervals within each movement. Draw counts window draws. "
+    "refresh_hz is the display mode at the start of motion, if known.",
+    "Scroll and zoom samples count frame callbacks. Missing counts callbacks with either live page absent.",
     "Windows can retry suspension after 30 s. The tray uses the check launcher.",
     "no-cut omits the native page mask for the field. The window drawing and input stay intact.",
     "opaque removes the system backdrop. Comparisons check its state before and after motion.",
@@ -39,10 +44,160 @@ NOTES = (
 def options(parser):
     parser.add_argument("--no-cut", action="store_true", help="also omit the native field mask")
     parser.add_argument("--no-acrylic", action="store_true", help="also use an opaque window")
+    parser.add_argument("--beside-search", action="store_true",
+                        help="check page input beside a search once, without measuring the day")
 
 
 def variants(args):
     return ["normal"] + (["no-cut"] if args.no_cut else []) + (["opaque"] if args.no_acrylic else [])
+
+
+class Mouse(c.Structure):
+    _fields_ = [("x", w.LONG), ("y", w.LONG), ("data", w.DWORD), ("flags", w.DWORD),
+                ("time", w.DWORD), ("extra", c.c_size_t)]
+
+
+class Key(c.Structure):
+    _fields_ = [("code", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                ("time", w.DWORD), ("extra", c.c_size_t)]
+
+
+class Action(c.Union):
+    _fields_ = [("mouse", Mouse), ("key", Key)]
+
+
+class Input(c.Structure):
+    _fields_ = [("kind", w.DWORD), ("action", Action)]
+
+
+send_input = win.bind(win.user.SendInput, w.UINT, w.UINT, c.POINTER(Input), c.c_int)
+key_state = win.bind(win.user.GetAsyncKeyState, c.c_short, c.c_int)
+keyboard = win.bind(win.user.GetKeyboardLayout, w.HANDLE, w.DWORD)
+letter_key = win.bind(win.user.VkKeyScanExW, c.c_short, w.WCHAR, w.HANDLE)
+scan_code = win.bind(win.user.MapVirtualKeyExW, w.UINT, w.UINT, w.UINT, w.HANDLE)
+to_screen = win.bind(win.user.ClientToScreen, w.BOOL, w.HWND, c.POINTER(w.POINT))
+client_rect = win.bind(win.user.GetClientRect, w.BOOL, w.HWND, c.POINTER(w.RECT))
+under = win.bind(win.user.WindowFromPoint, w.HWND, w.POINT)
+ancestor = win.bind(win.user.GetAncestor, w.HWND, w.HWND, w.UINT)
+cursor = win.bind(win.user.GetCursorPos, w.BOOL, c.POINTER(w.POINT))
+metric = win.bind(win.user.GetSystemMetrics, c.c_int, c.c_int)
+thread_dpi = win.bind(win.user.SetThreadDpiAwarenessContext, w.HANDLE, w.HANDLE)
+
+
+class Beside:
+    def __init__(self):
+        self.token = secrets.token_hex(16)
+        self.events = {name: threading.Event() for name in ("link", "field", "coast")}
+        self.expected = None
+        self.lock = threading.Lock()
+
+    def page(self):
+        return b"""<!doctype html><meta charset=utf-8><title>Loading</title>
+<style>
+body { margin:0; display:flex; align-items:center; height:100vh }
+a,input { width:46%; margin:2%; height:42vh; box-sizing:border-box; font:22px system-ui }
+a { display:grid; place-items:center }
+</style>
+<a href="#shore">Shore walks</a><input aria-label="Place" autocomplete="off">
+<script>
+const field = document.querySelector("input");
+function report(value) {
+    fetch("/input", {method:"POST", body:"TOKEN:" + value});
+}
+document.querySelector("a").onclick = e => {
+    e.preventDefault();
+    if (e.isTrusted && e.button === 0 && e.detail > 0) report("link");
+};
+field.onclick = e => {
+    if (e.isTrusted && e.button === 0 && e.detail > 0 && document.activeElement === field)
+        report("field");
+};
+field.oninput = e => {
+    if (e.isTrusted && e.inputType === "insertText" &&
+        document.activeElement === field && field.value === "coast")
+        report(field.value);
+};
+onload = () => document.title = "Ready 0";
+</script>""".replace(b"TOKEN", self.token.encode())
+
+    def receive(self, body):
+        with self.lock:
+            name = self.expected
+            if not name or body != f"{self.token}:{name}".encode():
+                return False
+            self.expected = None
+            self.events[name].set()
+            return True
+
+    def run(self, day):
+        day.stage = "local search"
+        day.step("search")
+        day.stage = "page beside search"
+        day.step("beside")
+        job = day.job
+        hwnd = job.window(True)
+        job.input_window = hwnd
+
+        def send(*inputs, point=None):
+            batch = (Input * len(inputs))(*inputs)
+            day.check()
+            require(job.window(True) == hwnd and job.tracking, "workspace changed")
+            if point is not None:
+                at = w.POINT()
+                require(cursor(c.byref(at)) and (at.x, at.y) == (point.x, point.y)
+                        and ancestor(under(at), 2) == hwnd, "cursor missed workspace")
+            require(not any(key_state(k) & 0x8000 for k in (1, 2, 4, 5, 6, 16, 17, 18, 91, 92)),
+                    "button or modifier held")
+            require(win.foreground() == hwnd, "workspace not in front")
+            require(send_input(len(batch), batch, c.sizeof(Input)) == len(batch), "input incomplete")
+
+        def click(x, y):
+            area, point = w.RECT(), w.POINT(x, y)
+            require(client_rect(hwnd, c.byref(area)) and 0 <= x < area.right and 0 <= y < area.bottom
+                    and to_screen(hwnd, c.byref(point)), "point outside workspace")
+            require(ancestor(under(point), 2) == hwnd, "page covered")
+            # Absolute input spans the whole virtual desktop.
+            def absolute(value, offset, length):
+                require(0 <= value - offset < length, "point outside desktop")
+                return int((value - offset + 0.5) * 65536 / length)
+
+            dx = absolute(point.x, metric(76), metric(78))
+            dy = absolute(point.y, metric(77), metric(79))
+            send(Input(0, Action(mouse=Mouse(dx, dy, 0, 0xc001))))
+            send(Input(0, Action(mouse=Mouse(flags=2))), Input(0, Action(mouse=Mouse(flags=4))),
+                 point=point)
+
+        previous = thread_dpi(-4)
+        require(previous, "physical client coordinates unavailable")
+        try:
+            for name, receipt in self.events.items():
+                targets = day.step("targets")
+                require(targets.get("window") == hwnd, "different target window")
+                day.action = name
+                with self.lock:
+                    self.expected = name
+                if name == "coast":
+                    layout = keyboard(win.owner(hwnd, None))
+                    require(layout, "keyboard layout unavailable")
+                    for letter in name:
+                        code = letter_key(letter, layout)
+                        require(0 < code < 256, "letter needs a different keyboard layout")
+                        scan = scan_code(code, 0, layout)
+                        require(scan and not key_state(code) & 0x8000, "letter key unavailable")
+                        send(Input(1, Action(key=Key(code, scan, 0))),
+                             Input(1, Action(key=Key(code, scan, 2))))
+                else:
+                    click(*targets[name])
+                end = time.monotonic() + 5
+                while not receipt.wait(0.025):
+                    day.check()
+                    if time.monotonic() >= end:
+                        state = " ".join(f"{key}={e.is_set()}" for key, e in self.events.items())
+                        raise Failure(f"page report missing: {state}")
+            day.step("targets")
+        finally:
+            job.input_window = None
+            thread_dpi(previous)
 
 
 def gui_count(handle, kind):
@@ -266,6 +421,7 @@ class Job:
         self.app, self.tree = app, tree
         self.roles = {}
         self.tracking = False
+        self.input_window = None
         self.windowless = False
         self.other = None
         self.lost = False
@@ -282,6 +438,9 @@ class Job:
 
     def observe(self, hwnd):
         if not (self.tracking or self.windowless):
+            return
+        if self.input_window is not None and hwnd != self.input_window:
+            self.lost = True
             return
         pid = w.DWORD()
         if hwnd and win.owner(hwnd, c.byref(pid)) and self.tree.identity(pid.value):
@@ -313,7 +472,7 @@ class Job:
     def window(self, visible):
         rows = [h for h, _, name, shown in window_rows(self.app.pid)
                 if shown and name == "GpuiFast::Window"]
-        require(len(rows) == int(visible), "unexpected workspace windows")
+        require(len(rows) == int(visible), f"windows={len(rows)} expected={int(visible)}")
         return rows[0] if visible else None
 
     def backdrop(self, variant):
@@ -323,10 +482,14 @@ class Job:
                 "Acrylic state not confirmed")
 
     def verify_motion(self, result, variant, variants):
+        for phase in ("scroll", "zoom"):
+            samples = result.get(f"{phase}_samples", 0)
+            missing = result.get(f"{phase}_missing")
+            require(samples > 0 and missing == 0, f"{phase}: samples={samples} missing={missing}")
         if len(variants) > 1:
             self.backdrop(variant)
         if "no-cut" in variants:
-            require(result.get("field_intersections", 0) > 0, "field mask not exercised")
+            require(result.get("field_intersections", 0) > 0, "field mask: intersections=0")
 
     def members(self):
         self.tree.refresh()
@@ -404,5 +567,9 @@ def launch(command, env):
             terminate(tree.job, 1)
             if app.poll() is None:
                 app.kill()
-            app.wait(timeout=5)
-            app.stdin.close()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                raise Failure("job cleanup: exited=false seconds=5") from None
+            finally:
+                app.stdin.close()

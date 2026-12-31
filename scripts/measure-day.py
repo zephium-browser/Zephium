@@ -69,7 +69,13 @@ setInterval(() => document.body.style.paddingLeft = (tick % 20) + "px", 750);
 def page(n):
     kind = n % 5
     content = (body, PICTURES, ANIMATION, TIMERS, body)[kind] if n < 38 else VIDEO
-    if n < 38 and kind not in (2, 3):
+    if sys.platform == "win32" and n < 38 and kind == 1:
+        content += """<script>onload = () => {
+            const count = [...document.images].filter(img => img.naturalWidth).length;
+            if (document.images.length === 60 && count === 60) ready();
+            else document.title = "Pictures " + count;
+        }</script>"""
+    elif n < 38 and kind not in (2, 3):
         content += """<script>onload = () => {
             if ([...document.images].every(img => img.naturalWidth)) ready();
         }</script>"""
@@ -90,12 +96,18 @@ def search(origin, query):
 
 
 class Site(http.server.ThreadingHTTPServer):
-    def __init__(self):
+    if sys.platform == "win32":
+        request_queue_size = max(24, http.server.ThreadingHTTPServer.request_queue_size)
+
+    def __init__(self, beside=None):
+        self.beside = beside
+        self.rejected = 0
         self.slots = threading.BoundedSemaphore(24)
         super().__init__(("127.0.0.1", 0), Local)
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
+            self.rejected += 1
             return self.shutdown_request(request)
         try:
             super().process_request(request, address)
@@ -117,6 +129,9 @@ class Site(http.server.ThreadingHTTPServer):
 
 class Local(http.server.BaseHTTPRequestHandler):
     timeout = 5
+    if sys.platform == "win32":
+        # Reuse connections for the sixty pictures on a page.
+        protocol_version = "HTTP/1.1"
 
     def log_message(self, *_):
         pass
@@ -126,14 +141,24 @@ class Local(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                         "style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; frame-ancestors 'none'")
+        policy = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                  "img-src 'self'; media-src 'self'; frame-ancestors 'none'")
+        if self.server.beside and self.path == "/page/0":
+            policy += "; connect-src 'self'"
+        self.send_header("Content-Security-Policy", policy)
+        if sys.platform == "win32" and mime != "image/svg+xml":
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length", "0"))
+            if self.path == "/input" and self.server.beside:
+                if (self.headers.get("Origin") != self.server.origin or not 0 < size <= 64
+                        or not self.server.beside.receive(self.rfile.read(size))):
+                    return self.send_error(400)
+                return self.reply("text/plain", b"")
             if self.path != "/v1/search" or not 0 < size <= 8192:
                 return self.send_error(400)
             query = json.loads(self.rfile.read(size))["query"]
@@ -144,7 +169,9 @@ class Local(http.server.BaseHTTPRequestHandler):
         return self.reply("text/event-stream", search(self.server.origin, query))
 
     def do_GET(self):
-        if self.path == "/motion.mp4":
+        if self.server.beside and self.path == "/page/0":
+            return self.reply("text/html; charset=utf-8", self.server.beside.page())
+        if self.path == "/motion.mp4" and not self.server.beside:
             return self.video()
         if match := re.fullmatch(r"/page/([0-9]{1,2})", self.path):
             if (n := int(match[1])) <= 38:
@@ -172,6 +199,8 @@ class Local(http.server.BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Type", "video/mp4")
         self.send_header("Content-Length", str(end - start + 1))
+        if sys.platform == "win32":
+            self.send_header("Connection", "close")
         if requested:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -186,10 +215,11 @@ class Local(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
-def local_site(folder, platform):
+def local_site(folder, platform, beside=None):
     movie = folder / "motion.mp4"
-    runpy.run_path(str(MOVIE))["write_movie"](movie)
-    with Site() as site:
+    if not beside:
+        runpy.run_path(str(MOVIE))["write_movie"](movie)
+    with Site(beside) as site:
         site.failed = threading.Event()
         site.movie = movie
         site.origin = f"http://127.0.0.1:{site.server_port}"
@@ -203,11 +233,13 @@ def local_site(folder, platform):
         thread = threading.Thread(target=site.serve_forever, daemon=True)
         thread.start()
         try:
-            yield env
+            yield env, site
             require(not site.failed.is_set(), "local site failed")
         finally:
             site.shutdown()
             thread.join(3)
+            if sys.platform == "win32" and thread.is_alive():
+                raise Failure(f"site: stopped=false rejected={site.rejected}")
 
 
 class Mac:
@@ -325,6 +357,7 @@ class Day:
         self.events = queue.Queue(8)
         self.failed = threading.Event()
         self.reason = ""
+        self.waiting = ""
         self.clean = threading.Event()
         self.data = {}
         self.processes = {}
@@ -343,15 +376,35 @@ class Day:
                 line = raw.rstrip()
                 if line.startswith((b"FAIL ", b"Browser shutdown incomplete", b"page not shown:")) \
                         or b"panicked at" in line:
-                    self.reason = self.reason or line.decode("utf-8", "replace")[:300]
+                    if sys.platform == "win32":
+                        reason = "window failure"
+                        if line.startswith(b"FAIL day "):
+                            reason = self.diagnostic(line)
+                        elif line.startswith(b"page not shown:"):
+                            reason = "page not shown"
+                        elif b"panicked at" in line:
+                            reason = "window panic"
+                    else:
+                        reason = line.decode("utf-8", "replace")[:300]
+                    self.reason = self.reason or reason
                     self.failed.set()
+                if sys.platform == "win32" and line.startswith(b"WAIT day "):
+                    self.waiting = self.diagnostic(line)
                 if line == b"PASS clean quit":
                     self.clean.set()
                 if line.startswith(b"DAY "):
                     try:
                         self.events.put_nowait(line[4:])
                     except queue.Full:
+                        self.reason = self.reason or "reply queue full"
                         self.failed.set()
+
+    @staticmethod
+    def diagnostic(line):
+        if (re.fullmatch(rb"[\w =.,:()\[\]?/><+-]{1,768}", line)
+                and not re.search(rb"://|\d+\.\d+\.\d+\.\d+|[A-Za-z]:/", line)):
+            return line.decode("ascii")
+        return "window failure"
 
     def check(self):
         require(not self.failed.is_set(), "window check failed: " + self.reason)
@@ -360,6 +413,7 @@ class Day:
 
     def send(self, word):
         self.action = word
+        self.waiting = ""
         self.check()
         self.app.stdin.write((word + "\n").encode())
         self.app.stdin.flush()
@@ -378,6 +432,9 @@ class Day:
                 except queue.Empty:
                     pass
             if CLOCK() >= end:
+                if word and sys.platform == "win32":
+                    raise Failure(f"{word}: reply=false seconds={seconds} queued={self.events.qsize()} "
+                                  f"reader={self.reader.is_alive()} running={self.app.poll() is None} {self.waiting}")
                 require(word is None, "timed out waiting for " + (word or ""))
                 return
             if interval and CLOCK() >= next_tick and end - CLOCK() > 0.25:
@@ -401,7 +458,10 @@ class Day:
             if now - history[0][0] >= 5 and 100 * (max(values) - min(values)) < min(values):
                 return
             self.wait(0.5)
-        raise Failure("memory did not settle")
+        if sys.platform != "win32":
+            raise Failure("memory did not settle")
+        raise Failure(f"memory did not settle: samples={len(values)} span={now - history[0][0]:.2f}s "
+                      f"low={min(values)} high={max(values)} limit=1%")
 
     def record(self, prefix, sample):
         groups, rows = sample
@@ -420,8 +480,10 @@ class Day:
         state = self.step("state") if cards is not None else {}
         renderers = state.pop("renderers", [])
         if cards is not None:
-            require(state.get("cards_here") == cards, "workspace page count")
-            require(live is None or state.get("presented") == live, "live page count")
+            require(state.get("cards_here") == cards, "workspace page count" if sys.platform != "win32"
+                    else f"cards={state.get('cards_here')} expected={cards}")
+            require(live is None or state.get("presented") == live, "live page count" if sys.platform != "win32"
+                    else f"presented={state.get('presented')} expected={live} resident={state.get('resident')}")
         for key, value in state.items():
             self.data[f"{name}/pages/{key}"] = value
         self.record(name, self.job.snapshot(renderers))
@@ -454,8 +516,10 @@ class Day:
                 require(result[name]["count"] > 0, "empty frame sample")
                 for metric, value in result[name].items():
                     self.data[f"d/{variant}/{name}/{metric}"] = value
-            if "field_intersections" in result:
-                self.data[f"d/{variant}/moving/field_intersections"] = result["field_intersections"]
+            for key in ("refresh_hz", "field_intersections", "scroll_samples", "scroll_missing",
+                        "zoom_samples", "zoom_missing"):
+                if key in result:
+                    self.data[f"d/{variant}/moving/{key}"] = result[key]
             self.point(f"d/{variant}/end", 8, 2)
         self.step("restore")
         for variant in set(order) - {"normal"}:
@@ -518,17 +582,36 @@ class Day:
         self.job.window(True)
         self.settled()
         self.point("h.reopened", 30)
+        self.quit()
+        return dict(order=order, values=self.data, processes=self.processes)
+
+    def quit(self):
         self.stage = "quit"
         self.job.front(False)
         self.send("quit")
         self.app.stdin.close()
-        require(self.app.wait(timeout=45) == 0, "nonzero exit")
+        try:
+            status = self.app.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            if sys.platform != "win32":
+                raise
+            raise Failure(f"quit: exited=false clean={self.clean.is_set()} queued={self.events.qsize()}") from None
+        require(status == 0, f"exit={status}" if sys.platform == "win32" else "nonzero exit")
         survivors = self.job.survivors()
         self.reader.join(2)
-        require(self.clean.is_set() and not self.failed.is_set(), "missing clean quit")
-        require(self.events.get(timeout=1) == b"quit", "missing quit receipt")
+        if sys.platform == "win32":
+            require(not self.reader.is_alive(), f"quit: reader=true clean={self.clean.is_set()} "
+                    f"queued={self.events.qsize()} survivors={survivors}")
+            require(self.clean.is_set() and not self.failed.is_set(),
+                    f"quit: clean={self.clean.is_set()} failed={self.failed.is_set()} {self.reason}")
+            try:
+                require(self.events.get(timeout=1) == b"quit", "unexpected quit receipt")
+            except queue.Empty:
+                raise Failure(f"quit: receipt=false reader={self.reader.is_alive()} survivors={survivors}") from None
+        else:
+            require(self.clean.is_set() and not self.failed.is_set(), "missing clean quit")
+            require(self.events.get(timeout=1) == b"quit", "missing quit receipt")
         self.data["i.quit/tree/alive_after_10s"] = survivors
-        return dict(order=order, values=self.data, processes=self.processes)
 
 
 def number(value):
@@ -599,6 +682,9 @@ def main():
         import day_windows as platform
     platform.options(parser)
     args = parser.parse_args()
+    beside = getattr(args, "beside_search", False)
+    if beside and (args.compare or args.no_cut or args.no_acrylic):
+        parser.error("--beside-search is a separate walk")
     if args.compare:
         compare(*args.compare)
         return 0
@@ -610,7 +696,10 @@ def main():
     require(binary.is_file() and binary.resolve() == binary, "build the checkout app first")
     args.out.mkdir(parents=True, exist_ok=True)
     table_path, json_path = args.out / "day.tsv", args.out / "day.json"
-    require(not table_path.exists() and not json_path.exists(), "choose a fresh output folder")
+    if beside:
+        args.repeat = 1
+        json_path = args.out / "beside-search.json"
+    require((beside or not table_path.exists()) and not json_path.exists(), "choose a fresh output folder")
     order = platform.variants(args)
     offset = secrets.randbelow(len(order))
     runs = []
@@ -618,17 +707,32 @@ def main():
         cycle = (i + offset) % len(order)
         sequence = order[cycle:] + order[:cycle]
         day = None
+        site = None
         print(f"Run {i + 1} of {args.repeat}. Keep the window in front.", flush=True)
         try:
-            with temporary_profile("zd-") as folder, local_site(folder, platform) as env:
+            walk = platform.Beside() if beside else None
+            with temporary_profile("zd-") as folder, local_site(folder, platform, walk) as (env, site):
                 with platform.launch([binary, "--temporary", "--check-app"], env) as job:
                     day = Day(job)
-                    result = day.run(sequence, args.rest)
+                    if beside:
+                        day.wait(155, word="ready")
+                        job.front(True)
+                        walk.run(day)
+                        day.quit()
+                    else:
+                        result = day.run(sequence, args.rest)
+            if beside:
+                with json_path.open("x", encoding="utf-8") as file:
+                    json.dump(dict(valid=True, link=True, field=True, word="coast"), file)
+                print("PASS beside search. The page reported the link and the word.")
+                return 0
             runs.append(result)
         except (Exception, KeyboardInterrupt) as exc:
             stage = f"{day.stage} ({day.action})" if day else "launch"
             reason = str(exc) if isinstance(exc, Failure) else type(exc).__name__
             message = f"INVALID. NOT DONE at {stage}. {reason}"
+            if sys.platform == "win32" and site is not None:
+                message += f" site_failed={site.failed.is_set()} rejected={site.rejected}"
             print(message, file=sys.stderr)
             with json_path.open("x", encoding="utf-8") as file:
                 json.dump(dict(format=1, valid=False, failure=message), file)
