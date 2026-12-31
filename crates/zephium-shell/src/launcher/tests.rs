@@ -37,6 +37,36 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     assert!(!cx.update(|cx| computer.read_again(cx)).await);
 }
 
+/// The caret is as high as the words from the first frame on: not lower until
+/// it blinks, nor another size once the rest of the window measures itself.
+#[test]
+fn the_caret_keeps_its_height() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    let caret = |shots: &mut Shots| {
+        let input = shots.launcher.clone();
+        shots.cx.update(|cx| {
+            let input = input.read(cx).input.read(cx);
+            let at = input.prepaint_caret_geometry().expect("it is typed in");
+            let at = at.cursor_bounds();
+            (at.top(), at.size.height)
+        })
+    };
+    tick(&mut shots)?;
+    let first = caret(&mut shots);
+    let line = zephium_ui::tokens::text::typed();
+    assert!(first.1 > line.size && first.1 < line.line);
+    shots.cx.update(|cx| {
+        zephium_ui::theme::set_caret_live(true, cx);
+        gpui_component::Theme::update(cx, |theme| theme.font_size = gpui::px(16.));
+    });
+    shots.press("c")?;
+    for _ in 0..150 {
+        tick(&mut shots)?;
+        assert_eq!(caret(&mut shots), first);
+    }
+    Ok(())
+}
+
 /// The line and where the piece begins stay, whatever is typed and found. The
 /// lower edge goes down when something needs the room, and comes up only when
 /// the hands rest.

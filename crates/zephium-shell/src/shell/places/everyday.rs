@@ -468,5 +468,6 @@ pub(super) fn row_editor(input: &Entity<InputState>, name: &'static str) -> Inpu
         .py_0()
         .h(text::body().line)
         .text_size(text::body().size)
+        .line_height(text::body().line)
         .aria_label(name)
 }

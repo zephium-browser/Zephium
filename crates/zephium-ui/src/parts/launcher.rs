@@ -344,6 +344,7 @@ impl RenderOnce for Line {
                                 .py_0()
                                 .h(text::typed().line)
                                 .text_size(text::typed().size)
+                                .line_height(text::typed().line)
                                 .aria_label(self.hint),
                         ),
                     ),

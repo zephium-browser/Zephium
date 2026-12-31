@@ -673,6 +673,7 @@ fn film() -> anyhow::Result<()> {
     let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
     // A dot rests.
     let films = [
+        ("caret", ". c . . h . . ."),
         (
             "word",
             ". c h o r u s . backspace backspace backspace . escape .",
@@ -702,6 +703,7 @@ fn film() -> anyhow::Result<()> {
                 continue;
             }
             let own = dir.join(format!("{word}-{film}"));
+            let blinks = film == "caret";
             std::fs::create_dir(&own)?;
             let clips = desk.clone();
             let made = Made::new(&desk, false, false);
@@ -709,7 +711,7 @@ fn film() -> anyhow::Result<()> {
             let mut shots = staged(look, made, own, "f".into(), move |cx| {
                 made::clips(&clips, true, cx);
                 // Its blinking isn't what is counted.
-                zephium_ui::theme::set_caret_live(false, cx);
+                zephium_ui::theme::set_caret_live(blinks, cx);
             })?;
             let (mut n, mut drawn, mut last) = (0, 0, None);
             for key in keys.split(' ') {
