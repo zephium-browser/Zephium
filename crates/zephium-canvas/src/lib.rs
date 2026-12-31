@@ -7,9 +7,11 @@ mod images;
 mod input;
 mod paint;
 mod stands;
+mod swipe;
 mod thumbnail;
 mod travel;
 pub use stands::{Front, Seen, Standing, Stands, Weight, Wished};
+pub use swipe::Reach;
 pub use thumbnail::thumbnail;
 
 use gpui::{
@@ -186,6 +188,10 @@ pub enum Intent {
     },
     /// Escape: back out of whatever is open.
     Back,
+    /// A swipe went far enough past an end: to the day before, or the one after.
+    Turn {
+        before: bool,
+    },
     /// A travel finished, inside `entered` or back on the canvas.
     Arrived {
         entered: Option<Id>,
@@ -283,6 +289,8 @@ pub struct Canvas {
     page_press: Option<(Id, Point, f32)>,
     /// Fingers are still on the pad for a gesture the canvas took.
     fingers: bool,
+    reach: Option<Reach>,
+    swipe: Option<swipe::Swipe>,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -358,6 +366,8 @@ impl Canvas {
             first_press: None,
             page_press: None,
             fingers: false,
+            reach: None,
+            swipe: None,
             space: false,
             hand: false,
             over: None,
@@ -739,6 +749,7 @@ impl Canvas {
 
     pub fn manipulating(&self) -> bool {
         self.settle.is_some()
+            || self.pushing()
             || self
                 .gesture
                 .as_ref()

@@ -2050,6 +2050,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match intent {
+            // Nothing follows past the ends of a canvas yet.
+            CanvasIntent::Turn { .. } => {}
             CanvasIntent::Place(edits) => {
                 let moves: Vec<_> = edits
                     .iter()
