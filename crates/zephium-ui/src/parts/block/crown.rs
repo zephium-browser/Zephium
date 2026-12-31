@@ -34,8 +34,9 @@ impl Crown {
     fn size(&self, cx: &App) -> (Step, usize) {
         let mut large = text::large();
         large.weight = text::display().weight;
-        let whole = |step: Step, most: usize| fit(&self.says, step, self.room(), most, cx);
-        let most = match whole(text::display(), 2) == self.says {
+        let seen = fit(&self.says, text::display(), self.room(), 2, cx);
+        let whole = seen.split_whitespace().eq(self.says.split_whitespace());
+        let most = match whole {
             true => (text::display(), 2),
             false => (large, 3),
         };

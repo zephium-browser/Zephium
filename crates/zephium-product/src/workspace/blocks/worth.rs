@@ -11,6 +11,13 @@ const HOW: usize = 200;
 /// What a price is for, beside it.
 const PER: usize = 28;
 
+/// What a thing is called without its colour, its size or where it is sold.
+fn plain_name(name: &str) -> String {
+    let ends = [" — ", " – ", " - ", " (", ", ", " / "];
+    let end = ends.iter().filter_map(|e| name.find(e)).min();
+    key(&name[..end.unwrap_or(name.len())])
+}
+
 /// A time of the day, and not what somebody says about one.
 fn clock(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -113,6 +120,12 @@ impl Made {
                 let per = choose.per.split([',', ';', '(', '—']).next();
                 choose.per = per.unwrap_or_default().trim().to_owned();
                 short(&mut choose.per, PER);
+                // The same thing in another colour is no other choice.
+                let kinds = choose.items.iter().map(|i| plain_name(&i.name));
+                let kinds: std::collections::HashSet<_> = kinds.collect();
+                if kinds.len() < choose.items.len() {
+                    return Err("Two of them are the same thing. Give them others they could take instead, that differ in what matters to them; if only one is right, put it up alone as a thing.".into());
+                }
             }
             What::Works(works) => {
                 short(&mut works.example, HOW);

@@ -82,7 +82,8 @@ impl Choice {
         let room = wide - 2. * IN;
         let corner = s.of(radius::card());
         let is_taken = at == self.taken;
-        let bare = pick.picture.is_none();
+        // The place stays as large where none could be had.
+        let bare = matches!(pick.picture, Still::None | Still::Away);
         let picture = match bare {
             true => named(&pick.name, &pick.of, wide - 2. * EDGE, look, s, cx).into_any_element(),
             false => Pane {

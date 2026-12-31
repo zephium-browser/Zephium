@@ -245,6 +245,9 @@ fn a_sum_follows_what_is_chosen_and_a_ticket_has_a_clock() {
     let stay = json!({"id":"stay","title":"The room","items":[
         {"id":"inn","name":"The Inn","price":"€80"},{"id":"mill","name":"The Mill","price":"€60"}]});
     let stay = call("choose", stay).unwrap();
+    let twice = json!({"id":"phone","title":"The phone","items":[
+        {"name":"One 5 — black","price":"€80"},{"name":"One 5 (silver)","price":"€81"}]});
+    assert!(call("choose", twice).unwrap_err().contains("same thing"));
     let costs = json!({"id":"all","items":[
         {"name":"The Inn, 2 nights","price":"= inn.price * 2"},{"name":"Food","price":"€40"}]});
     let mut costs = call("costs", costs).unwrap();
