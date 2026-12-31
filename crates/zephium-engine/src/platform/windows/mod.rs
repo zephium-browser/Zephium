@@ -91,6 +91,8 @@ pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;
 mod refused_frames;
+#[cfg(all(debug_assertions, feature = "measure"))]
+pub(crate) use page_memory::sample_renderer_data;
 pub(crate) use page_memory::{main_frame_id, sample_renderers};
 #[cfg(feature = "agentic-browser")]
 #[allow(dead_code)]

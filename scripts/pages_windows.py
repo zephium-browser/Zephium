@@ -74,10 +74,12 @@ class Tree:
         self.pinned = {}
         self.browser_seen = False
 
-    def identity(self, pid):
+    def identity(self, pid, *, listing=False):
         if pid in self.pinned:
             process, birth = self.pinned[pid]
-            if wait(process, 0) == 258:
+            status = wait(process, 0)
+            require(status in (0, 258), "process wait")
+            if status == 258:
                 return pid, birth
         if pid not in self.members():
             return None
@@ -93,9 +95,12 @@ class Tree:
             birth = stamp[0].dwHighDateTime << 32 | stamp[0].dwLowDateTime
             path = c.create_unicode_buffer(32768)
             size = dword(len(path))
-            # Windows keeps no name for a process that ends right here. It still counts.
-            named = image_name(process, 0, path, c.byref(size))
-            require(named or wait(process, 0) == 0, "process identity")
+            # The image name can disappear just before the handle signals exit.
+            if not image_name(process, 0, path, c.byref(size)):
+                error = c.get_last_error()
+                status = wait(process, 250)
+                require(listing and status == 0, f"process identity error={error} wait={status}")
+                return None
             self.browser_seen |= path.value.lower().endswith("\\msedgewebview2.exe")
             require(len(self.pinned) < 256, "process limit")
             self.stack.callback(close, process)
@@ -118,7 +123,7 @@ class Tree:
 
     def refresh(self):
         for pid in self.members():
-            require(self.identity(pid) or pid not in self.members(), "unverified process")
+            require(self.identity(pid, listing=True) or pid not in self.members(), "unverified process")
 
     def empty(self):
         self.refresh()

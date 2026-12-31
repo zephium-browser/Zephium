@@ -616,6 +616,93 @@ pub(crate) fn surface_busy() -> bool {
     HOST.with(|host| host.try_borrow_mut().is_err())
 }
 
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+impl crate::WebviewEngine {
+    pub fn measured_resources(&self) -> Option<(usize, usize, bool)> {
+        HOST.with(|slot| {
+            let host = slot.try_borrow().ok()?;
+            let host = host.as_ref()?;
+            Some((
+                host.views.len(),
+                host.environments.len(),
+                host.spare.is_some(),
+            ))
+        })
+    }
+
+    pub fn measured_renderers(
+        &self,
+        profile: ProfileId,
+        pages: &[(usize, ItemId)],
+        done: impl FnOnce(Vec<(usize, u32)>) + 'static,
+    ) -> bool {
+        use crate::platform::imp::{main_frame_id, sample_renderer_data};
+
+        if HOST_SEALED.get() || HOST_INSTALLING.get() || pages.len() > 32 {
+            return false;
+        }
+        let Some((environment, frames)) = HOST.with(|slot| {
+            let host = slot.try_borrow().ok()?;
+            let host = host.as_ref()?;
+            let environment = host.environments.get(&profile)?.clone();
+            let mut frames = Vec::new();
+            for &(index, id) in pages {
+                if host.partitions.get(&id)?.profile() != profile {
+                    return None;
+                }
+                let view = host.views.get(&id)?;
+                let permit = view.event_permit.clone();
+                let token = permit.active_token()?;
+                let navigation = view.navigation.clone();
+                let epoch = navigation.shareable()?;
+                let frame = main_frame_id(view)?;
+                frames.push((index, frame, permit, token, navigation, epoch));
+            }
+            Some((environment, frames))
+        }) else {
+            return false;
+        };
+        sample_renderer_data(&environment, Some, move |rows| {
+            let mut matched = Vec::new();
+            for (index, frame, permit, token, navigation, epoch) in frames {
+                if permit.matches_token(&token) && navigation.shareable() == Some(epoch) {
+                    for (pid, hosted) in &rows {
+                        if hosted.contains(&frame) {
+                            matched.push((index, *pid));
+                        }
+                    }
+                }
+            }
+            done(matched);
+        })
+    }
+
+    pub fn measured_sleep(&self, id: ItemId) -> Option<(&'static str, Option<bool>)> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use windows_core::Interface;
+        use wry::WebViewExtWindows;
+
+        if HOST_SEALED.get() || HOST_INSTALLING.get() {
+            return None;
+        }
+        let (state, controller) = HOST.with(|slot| {
+            let host = slot.try_borrow().ok()?;
+            let host = host.as_ref()?;
+            let view = host.views.get(&id)?;
+            view.event_permit.active_token()?;
+            Some((host.measured_sleep(id), view.view.controller()))
+        })?;
+        // Read the native bit without running script in a sleeping page.
+        let mut suspended = windows_core::BOOL::default();
+        let actual = unsafe { controller.CoreWebView2() }
+            .and_then(|core| core.cast::<ICoreWebView2_3>())
+            .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })
+            .ok()
+            .map(|()| suspended.as_bool());
+        Some((state, actual))
+    }
+}
+
 /// Read admission synchronously. A queued library update may still describe
 /// the instant before the person accepted the destination.
 #[cfg(windows)]

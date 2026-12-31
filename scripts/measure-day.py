@@ -15,6 +15,7 @@ import secrets
 from statistics import median
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -26,7 +27,8 @@ MOVIE = ROOT / "crates/zephium-shell/tests/overlay/movie.py"
 CLOCK = time.monotonic
 NOTES = (
     "Each run uses one new profile. cards_here counts pages in the current workspace. "
-    "Resident includes hidden views across workspaces. Suspension state is not measured.",
+    "Resident includes hidden views across workspaces."
+    + ("" if sys.platform == "win32" else " Suspension state is not measured."),
     "Eligible hidden pages can suspend immediately. "
     "Discard uses real hidden time, normally 15 min (5 or 60 min in other memory modes). "
     "Pressure and the ten-view limit can evict earlier. A short rest misses timed discard.",
@@ -361,6 +363,7 @@ class Day:
         self.clean = threading.Event()
         self.data = {}
         self.processes = {}
+        self.timeline = []
         self.stage = "startup"
         self.action = "ready"
         self.reader = threading.Thread(target=self.drain, daemon=True)
@@ -418,7 +421,7 @@ class Day:
         self.app.stdin.write((word + "\n").encode())
         self.app.stdin.flush()
 
-    def wait(self, seconds, *, word=None, interval=None):
+    def wait(self, seconds, *, word=None, interval=None, rest=False):
         end = CLOCK() + seconds
         next_tick = CLOCK() + 1
         while True:
@@ -438,13 +441,39 @@ class Day:
                 require(word is None, "timed out waiting for " + (word or ""))
                 return
             if interval and CLOCK() >= next_tick and end - CLOCK() > 0.25:
-                interval.tick()
+                members = interval.tick()
+                if rest and CLOCK() - interval.start >= 30 * (len(self.timeline) + 1):
+                    self.rest_sample(interval, members, CLOCK())
                 next_tick += 1
             time.sleep(min(0.05, max(0, end - CLOCK())))
 
     def step(self, word, limit=30):
         self.send(word)
         return self.wait(limit, word=word)
+
+    def rest_state(self):
+        if self.rest_probe:
+            self.send("")
+            self.action = "rest"
+            state = self.wait(5, word="rest")
+        else:
+            state = self.step("state")
+        self.action = "idle"
+        return state
+
+    def rest_sample(self, interval, members, now):
+        sample = interval.rest(members, now)
+        window = self.job.rest_window()
+        state = self.rest_state()
+        values = dict(elapsed_s=sample["elapsed_s"], interval_s=sample["interval_s"], **window,
+                      resident=state["resident"], presented=state["presented"])
+        for role, counters in sample["roles"].items():
+            for name, value in counters.items():
+                values[f"{role}/{name}"] = value
+        # Share the column names across a long rest.
+        if not self.timeline:
+            self.columns = [*values, "sleep"]
+        self.timeline.append([*values.values(), state.get("sleep")])
 
     def settled(self):
         history = deque()
@@ -493,8 +522,11 @@ class Day:
             interval = self.job.interval(stack)
             if motion:
                 self.send("motion")
-            result = self.wait(seconds, word="motion" if motion else None, interval=interval)
+            rest = sys.platform == "win32" and not motion
+            result = self.wait(seconds, word="motion" if motion else None, interval=interval, rest=rest)
             elapsed, sample = interval.finish()
+            if rest:
+                self.rest_sample(interval, interval.final_members, interval.start + elapsed)
             self.data[f"{name}/interval/s"] = elapsed
             self.record(name, sample)
             return result
@@ -520,6 +552,11 @@ class Day:
                         "zoom_samples", "zoom_missing"):
                 if key in result:
                     self.data[f"d/{variant}/moving/{key}"] = result[key]
+            for phase in ("scroll", "zoom"):
+                for counter in ("bounds", "hidden_bounds", "scales", "clips", "transforms"):
+                    key = f"{phase}_{counter}"
+                    if key in result:
+                        self.data[f"d/{variant}/moving/{key}"] = result[key]
             self.point(f"d/{variant}/end", 8, 2)
         self.step("restore")
         for variant in set(order) - {"normal"}:
@@ -533,7 +570,8 @@ class Day:
                         self.data[f"d/cost-{variant}/{tail}"] = value - off
 
     def run(self, order, rest):
-        self.wait(155, word="ready")
+        ready = self.wait(155, word="ready")
+        self.rest_probe = ready.get("rest", False)
         self.job.front(True)
         self.stage = "empty"
         self.settled()
@@ -567,6 +605,10 @@ class Day:
         self.point("f.switched", 30)
         self.stage = "rest"
         self.action = "idle"
+        initial = None
+        if self.rest_probe:
+            self.job.rest_renderers(self)
+            initial = self.rest_state()["sleep"]
         self.measure("g.rest/idle", rest)
         self.point("g.rest", 30)
         self.stage = "windowless"
@@ -583,7 +625,10 @@ class Day:
         self.settled()
         self.point("h.reopened", 30)
         self.quit()
-        return dict(order=order, values=self.data, processes=self.processes)
+        result = dict(order=order, values=self.data, processes=self.processes)
+        if self.timeline:
+            result["timeline"] = dict(columns=self.columns, rows=self.timeline, initial_sleep=initial)
+        return result
 
     def quit(self):
         self.stage = "quit"
@@ -633,6 +678,11 @@ def summaries(runs):
 
 def table(report):
     runs = report["runs"]
+    if "requested" in report:
+        yield (f"{'VALID' if report['valid'] else 'INVALID'}. "
+               f"{len(runs)} of {report['requested']} runs complete.")
+        if "failure" in report:
+            yield report["failure"]
     yield from report["notes"]
     yield "Rest in seconds " + str(report["rest"])
     for i, run in enumerate(runs, 1):
@@ -644,6 +694,15 @@ def table(report):
     for key in sorted(set().union(*(run["processes"] for run in runs))):
         ids = [run["processes"].get(key) for run in runs]
         yield "\t".join([key + "/identity", *(f"{v[0]}@{v[1]}" if v else "-" for v in ids)])
+    for i, run in enumerate(runs, 1):
+        if not run.get("timeline"):
+            continue
+        yield f"Run {i} rest"
+        timeline = run["timeline"]
+        yield "Initial sleep " + json.dumps(timeline["initial_sleep"])
+        yield "\t".join(timeline["columns"])
+        for row in timeline["rows"]:
+            yield "\t".join([*map(number, row[:-1]), json.dumps(row[-1], separators=(",", ":"))])
 
 
 def read(path):
@@ -653,6 +712,8 @@ def read(path):
     report = json.loads(raw)
     require(report["format"] == 1 and report["valid"] is True and 1 <= len(report["runs"]) <= 30,
             "invalid report")
+    if "requested" in report:
+        require(report["requested"] == report["completed"] == len(report["runs"]), "incomplete set")
     for run in report["runs"]:
         for key, value in run["values"].items():
             require(re.fullmatch(r"[a-z0-9._/-]{1,120}", key)
@@ -669,6 +730,27 @@ def compare(before, after):
         old, new = [stats([run["values"].get(key) for run in group["runs"]])[0] for group in (a, b)]
         delta = new - old if None not in (new, old) else None
         print(key, number(old), number(new), number(delta), sep="\t")
+
+
+def checkpoint(args, runs, notes, failure=None):
+    complete = len(runs) == args.repeat and failure is None
+    report = dict(format=1, valid=complete, requested=args.repeat, completed=len(runs),
+                  platform=sys.platform, rest=args.rest, notes=notes, runs=runs,
+                  summary=dict(summaries(runs)))
+    if failure:
+        report["failure"] = failure
+    # Replace each file only after the new copy is complete.
+    with tempfile.TemporaryDirectory(dir=args.out) as folder:
+        for name in ("day.json", "day.tsv"):
+            path = Path(folder) / name
+            with path.open("x", encoding="utf-8") as file:
+                if name == "day.json":
+                    json.dump(report, file, allow_nan=False, separators=(",", ":"))
+                else:
+                    for line in table(report):
+                        print(line, file=file)
+            os.replace(path, args.out / name)
+    return report
 
 
 def main():
@@ -693,6 +775,10 @@ def main():
     if not 1 <= args.repeat <= 30 or not 1 <= args.rest <= 86400:
         parser.error("use 1 to 30 repeats and 1 to 86400 seconds of rest")
     binary = ROOT / "target/app" / platform.BINARY
+    if getattr(args, "exe", None):
+        binary = args.exe.absolute()
+        require(binary.is_relative_to(ROOT) and binary.suffix.lower() == ".exe",
+                "choose a check executable in this checkout")
     require(binary.is_file() and binary.resolve() == binary, "build the checkout app first")
     args.out.mkdir(parents=True, exist_ok=True)
     table_path, json_path = args.out / "day.tsv", args.out / "day.json"
@@ -700,6 +786,10 @@ def main():
         args.repeat = 1
         json_path = args.out / "beside-search.json"
     require((beside or not table_path.exists()) and not json_path.exists(), "choose a fresh output folder")
+    save = sys.platform == "win32" and not beside
+    if save:
+        for path in (json_path, table_path):
+            path.touch(exist_ok=False)
     order = platform.variants(args)
     offset = secrets.randbelow(len(order))
     runs = []
@@ -727,6 +817,8 @@ def main():
                 print("PASS beside search. The page reported the link and the word.")
                 return 0
             runs.append(result)
+            if save:
+                report = checkpoint(args, runs, NOTES + platform.NOTES)
         except (Exception, KeyboardInterrupt) as exc:
             stage = f"{day.stage} ({day.action})" if day else "launch"
             reason = str(exc) if isinstance(exc, Failure) else type(exc).__name__
@@ -734,9 +826,17 @@ def main():
             if sys.platform == "win32" and site is not None:
                 message += f" site_failed={site.failed.is_set()} rejected={site.rejected}"
             print(message, file=sys.stderr)
+            if save:
+                checkpoint(args, runs, NOTES + platform.NOTES, message)
+                print(f"{len(runs)} of {args.repeat} runs complete.", file=sys.stderr)
+                return 1
             with json_path.open("x", encoding="utf-8") as file:
                 json.dump(dict(format=1, valid=False, failure=message), file)
             return 1
+    if save:
+        for line in table(report):
+            print(line)
+        return 0
     report = dict(format=1, valid=True, platform=sys.platform, rest=args.rest,
                   notes=NOTES + platform.NOTES, runs=runs, summary=dict(summaries(runs)))
     with table_path.open("x", encoding="utf-8") as file:

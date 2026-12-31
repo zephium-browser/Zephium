@@ -487,6 +487,35 @@ impl MainThread {
     pub fn has_page(&self, id: CardId) -> bool {
         self.pages.contains_key(&id)
     }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_renderers(
+        &self,
+        cards: &[CardId],
+        done: impl FnOnce(Vec<(usize, u32)>) + 'static,
+    ) -> bool {
+        if self.sealed {
+            return false;
+        }
+        let pages: Vec<_> = cards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let page = self.pages.get(id)?;
+                (!self.core.anonymous(*id) && page.scope.profile == self.scope().profile)
+                    .then_some((index, page.item))
+            })
+            .collect();
+        self.engine
+            .measured_renderers(self.scope().profile, &pages, done)
+    }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_sleep(&self, id: CardId) -> Option<(&'static str, Option<bool>)> {
+        let page = self.pages.get(&id)?;
+        if self.sealed || self.core.anonymous(id) || page.scope.profile != self.scope().profile {
+            return None;
+        }
+        self.engine.measured_sleep(page.item)
+    }
     pub fn owns_item(&self, item: ItemId) -> bool {
         self.items.contains_key(&item)
             || self.children.values().any(|c| c.item == item)

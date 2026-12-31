@@ -228,6 +228,34 @@ static SUSPEND_RETRY_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) struct SuspendRetry {
     generation: u64,
     timer: Option<crate::platform::imp::ContentPolicyTimeout>,
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    native_refusal: bool,
+}
+
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+impl EngineHost {
+    pub(super) fn measured_sleep(&self, id: ItemId) -> &'static str {
+        if !self.hidden.contains(&id) {
+            "shown"
+        } else if self.suspend_uncertain.contains(&id) {
+            "uncertain"
+        } else if self.suspending.contains(&id) {
+            "pending"
+        } else if self.dormant.contains(&id) {
+            "accepted"
+        } else if self.suspend_failed.contains(&id) {
+            match self.suspend_retries.get(&id) {
+                Some(retry) if retry.native_refusal && retry.timer.is_some() => "retry-native",
+                Some(retry) if retry.native_refusal => "refused-native",
+                Some(retry) if retry.timer.is_some() => "retry",
+                _ => "refused",
+            }
+        } else if self.desired_dormant.contains(&id) {
+            "queued"
+        } else {
+            "unrequested"
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1528,6 +1556,10 @@ impl EngineHost {
             }
             if self.desired_dormant.contains(&id) && self.attempt_is_current(id, &attempt) {
                 self.suspend_refused(id);
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                if let Some(retry) = self.suspend_retries.get_mut(&id) {
+                    retry.native_refusal = still_desired && attempt.started.load(Ordering::Acquire);
+                }
             }
         }
         self.refresh_missed_styles(id);
@@ -1558,8 +1590,15 @@ impl EngineHost {
                         let _ =
                             with_suspend_retry(id, move |host| host.retry_suspend(id, generation));
                     });
-                self.suspend_retries
-                    .insert(id, SuspendRetry { generation, timer });
+                self.suspend_retries.insert(
+                    id,
+                    SuspendRetry {
+                        generation,
+                        timer,
+                        #[cfg(all(debug_assertions, feature = "measure"))]
+                        native_refusal: false,
+                    },
+                );
             }
             Some(true) => {}
             Some(false) => {
@@ -1603,6 +1642,10 @@ impl EngineHost {
             return;
         };
         retry.timer = None;
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        {
+            retry.native_refusal = false;
+        }
         self.suspend_failed.remove(&id);
         self.pump_suspends();
     }

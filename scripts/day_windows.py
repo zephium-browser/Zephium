@@ -27,6 +27,17 @@ STRIP = ("WEBVIEW2_",)
 KINDS = ("shell", "browser", "renderer", "gpu", "utility", "crashpad")
 NOTES = (
     "Windows job members. Working sets can share pages. Memory is in bytes.",
+    "Rest rows end at elapsed_s. Counts and private bytes are live at the sample. "
+    "CPU and switches include exits since the preceding sample. The last row may be shorter.",
+    "Sleep lists [zero-based page, engine decision, native suspended]. Null means unavailable. "
+    "Pages 30 and 31 were live on the canvas. Page 38 is the muted video.",
+    "Retry means a timer is pending. Refused means no further retry is scheduled. "
+    "The -native suffix means a current request reached native suspension and failed.",
+    "Rest renderer identities are sampled once before rest. A page may use several renderers.",
+    "Page picture bytes count one selected image per card. Atlas bytes are texture capacity. "
+    "Heap counters cover the default process heap. These measures overlap.",
+    "Bounds, scales, transforms and clips count native updates during each movement. "
+    "Hidden bounds are the subset sent while the page was not showing.",
     "Frame counts intervals within each movement. Draw counts window draws. "
     "refresh_hz is the display mode at the start of motion, if known.",
     "Scroll and zoom samples count frame callbacks. Missing counts callbacks with either live page absent.",
@@ -42,6 +53,7 @@ NOTES = (
 
 
 def options(parser):
+    parser.add_argument("--exe", type=Path, help="existing check executable in this checkout")
     parser.add_argument("--no-cut", action="store_true", help="also omit the native field mask")
     parser.add_argument("--no-acrylic", action="store_true", help="also use an opaque window")
     parser.add_argument("--beside-search", action="store_true",
@@ -77,6 +89,7 @@ letter_key = win.bind(win.user.VkKeyScanExW, c.c_short, w.WCHAR, w.HANDLE)
 scan_code = win.bind(win.user.MapVirtualKeyExW, w.UINT, w.UINT, w.UINT, w.HANDLE)
 to_screen = win.bind(win.user.ClientToScreen, w.BOOL, w.HWND, c.POINTER(w.POINT))
 client_rect = win.bind(win.user.GetClientRect, w.BOOL, w.HWND, c.POINTER(w.RECT))
+minimized = win.bind(win.user.IsIconic, w.BOOL, w.HWND)
 under = win.bind(win.user.WindowFromPoint, w.HWND, w.POINT)
 ancestor = win.bind(win.user.GetAncestor, w.HWND, w.HWND, w.UINT)
 cursor = win.bind(win.user.GetCursorPos, w.BOOL, c.POINTER(w.POINT))
@@ -387,20 +400,53 @@ class Interval:
         self.gpu = Engines(stack)
         self.gpu.sample(job.members())
         self.start = time.monotonic()
+        self.last_cpu = {}
         self.tick(initial=True)
+        self.previous = self.start
+        self.last_switches = Counter()
 
     def tick(self, initial=False):
         members = self.job.members()
         for key, handle in members.items():
             if key not in self.processes:
                 self.start_cpu[key] = cpu(handle) if initial else 0
+                self.last_cpu[key] = self.start_cpu[key]
                 self.processes[key] = handle
         self.switches.sample(members)
         if not initial:
             self.gpu.sample(members)
+        return members
+
+    def rest(self, members, now):
+        elapsed = now - self.previous
+        self.previous = now
+        rows = {}
+        for key, handle in self.processes.items():
+            if key not in self.last_cpu:
+                continue
+            current = cpu(handle)
+            before = self.last_cpu.pop(key, 0)
+            switches = self.switches.total.get(key)
+            prior = self.last_switches.pop(key, 0)
+            private = 0
+            alive = key in members
+            if alive:
+                try:
+                    private = gauges(handle)["private_bytes"]
+                except Failure:
+                    if win.wait(handle, 0) != 0:
+                        raise
+                    alive = False
+            if alive:
+                self.last_cpu[key] = current
+                self.last_switches[key] = switches or 0
+            rows[key] = dict(count=int(alive), private_bytes=private,
+                             cpu_pct=100 * (current - before) / elapsed,
+                             switches_s=(switches - prior) / elapsed if switches is not None else None)
+        return dict(elapsed_s=now - self.start, interval_s=elapsed, roles=self.job.group(rows)[0])
 
     def finish(self):
-        self.tick()
+        self.final_members = self.tick()
         elapsed = time.monotonic() - self.start
         require(self.gpu.covered, "no GPU Engine counters for this job")
         require(any(key[0] == self.job.app.pid for key in self.switches.total),
@@ -481,6 +527,28 @@ class Job:
         require(status == 0 and value.value == (0 if variant == "opaque" else 3),
                 "Acrylic state not confirmed")
 
+    def rest_window(self):
+        hwnd = self.window(True)
+        cloak = w.DWORD()
+        require(win.attribute(hwnd, 14, c.byref(cloak), c.sizeof(cloak)) == 0, "window cloak state")
+        return dict(visible=int(not minimized(hwnd) and not cloak.value),
+                    foreground=int(win.foreground() == hwnd))
+
+    def rest_renderers(self, day):
+        before = self.members()
+        rows = day.step("renderers", 5)
+        if rows is None:
+            return
+        # A frame query gives only a PID. Require the same live job member on both sides.
+        live = {pid: (pid, birth) for pid, birth in before.keys() & self.members().keys()
+                if self.roles[pid, birth] == "renderer"}
+        counts = Counter()
+        for page, pid in rows:
+            require(type(page) is int and 0 <= page < 39 and type(pid) is int, "renderer row")
+            if pid in live:
+                counts[page] += 1
+                day.processes[f"g.rest/page-{page:02}/renderer-{counts[page]:02}"] = live[pid]
+
     def verify_motion(self, result, variant, variants):
         for phase in ("scroll", "zoom"):
             samples = result.get(f"{phase}_samples", 0)
@@ -495,7 +563,9 @@ class Job:
         self.tree.refresh()
         result = {}
         for pid, (handle, birth) in self.tree.pinned.items():
-            if win.wait(handle, 0) == 0:
+            status = win.wait(handle, 0)
+            require(status in (0, 258), "process wait")
+            if status == 0:
                 continue
             key = pid, birth
             if key not in self.roles:

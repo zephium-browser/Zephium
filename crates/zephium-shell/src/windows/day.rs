@@ -72,6 +72,30 @@ struct Day {
     searches: usize,
 }
 
+#[cfg(windows)]
+fn process_heap() -> Option<(usize, usize)> {
+    use ::windows::core::{s, w, BOOL};
+    use ::windows::Win32::Foundation::HANDLE;
+    use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use ::windows::Win32::System::Memory::{GetProcessHeap, HEAP_SUMMARY};
+
+    let mut summary = HEAP_SUMMARY {
+        cb: size_of::<HEAP_SUMMARY>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the process heap and system module stay live. Older systems
+    // may lack this entry point.
+    unsafe {
+        let module = GetModuleHandleW(w!("kernel32.dll")).ok()?;
+        let address = GetProcAddress(module, s!("HeapSummary"))?;
+        let read: unsafe extern "system" fn(HANDLE, u32, *mut HEAP_SUMMARY) -> BOOL =
+            std::mem::transmute(address);
+        read(GetProcessHeap().ok()?, 0, &mut summary)
+            .as_bool()
+            .then_some((summary.cbAllocated, summary.cbCommitted))
+    }
+}
+
 impl Day {
     fn link(&self) -> Result<Link> {
         let state = self.owner.0.borrow();
@@ -474,7 +498,27 @@ impl Day {
 
     fn state(&self, cx: &mut AsyncApp) -> Result<Value> {
         let link = self.link()?;
-        let here = self.update(cx, |s, _, _| {
+        let mut state = json!({"pages_opened": self.cards.len()});
+        let here = self.update(cx, |s, _window, _| {
+            #[cfg(windows)]
+            {
+                let (images, glyphs) = _window.atlas_texture_bytes();
+                let pictures: usize = self
+                    .cards
+                    .iter()
+                    .filter_map(|&id| s.over_picture(id))
+                    .map(|image| image.as_bytes(0).map_or(0, <[u8]>::len))
+                    .sum();
+                state["atlas_image_bytes"] = json!(images);
+                state["atlas_glyph_bytes"] = json!(glyphs);
+                state["page_picture_bytes"] = json!(pictures);
+                if let Some((allocated, committed)) = process_heap() {
+                    state["heap_allocated_bytes"] = json!(allocated);
+                    state["heap_committed_bytes"] = json!(committed);
+                }
+                // SAFETY: the process counter needs no connection.
+                state["sqlite_bytes"] = json!(unsafe { rusqlite::ffi::sqlite3_memory_used() });
+            }
             self.cards
                 .iter()
                 .filter(|&&id| s.over_found(id).is_some())
@@ -497,10 +541,55 @@ impl Day {
         let renderers = pages.day_renderers();
         #[cfg(windows)]
         let renderers = Vec::<i32>::new();
-        Ok(json!({
-            "cards_here": here, "pages_opened": self.cards.len(),
-            "resident": resident, "presented": live, "renderers": renderers,
-        }))
+        state["cards_here"] = json!(here);
+        state["resident"] = json!(resident);
+        state["presented"] = json!(live);
+        state["renderers"] = json!(renderers);
+        #[cfg(windows)]
+        if let Some((views, environments, spare)) = host.engine.measured_resources() {
+            state["views"] = json!(views);
+            state["environments"] = json!(environments);
+            state["spare"] = json!(u8::from(spare));
+        }
+        Ok(state)
+    }
+
+    #[cfg(windows)]
+    async fn renderers(&self, cx: &mut AsyncApp) -> Result<Value> {
+        use futures_util::future::{select, Either};
+
+        let link = self.link()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let started = link
+            .host
+            .borrow()
+            .measured_renderers(&self.cards, move |rows| {
+                let _ = send.send(rows);
+            });
+        if started {
+            let timeout = cx.background_executor().timer(Duration::from_secs(2));
+            if let Either::Left((Ok(rows), _)) = select(receive, std::pin::pin!(timeout)).await {
+                ensure!(rows.len() <= 128, "renderer count");
+                return Ok(json!(rows));
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    #[cfg(windows)]
+    fn rest(&self) -> Result<Value> {
+        let link = self.link()?;
+        let host = link.host.borrow();
+        let pages = link.pages.borrow();
+        let mut sleep = Vec::new();
+        for (index, &id) in self.cards.iter().enumerate() {
+            if host.has_page(id) {
+                let (state, actual) = host.measured_sleep(id).unwrap_or(("unknown", None));
+                sleep.push((index, state, actual));
+            }
+        }
+        let live = self.cards.iter().filter(|&&id| pages.presented(id)).count();
+        Ok(json!({"resident": sleep.len(), "presented": live, "sleep": sleep}))
     }
 
     async fn close(&mut self, cx: &mut AsyncApp) -> Result<()> {
@@ -539,15 +628,26 @@ impl Day {
         #[cfg(windows)]
         let mut opaque = false;
         self.switch(1, cx).await?;
+        #[cfg(windows)]
+        println!("DAY ready {{\"rest\":true}}");
+        #[cfg(not(windows))]
         println!("DAY ready");
         while let Ok(word) = rx.recv().await {
             let mut reply = json!({});
             match word.as_str() {
+                // One byte per reading fits a full day in the input limit.
+                #[cfg(windows)]
+                "" => {
+                    println!("DAY rest {}", self.rest()?);
+                    continue;
+                }
                 "search" => self.search(cx).await?,
                 #[cfg(windows)]
                 "beside" => self.beside(cx).await?,
                 #[cfg(windows)]
                 "targets" => reply = self.targets(cx).await?,
+                #[cfg(windows)]
+                "renderers" => reply = self.renderers(cx).await?,
                 "first" => self.switch(0, cx).await?,
                 "second" => self.switch(1, cx).await?,
                 "page" => self.page(cx).await?,
@@ -779,6 +879,8 @@ async fn motion(
     let (mut intervals, mut draws) = (Vec::new(), Vec::new());
     for zoom in [false, true] {
         let phase = if zoom { "zoom" } else { "scroll" };
+        #[cfg(windows)]
+        zephium_page_surface::Surface::take_placement_counts();
         // Keep the pointer in the gutter. At most 6% down or 4.1% closer.
         let amplitude = match (cfg!(windows), zoom) {
             (true, true) => 5.,
@@ -914,6 +1016,9 @@ async fn motion(
             );
             report[format!("{phase}_samples")] = json!(frames);
             report[format!("{phase}_missing")] = json!(missing);
+            for (name, count) in zephium_page_surface::Surface::take_placement_counts() {
+                report[format!("{phase}_{name}")] = json!(count);
+            }
             if !zoom {
                 report["scroll_frame"] = timings(&mut intervals);
                 report["scroll_draw"] = timings(&mut draws);
