@@ -3,8 +3,8 @@
 use super::Word;
 use crate::{places, words::fold};
 
-/// Polish towns as they are named after "w".
-const IN: [(&str, &str); 24] = [
+/// Towns as Polish names them after "w".
+const IN: [(&str, &str); 33] = [
     ("warszawie", "Warszawa"),
     ("krakowie", "Kraków"),
     ("lodzi", "Łódź"),
@@ -29,6 +29,15 @@ const IN: [(&str, &str); 24] = [
     ("zakopanem", "Zakopane"),
     ("berlinie", "Berlin"),
     ("monachium", "München"),
+    ("paryzu", "Paris"),
+    ("rzymie", "Rome"),
+    ("londynie", "London"),
+    ("pradze", "Prague"),
+    ("wiedniu", "Vienna"),
+    ("lizbonie", "Lisbon"),
+    ("barcelonie", "Barcelona"),
+    ("wenecji", "Venice"),
+    ("amsterdamie", "Amsterdam"),
 ];
 
 /// The town these words name, if all of them do.

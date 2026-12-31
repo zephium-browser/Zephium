@@ -453,6 +453,38 @@ async fn a_teams_next_match_is_told_in_the_hours_of_who_asks() {
     assert_eq!(fact.from[0].name, "openfootball, CC0");
 }
 
+#[tokio::test]
+async fn what_to_see_is_the_guides_listings_each_with_a_line() {
+    let known = known(vec![
+        (
+            &["en.wikivoyage.org", "page=Porto"],
+            recorded!("todo-porto.json"),
+        ),
+        (
+            &["en.wikivoyage.org", "page=Kraków"],
+            recorded!("todo-krakow.json"),
+        ),
+    ]);
+    let question = about("things to do in porto", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "What to see in Porto");
+    assert_eq!(rows(&fact)[0].0, "Palácio da Bolsa");
+    assert_eq!(
+        rows(&fact)[0].1,
+        "It was built in the 19th century on the grounds of the destroyed old cloisters of the adjacent São Francisco church."
+    );
+    assert_eq!(fact.from[0].name, "Wikivoyage, CC BY-SA 4.0");
+
+    // A large city lists its places as markers inside sentences.
+    let question = about("co zobaczyć w Krakowie", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(fact.name, "Co zobaczyć: Kraków");
+    let names: Vec<&str> = fact.rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(names[..3], ["Wawel", "Main Market Square", "Kazimierz"]);
+    assert!(rows(&fact)[2].1.starts_with("was the Jewish quarter"));
+    assert!(!names.contains(&"Not this"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -504,4 +536,6 @@ const LIVE: &[(&str, &str)] = &[
     ("kiedy gra bayern", "pl"),
     ("when do arsenal play", "en"),
     ("mecz realu madryt", "pl"),
+    ("things to do in porto", "en"),
+    ("co zobaczyć w Krakowie", "pl"),
 ];

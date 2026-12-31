@@ -14,6 +14,7 @@ mod private;
 mod release;
 mod support;
 mod team;
+mod todo;
 mod town;
 mod weak;
 mod word;
@@ -163,7 +164,7 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return food::food(words);
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 11] = [
+    let rules: [Rule; 12] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
@@ -172,6 +173,7 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         |words, _, _| weak::weak(words),
         |words, _, _| air::air(words),
         |words, _, _| team::next(words),
+        |words, _, _| todo::todo(words),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
         |words, _, _| food::food(words),

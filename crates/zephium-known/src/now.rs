@@ -9,6 +9,7 @@ mod matches;
 mod release;
 mod shops;
 mod support;
+mod todo;
 mod weak;
 mod word;
 
@@ -150,7 +151,8 @@ impl Known {
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }
-            _ => Ok(None),
+            About::Trouble { .. } => Ok(None),
+            About::ThingsToDo { place } => todo::see(&self.net, place, tongue).await,
         }
     }
 
