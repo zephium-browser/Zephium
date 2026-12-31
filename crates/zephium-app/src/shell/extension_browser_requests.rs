@@ -18,10 +18,14 @@ impl Shell {
         } else {
             if self.active_browser_page().is_some()
                 && !self.browser_return_ready
-                && matches!(
-                    request.action(),
-                    ExtensionBrowserRequestAction::CreateTab { .. }
-                )
+                && match request.action() {
+                    ExtensionBrowserRequestAction::CreateTab { .. } => true,
+                    ExtensionBrowserRequestAction::ActivateTab { tab } => {
+                        self.can_activate_extension_tab(profile, *tab)
+                            && !self.item_in_focused_scope(*tab)
+                    }
+                    _ => false,
+                }
             {
                 if self.browser_after_return.is_some() {
                     let _ = self.engine.settle_extension_browser_request(
@@ -223,29 +227,27 @@ impl Shell {
         // activate it (or anything else) in the user's current space, so
         // their tabs, focus and history stay untouched. A foreground create
         // keeps the old behavior: current space, focused.
-        let background = !active;
-        let space = if background {
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let (tab, mut effects) = if active {
+            let Some(opened) = self.open_tab_with_id() else {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            };
+            opened
+        } else {
             let Some(space) = self.extension_alma_space(profile) else {
                 return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
             };
-            space
-        } else {
-            window.space
-        };
-        let tab = ItemId::generate();
-        let placement = Placement::Space {
-            space,
-            section: SpaceSection::Today,
-        };
-        if !self.items.insert_tab(tab, placement) {
-            return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
-        }
-        let mut effects = Vec::new();
-        if active {
-            effects = self.focus_tab(tab);
-        } else {
+            let tab = ItemId::generate();
+            let placement = Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            };
+            if !self.items.insert_tab(tab, placement) {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            }
             self.items.set_lifecycle(tab, Lifecycle::Inactive);
-        }
+            (tab, Vec::new())
+        };
         #[cfg(not(target_os = "macos"))]
         if let Some(url) = url {
             effects.extend(self.items.navigate(tab, url));
@@ -287,12 +289,17 @@ impl Shell {
         }
     }
 
+    fn can_activate_extension_tab(&self, profile: ProfileId, tab: ItemId) -> bool {
+        self.windows.focused().is_some_and(|w| w.profile == profile)
+            && self.extension_tab_in_scope(tab, profile)
+    }
+
     fn extension_activate_tab(
         &mut self,
         profile: ProfileId,
         tab: ItemId,
     ) -> ExtensionBrowserRequestSettlement {
-        if !self.extension_tab_in_scope(tab, profile) {
+        if !self.can_activate_extension_tab(profile, tab) {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         }
         // A background extension tab lives in its own space; bringing it
@@ -302,15 +309,9 @@ impl Shell {
             let _ = self.operation_activate(tab);
             return applied();
         }
-        let tab_space = if self.profile_of_item(tab) == Some(profile) {
-            match self.items.get(tab).map(|item| item.placement) {
-                Some(Placement::Space { space, .. } | Placement::Favorites { space }) => Some(space),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let Some(space) = tab_space else {
+        let Some(Placement::Space { space, .. } | Placement::Favorites { space }) =
+            self.items.get(tab).map(|item| item.placement)
+        else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         };
         let (effects, blank) = self.show_space_at(space, tab);
