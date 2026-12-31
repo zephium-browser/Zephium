@@ -10328,6 +10328,7 @@ dependencies = [
  "system-configuration",
  "tempfile",
  "tokio",
+ "ulid",
  "url",
  "windows 0.61.3",
  "zephium-account",

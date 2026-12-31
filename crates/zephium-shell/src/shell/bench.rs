@@ -183,15 +183,9 @@ pub(super) fn window_saved(
     }
     #[cfg(all(test, debug_assertions))]
     if let Some(size) = life {
-        zephium_host::life::begin(size);
+        runtime.block_on(zephium_host::life::furnish(size, &directory))?;
     }
     let profile = runtime.block_on(Profile::prepare(directory))?;
-    #[cfg(all(test, debug_assertions))]
-    if let Some(size) = life {
-        let began = std::time::Instant::now();
-        runtime.block_on(zephium_host::life::write(&profile, size))?;
-        println!("life written in {:?}", began.elapsed());
-    }
     let (owner, profile, _private_dir) = if private {
         let (dir, guard) = ProfileDirectory::throwaway()?;
         let child = runtime.block_on(profile.private(dir))?;

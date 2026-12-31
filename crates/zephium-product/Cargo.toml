@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 measure = ["zephium-store/measure"]
 watch-check = []
+# Writes a made-up life through this service.
+life-check = ["zephium-agents/life-check"]
 
 [dependencies]
 tempfile.workspace = true
