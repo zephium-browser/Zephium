@@ -35,6 +35,12 @@ pub(super) struct Stander {
     _told: Vec<Subscription>,
 }
 
+/// What the view is near to comes, and what is beyond the other goes.
+pub(super) fn around(seen: Rect) -> (Rect, Rect) {
+    let around = |by: f32| seen.expand(Point::new(seen.size.x * by, seen.size.y * by));
+    (around(COMES), around(GOES))
+}
+
 /// What a search may offer in this window.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Offers {
@@ -94,7 +100,7 @@ impl Shell {
     }
 
     /// Does `work` with the window, once this one has its say.
-    fn with_window(
+    pub(super) fn with_window(
         &self,
         cx: &mut Context<Self>,
         work: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -576,8 +582,7 @@ impl Shell {
         let distance = Distance::at(camera.zoom(), self.rows.distance);
         self.rows.distance = distance;
         let seen = camera.visible(canvas.viewport());
-        let around = |by: f32| seen.expand(Point::new(seen.size.x * by, seen.size.y * by));
-        let (comes, goes) = (around(COMES), around(GOES));
+        let (comes, goes) = around(seen);
         // A few points further nothing else comes near.
         let is_there = |(last, from): (Rect, Distance)| {
             let (by, size) = (last.center() - seen.center(), seen.size);
@@ -604,6 +609,7 @@ impl Shell {
             self.keep_found(&layer, cx);
             self.drop_search(&layer, cx);
         }
+        self.follow_stands(cx);
         if distance == Distance::Cover {
             return;
         }

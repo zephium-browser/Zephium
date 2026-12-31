@@ -727,7 +727,7 @@ impl Shell {
         let (mark, otherwise) = match task.state {
             TaskState::Waiting => (RunState::Waiting, "Needs you"),
             TaskState::Running => (RunState::Working(Turning::Going), "At work"),
-            TaskState::Failed => (RunState::Failed, "Stopped"),
+            TaskState::Failed => (RunState::Failed, super::work::FAILED),
             _ => (RunState::Done, "Done"),
         };
         let about = match (&task.detail, &task.workspace) {

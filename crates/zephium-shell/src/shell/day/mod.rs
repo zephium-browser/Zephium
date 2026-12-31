@@ -113,7 +113,7 @@ impl Shell {
             && self.cards().iter().all(|card| self.is_of_chat(card))
             && !self.has_answers()
             && !self.shows_searches(cx)
-            && self.answer_layer.read(cx).is_empty()
+            && self.answer_layers().all(|layer| layer.read(cx).is_empty())
             && self.flow_layer.read(cx).is_empty()
     }
 
