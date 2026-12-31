@@ -289,6 +289,7 @@ impl Shell {
     pub(in crate::shell) fn leave_sessions(&mut self, cx: &mut Context<Self>) {
         self.working.live.clear();
         self.working.visits.clear();
+        self.working.asked.clear();
         self.working.chosen = None;
         self.working.reading = None;
         self.session_layer.update(cx, |l, cx| l.clear(cx));
@@ -299,6 +300,7 @@ impl Shell {
         self.settle_rows(cx);
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.tell_beside(cx);
+        self.tell_parts(cx);
     }
 
     /// Everything it tells, from what is known now until it is gone. Where

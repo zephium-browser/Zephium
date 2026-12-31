@@ -18,6 +18,7 @@ mod menu;
 mod mind;
 pub(super) mod model;
 mod near;
+mod parts;
 mod point;
 mod programs;
 mod section;
@@ -74,6 +75,8 @@ pub(super) struct Working {
     pub(super) live: HashMap<CardId, live::Live>,
     /// The programs that came in by themselves.
     pub(super) visits: HashMap<CardId, visits::Visit>,
+    /// Parts that were read from what is kept.
+    asked: HashSet<CardId>,
     /// Those of them that were put away.
     left: Vec<menu::Earlier>,
     /// They just let one of those read a page. It is read from the screen.
