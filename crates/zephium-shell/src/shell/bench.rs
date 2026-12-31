@@ -186,6 +186,10 @@ pub(super) fn window_saved(
         runtime.block_on(zephium_host::life::furnish(size, &directory))?;
     }
     let profile = runtime.block_on(Profile::prepare(directory))?;
+    #[cfg(all(test, debug_assertions))]
+    if life.is_some() {
+        zephium_host::life::read_runs(&profile);
+    }
     let (owner, profile, _private_dir) = if private {
         let (dir, guard) = ProfileDirectory::throwaway()?;
         let child = runtime.block_on(profile.private(dir))?;
