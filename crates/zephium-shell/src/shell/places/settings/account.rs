@@ -622,6 +622,13 @@ impl Shell {
     }
 
     /// Whether this window may keep a sign-in or a key.
+    /// They used the version before this one.
+    fn came_over(&self) -> bool {
+        use zephium_host::migration::MigrationState::Done;
+        let view = self.everyday.view.as_ref();
+        view.is_some_and(|view| matches!(view.bringing.as_ref(), Done(_)))
+    }
+
     pub(super) fn keeps_keys(&self) -> bool {
         #[cfg(test)]
         if self.everyday.settings.account.pretends {
@@ -790,9 +797,11 @@ impl Shell {
         rows.push(row(
             PROVIDER,
             SettingRow::new("new-service-row", name)
-                .about(
-                    "What you ask then goes straight to that service, or stays on this computer.",
-                )
+                .about(if none && self.came_over() {
+                    "Keys saved in Zephium 1 weren’t brought over. Add yours again here."
+                } else {
+                    "What you ask then goes straight to that service, or stays on this computer."
+                })
                 .error(self.services_problem())
                 .control(add),
         ));

@@ -260,6 +260,8 @@ pub struct PlacesState {
     lines: bell::Lines,
     /// The bell shows what is watched.
     watching: bool,
+    /// Failed work they know of. It is told anew once it fails again.
+    pub(super) passed: std::collections::HashSet<ResourceId>,
     watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,

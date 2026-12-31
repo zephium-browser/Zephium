@@ -54,6 +54,8 @@ pub(in crate::shell) enum Act {
     Space(SpaceId),
     /// Finished work was looked at.
     Looked(ResourceId),
+    /// They know that it failed.
+    Passed(ResourceId),
     /// Something a watched page showed: goes there, or only takes note.
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
@@ -434,6 +436,9 @@ impl Shell {
                 continue;
             }
             let failed = task.state == TaskState::Failed;
+            if failed && self.places.passed.contains(&task.id) {
+                continue;
+            }
             if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
@@ -480,6 +485,7 @@ impl Shell {
                 about,
                 means,
                 opens: Some(Act::Open(task.id)),
+                leaves: failed.then_some(Act::Passed(task.id)),
                 answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
                 ..Need::new(
                     format!("task-{}", task.id),
@@ -579,7 +585,14 @@ impl Shell {
                     self.flow_intent(intent.clone(), cx)
                 }
             }
-            Act::Open(id) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+            Act::Open(id) => {
+                self.places.passed.insert(*id);
+                self.place_intent(PlaceIntent::OpenTask(*id), window, cx)
+            }
+            Act::Passed(id) => {
+                self.places.passed.insert(*id);
+                cx.notify()
+            }
             Act::Page(card) => {
                 self.show_panel(None, cx);
                 self.open_card(*card, window, cx);

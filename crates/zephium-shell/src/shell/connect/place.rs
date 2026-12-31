@@ -425,6 +425,7 @@ impl Shell {
         self.set_visits(visits, cx);
         self.set_workflows(list, cx);
         self.set_tasks(TasksView { tasks, outside }, cx);
+        self.tell_failed();
         self.set_known(known, cx);
         let suggestions = self
             .store

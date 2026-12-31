@@ -4340,6 +4340,59 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
     })
 }
 
+/// A run that broke off after an earlier answer is not a finished one.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{Outcome, TaskRow, TaskState, TasksView};
+    use zephium_host::cards::runs::{Error, Update};
+    run(|b| {
+        let made = b.read(|s| s.store.link.made_up_run());
+        let (key, mut drive) = made.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        drive(Update::End(Err(Error::Invalid)));
+        b.settle(
+            |_| true,
+            |s| {
+                let run = s.store.state.runs.entries.get(&key.run);
+                run.is_some_and(|run| run.error.is_some())
+            },
+        )?;
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let outcome = Outcome {
+                line: "Three shops compared".into(),
+                picture: None,
+                ended_ms: Some(s.clock_ms()),
+                when: None,
+            };
+            let task = TaskRow {
+                run: true,
+                fresh: true,
+                workspace: Some((here, "Print".into())),
+                outcome: Some(outcome),
+                ..TaskRow::new(key.run, "Compare print shops".to_owned(), TaskState::Done)
+            };
+            let tasks = vec![task];
+            s.set_tasks(
+                TasksView {
+                    tasks,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            assert_eq!(said(s).as_deref(), Some("Finished: Compare print shops"));
+            s.tell_failed();
+            assert_eq!(said(s).as_deref(), Some("Compare print shops: failed"));
+            assert!(s.finished().is_empty());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(key.run));
+            assert!(told(s));
+            s.places.passed.insert(key.run);
+            assert!(!told(s));
+        })
+    })
+}
+
 /// The launcher hears of a run through the window, also of one the window
 /// does not show. Its end changes nothing but the run itself.
 #[cfg(debug_assertions)]
