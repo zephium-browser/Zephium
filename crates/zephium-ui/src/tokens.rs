@@ -88,6 +88,8 @@ colours! {
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
     }
+    /// What a map is drawn in, so quiet that the things on it are seen first.
+    MapInks { land, water, green, built, road, main_road, rail, edge, }
     /// Places where people write, in the colours of their own marks.
     Posts { discord, facebook, instagram, linkedin, reddit, telegram, }
     /// The makers of models, in the colours of their own marks.
@@ -264,6 +266,7 @@ pub struct Look {
     /// What falls from the sky, and nothing else.
     pub water: Tint,
     pub code: CodeInks,
+    pub map: MapInks,
     /// The ring around what the keyboard is on.
     #[serde(deserialize_with = "colour")]
     pub focus: Hsla,
