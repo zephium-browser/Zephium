@@ -768,8 +768,11 @@ impl Person {
                 story.push(format!("{ms} THEY SAY: {says}"));
                 drop(run);
                 let to = service.talk(key).await.unwrap().asks;
-                let words = says.into();
-                run = service.reply(key, w::Reply { words, to }).await.unwrap();
+                let says = says.into();
+                run = service
+                    .reply(key, w::Reply { words: says, to })
+                    .await
+                    .unwrap();
                 self.host.2.begins(key, words, run.control());
                 before.remove("9 asks");
                 continue;
