@@ -96,12 +96,12 @@ impl From<&SharedString> for NotePreview {
         let lines = text
             .lines()
             .skip(1)
-            .filter(|l| !l.trim().is_empty())
+            // From afar a note is its words: neither a picture nor the signs
+            // a line begins with are any.
+            .filter(|l| !l.trim().is_empty() && !l.starts_with("!["))
             .take(LINES)
             .map(|line| {
-                if line.starts_with("![") {
-                    return "Picture".into();
-                }
+                let line = &line[zephium_host::product::words::lead(line).mark.len()..];
                 zephium_host::product::paragraph(&line[..line.floor_char_boundary(2048)])
                     .into_iter()
                     .map(|run| run.text)
