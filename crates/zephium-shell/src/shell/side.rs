@@ -9,6 +9,7 @@ mod menus;
 mod names;
 mod outline;
 mod peek;
+mod spaces;
 mod subjects;
 mod swipe;
 use outline::Outline;
@@ -86,6 +87,8 @@ pub struct SideState {
     pub pinned: Option<WorkspaceId>,
     /// The pinned place that is looked into, and the wait before it.
     glance: (Option<ResourceId>, Option<gpui::Task<()>>),
+    /// The pictures of the workspaces.
+    covers: HashMap<WorkspaceId, Arc<RenderImage>>,
     previewing: Option<u128>,
     warm: Option<std::time::Instant>,
     /// The keyboard's place while the sidebar has it.
@@ -156,6 +159,7 @@ impl SideState {
             dropped: false,
             pinned: None,
             glance: (None, None),
+            covers: HashMap::new(),
             warm: None,
             previewing: None,
             focus,
@@ -364,7 +368,19 @@ impl Shell {
         } else {
             self.workspace_lead(workspace, &name)
         };
+        let cover = workspace
+            .day
+            .is_none()
+            .then(|| self.cover(workspace, &name));
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
+        if cover.is_some() {
+            row.about = self.going_on(workspace.id).or_else(|| {
+                let pages = workspace.pages.iter().take(3);
+                let pages: Vec<&str> = pages.map(|page| &**page).collect();
+                (!pages.is_empty()).then(|| pages.join(", ").into())
+            });
+            row.cover = cover;
+        }
         row.moves = workspace.day.is_none();
         row.described = workspace.day.is_none() && workspace.name.is_empty();
         row.strong = here;
@@ -504,16 +520,12 @@ impl Shell {
             let mut row = self.workspace_row(workspace, name, run);
             if Some(workspace.id) == self.workspace() {
                 self.fill_open(&mut row, workspace.id);
-            } else {
-                row.inside = self.working_in(workspace.id);
-                if !row.inside.is_empty() {
-                    row.run = None;
-                }
             }
             row
         });
         let mut rows: Vec<_> = rows.collect();
         outline::distinguish(&mut rows, &places.active);
+        self.rest_unused(&mut rows);
         let named = rows.iter().position(|row| row.moves);
         if let Some(at) = named {
             let head = SidebarRow::new(
@@ -629,28 +641,6 @@ impl Shell {
         row.inside = self.by_subject(std::mem::take(&mut row.inside));
     }
 
-    /// Who is at work, or waits, in a workspace that is not the open one.
-    fn working_in(&self, id: WorkspaceId) -> Vec<SidebarRow> {
-        let tasks = self.places.tasks.tasks.iter();
-        let runs = tasks.filter(|t| {
-            t.run
-                && matches!(t.state, TaskState::Running | TaskState::Waiting)
-                && t.workspace.as_ref().is_some_and(|w| w.0 == id)
-        });
-        runs.map(|task| {
-            let run = match task.state {
-                TaskState::Waiting => RunState::Waiting,
-                _ => RunState::Working(Turning::Going),
-            };
-            let key = RowKey::Run(u128::from_be_bytes(task.id.bytes()));
-            let mut row = SidebarRow::new(key, task.title.clone(), creature::leads(run));
-            row.kind = "agent";
-            row.about = Some(task.detail.clone()).filter(|detail| !detail.is_empty());
-            row
-        })
-        .collect()
-    }
-
     /// Pages that are open beside each other share the row of the first.
     fn join_rows(&self, rows: &mut Vec<SidebarRow>) {
         let Some(first) = self.place.card() else {
@@ -760,6 +750,7 @@ impl Shell {
             self.rename_workspace(w, window, cx);
         }
         self.prepare_neighbours(cx);
+        self.read_covers(cx);
         let mut model = self.sidebar_model(window, cx);
         self.side.lifted = self.carrying(&mut model, window, cx);
         let list = self.side.list.clone();
@@ -1000,7 +991,6 @@ impl Shell {
                 }
                 self.side.focus.focus(window, cx);
             }
-            RowKey::Run(id) => self.place_intent(PlaceIntent::OpenTask(id.into()), window, cx),
             RowKey::Month(_) => self.fold_row(key, cx),
             RowKey::Head(_) | RowKey::Item(OutlineKey::Slot(_)) => {}
             RowKey::Item(OutlineKey::Record(id)) => {
@@ -1182,7 +1172,7 @@ impl Shell {
                 self.side.focus.focus(window, cx);
                 self.side.cursor = None;
             }
-            RowKey::Day(_) | RowKey::Run(_) | RowKey::Month(_) | RowKey::Head(_) => {}
+            RowKey::Day(_) | RowKey::Month(_) | RowKey::Head(_) => {}
             RowKey::Item(OutlineKey::Slot(_)) => {}
             RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.put_away(id.into(), cx);

@@ -168,10 +168,7 @@ impl Shell {
                 Some(menu.group(vec![open.keys(if cfg!(windows) { "Enter" } else { "↩" })]))
             }
             RowKey::Subject(_) => self.subject_menu(key, menu, cx),
-            RowKey::Item(OutlineKey::Slot(_))
-            | RowKey::Run(_)
-            | RowKey::Month(_)
-            | RowKey::Head(_) => None,
+            RowKey::Item(OutlineKey::Slot(_)) | RowKey::Month(_) | RowKey::Head(_) => None,
             RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.session_menu(id.into(), menu, cx)
             }

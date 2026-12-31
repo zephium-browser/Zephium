@@ -160,25 +160,89 @@ pub(super) fn talks(db: &Connection, w: WorkspaceId) -> Result<Vec<ResourceId>> 
 /// The days before today that hold something. More than a year of them is
 /// found by looking for it.
 pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<PastDay>> {
-    db.prepare_cached(&format!(
-        "SELECT w.id,w.day,(SELECT json_group_array(title) FROM (
-            SELECT trim(c.title) title FROM placements p JOIN cards c ON c.id=p.card
-            WHERE p.workspace=w.id AND p.removed=0 AND trim(c.title)<>''
-              AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT})
-            ORDER BY c.kind ->> '$.Search' IS NULL,p.ordinal,c.id LIMIT 3))
-        FROM live_workspaces w
-        WHERE w.space_id=?1 AND w.day<?2 AND w.archived=0 AND EXISTS(
-            SELECT 1 FROM placements p WHERE p.workspace=w.id AND p.removed=0)
-        ORDER BY w.day DESC LIMIT 400"
-    ))?
-    .query_map([space.to_string(), today.to_string()], |r| {
-        Ok(PastDay {
-            workspace: parse(r.get(0)?)?,
-            day: parse(r.get(1)?)?,
-            about: decode(r.get_ref(2)?.as_str()?)?,
-        })
-    })?
-    .collect()
+    const MOST: usize = 3;
+    let mut days = db
+        .prepare_cached(
+            "SELECT w.id,w.day FROM live_workspaces w
+            WHERE w.space_id=?1 AND w.day<?2 AND w.archived=0 AND EXISTS(
+                SELECT 1 FROM placements p WHERE p.workspace=w.id AND p.removed=0)
+            ORDER BY w.day DESC LIMIT 400",
+        )?
+        .query_map([space.to_string(), today.to_string()], |r| {
+            Ok(PastDay {
+                workspace: parse(r.get(0)?)?,
+                day: parse(r.get(1)?)?,
+                about: Vec::new(),
+                done: Vec::new(),
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let Some(first) = days.last().map(|day| day.day.to_string()) else {
+        return Ok(days);
+    };
+    let at: std::collections::HashMap<_, _> = days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| (day.day.to_string(), i))
+        .collect();
+    // Longer than a look: five minutes.
+    let mut been = db.prepare_cached(
+        "SELECT date(h.hour*3600,'unixepoch','localtime') d,w.name FROM workspace_hours h
+        JOIN live_workspaces w ON w.id=h.workspace
+        WHERE w.space_id=?1 AND w.day IS NULL AND w.name<>''
+          AND h.hour>=unixepoch(?2,'utc')/3600
+        GROUP BY d,w.id HAVING sum(h.spent)>=300000 ORDER BY d,sum(h.spent) DESC",
+    )?;
+    let mut been = been.query([space.to_string(), first.clone()])?;
+    while let Some(row) = been.next()? {
+        if let Some(i) = at.get(&row.get::<_, String>(0)?)
+            && days[*i].about.len() < MOST - 1
+        {
+            days[*i].about.push(row.get(1)?);
+        }
+    }
+    // A subject goes by its name, or else by its first search or page.
+    let mut most = db.prepare_cached(&format!(
+        "SELECT coalesce(nullif(trim(max(g.name)),''),(
+                SELECT trim(f.title) FROM placements q JOIN cards f ON f.id=q.card
+                WHERE q.workspace=p.workspace AND q.grouping=p.grouping AND q.removed=0
+                  AND trim(f.title)<>''
+                ORDER BY f.kind ->> '$.Search' IS NULL,q.ordinal,f.id LIMIT 1))
+        FROM placements p JOIN cards c ON c.id=p.card
+        JOIN card_groups g ON g.workspace=p.workspace AND g.id=p.grouping
+        WHERE p.workspace=?1 AND p.removed=0
+          AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT})
+        GROUP BY p.grouping ORDER BY count(*) DESC,min(p.ordinal) LIMIT {MOST}"
+    ))?;
+    for day in &mut days {
+        let names = most
+            .query_map([day.workspace.to_string()], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        for name in names.into_iter().flatten() {
+            let known = |own: &String| own.to_lowercase() == name.to_lowercase();
+            if day.about.len() < MOST && !day.about.iter().any(known) {
+                day.about.push(name);
+            }
+        }
+    }
+    let mut done = db.prepare_cached(
+        "SELECT date(CAST(task_completed_at AS INTEGER)/1000,'unixepoch','localtime'),title
+        FROM user_resources
+        WHERE kind='task' AND task_unreadable=0 AND trashed=0 AND completed=1
+          AND CAST(task_completed_at AS INTEGER)>=unixepoch(?1,'utc')*1000
+        ORDER BY priority_rank,CAST(task_completed_at AS INTEGER)",
+    )?;
+    let mut done = done.query([first])?;
+    while let Some(row) = done.next()? {
+        if let Some(i) = at.get(&row.get::<_, String>(0)?)
+            && days[*i].done.len() < MOST
+        {
+            days[*i].done.push(row.get(1)?);
+        }
+    }
+    Ok(days)
 }
 
 /// A name from what was asked or kept, once there are two things to keep.

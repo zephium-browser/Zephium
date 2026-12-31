@@ -90,7 +90,9 @@ impl Shell {
             2 => "these two pages",
             _ => "these three pages",
         };
-        let papers = pages.iter().map(|page| self.looks_out(&page.url, cx));
+        let papers = pages
+            .iter()
+            .filter_map(|page| self.looks_out(&page.url, cx));
         let papers = papers.collect();
         let (kept, again) = (pages.clone(), pages.clone());
         let keep = act(cx, move |s, _, cx| s.keep_week(kept.clone(), cx));
@@ -101,7 +103,6 @@ impl Shell {
             format!("{} pages", pages.len()),
         )
         .pages(papers)
-        .offered()
         .on_press(act(cx, move |s, _, cx| s.keep_week(again.clone(), cx)));
         Empty::new(
             format!("You came back to {many}"),

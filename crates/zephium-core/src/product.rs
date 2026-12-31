@@ -100,6 +100,8 @@ impl Default for Camera {
 pub struct Workspace {
     /// Host of the first kept page, without path, credentials or query.
     pub site: Option<String>,
+    /// The first kept page itself, for its picture.
+    pub page: Option<String>,
     /// What its first kept pages are called.
     pub pages: Vec<std::sync::Arc<str>>,
     /// Display only, derived from content while the workspace is unnamed.
@@ -730,8 +732,11 @@ pub enum Query {
 pub struct PastDay {
     pub workspace: WorkspaceId,
     pub day: Date,
-    /// What was looked for that day, or else the pages of it: the first few.
+    /// What took most of it: the workspaces one was in longest, then what
+    /// most was opened for.
     pub about: Vec<String>,
+    /// The tasks that got finished.
+    pub done: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

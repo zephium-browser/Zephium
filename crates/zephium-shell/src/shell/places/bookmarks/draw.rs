@@ -808,7 +808,7 @@ impl Shell {
         let inside = self.kept_list().and_then(|v| v.inside.get(&id).cloned());
         let papers = inside.unwrap_or_default();
         let papers = papers.iter().take(folder::OUT);
-        let papers = papers.map(|url| self.looks_out(url, cx)).collect();
+        let papers = papers.filter_map(|url| self.looks_out(url, cx)).collect();
         let mut el = Folder::new(
             ("tile", id as usize),
             wide,

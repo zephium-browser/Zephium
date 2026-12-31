@@ -414,15 +414,10 @@ impl Sidebar {
             .map(|r| (r.name.as_ref(), r.kind, r.address.as_ref()));
         let names = names(told);
         let mut out = Vec::new();
-        let mut skipped = 0;
+        let mut skipped = 0f32;
         let here = siblings.iter().position(SidebarRow::leads);
         let last = siblings.len().saturating_sub(1);
-        let spacer = |n: usize| {
-            div()
-                .flex_none()
-                .h(size::row() * n as f32)
-                .into_any_element()
-        };
+        let spacer = |rows: f32| div().flex_none().h(size::row() * rows).into_any_element();
         for (i, (row, spoken)) in siblings.iter().zip(names).enumerate() {
             if let RowKey::Workspace(_) = row.key {
                 walk.workspace = walk.workspaces;
@@ -439,17 +434,17 @@ impl Sidebar {
             });
             let key = row.key;
             let at = walk.at;
-            walk.at += 1;
+            walk.at += row.high();
             let visible = walk.shows(at);
             if !visible {
-                skipped += 1;
+                skipped += row.high();
                 if row.inside.is_empty() {
                     continue;
                 }
             }
-            if skipped != 0 {
+            if skipped > 0. {
                 out.push(spacer(skipped));
-                skipped = 0;
+                skipped = 0.;
             }
             if visible {
                 out.push(self.line(row, spoken, twig, at, walk, cx));
@@ -471,7 +466,7 @@ impl Sidebar {
                 walk.at = from;
             }
             let current = self.model.current;
-            let mut height = size::row() * count as f32;
+            let mut height = size::row() * count;
             if depth == 0 {
                 // More air to the next workspace than between its own things.
                 let air = space::s8();
@@ -500,7 +495,7 @@ impl Sidebar {
                 out.push(fold.into_any_element());
             }
         }
-        if skipped != 0 {
+        if skipped > 0. {
             out.push(spacer(skipped));
         }
         out
@@ -529,7 +524,7 @@ impl Sidebar {
         row: &SidebarRow,
         spoken: SharedString,
         twig: Option<Twig>,
-        at: usize,
+        at: f32,
         walk: &Walk,
         cx: &App,
     ) -> AnyElement {
@@ -567,7 +562,7 @@ impl Sidebar {
             .in_list()
             .held(held);
         el.indicators = row.indicators.clone();
-        el = el.about(row.about.clone());
+        el = el.about(row.about.clone()).cover(row.cover.clone());
         if row.arrow != Some(true) {
             el = el.marks(row.marks.clone());
         }
@@ -798,8 +793,8 @@ struct Walk {
     /// The stems of the rows it is in, and whether each goes on below.
     stems: Vec<Option<bool>>,
     /// The row it is at.
-    at: usize,
-    count: usize,
+    at: f32,
+    count: f32,
     /// How far the list is scrolled, and how much of it shows.
     offset: f32,
     high: f32,
@@ -810,11 +805,11 @@ impl Walk {
     const SPARE: f32 = 8.;
 
     /// In rows from the top of what shows.
-    fn top(&self, at: usize) -> f32 {
-        at as f32 - self.offset
+    fn top(&self, at: f32) -> f32 {
+        at - self.offset
     }
 
-    fn shows(&self, at: usize) -> bool {
+    fn shows(&self, at: f32) -> bool {
         // Before the first frame nobody knows how tall it is.
         if self.high <= 0. {
             return at < FIRST_ROWS;
@@ -825,9 +820,9 @@ impl Walk {
 
     /// How much of a row is seen near an edge the list goes on past, so it
     /// reads as going on and not as cut.
-    fn fade(&self, at: usize) -> f32 {
+    fn fade(&self, at: f32) -> f32 {
         const OVER: f32 = 1.5;
-        let count = self.count as f32;
+        let count = self.count;
         let mut seen: f32 = 1.;
         if self.high <= 0. || count <= self.high + 0.01 {
             return seen;
@@ -844,7 +839,7 @@ impl Walk {
 }
 
 /// As many rows as the tallest window shows.
-const FIRST_ROWS: usize = 80;
+const FIRST_ROWS: f32 = 80.;
 
 impl Sidebar {
     fn tree(&mut self, place: &Place, margin: bool, cx: &App) -> AnyElement {
@@ -862,8 +857,8 @@ impl Sidebar {
             selection: selected,
             place: place.clone(),
             stems: Vec::new(),
-            at: 0,
-            count: rows.iter().map(|row| row.count(current)).sum(),
+            at: 0.,
+            count: rows.iter().map(|row| row.whole(current)).sum(),
             offset: -self.list.offset().y / size::row(),
             high: self.list.bounds().size.height / size::row(),
         };

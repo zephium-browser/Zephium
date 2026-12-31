@@ -122,6 +122,12 @@ pub(super) const PAGES: &[(&str, &str, &str)] = &[
         "CSS grid layout",
     ),
     ("obsidian", "https://obsidian.md/", "Obsidian"),
+    ("ikea", "https://www.ikea.com/chairs/", "Chairs"),
+    (
+        "whiplash",
+        "https://en.wikipedia.org/wiki/Whiplash_(2014_film)",
+        "Whiplash",
+    ),
 ];
 
 fn page(name: &str) -> (&'static str, &'static str) {
@@ -236,6 +242,9 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
                 ("rtings", "The only ones who measure"),
             ],
         ),
+        ("Paintings", &[("hopper", ""), ("moma", "")]),
+        ("A chair for the desk", &[("ikea", ""), ("dezeen", "")]),
+        ("Films", &[("whiplash", "")]),
         (
             "Lisbon in spring",
             &[
@@ -258,7 +267,7 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
             keep(shots, page, folder, why)?;
         }
     }
-    for page in ["nyt", "hopper"] {
+    for page in ["nyt", "verge"] {
         let id = keep(shots, page, None, "")?;
         ask(shots, BookmarkAsk::Later { id, later: true })?;
     }
@@ -667,6 +676,13 @@ pub(super) fn bookmarks(shots: &mut Shots) -> anyhow::Result<()> {
     life(shots)?;
     beside(shots, Tool::Bookmarks)?;
     shots.take("1-front")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+    shots.rest()?;
+    shots.take("0-whole")?;
+    beside(shots, Tool::Bookmarks)?;
+    shots.rest()?;
     shots.point(gpui::point(200., 480.).map(gpui::Pixels::from))?;
     shots.take("2-hover")?;
     if !wants("more") {

@@ -1,15 +1,16 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    div, img, px, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window,
 };
 
 use super::slip::Place;
 use super::{held, Handler, Held, Lead, Name, Pointer, RunState, Touch, Typed, Warm};
-use crate::material::{focus_ring, stem, Branch};
+use crate::material::{edge_layer, focus_ring, stem, Branch, Reach, Relief};
 use crate::movement::{arrival, Spring};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Look};
@@ -197,6 +198,8 @@ pub struct TabRow {
     about: Option<SharedString>,
     /// The marks of what is folded away in it.
     marks: Vec<Lead>,
+    /// Its picture, which makes it a taller row.
+    cover: Option<Cover>,
     /// A count or a time at the end.
     end: Option<SharedString>,
     /// An agent works in it.
@@ -268,6 +271,7 @@ impl TabRow {
             indicators: Default::default(),
             about: None,
             marks: Vec::new(),
+            cover: None,
             end: None,
             run: None,
             chosen: false,
@@ -308,6 +312,12 @@ impl TabRow {
     /// Says a little more after the name, as far as there is room.
     pub fn about(mut self, about: Option<SharedString>) -> Self {
         self.about = about;
+        self
+    }
+    /// Its picture instead of a mark: a taller row, and what is said more
+    /// stands under the name.
+    pub fn cover(mut self, cover: Option<Cover>) -> Self {
+        self.cover = cover;
         self
     }
     pub fn marks(mut self, marks: Vec<Lead>) -> Self {
@@ -423,6 +433,67 @@ impl TabRow {
     }
 }
 
+/// How high a row with a picture is, in plain rows.
+pub(crate) const TALL: f32 = 1.6;
+
+/// What something is known by at a glance: the sign somebody chose for it,
+/// its picture, the mark of its site, or its first letter on a tone of its
+/// own. The first there is counts.
+#[derive(Clone)]
+pub struct Cover {
+    pub sign: Option<Sign>,
+    pub picture: Option<Arc<RenderImage>>,
+    pub mark: Option<Arc<RenderImage>>,
+    pub letter: SharedString,
+    /// Always the same for the same thing.
+    pub tone: Hsla,
+}
+
+impl Cover {
+    fn draw(self, look: &Look) -> AnyElement {
+        let (side, round) = (size::row() + space::s2(), radius::row());
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(side)
+            .rounded(round)
+            .overflow_hidden()
+            .map(|el| match self {
+                Self {
+                    sign: Some(sign), ..
+                } => el.bg(look.fill.quiet).child(
+                    Glyph::new(sign)
+                        .size(size::icon_m())
+                        .color(look.ink.secondary),
+                ),
+                Self {
+                    picture: Some(picture),
+                    ..
+                } => el.child(
+                    img(picture)
+                        .size_full()
+                        .rounded(round)
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+                Self {
+                    mark: Some(mark), ..
+                } => el
+                    .bg(look.fill.quiet)
+                    .child(img(mark).size(size::icon_m()).rounded(radius::mark())),
+                Self { letter, tone, .. } => el
+                    .bg(tone)
+                    .step(text::label())
+                    .text_color(crate::tokens::People::on())
+                    .child(letter),
+            })
+            .child(edge_layer(round, look.edge(Relief::Raised, Reach::Control)))
+            .relative()
+            .into_any_element()
+    }
+}
+
 /// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
 fn ground(slip: bool, chosen: bool, warm: Warm, look: &Look) -> Hsla {
     let none = gpui::transparent_black();
@@ -471,6 +542,7 @@ impl RenderOnce for TabRow {
             (_, true) => None,
             (_, false) => self.end,
         };
+        let tall = self.cover.is_some();
         let el = div()
             .id(self.id.clone())
             .role(Role::TreeItem)
@@ -486,7 +558,7 @@ impl RenderOnce for TabRow {
             .flex_none()
             .items_center()
             .gap(space::s8())
-            .h(size::row())
+            .h(size::row() * if tall { TALL } else { 1. })
             .ml(size::indent() * depth as f32)
             .px(space::s8())
             .rounded(radius::groove())
@@ -503,8 +575,21 @@ impl RenderOnce for TabRow {
             })
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .children(self.hangs.map(Twig::draw))
-            .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
+            .map(|el| match (self.cover, self.lead) {
+                (Some(cover), _) => el.child(cover.draw(&look)),
+                (None, Some(lead)) => el.child(lead.draw(sign_ink, &look)),
+                _ => el,
+            })
             .map(|el| match self.about.filter(|_| self.editor.is_none()) {
+                Some(about) if tall => el.child(
+                    div().flex_1().min_w_0().child(Name::new(self.name)).child(
+                        div()
+                            .one_line()
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(about),
+                    ),
+                ),
                 // The name whole, and of the rest what fits.
                 Some(about) => el
                     .child(div().flex_none().max_w_full().child(self.name))

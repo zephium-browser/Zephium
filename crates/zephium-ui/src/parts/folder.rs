@@ -31,8 +31,6 @@ pub const OUT: usize = 3;
 enum Front {
     /// It is there.
     Kept,
-    /// It is only offered, so nothing of it is solid but the pages.
-    Offered,
     /// A press makes one.
     New,
 }
@@ -65,7 +63,7 @@ pub struct Folder {
     wide: Pixels,
     name: SharedString,
     under: SharedString,
-    pages: Vec<Option<Arc<RenderImage>>>,
+    pages: Vec<Arc<RenderImage>>,
     front: Front,
     editor: Option<AnyElement>,
     actions: Vec<AnyElement>,
@@ -158,16 +156,10 @@ impl Folder {
             ..Self::new(id, wide, name, SharedString::default())
         }
     }
-    /// The pages that look out, the first of them in front. One that nobody
-    /// has a picture of is a blank paper.
-    pub fn pages(mut self, pages: Vec<Option<Arc<RenderImage>>>) -> Self {
+    /// The pages that look out, the first of them in front.
+    pub fn pages(mut self, pages: Vec<Arc<RenderImage>>) -> Self {
         self.pages = pages;
         self.pages.truncate(OUT);
-        self
-    }
-    /// It isn't there yet: a press on what stands under it makes it.
-    pub fn offered(mut self) -> Self {
-        self.front = Front::Offered;
         self
     }
     pub fn editor(mut self, editor: impl IntoElement) -> Self {
@@ -275,38 +267,29 @@ fn page(papers: &Papers, n: usize, shape: Shape, part: f32) -> Option<impl IntoE
     )
 }
 
-/// How much lighter the front is than what else is raised.
-const LIFTED: f32 = 0.07;
-
-fn front(shape: Shape, papers: Option<&Papers>, offered: bool, part: f32, look: &Look) -> Div {
-    let top = shape.front + space::s4() * part;
+/// The front is what else is raised here, a little nearer.
+fn front(shape: Shape, papers: Option<&Papers>, part: f32, look: &Look) -> Div {
     let round = shape.round;
-    let base = div()
+    let nearer = if look.is_dark() { 0.1 } else { 0. };
+    let light = papers.and_then(|papers| papers.light.clone());
+    div()
         .absolute()
         .left_0()
         .right_0()
-        .top(top)
+        .top(shape.front + space::s4() * part)
         .bottom_0()
-        .rounded(round);
-    let light = papers.and_then(|papers| papers.light.clone());
-    base.when(!offered, |el| {
-        el.bg(mix(look.tone.raised, look.ink.primary, LIFTED))
-            .shadow(look.shadow(Depth::Control))
-    })
-    .when(offered, |el| el.bg(look.tone.raised))
-    .children(light.map(|light| {
-        img(light)
-            .absolute()
-            .top_0()
-            .left_0()
-            .w(shape.wide)
-            .h(shape.high - shape.front)
-            .object_fit(gpui::ObjectFit::Fill)
-            .rounded(round)
-    }))
-    .when(!offered, |el| {
-        el.child(edge_layer(round, look.edge(Relief::Raised, Reach::Panel)))
-    })
+        .rounded(round)
+        .bg(mix(look.tone.raised, look.ink.primary, nearer))
+        .shadow(look.shadow(Depth::Control))
+        .children(light.map(|light| {
+            img(light)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(gpui::ObjectFit::Fill)
+                .rounded(round)
+        }))
+        .child(edge_layer(round, look.edge(Relief::Raised, Reach::Panel)))
 }
 
 impl RenderOnce for Folder {
@@ -317,7 +300,6 @@ impl RenderOnce for Folder {
         let here = touch.pointer(cx) != Pointer::Away || self.cursor;
         let shape = Shape::of(self.wide);
         let new = matches!(self.front, Front::New);
-        let offered = matches!(self.front, Front::Offered);
         let open = match (self.over, here && !new) {
             (true, _) => 1.6,
             (_, true) => 1.,
@@ -405,37 +387,26 @@ impl RenderOnce for Folder {
             .child(sheet)
             .when(!new, |el| {
                 el.child(inside)
-                    .child(front(shape, papers.as_ref(), offered, part, &look))
+                    .child(front(shape, papers.as_ref(), part, &look))
             })
             .child(words)
-            .when(offered, |el| {
-                // The dashes go on over the pages, so it reads as one shape.
-                el.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(shape.front + space::s4() * part)
-                        .bottom_0()
-                        .rounded(shape.round)
-                        .border_1()
-                        .border_dashed()
-                        .border_color(dashes),
-                )
-            })
             .when(self.ring, |el| el.child(focus_ring(shape.round, &look)))
             .when(here && !self.actions.is_empty(), |el| {
                 el.child(
-                    div().absolute().top(space::s6()).right(space::s6()).child(
-                        apart(div())
-                            .flex()
-                            .gap(space::s2())
-                            .p(space::s2())
-                            .bg(look.tone.overlay)
-                            .shadow(look.shadow(Depth::Control))
-                            .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
-                            .children(self.actions),
-                    ),
+                    div()
+                        .absolute()
+                        .bottom(space::s8())
+                        .right(space::s8())
+                        .child(
+                            apart(div())
+                                .flex()
+                                .gap(space::s2())
+                                .p(space::s2())
+                                .bg(look.tone.overlay)
+                                .shadow(look.shadow(Depth::Control))
+                                .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
+                                .children(self.actions),
+                        ),
                 )
             });
         touch.wire(el, self.press)

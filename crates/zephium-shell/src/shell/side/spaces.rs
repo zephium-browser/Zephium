@@ -1,0 +1,122 @@
+//! What tells one workspace from another at a glance: its picture, and what
+//! is going on in it. Those nobody was in for weeks step back into one row.
+
+use super::*;
+use zephium_ui::parts::Cover;
+use zephium_ui::tokens::People;
+
+/// So long without a visit, and a workspace steps back.
+const LONG: i64 = 14 * 24 * 60 * 60 * 1000;
+/// Fewer of them than this stay where they are.
+const SOME: usize = 3;
+/// The row of those that stepped back. No month has this number.
+const RESTING: u32 = 0;
+
+impl Shell {
+    /// Reads the pictures of the workspaces that are listed. They were kept
+    /// when their pages were last seen.
+    pub(super) fn read_covers(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return;
+        }
+        let places = &self.store.state.places.active;
+        let pages = places.iter().filter(|row| row.day.is_none());
+        let pages: Vec<_> = pages
+            .filter_map(|row| Some((row.id, row.page.clone()?)))
+            .collect();
+        let read = pages.into_iter().filter_map(|(id, page)| {
+            let picture = self.kept_picture(&page, true, cx)?;
+            Some((id, picture))
+        });
+        self.side.covers = read.collect();
+    }
+
+    pub(super) fn cover(&self, w: &WorkspaceRow, name: &SharedString) -> Cover {
+        let id = u128::from_be_bytes(w.id.bytes());
+        let first = name.trim().chars().next();
+        let mut cover = Cover {
+            sign: None,
+            picture: None,
+            mark: None,
+            letter: first
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default()
+                .into(),
+            tone: People::of((id % u128::from(People::COUNT)) as u8),
+        };
+        match self.workspace_lead(w, name) {
+            Lead::Sign(sign) => cover.sign = Some(sign),
+            lead => {
+                cover.picture = self.side.covers.get(&w.id).cloned();
+                if let Lead::Picture(mark) = lead {
+                    cover.mark = Some(mark);
+                }
+            }
+        }
+        cover
+    }
+
+    /// The one thing that matters most in a workspace now, in its own words:
+    /// what waits for the person, who works there, what is due today.
+    pub(super) fn going_on(&self, id: WorkspaceId) -> Option<SharedString> {
+        let today = self.today();
+        let tasks = self.places.tasks.tasks.iter();
+        let here = tasks.filter(|t| t.workspace.as_ref().is_some_and(|w| w.0 == id));
+        let said = |t: &TaskRow| match t.detail.is_empty() {
+            true => t.title.clone(),
+            false => t.detail.clone(),
+        };
+        let told = here.filter_map(|t| {
+            Some(match t.state {
+                TaskState::Waiting => (0, said(t)),
+                TaskState::Failed if t.run => (1, format!("{}: failed", t.title).into()),
+                TaskState::Running if t.run => (2, said(t)),
+                _ if !t.run && t.due == Some(today) && t.state != TaskState::Done => {
+                    match &t.time {
+                        Some(time) => (3, format!("{time} {}", t.title).into()),
+                        None => (4, format!("Today: {}", t.title).into()),
+                    }
+                }
+                TaskState::Done if t.fresh => (5, format!("Finished: {}", t.title).into()),
+                _ => return None,
+            })
+        });
+        let (_, said): (u8, SharedString) = told.min_by_key(|(rank, _)| *rank)?;
+        Some(said)
+    }
+
+    /// Those that nobody was in for weeks and nothing goes on in, in one row
+    /// at the end of the others.
+    pub(super) fn rest_unused(&self, rows: &mut Vec<SidebarRow>) {
+        let now = i64::from(self.today().epoch_days()) * 86_400_000;
+        let places = &self.store.state.places;
+        let rests = |row: &SidebarRow| {
+            let RowKey::Workspace(id) = row.key else {
+                return false;
+            };
+            let id = WorkspaceId::from(id);
+            let known = places.active.iter().find(|row| row.id == id);
+            let been = places.visits.get(&id).copied();
+            let been = been.max(known.and_then(|row| row.opened_ms));
+            row.moves
+                && row.run.is_none()
+                && Some(id) != self.workspace()
+                && self.going_on(id).is_none()
+                && been.is_some_and(|been| now - been > LONG)
+        };
+        if rows.iter().filter(|row| rests(row)).count() < SOME {
+            return;
+        }
+        let (back, stay): (Vec<_>, Vec<_>) = rows.drain(..).partition(rests);
+        *rows = stay;
+        let key = RowKey::Month(RESTING);
+        let mut row = SidebarRow::new(key, self.tr("Not used lately"), Lead::Sign(Sign::Canvas));
+        row.arrow = Some(self.side.months.contains(&RESTING));
+        row.inside = back;
+        for inside in &mut row.inside {
+            // There they are plain rows again.
+            inside.cover = None;
+        }
+        rows.push(row);
+    }
+}

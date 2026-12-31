@@ -8,7 +8,7 @@ use gpui::{
     Window,
 };
 
-use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
+use crate::parts::{AppIcon, Changed, Cover, Handler, Lead, RunState};
 use crate::tokens::size;
 
 /// Which row: a workspace, a day before today, something in the one that is
@@ -21,8 +21,6 @@ pub enum RowKey {
     Item(OutlineKey),
     /// What several things of a workspace came from.
     Subject(u128),
-    /// An agent at work in a workspace that is not the open one.
-    Run(u128),
     /// The days of a month: the year times a hundred, and the month.
     Month(u32),
     /// Over a part of the list. Nobody stands on it.
@@ -60,7 +58,6 @@ impl RowKey {
             Self::Day(id) => (crate::element_id(b"pday", id), tag(role)).into(),
             Self::Item(key) => (key.element(b"item"), tag(role)).into(),
             Self::Subject(id) => (crate::element_id(b"subj", id), tag(role)).into(),
-            Self::Run(id) => (crate::element_id(b"runs", id), tag(role)).into(),
             Self::Month(n) => (ElementId::from(("month", n)), tag(role)).into(),
             Self::Head(n) => (ElementId::from(("head", u32::from(n))), tag(role)).into(),
         }
@@ -71,7 +68,7 @@ impl RowKey {
             Self::Workspace(id) => id,
             Self::Item(OutlineKey::Record(id)) => !id,
             Self::Item(OutlineKey::Slot(slot)) => slot.into(),
-            Self::Day(id) | Self::Subject(id) | Self::Run(id) => id.rotate_left(1),
+            Self::Day(id) | Self::Subject(id) => id.rotate_left(1),
             Self::Month(n) => u128::from(n) << 8,
             Self::Head(n) => u128::from(n) << 64,
         }
@@ -118,6 +115,9 @@ pub struct SidebarRow {
     /// The address of the page it is, to tell apart two of one name and kind.
     pub address: SharedString,
     pub lead: Lead,
+    /// Its picture. With one it is a taller row, and `about` stands under the
+    /// name.
+    pub cover: Option<Cover>,
     pub indicators: crate::parts::Indicators,
     /// A few quiet words after the name, as many as there is room for.
     pub about: Option<SharedString>,
@@ -151,6 +151,7 @@ impl SidebarRow {
             kind: "",
             address: SharedString::default(),
             lead,
+            cover: None,
             indicators: Default::default(),
             about: None,
             marks: Vec::new(),
@@ -191,11 +192,19 @@ impl SidebarRow {
         }
     }
 
-    /// How many rows it takes with everything in it that shows.
-    pub(super) fn count(&self, current: Option<u128>) -> usize {
-        let mut count = 0;
-        self.walk(current, &mut |_| count += 1);
-        count
+    /// How high it is, in plain rows.
+    pub(super) fn high(&self) -> f32 {
+        match self.cover {
+            Some(_) => crate::parts::row::TALL,
+            None => 1.,
+        }
+    }
+
+    /// The same with everything in it that shows.
+    pub(super) fn whole(&self, current: Option<u128>) -> f32 {
+        let mut high = 0.;
+        self.walk(current, &mut |row| high += row.high());
+        high
     }
 }
 
@@ -275,22 +284,22 @@ impl SidebarModel {
     /// Scrolls `list` until the row of `key` is in sight, away from the edge
     /// rows fade at.
     pub fn reveal(&self, key: RowKey, list: &ScrollHandle) {
-        let (mut at, mut n) = (None, 0);
+        let (mut found, mut at) = (None, 0.);
         self.walk(&mut |row| {
             if row.key == key {
-                at = Some(n);
+                found = Some((at, row.high()));
             }
-            n += 1;
+            at += row.high();
         });
-        let Some(at) = at else { return };
+        let Some((at, tall)) = found else { return };
         let (row, high) = (size::row(), list.bounds().size.height);
-        let top = row * at as f32;
+        let top = row * at;
         let margin = if high >= row * 4. { row } else { px(0.) };
         let offset = -list.offset().y;
         let to = if top - margin < offset {
             top - margin
-        } else if top + row + margin > offset + high {
-            top + row + margin - high
+        } else if top + row * tall + margin > offset + high {
+            top + row * tall + margin - high
         } else {
             return;
         };

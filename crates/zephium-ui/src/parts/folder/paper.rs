@@ -20,6 +20,8 @@ const WIDE: f32 = 0.44;
 const SHAPE: f32 = 0.86;
 /// How large a mark stands on its paper, as a part of its height.
 const MARK: f32 = 0.34;
+/// How far its shadow goes, in corners of it.
+const SHADE: f32 = 2.4;
 /// The light on the front, in pixels.
 const LIGHT: (u32, u32) = (20, 10);
 
@@ -35,8 +37,8 @@ pub(super) struct Papers {
     pub out: f32,
 }
 
-type Key = (Vec<Option<gpui::ImageId>>, u32);
-type Page = Option<Arc<RenderImage>>;
+type Key = (Vec<gpui::ImageId>, u32, bool);
+type Page = Arc<RenderImage>;
 
 struct Kept {
     of: Key,
@@ -59,9 +61,8 @@ impl Papers {
         }
         let scale = window.scale_factor();
         let page = f32::from(wide) * WIDE * scale;
-        let ids = pages.iter().map(|page| page.as_ref().map(|page| page.id));
-        let ids = ids.collect();
-        let key: Key = (ids, page.round() as u32);
+        let ids = pages.iter().map(|page| page.id).collect();
+        let key: Key = (ids, page.round() as u32, cx.look().is_dark());
         let kept: Entity<Kept> = window.use_keyed_state((id.clone(), "papers"), cx, |_, cx| {
             cx.on_release(|kept: &mut Kept, cx| kept.give_back(cx))
                 .detach();
@@ -119,7 +120,8 @@ impl Kept {
     ) {
         self.of = key.clone();
         let round = f32::from(radius::mark()) * 1.5 * scale;
-        let made = cx.background_spawn(async move { made(&pages, wide, round) });
+        let dark = key.2;
+        let made = cx.background_spawn(async move { made(&pages, wide, round, dark) });
         self.making = Some(cx.spawn(async move |this, cx| {
             let (pages, light) = made.await;
             let _ = this.update(cx, |this, cx| {
@@ -137,6 +139,7 @@ fn made(
     pages: &[Page],
     wide: f32,
     round: f32,
+    dark: bool,
 ) -> (Vec<Arc<RenderImage>>, Option<Arc<RenderImage>>) {
     let turns = |n: usize| match pages.len() {
         2 => PAIR[n.min(1)],
@@ -146,21 +149,19 @@ fn made(
     // All of them get the room the one that is turned most needs.
     let most = (0..pages.len()).map(|n| turns(n).abs()).fold(0., f32::max);
     let (sin, cos) = most.to_radians().sin_cos();
+    // And each lies on what is behind it.
+    let shade = round * SHADE * 2.;
     let room = (
-        (wide * cos + high * sin).ceil() as u32 + 2,
-        (high * cos + wide * sin).ceil() as u32 + 2,
+        (wide * cos + high * sin + shade).ceil() as u32 + 2,
+        (high * cos + wide * sin + shade).ceil() as u32 + 2,
     );
-    let seen = pages.iter().map(|page| {
-        let page = page.as_deref().and_then(Seen::of);
-        page.unwrap_or(BLANK)
-    });
-    let seen: Vec<Seen> = seen.collect();
+    let seen: Vec<Seen> = pages.iter().filter_map(|page| Seen::of(page)).collect();
     let papers = seen
         .iter()
         .enumerate()
         .map(|(n, page)| picture(turned(page, (wide, high), room, turns(n), round)))
         .collect();
-    (papers, light(&seen).map(picture))
+    (papers, light(&seen, dark).map(picture))
 }
 
 fn picture(pixels: RgbaImage) -> Arc<RenderImage> {
@@ -173,13 +174,6 @@ struct Seen<'a> {
     wide: usize,
     high: usize,
 }
-
-/// Paper with nothing on it.
-const BLANK: Seen = Seen {
-    bytes: &[236, 236, 236, 255],
-    wide: 1,
-    high: 1,
-};
 
 impl<'a> Seen<'a> {
     fn of(page: &'a RenderImage) -> Option<Self> {
@@ -297,7 +291,8 @@ fn turned(
         let away = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - round;
         let seen = (0.5 - away).clamp(0., 1.);
         if seen <= 0. {
-            return image::Rgba([0; 4]);
+            let fades = (1. - away / (round * SHADE)).max(0.);
+            return image::Rgba([0, 0, 0, (fades.powi(3) * 0.3 * 255.) as u8]);
         }
         if let Some(ground) = ground {
             let part = |at: f32| ((at + side / 2.) / side, 0.5 / page.wide as f32);
@@ -308,7 +303,7 @@ fn turned(
             };
             let edge = edge(away);
             let [b, g, r] = paper.map(|part| (part * edge) as u8);
-            return image::Rgba([b, g, r, (seen * 255.) as u8]);
+            return image::Rgba([b, g, r, ((0.3 + 0.7 * seen) * 255.) as u8]);
         }
         let edge = edge(away);
         let (u, v) = (
@@ -320,13 +315,13 @@ fn turned(
             ((v - half).max(0.) * sy, (v + half) * sy),
         );
         let [b, g, r] = [b, g, r].map(|part| (part * edge) as u8);
-        image::Rgba([b, g, r, (seen * 255.) as u8])
+        image::Rgba([b, g, r, ((0.3 + 0.7 * seen) * 255.) as u8])
     })
 }
 
 /// What the front of the folder catches of the pages behind it: strongest at
 /// its upper edge and gone before the words.
-fn light(pages: &[Seen]) -> Option<RgbaImage> {
+fn light(pages: &[Seen], dark: bool) -> Option<RgbaImage> {
     let first = pages.first()?;
     let (left, right) = match pages {
         [_, left, right, ..] => (left, right),
@@ -352,8 +347,12 @@ fn light(pages: &[Seen]) -> Option<RgbaImage> {
                 *sum += part * near / all;
             }
         }
-        let fades = (1. - (y as f32 + 0.5) / (high as f32 * 0.72)).clamp(0., 1.);
-        let [b, g, r] = sum.map(|part| part as u8);
-        image::Rgba([b, g, r, (fades.powf(1.6) * 0.42 * 255.) as u8])
+        let fades = (1. - (y as f32 + 0.5) / (high as f32 * 0.8)).clamp(0., 1.);
+        // On a dark front it is light and never a shadow.
+        let bright = sum.iter().fold(1f32, |most, part| most.max(*part));
+        let lift = if dark { (170. / bright).max(1.) } else { 1. };
+        let [b, g, r] = sum.map(|part| (part * lift).min(255.) as u8);
+        let most = if dark { 0.26 } else { 0.4 };
+        image::Rgba([b, g, r, (fades.powf(1.5) * most * 255.) as u8])
     }))
 }

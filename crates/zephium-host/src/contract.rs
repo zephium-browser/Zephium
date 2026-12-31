@@ -130,6 +130,7 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    pub page: Option<String>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -144,6 +145,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            page: w.page.clone(),
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,

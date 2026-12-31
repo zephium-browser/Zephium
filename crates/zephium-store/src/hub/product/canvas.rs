@@ -77,15 +77,17 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
             Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
-    let site = r
-        .get::<_, Option<String>>(9)?
-        .and_then(|v| url::Url::parse(&v).ok())
+    let page = r.get::<_, Option<String>>(9)?;
+    let site = page
+        .as_deref()
+        .and_then(|v| url::Url::parse(v).ok())
         .and_then(|url| {
             url.host_str()
                 .map(|name| name.strip_prefix("www.").unwrap_or(name).to_owned())
         });
     Ok(Workspace {
         site,
+        page,
         pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
             .into_iter()
             .map(Into::into)

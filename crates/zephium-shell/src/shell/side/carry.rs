@@ -114,10 +114,17 @@ impl Shell {
                     cx,
                 )
             }
-            (Carry::Workspace(id), Target::Workspace(_, to)) => Ask::Reorder {
-                workspace: id.into(),
-                to,
-            },
+            (Carry::Workspace(id), Target::Workspace(before, _)) => {
+                // By the whole order: some of them may have stepped back.
+                let mut all = self.store.state.places.active.iter();
+                let Some(to) = all.position(|row| row.id == before.into()) else {
+                    return;
+                };
+                Ask::Reorder {
+                    workspace: id.into(),
+                    to,
+                }
+            }
             (Carry::App(id), Target::Tile(to)) => Ask::App(AppAction::Reorder(id.into(), to)),
             (Carry::App(id), Target::Workspace(dest, _)) => {
                 Ask::App(AppAction::Keep(id.into(), dest.into(), None))
