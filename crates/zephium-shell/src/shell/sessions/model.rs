@@ -889,6 +889,7 @@ impl Work {
                 run => Some(run),
             },
             end,
+            plainly: self.plainly(),
         }
     }
 
@@ -1340,7 +1341,6 @@ impl Work {
         (!lines.is_empty()).then_some((at, lines))
     }
 
-    /// The files it changed in all of its turns, each once, the newest last.
     /// The files that are there since it was asked this.
     pub fn born(&self, turn: &TurnId) -> HashSet<SharedString> {
         let own = self.items.iter().filter(|i| i.turn == *turn);
@@ -1354,6 +1354,7 @@ impl Work {
             .collect()
     }
 
+    /// The files it changed in all of its turns, each once, the newest last.
     pub fn files(&self) -> Vec<File> {
         let mut files: Vec<File> = Vec::new();
         for item in &self.items {

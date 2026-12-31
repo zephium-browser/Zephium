@@ -1972,7 +1972,7 @@ impl Sessions {
             live.state = state.clone();
         }
         let wants = match event {
-            SessionEvent::RequestOpened(request) => request.summary(),
+            SessionEvent::RequestOpened(request) => asks::line(request),
             _ => String::new(),
         };
         let status = match event {

@@ -510,6 +510,17 @@ impl Shell {
     }
 
     /// One of its own choices was pressed.
+    /// What a coding agent waits for, where a person can answer it from
+    /// anywhere.
+    pub(in crate::shell) fn asks_plainly(
+        &self,
+        run: zephium_core::product::ResourceId,
+    ) -> Option<(CardId, super::asks::Plainly)> {
+        let card = self.working.card_of(run)?;
+        let told = self.working.rows.get(&card)?;
+        Some((card, told.plainly.clone()?))
+    }
+
     pub(in crate::shell) fn answer_session(
         &mut self,
         card: CardId,
