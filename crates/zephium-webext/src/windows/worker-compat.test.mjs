@@ -144,6 +144,7 @@ test('a denied create with no native event times out without leaking listeners',
   rescueQuery.value = async () => [];
   const result = chrome.tabs.create({url: 'https://example.com/'});
   calls[0].callback();
+  await new Promise(resolve => setImmediate(resolve));
   for (const timer of [...timers]) timer();
   await assert.rejects(result, /timed out/);
   assert.equal(timers.size, 0);
@@ -156,6 +157,7 @@ test('tabs.create rescues from tabs.query when neither callback nor event fires'
   calls[0].callback();
   // The tab exists in the live list but no onCreated reached this worker.
   rescueQuery.value = async () => [{id: 88, windowId: 7, url: 'https://example.org/rescue'}];
+  await new Promise(resolve => setImmediate(resolve));
   for (const timer of [...timers]) timer();
   const tab = await result;
   assert.equal(tab.id, 88);
@@ -369,6 +371,7 @@ test('a timed out create cannot reuse a previous result or a different URL', asy
   rescueQuery.value = async () => [{id: 42, url}, {id: 99, url: 'https://other.example/'}];
   const second = chrome.tabs.create({url});
   calls[1].callback();
+  await new Promise(resolve => setImmediate(resolve));
   for (const timer of [...timers]) timer();
   await assert.rejects(second, /timed out/);
 });
@@ -397,6 +400,7 @@ test('two pending creates cannot both rescue the same tab', async () => {
   const first = chrome.tabs.create({url});
   const second = chrome.tabs.create({url});
   rescueQuery.value = async () => [{id: 88, windowId: 7, url}];
+  await new Promise(resolve => setImmediate(resolve));
   for (const timer of [...timers]) timer();
   const outcomes = await Promise.allSettled([first, second]);
   assert.equal(outcomes[0].value.id, 88);
@@ -581,4 +585,36 @@ test('window recovery refuses ambiguous active tabs when the host ignores focus 
   const {chrome} = fixture();
   rescueQuery.value = async () => [{id: 1, windowId: 8, active: true}, {id: 2, windowId: 7, active: true}];
   assert.equal(await chrome.windows.getLastFocused(), null);
+});
+
+test('timeout recovery excludes same-URL tabs already open when the worker started', async () => {
+  const {chrome, timers} = fixture();
+  const url = 'https://example.com/';
+  rescueQuery.value = async () => [{id: 42, windowId: 7, url}];
+  const result = chrome.tabs.create({url});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const timer of [...timers]) timer();
+  await assert.rejects(result, /timed out/);
+});
+
+test('timeout recovery refuses two new tabs matching the same URL', async () => {
+  const {chrome, timers} = fixture();
+  const url = 'https://wanted.example/';
+  const result = chrome.tabs.create({url});
+  rescueQuery.value = async () => [{id: 1, url}, {id: 2, url}];
+  await new Promise(resolve => setImmediate(resolve));
+  for (const timer of [...timers]) timer();
+  await assert.rejects(result, /timed out/);
+});
+
+test('a failed baseline query disables timeout recovery without blocking native creation', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://wanted.example/';
+  rescueQuery.value = async () => { throw new Error('Unavailable'); };
+  const result = chrome.tabs.create({url});
+  assert.equal(calls.length, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  rescueQuery.value = async () => [{id: 42, url}];
+  for (const timer of [...timers]) timer();
+  await assert.rejects(result, /timed out/);
 });

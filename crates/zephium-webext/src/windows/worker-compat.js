@@ -345,15 +345,16 @@
         // Recover a missed event only from a matching live tab.
         (async () => {
           let tab = null;
-          if (typeof origQuery === 'function') {
+          if (request.hasBaseline) {
             try {
               const all = await Reflect.apply(origQuery, tabs, [{}]);
               const wanted = request.url || 'about:blank';
-              const fresh = all.filter(t => !request.beforeIds?.has(t.id));
-              const match = fresh.find(t => normalize(t.pendingUrl || t.url) === wanted);
-              if (match && Number.isInteger(match.id)) {
-                remember(match.id);
-                tab = match;
+              if (request.settled) return;
+              const matches = all.filter(t => Number.isInteger(t.id) && !request.beforeIds.has(t.id) &&
+                normalize(t.pendingUrl || t.url) === wanted);
+              if (matches.length === 1) {
+                tab = matches[0];
+                remember(tab.id);
               }
             } catch { /* fall through to timeout below */ }
           }
@@ -368,6 +369,17 @@
       }
       pending.push(request);
       request.beforeIds = new Set(seenTabs);
+      // The worker may start after existing tabs opened. Only allow query
+      // recovery if a snapshot taken before native creation succeeds.
+      if (typeof origQuery === 'function') {
+        try {
+          Promise.resolve(origQuery.call(tabs, {})).then(all => {
+            if (request.settled || !Array.isArray(all)) return;
+            for (const tab of all) request.beforeIds.add(tab.id);
+            request.hasBaseline = true;
+          }).catch(() => {});
+        } catch { /* Events and the native callback still work. */ }
+      }
       try {
         Reflect.apply(create, this, [properties, tab => {
           const error = runtime.lastError;
