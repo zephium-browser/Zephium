@@ -1144,6 +1144,67 @@ fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Re
     })
 }
 
+/// A press and its release at the middle of a card, and whether the window
+/// leaves the press to the page there, as the system asks it.
+fn press_card(b: &mut Bench, card: CardId) -> anyhow::Result<bool> {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    let at = b.update(|s, _, cx| {
+        let canvas = s.canvas.read(cx);
+        let rect = canvas.lies(canvas_id(card))?;
+        let at = canvas.camera().screen(rect.center(), canvas.viewport());
+        Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+    })?;
+    let position = at.ok_or_else(|| anyhow::anyhow!("not on the canvas"))?;
+    let down = MouseDownEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let let_go = b.cx.update_window(b.window, |_, w, cx| {
+        let told = w.dispatch_event(PlatformInput::MouseDown(down), cx);
+        w.dispatch_event(PlatformInput::MouseUp(up), cx);
+        told.propagate && !told.default_prevented
+    })?;
+    b.cx.run_until_parked();
+    Ok(let_go)
+}
+
+#[test]
+fn a_click_reaches_a_page_on_a_canvas_with_a_search_on_it() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        let (first, second) = pages_on_canvas(b)?;
+        let subject = found("descale a kettle", KETTLES)?;
+        super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        b.update(|s, w, cx| s.use_here(None, w, cx))?;
+        for card in [first, second, first] {
+            b.update(|s, _, cx| {
+                assert!(s.search.read(cx).is_shown());
+                let at = s.canvas.read(cx).lies(canvas_id(card)).expect("a card");
+                let near = Camera::new(at.center(), 1.6);
+                s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            for _ in 0..2 {
+                assert!(press_card(b, card)?, "the window kept the press");
+                b.update(|s, w, cx| {
+                    assert_eq!(s.board.borrow().in_use, Some(card));
+                    assert!(s.pages.borrow().has_keyboard(card, w, cx));
+                })?;
+                draw(b)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
     run(|b| {
