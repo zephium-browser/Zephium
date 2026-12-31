@@ -26,6 +26,8 @@ pub(super) struct VoiceState {
     pub(super) wave: Option<Entity<conversation::heard::Wave>>,
     /// It is said into something else than the chat, though that is open.
     pub(super) away: bool,
+    /// What the words now said to the agent point at.
+    pub(super) meant: live::points::Meant,
     keys: Option<Subscription>,
     /// What was put into the talk.
     #[cfg(test)]
@@ -173,6 +175,7 @@ impl Shell {
         self.clear_voice_input();
         // Closing it loses nothing of what was said.
         self.keep_said(false, cx);
+        self.let_go_points(cx);
         self.voice.live = None;
         self.voice.job = None;
         self.voice.keys = None;
@@ -392,6 +395,7 @@ impl Shell {
             return;
         };
         self.speak_words(id, words, cx);
+        self.mark_said(view);
     }
 
     /// Says it aloud where that is waited for.

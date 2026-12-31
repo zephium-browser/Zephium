@@ -858,6 +858,7 @@ numbers! {
         peek: Duration,
         near: Duration,
         near_page: Duration,
+        points: Duration,
         near_edge: Duration,
         near_along: Duration,
         card_stays: Duration,

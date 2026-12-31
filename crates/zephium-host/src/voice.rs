@@ -166,7 +166,9 @@ pub struct Card {
     pub name: String,
     pub site: Option<String>,
     pub front: bool,
-    pub pointed: bool,
+    /// Which it was of those they pointed at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<usize>,
     pub selected: bool,
 }
 
@@ -185,6 +187,14 @@ pub struct Agent {
     pub work: String,
     pub state: zephium_core::product::TaskState,
     pub waiting: bool,
+}
+
+/// A piece of the page in front they pointed at. What it says is not told.
+#[derive(serde::Serialize)]
+pub struct Pointed {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub kind: &'static str,
 }
 
 /// How much of the screen is told in bytes, results and cards together.
@@ -210,6 +220,7 @@ pub fn describe(
     cards: impl Iterator<Item = Card>,
     results: impl Iterator<Item = Found>,
     agents: Vec<Agent>,
+    pointed: Vec<Pointed>,
     question: bool,
 ) -> String {
     let mut size = 0;
@@ -219,7 +230,8 @@ pub fn describe(
     visible.sort_by_key(|card| card.reference);
     serde_json::json!({
         "workspace": workspace, "local_time": local_time,
-        "cards_left_to_right": visible, "results": results, "agents": agents, "question": question
+        "cards_left_to_right": visible, "results": results, "agents": agents,
+        "pointed_on_page": pointed, "question": question
     })
     .to_string()
 }

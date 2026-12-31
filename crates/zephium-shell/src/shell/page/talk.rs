@@ -288,13 +288,17 @@ impl Shell {
         {
             selected[0].quote = Some(marked.to_string());
         }
+        let meant = std::mem::take(&mut self.voice.meant);
+        if let Some(quote) = meant.quote {
+            selected[0].quote = Some(quote);
+        }
         self.dialogue.update(cx, |d, _| d.go_on());
         // What a conversation made of their words is not what they asked for
         // there by a press.
         let how = self.companion.how.clone().filter(|_| whose != Whose::Put);
         let picked = match &how {
             Some(How::Piece { page, is, .. }) if *page == id => Some(is.clone()),
-            _ => None,
+            _ => meant.picked,
         };
         let with = With {
             selected,

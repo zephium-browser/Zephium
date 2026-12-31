@@ -54,6 +54,7 @@ pub enum Action {
     Answer,
     Save,
     Assign,
+    Hide,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -69,8 +70,9 @@ pub enum Status {
     Idle,
 }
 
-fn declaration() -> serde_json::Value {
-    let tools = [
+/// What it can do, and how each is asked for. The service takes no more than
+/// sixteen of them, with two hundred letters each.
+const TOOLS: [(Action, &str); 16] = [
         (Action::Find, "Show where a card is, without moving it. Text is @number from the current view, exact name, this, left or right."),
         (Action::Close, "Close one open page card. Text as for find."),
         (Action::Answer, "Answer the displayed question. Text is the exact words the person spoke. Never infer consent."),
@@ -79,15 +81,18 @@ fn declaration() -> serde_json::Value {
         (Action::Search, "Show a search on the canvas. Text is the query including weather, time, movie or product as applicable."),
         (Action::Open, "Go to a site. Text is the public hostname or a card reference as for find."),
         (Action::Result, "Open a visible search result. Text is its number from results in the screen data, as digits."),
-        (Action::Read, "Ask about the front page or selection. Text is the question, optionally prefixed with @number and newline."),
+        (Action::Read, "Ask about the front page, the selection or a pointed thing. Text is the question. For something pointed at, its #number or @number and a space come first, two of them to compare."),
         (Action::Note, "Write a new note, whatever it says. Text is what it says."),
         (Action::Task, "Add a task. Text is its title in their words without the day. If they said a day, a second line has it in English: today, tomorrow, friday or YYYY-MM-DD, then at HH:MM."),
         (Action::Arrange, "Move a card. Text is two lines: the card as for find, then left, right, up or down if they name a direction, otherwise the card to put it next to. Or only these two."),
-        (Action::Agent, "Give it to the main agent: research, decisions and work, and everything in the app no other tool does, such as finding or changing tasks, time, bookmarks, downloads, history, settings and workspaces, several things at once, and taking back what was done. Text is the request in their words."),
+        (Action::Hide, "Hide a thing on the page for them. Text is its #number, or back to show again what was hidden, or keep to leave it hidden for good."),
+        (Action::Agent, "Give work to the main agent: research, doing something on the page (#number first), and all else in the app: tasks, time, bookmarks, downloads, history, settings, undo. Text is their request."),
         (Action::Coding, "Start a specifically named coding agent. Text is its name, a newline and the task."),
         (Action::Status, "Check one agent. Text is empty for the current run or the name of its agent.")
-    ];
-    let tools = tools.map(|(name, description)| json!({"name":name, "description":description}));
+];
+
+fn declaration() -> serde_json::Value {
+    let tools = TOOLS.map(|(name, description)| json!({"name":name, "description":description}));
     json!({"type":"open", "tools":tools})
 }
 
@@ -815,6 +820,13 @@ impl Driver {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn the_service_takes_what_it_is_told_to_do() {
+        for (action, about) in TOOLS {
+            assert!((1..=200).contains(&about.len()), "{action:?}");
+        }
+    }
 
     struct Route(mpsc::Sender<Arc<Link>>);
     impl Audio for Route {

@@ -611,6 +611,8 @@ peek = 500
 # shorter at the edge of the window, where nothing else can be meant.
 near = 70
 near_page = 260
+# How long the hand rests on something while they speak, until it is pointed at.
+points = 280
 near_edge = 45
 # Who moves along the line for so long is looking for something on it.
 near_along = 300

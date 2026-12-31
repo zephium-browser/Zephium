@@ -1205,7 +1205,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
