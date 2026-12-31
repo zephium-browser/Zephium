@@ -107,6 +107,7 @@ const SCENES: &[(&str, Play)] = &[
     ("note-card", tools::note_card),
     ("empty-notes", tools::empty_notes),
     ("bell", tools::bell),
+    ("work", tools::work),
     ("evening", evening::evening),
     ("morning", evening::morning),
     ("names", evening::names),

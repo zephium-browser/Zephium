@@ -1799,14 +1799,24 @@ mod tests {
     async fn quit_during_seed_helper_releases_the_cache_for_restart() {
         let (dir, root) = ProfileDirectory::throwaway().unwrap();
         let path = dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY);
+        // However long the profile takes to open, the helper isn't done before.
+        let (hold, held) = (dir.path.join("hold"), dir.path.join("held"));
+        std::fs::write(&hold, "").unwrap();
         let mut profile = Profile::prepare_for_shell(dir, oneshot::channel().0)
             .await
             .unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
+        while !held.exists() {
+            assert!(Instant::now() < limit, "the helper never began");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let seed = profile.seed.as_mut().unwrap();
         #[cfg(not(windows))]
         assert!(seed.try_wait().unwrap().is_none());
         #[cfg(windows)]
         assert!(!seed.task.is_finished());
+        // Let go of, it is stopped in the middle of its work.
+        std::fs::remove_file(&hold).unwrap();
         let start = Instant::now();
         seed::stop_seed(profile.seed.take()).await;
         eprintln!("seed shutdown {:?}", start.elapsed());

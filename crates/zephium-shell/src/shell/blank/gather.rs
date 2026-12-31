@@ -219,7 +219,7 @@ impl Shell {
         let got = self.downloads.iter().filter(|d| d.got == Got::Done);
         let last = got.max_by_key(|d| d.at)?;
         let (id, name, about) = (last.id.clone(), last.name.clone(), last.site.clone());
-        let face = self.file_face(&id, cx);
+        let face = self.file_face(&id, false, cx);
         (!matches!(face, Seen::Gone)).then_some(Thing {
             what: What::File(id, face),
             name,

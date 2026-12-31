@@ -82,8 +82,6 @@ pub(in crate::shell) struct Kept {
     just: Option<i64>,
     /// The page in front that was asked about.
     here: Option<String>,
-    /// In the middle, as a list instead of the wall.
-    listed: bool,
     across: usize,
     /// The same for collections.
     stands: usize,
@@ -183,7 +181,6 @@ impl Shell {
         let kept = &mut self.everyday.kept;
         *kept = Kept {
             stand: kept.stand,
-            listed: kept.listed,
             just: kept.just,
             checking: kept.checking.take(),
             front: kept.front,

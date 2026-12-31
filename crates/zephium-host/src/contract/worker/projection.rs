@@ -186,6 +186,9 @@ impl Worker {
             if let Some(outcome) = row.outcome {
                 state.outcomes.insert(id, outcome);
             }
+            if let Some(past) = row.past {
+                state.past.insert(id, past);
+            }
             if let Some(asked) = self.asked(scope, &row.task, &state, before).await {
                 state.asked.insert(id, asked);
             } else if row.task.run

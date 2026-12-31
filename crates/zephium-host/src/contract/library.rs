@@ -295,11 +295,15 @@ impl Window {
     }
 
     /// What a finished download shows, once the file is seen to be there.
-    pub fn face_of(&self, download: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    pub fn face_of(
+        &self,
+        download: String,
+        side: u32,
+    ) -> impl Future<Output = Face> + Send + 'static + use<> {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, true);
         let files = self.downloaded.upgrade().filter(|_| allowed);
         async move {
-            match files.map(|files| files.face(download)) {
+            match files.map(|files| files.face(download, side)) {
                 Some(face) => face.await,
                 None => Face::Unknown,
             }

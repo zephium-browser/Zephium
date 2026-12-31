@@ -4402,6 +4402,44 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
     })
 }
 
+/// A run that broke off after an earlier answer is not a finished one.
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{TaskRow, TaskState, TasksView};
+    run(|b| {
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
+                    ..Default::default()
+                };
+                s.set_tasks(tasks, cx);
+            };
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
+            assert!(s.finished().is_empty());
+            assert!(told(s));
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
+            assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
+        })
+    })
+}
+
 /// The launcher hears of a run through the window, also of one the window
 /// does not show. Its end changes nothing but the run itself.
 #[cfg(debug_assertions)]

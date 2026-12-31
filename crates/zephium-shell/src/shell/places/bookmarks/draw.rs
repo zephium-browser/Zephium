@@ -15,7 +15,7 @@ use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Lead, Menu, Opens, Segment, Segmented, Tone, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Lead, Menu, Opens, Tone, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Depth, Look};
@@ -72,7 +72,7 @@ impl Shell {
         let site = looked.site.clone().unwrap_or_default();
         let find = format!("{words} {site}").trim().to_owned();
         self.read_bookmarks(&find, cx);
-        let wall = !side && !self.everyday.kept.listed;
+        let wall = !side && !self.listed(Of::Bookmarks).plain;
         let wide = match wall {
             true => place::content_width(width),
             false => place::column(width),
@@ -255,23 +255,7 @@ impl Shell {
                 .into_any_element();
         }
         let look = cx.look();
-        let listed = usize::from(self.everyday.kept.listed);
-        let views = Segmented::new(
-            "kept-views",
-            "View",
-            vec![
-                Segment::icon("Pictures", Sign::Canvas),
-                Segment::icon("List", Sign::Task),
-            ],
-            listed,
-        );
-        let owner = cx.weak_entity();
-        let views = views.on_change(move |to, _, cx| {
-            let _ = owner.update(cx, |s, cx| {
-                s.everyday.kept.listed = to == 1;
-                cx.notify();
-            });
-        });
+        let views = self.views(Of::Bookmarks, cx);
         let name = match stand {
             Stand::Front => "Bookmarks",
             Stand::Later => "Read later",
@@ -349,21 +333,10 @@ impl Shell {
             Part::Recent => ("Recent", 0, Some(link("all-kept", "Show all", Stand::All))),
             Part::Found => ("Pages", count, None),
         };
-        if side || self.everyday.kept.listed {
+        if side || self.listed(Of::Bookmarks).plain {
             return beside::part(name, count, end, &look).into_any_element();
         }
-        div()
-            .flex()
-            .items_center()
-            .gap(space::s8())
-            .px(space::s4())
-            .pt(space::s16())
-            .pb(space::s12())
-            .step(text::title())
-            .text_color(look.ink.primary)
-            .child(name)
-            .children(end)
-            .into_any_element()
+        tile::head(name, &look).children(end).into_any_element()
     }
 
     // The page in front --------------------------------------------------------

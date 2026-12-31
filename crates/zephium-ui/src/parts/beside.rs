@@ -274,6 +274,11 @@ impl Said {
         self.ink = Some(ink);
         self
     }
+    /// With this said at its end.
+    pub fn and(mut self, last: impl std::fmt::Display) -> Self {
+        self.words = format!("{}, {last}", self.words).into();
+        self
+    }
     /// It may run on over so many lines.
     pub fn lines(mut self, lines: usize) -> Self {
         self.lines = lines;
@@ -293,7 +298,7 @@ impl From<String> for Said {
 }
 
 impl Said {
-    fn draw(self, look: &Look) -> Div {
+    pub(super) fn draw(self, look: &Look) -> Div {
         let said = div()
             .min_w_0()
             .lines(self.lines)

@@ -15,7 +15,7 @@ const RESTING: u32 = 0;
 
 /// How much something matters in a workspace, the most first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Matters {
+pub(in crate::shell) enum Matters {
     Waits,
     Failed,
     Works,
@@ -70,7 +70,7 @@ impl Shell {
 
     /// The one thing that matters most in a workspace now, in its own words:
     /// what waits for the person, who works there, what is due today.
-    pub(super) fn going_on(&self, id: WorkspaceId) -> Option<(Matters, SharedString)> {
+    pub(in crate::shell) fn going_on(&self, id: WorkspaceId) -> Option<(Matters, SharedString)> {
         let today = self.today();
         let tasks = self.places.tasks.tasks.iter();
         let here = tasks.filter(|t| t.workspace.as_ref().is_some_and(|w| w.0 == id));

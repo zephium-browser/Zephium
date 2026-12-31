@@ -1157,6 +1157,7 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    came: None,
                     summary: "Take the ferry".into(),
                     picture: Some(picture),
                     pieces: vec![],
@@ -1187,8 +1188,13 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     done(&mut link, Ask::Enter(workspace)).await;
     assert_eq!(link.current().places.space, work.space);
     done(&mut link, Ask::Edit(Intent::Reviewed(run))).await;
+    // No news any more, and what came of it can still be looked at. Only by
+    // the run it belongs to.
     assert!(!link.current().attention.outcomes.contains_key(&run));
-    assert!(link.outcome_picture(run).await.is_err());
+    assert_eq!(link.current().attention.past[&run].picture, Some(picture));
+    assert_eq!(link.outcome_picture(run).await.unwrap(), bytes);
+    assert!(link.outcome_picture(picture).await.is_err());
+    assert!(link.outcome_picture(7.into()).await.is_err());
     done(&mut link, Ask::Edit(Intent::CreateWorkspace("Last".into()))).await;
     let last = link.current().canvas.workspace.id;
     assert!(!link.current().places.visits.contains_key(&last));
