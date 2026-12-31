@@ -102,6 +102,12 @@ impl Canvas {
         }
         let visible = &self.visible;
         self.views.retain(|id, _| self.culling.near.contains(id));
+        self.from = model::rows::Distance::at(zoom, self.from);
+        for (id, held) in &mut self.things {
+            if !self.culling.near.contains(id) {
+                held.away(cx);
+            }
+        }
         let detail = |id| {
             if Some(id) == opened {
                 Detail::Full
@@ -191,7 +197,18 @@ impl Canvas {
             {
                 self.stills.push((id, slot));
             }
-            let view = if detail != Detail::Full {
+            let own = self.things.get_mut(&id).map(|held| {
+                let seen = stands::Seen {
+                    from: self.from,
+                    zoom: scale,
+                    near: true,
+                    chosen: frame.selected,
+                };
+                held.view(seen, cx)
+            });
+            let view = if own.is_some() {
+                own.filter(|_| self.from != model::rows::Distance::Cover)
+            } else if detail != Detail::Full {
                 None
             } else if let Some(view) = self.views.get(&id) {
                 Some(view.clone())
@@ -318,7 +335,10 @@ impl Canvas {
         if let Some(gesture) = &self.gesture {
             match &gesture.kind {
                 input::Kind::Marquee(_) => window.paint_quad(quad(
-                    bounds(Rect::between(gesture.start, gesture.at)),
+                    bounds(Rect::between(
+                        self.camera.screen(gesture.from, self.viewport),
+                        gesture.at,
+                    )),
                     px(3.),
                     self.style.selection.opacity(0.08),
                     px(1.),
@@ -426,12 +446,13 @@ impl Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.travel.is_some() && !self.tick_pending {
+        if (self.travel.is_some() || self.pushing()) && !self.tick_pending {
             self.tick_pending = true;
             let canvas = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = canvas.update(cx, |this, cx| {
                     this.tick_pending = false;
+                    this.push_on(cx);
                     if this.travel.is_some() {
                         this.tick(cx);
                         cx.notify();

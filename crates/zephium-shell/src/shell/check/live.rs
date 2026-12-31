@@ -259,7 +259,7 @@ impl<H: Capture> Check<'_, H> {
             let further = self.update(|s, _, cx| {
                 let canvas = s.canvas.read(cx);
                 let (camera, view) = (canvas.camera(), canvas.viewport());
-                let end = s.search.read(cx).open_bounds()?.end().y;
+                let end = s.search.read(cx).bounds()?.end().y;
                 let low = camera.center.y + view.size.y / 2. / camera.zoom();
                 (end > low + 40.).then(|| {
                     let down = (end - low + 60.).min(view.size.y * 0.8 / camera.zoom());
@@ -327,9 +327,9 @@ impl<H: Capture> Check<'_, H> {
         }
         self.key("enter")?;
         let opened = self
-            .until(20, |s, cx| {
-                let seated = s.search.read(cx).seated();
-                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            .until(20, |s, _| {
+                let page = s.board.borrow().in_use;
+                page.is_some_and(|id| s.pages.borrow().presented(id))
             })
             .await;
         record(&format!("live page of the {wall} {n}"), opened);
@@ -361,9 +361,9 @@ impl<H: Capture> Check<'_, H> {
         })?;
         ensure!(there, "there is no page in the list");
         let opened = self
-            .until(20, |s, cx| {
-                let seated = s.search.read(cx).seated();
-                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            .until(20, |s, _| {
+                let page = s.board.borrow().in_use;
+                page.is_some_and(|id| s.pages.borrow().presented(id))
             })
             .await;
         record("live page beside", opened);

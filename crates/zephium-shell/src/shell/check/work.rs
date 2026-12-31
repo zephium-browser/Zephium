@@ -128,9 +128,9 @@ impl<H: Capture> Check<'_, H> {
             let (_, at) = layer.doc.as_ref()?;
             let sheet = layer.measured.as_ref()?.get()?;
             let scale = s.canvas.read(cx).camera().zoom();
-            let map = s.search.read(cx);
-            let mut occupied = map.taken();
-            occupied.extend(map.bounds());
+            let layers = s.searches.iter();
+            let layers = layers.filter_map(|s| s.layer.read(cx).bounds());
+            let mut occupied: Vec<_> = layers.collect();
             occupied.extend(
                 s.cards()
                     .iter()
@@ -1365,7 +1365,7 @@ impl<H: Capture> Check<'_, H> {
                     && !canvas.travelling()
                     && s.place == crate::shell::Place::Canvas
                     && layer
-                        .open_bounds()
+                        .bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
             .await;
@@ -1379,7 +1379,7 @@ impl<H: Capture> Check<'_, H> {
                     canvas.travelling(),
                     canvas.touched(),
                     layer
-                        .open_bounds()
+                        .bounds()
                         .map(|r| canvas.camera().project(r, s.area().view)),
                     s.area().free
                 )

@@ -5,12 +5,9 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use super::layer::{HIGH, WIDE};
-use super::near::{GAP, SAID};
+use super::near::SAID;
 use super::*;
 use crate::model::Origin;
-
-/// How large it stands there: as wide as a film, under the bar with its name.
-const PAGE: (u16, u16) = (672, 420);
 
 pub(in crate::shell) struct Made {
     /// The page as it is shown, and the file it is.
@@ -216,14 +213,8 @@ impl Shell {
 
     fn place_made(&mut self, card: CardId, page: CardId, cx: &mut Context<Self>) -> bool {
         let at = self.session_layer.read(cx).bounds(card);
-        let (Some(at), Some(_)) = (at, self.card(page)) else {
+        let (Some(_), Some(_)) = (at, self.card(page)) else {
             return false;
-        };
-        let bounds = crate::model::Bounds {
-            x: (at.origin.x + SAID + GAP).round() as i32,
-            y: at.origin.y.round() as i32,
-            width: PAGE.0,
-            height: PAGE.1,
         };
         if self
             .working
@@ -233,8 +224,9 @@ impl Shell {
         {
             self.visit_served(page);
         }
-        self.enqueue(crate::model::Ask::Place(vec![(page, bounds)]));
-        self.show_with(card, Some(bounds.rect()), cx);
+        self.settle_rows(cx);
+        let with = self.card(page).map(|c| c.bounds.rect());
+        self.show_with(card, with, cx);
         true
     }
 
@@ -248,7 +240,9 @@ impl Shell {
                 let at = layer.origin(w.card)?;
                 let room = Rect::new(at.x + SAID, at.y, WIDE - SAID, HIGH);
                 let page = w.page.and_then(|p| self.card(p));
-                let there = w.visitor || page.is_some_and(|c| c.bounds.rect().overlaps(room));
+                let by_hand = |c: &crate::model::Card| self.put_by_hand(c).is_some();
+                let near = |c: &crate::model::Card| c.bounds.rect().overlaps(room);
+                let there = w.visitor || page.is_some_and(|c| !by_hand(c) || near(c));
                 (there != w.beside).then_some((w.card, there))
             })
             .collect();

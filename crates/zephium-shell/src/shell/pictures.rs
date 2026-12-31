@@ -48,6 +48,8 @@ const SCENES: &[(&str, Play)] = &[
     ("home-life", life::home),
     ("empties", life::empties),
     ("home-looks", life::looks),
+    ("returns", life::returns),
+    ("far", life::far),
     ("bar", bar::scenes),
     ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),

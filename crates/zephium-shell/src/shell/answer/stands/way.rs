@@ -103,6 +103,13 @@ impl Reads {
         self.order.iter().position(|o| *o == id).unwrap_or(0) % LOOSE
     }
 
+    /// All of it stands elsewhere now, the answer at its end too.
+    pub fn shift(&mut self, by: Point) {
+        if let Some((from, to, _)) = self.slots.get_mut(&key("answer")) {
+            (*from, *to) = (from.translated(by), to.translated(by));
+        }
+    }
+
     pub fn note(&mut self, q: &QuestionCard) {
         let there = || q.hits.iter().filter(|h| h.fate != Fate::Failed);
         for hit in there() {

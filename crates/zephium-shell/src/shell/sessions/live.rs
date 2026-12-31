@@ -221,17 +221,18 @@ impl Shell {
             return;
         };
         let mut bounds = known.bounds;
-        let at = come.at.unwrap_or_else(|| {
-            let beside = self.place_by(&come.given, card, cx);
-            beside.unwrap_or_else(|| self.free_place(card, cx))
-        });
-        (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
-        self.enqueue(crate::model::Ask::Place(vec![(card, bounds)]));
+        // Without a place somebody chose it stands in its row.
+        let at = come.at;
+        if let Some(at) = at {
+            (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
+            self.enqueue(crate::model::Ask::Place(vec![(card, bounds)]));
+        }
+        let was = self.session_layer.read(cx).origin(come.before);
         self.session_layer.update(cx, |l, cx| {
             let before = l.work(come.before);
             let said = before.and_then(|w| w.sending.clone());
             let unread = before.map(|w| w.unread.clone()).unwrap_or_default();
-            l.place(&[(card, at)], cx);
+            l.place(&[(card, at.or(was).unwrap_or_default())], cx);
             l.change(
                 card,
                 |w| {
@@ -256,63 +257,6 @@ impl Shell {
             self.session_layer
                 .update(cx, |l, cx| l.choose(Some(card), cx));
         }
-    }
-
-    /// The nearest place where nothing lies: beside the others that are in
-    /// reach, so that all of them are seen at once, or in the middle.
-    fn free_place(&self, card: CardId, cx: &gpui::App) -> Point {
-        /// Many in a row make the view wide before it is high.
-        const FLAT: f32 = 1.6;
-        let (wide, high) = (super::layer::WIDE, super::layer::HIGH);
-        let layer = self.session_layer.read(cx);
-        let others: Vec<Rect> = layer.places(card).collect();
-        let middle = self.canvas.read(cx).camera().center;
-        let far = |r: &Rect| (r.center().x - middle.x).hypot(r.center().y - middle.y);
-        let near: Vec<&Rect> = others.iter().filter(|r| far(r) < wide * 4.).collect();
-        let nearest = near.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
-        let (first, middle, step) = match nearest {
-            Some(at) => {
-                let many = near.len() as f32;
-                let x = near.iter().map(|r| r.origin.x).sum::<f32>() / many;
-                let y = near.iter().map(|r| r.origin.y).sum::<f32>() / many;
-                (at.origin, Point::new(x, y), 1.)
-            }
-            // Where the first card of a day goes.
-            None if self.is_today() && self.cards().is_empty() => {
-                let at = Point::new(0., 0.);
-                (at, at, 0.5)
-            }
-            None => {
-                let at = Point::new(middle.x - wide / 2., middle.y - high / 2.);
-                (at, at, 0.5)
-            }
-        };
-        let taken: Vec<Rect> = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .chain(others.iter().copied())
-            .chain(self.day_room())
-            .collect();
-        let mut ways: Vec<(f32, Point)> = (-6..=6)
-            .flat_map(|x| (-6..=6).map(move |y| (x as f32 * step, y as f32 * step)))
-            .map(|(x, y)| {
-                let at = Point::new(first.x + x * (wide + BESIDE), first.y + y * (high + BESIDE));
-                (((at.x - middle.x) / FLAT).hypot(at.y - middle.y), at)
-            })
-            .collect();
-        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let free = |at: &Point| {
-            let here = Rect::new(at.x - 32., at.y - 32., wide + 64., high + 64.);
-            !taken.iter().any(|t| t.overlaps(here))
-        };
-        let below = || {
-            let room = self.day_room();
-            let cards = taken.iter().filter(|t| Some(**t) != room);
-            let foot = cards.map(|t| t.end().y).fold(0., f32::max);
-            Point::new(first.x, foot + BESIDE)
-        };
-        ways.iter().map(|w| w.1).find(free).unwrap_or_else(below)
     }
 
     /// Goes to a piece of work, as near as it takes to read it.
@@ -1088,9 +1032,6 @@ impl Shell {
             None => {
                 let id = zephium_core::product::ResourceId::generate().bytes();
                 let here = CardId::from(u128::from_be_bytes(id));
-                let at = at
-                    .or_else(|| self.place_by(&given, here, cx))
-                    .unwrap_or_else(|| self.free_place(here, cx));
                 let name = folder.file_name().map(|f| f.to_string_lossy());
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
                 work.root = Some(folder.clone());
@@ -1098,11 +1039,12 @@ impl Shell {
                 work.reads = pages.len();
                 self.session_layer.update(cx, |l, cx| {
                     l.add(work, cx);
-                    l.place(&[(here, at)], cx);
+                    l.place(&[(here, at.unwrap_or_default())], cx);
                 });
+                self.settle_rows(cx);
                 self.working.chosen = Some(here);
                 self.show_beside(here, &given, cx);
-                (here, Some(at))
+                (here, at)
             }
         };
         self.session_layer.update(cx, |l, cx| {
@@ -1442,9 +1384,6 @@ pub(super) struct Before {
     page: Option<CardId>,
     made: super::made::Made,
 }
-
-/// The room between a piece of work and what comes of it.
-const BESIDE: f32 = 64.;
 
 fn live_answering(
     shell: &mut Shell,

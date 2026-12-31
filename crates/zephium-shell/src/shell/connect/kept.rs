@@ -36,13 +36,14 @@ impl Shell {
 
     pub(in crate::shell) fn open_together(
         &mut self,
+        of: &gpui::Entity<search::SearchLayer>,
         pages: &[search::Chosen],
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.connected.together.0 = pages.iter().map(|page| (page.key, None)).collect();
         for page in pages {
-            self.choose_result(page, w, cx);
+            self.choose_result(of, page, w, cx);
         }
     }
 

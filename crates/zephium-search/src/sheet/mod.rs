@@ -15,7 +15,7 @@ mod names;
 mod pair;
 mod seen;
 
-pub use alike::{alike, beyond, thing_name, wants};
+pub use alike::{about, alike, beyond, thing_name, wants};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
 pub use brought::Brought;

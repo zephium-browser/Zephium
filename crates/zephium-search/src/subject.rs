@@ -194,6 +194,15 @@ impl Subject {
     pub fn shown(&self) -> &[Shown] {
         &self.shown
     }
+    /// Results without a picture show what was seen of their page.
+    pub fn show_seen(&mut self, seen: impl Fn(&Url) -> Option<Picture>) {
+        let hits = self.hits.iter_mut();
+        let records = hits.flat_map(|hit| std::iter::once(&mut hit.first).chain(&mut hit.also));
+        for record in records.filter(|r| r.item.picture.is_none()) {
+            record.item.picture = seen(&record.item.url);
+        }
+    }
+
     pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
         self.hits
             .iter()

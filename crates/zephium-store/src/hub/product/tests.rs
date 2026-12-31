@@ -883,6 +883,38 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
 }
 
 #[test]
+fn a_row_joins_another_one_of_its_own_workspace_only() {
+    let (_dir, mut store, s) = setup();
+    let one = search(&mut store, s, "islands");
+    let two = search(&mut store, s, "ferries");
+    let group = |store: &ProductStore, s: Scope, card: CardId| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.cards.iter().find(|c| c.id == card).unwrap().group
+    };
+    let (from, into) = (group(&store, s, two), group(&store, s, one));
+    let op = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::CreateWorkspace("Boats".into()),
+    );
+    let other = Scope {
+        workspace: op.workspace,
+        ..s
+    };
+    let third = search(&mut store, other, "boats");
+    let away = group(&store, other, third);
+    let rev = revision(&store.db, s.profile).unwrap();
+    for (scope, from, into) in [(s, from, away), (s, away, into), (other, from, into)] {
+        let join = Intent::Merge { from, into };
+        assert!(store.apply(scope, rev, day(), 300, join).is_err());
+    }
+    apply(&mut store, s, day(), Intent::Merge { from, into });
+    assert_eq!(group(&store, s, two), into);
+    assert_eq!(group(&store, other, third), away);
+}
+
+#[test]
 fn a_workspace_starts_unnamed_and_is_named_once() {
     let (_dir, mut store, s) = setup();
     let unnamed = Scope {
