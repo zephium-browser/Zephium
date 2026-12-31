@@ -1047,7 +1047,12 @@ impl Worker {
                             } else {
                                 None
                             };
-                            let result = book.apply(entry.scope, entry.base,ask).await;
+                            // An answer goes to where it was asked.
+                            let scope = match &ask {
+                                RunAsk::Reply(key, _) => key.scope(),
+                                _ => entry.scope,
+                            };
+                            let result = book.apply(scope, entry.base,ask).await;
                             (entry, result)
                         });
                         continue;

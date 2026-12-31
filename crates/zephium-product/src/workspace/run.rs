@@ -1054,13 +1054,14 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 }
 
-/// Whether what is kept here is a question that waits for the person.
-pub fn asks(kept: &[u8]) -> bool {
+/// What a run that is kept here waits for the person to say.
+pub fn asked(kept: &[u8]) -> Option<Asks> {
     #[derive(Deserialize)]
     struct Kept {
         asks: Option<Asks>,
     }
-    serde_json::from_slice::<Kept>(kept).is_ok_and(|k| k.asks.is_some_and(|a| a.waits()))
+    let kept = serde_json::from_slice::<Kept>(kept).ok()?;
+    kept.asks.filter(Asks::waits)
 }
 
 /// What the person asks of work under way.

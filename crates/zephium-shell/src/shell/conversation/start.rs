@@ -244,8 +244,12 @@ impl Shell {
                 return self.told(need, false, cx);
             }
             let key = need.key.clone();
-            // The same line, so opening it only adds what is below.
-            TellRow::new(need.key.clone(), need.asks.clone())
+            // A question says little without what it is asked for.
+            let name = match need.over.is_empty() {
+                true => need.asks.clone(),
+                false => need.over.clone(),
+            };
+            TellRow::new(need.key.clone(), name)
                 .lead(self.need_lead(&need, cx))
                 .on_press(self.on_shell(cx, move |s, _, cx| {
                     s.companion.asked = Some(key.clone());

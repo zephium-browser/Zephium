@@ -1344,7 +1344,7 @@ pub(in crate::cards) async fn recover(
                         run: task.id,
                     };
                     let kept = w::Checkpoints::load(service, key).await.ok()?;
-                    w::asks(&kept).then_some(())
+                    w::asked(&kept)
                 };
                 let state = match task.context.owner {
                     // What it asked them it still wants to know.

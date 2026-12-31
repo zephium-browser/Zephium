@@ -242,6 +242,8 @@ pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
+    /// Runs that were just answered, until they heard it.
+    replying: std::collections::HashSet<ResourceId>,
     trail: Vec<Panel>,
     /// Where each place in the middle was left, on the way back to it.
     left: HashMap<Panel, Hand>,

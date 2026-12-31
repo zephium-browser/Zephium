@@ -162,6 +162,8 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// What runs anywhere in this profile wait for the person to say.
+    pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.

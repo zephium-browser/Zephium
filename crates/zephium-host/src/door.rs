@@ -136,6 +136,12 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Run(RunAsk::Answer(card, url, _)) => {
             c.bindings.pages.contains(card) && page_reader::public_target(url)
         }
+        // What a run asked them can be answered from wherever they are.
+        Ask::Run(RunAsk::Reply(k, _))
+            if (frame.attention.asked.get(&k.run)).is_some_and(|(key, _)| key == k) =>
+        {
+            true
+        }
         Ask::Run(cmd) => cmd.key().is_none_or(|k| {
             k.scope() == c.scope
                 && c.run_cards

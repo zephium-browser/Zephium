@@ -748,6 +748,41 @@ async fn refused(link: &Window, ask: Ask) {
     ));
 }
 
+/// Only an answer goes to another workspace, and only while it is waited for.
+#[tokio::test]
+async fn a_run_elsewhere_hears_an_answer_only_while_it_asks() {
+    use crate::cards::runs::{Asks, Key, RunAsk};
+    let (_temp, profile, link, writer) = open().await;
+    let mut frame = (**link.current()).clone();
+    let key = Key {
+        profile: frame.canvas.scope.profile,
+        space: frame.canvas.scope.space,
+        workspace: WorkspaceId::generate(),
+        run: ResourceId::generate(),
+    };
+    let through =
+        |frame: &Frame, ask| crate::door::window(link.queue.id, frame, &Ask::Run(ask), None);
+    let answer = |key| RunAsk::Reply(key, "Friday".into());
+    assert!(!through(&frame, answer(key)));
+    let asks = Asks {
+        question: "Which evening?".into(),
+        answers: vec!["Friday".into(), "Saturday".into()],
+        said: None,
+    };
+    Arc::make_mut(&mut frame.attention)
+        .asked
+        .insert(key.run, (key, asks));
+    assert!(through(&frame, answer(key)));
+    assert!(!through(&frame, RunAsk::Stop(key)));
+    let elsewhere = Key {
+        workspace: WorkspaceId::generate(),
+        ..key
+    };
+    assert!(!through(&frame, answer(elsewhere)));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
 #[tokio::test]
 async fn a_window_writes_the_tasks_it_lists_and_no_run() {
     let (_temp, profile, mut link, writer) = open().await;
