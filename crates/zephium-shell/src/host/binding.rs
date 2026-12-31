@@ -354,7 +354,7 @@ impl Shell {
             }
         }
         self.restore_scroll();
-        self.ask_visible();
+        self.ask_visible(cx);
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.store.state.canvas.front() {
@@ -747,9 +747,6 @@ impl Shell {
             self.drop_sides();
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
-            if let Some(from) = old.scope.workspace {
-                self.leave_open_search(from, cx);
-            }
             self.disconnect_workspace(window, cx);
         }
         let entered = self.place.card();
@@ -758,7 +755,7 @@ impl Shell {
             self.details_at_rest = None;
             self.details.clear();
             self.visible.clear();
-            self.ask_visible();
+            self.ask_visible(cx);
             self.frame_cards(window, cx);
             self.restore_open(window, cx);
             if old.scope.space != self.store.state.canvas.scope.space {
@@ -809,8 +806,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let card = done.and_then(|d| d.card);
+        // Whoever has gone on to another search is not called back.
         if let Some(id) = card
-            && self.current_search(search)
+            && (self.current_search(search) || self.search.read(cx).has(search))
         {
             self.link_search(cx);
             self.show_result(id, wish, window, cx);

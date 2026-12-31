@@ -538,13 +538,13 @@ impl Shell {
         if self.place != crate::shell::Place::Canvas {
             return;
         }
-        let at = self.free_spot();
         let width = f32::from(size::peek()) as u16;
         let height = f32::from(size::table_row() * 5.) as u16;
         self.commit_plan(
             Edit::Calendar(p::Bounds {
-                x: at.x.round() as i32,
-                y: at.y.round() as i32,
+                // Its row says where.
+                x: 0,
+                y: 0,
                 width,
                 height,
             }),

@@ -1,7 +1,5 @@
-//! Where what a search found stands: its name over one list of pages, with
-//! what else there is beside them. Searches lie under each other in one
-//! column, the oldest first, and all but one are folded to a line.
-//! Coordinates begin at the column's top left corner.
+//! Where everything of a search stands: its answer, its pictures, its pages and
+//! what else there is beside them. All of it is measured from its corner.
 
 mod fit;
 pub mod form;
@@ -57,13 +55,8 @@ const JUMP: f32 = 28.;
 const FIGURE: f32 = 36.;
 const FIGURES: f32 = 32.;
 const FOOT: f32 = 32.;
-/// Between the list and a page open beside it.
+/// Between a thing and all there is of one of its branches.
 pub const BESIDE: f32 = 40.;
-/// How wide the list still is then. Its rows keep their places and heights,
-/// and only their lines end earlier.
-pub const SLIM: f32 = 400.;
-/// Around the search that is open.
-pub const AROUND: f32 = 32.;
 
 /// How wide the parts of a search are. All searches share it, so each lies
 /// exactly under the last, and all stand whole at their natural size.
@@ -208,9 +201,6 @@ pub struct SheetPlan {
     /// The widths of what stands under the pages.
     pub foot: Vec<f32>,
     pub side: Vec<Group>,
-    /// The size of an open page beside the list. What else stands there goes
-    /// under it, so the list does not move.
-    pub beside: Point,
     pub breadth: Breadth,
 }
 
@@ -442,15 +432,13 @@ fn under(group: &Group, head: Rect, wide: f32) -> (Vec<Rect>, f32) {
 }
 
 /// The course of something and its days, side by side where there is room.
-fn course(plan: &SheetPlan, y: f32, open: bool, place: &mut SheetPlace) -> f32 {
+fn course(plan: &SheetPlan, y: f32, place: &mut SheetPlace) -> f32 {
     if plan.course <= 0. && plan.days.rows.is_empty() {
         return y;
     }
     let breadth = plan.breadth;
     let slim = breadth.whole - COLUMN - DAYS;
-    let (list, side) = if open {
-        (SLIM, SLIM)
-    } else if !breadth.is_one() {
+    let (list, side) = if !breadth.is_one() {
         (breadth.list, breadth.side)
     } else if plan.short && slim >= HOURS {
         (slim, DAYS)
@@ -546,28 +534,9 @@ fn shots(plan: &SheetPlan, y: f32, width: f32, rows: usize, place: &mut SheetPla
     place.shots.last().map_or(y, |r| r.end().y)
 }
 
-/// The same under its pages, beside one of them that is open.
-fn thing_under(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
-    if !plan.shots.is_empty() {
-        y = shots(plan, y + APART, SLIM, 2, place);
-    }
-    if plan.words > 0. {
-        y += 20.;
-        place.words = Rect::new(0., y, SLIM, plan.words);
-        y += plan.words;
-    }
-    if plan.facts > 0. {
-        y += 14.;
-        place.facts = Rect::new(0., y, SLIM, plan.facts);
-        y += plan.facts;
-    }
-    y
-}
-
 pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let breadth = plan.breadth;
     let width = breadth.whole;
-    let open = plan.beside.y > 0.;
     let mut place = SheetPlace {
         name: Rect::new(0., 0., width, plan.name),
         side: vec![Default::default(); plan.side.len()],
@@ -576,10 +545,8 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let (figures, more) = marks(plan, width);
     place.marks = figures;
     let mut y = plan.name + more;
-    if !open {
-        y = thing(plan, y, &mut place);
-        y = course(plan, y, false, &mut place);
-    }
+    y = thing(plan, y, &mut place);
+    y = course(plan, y, &mut place);
     for (g, group) in plan.side.iter().enumerate().filter(|(_, g)| g.leads) {
         let (stands, end) = stand(group, 0., y + APART - PAD, width);
         place.side[g] = stands;
@@ -589,19 +556,13 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         spread(plan, cards, y, &mut place);
         return place;
     }
-    // Beside a page it stays right under its answer, unless the pages do.
-    let first = open && plan.pages.is_empty();
-    let top = y;
-    if first {
-        y = course(plan, y, true, &mut place);
-    }
     let mut left = y + if plan.pages.is_empty() {
         0.
     } else {
         APART - PAD
     };
-    let top = if first { top } else { left };
-    let list = if open { SLIM } else { breadth.list };
+    let top = left;
+    let list = breadth.list;
     for (i, height) in plan.pages.iter().enumerate() {
         place.pages.push(row(0., left, list, *height));
         left += height;
@@ -611,7 +572,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             left = last.fold(left, |y, r| y.max(r.end().y)) + PAD;
         }
     }
-    let under = breadth.is_one() || open;
+    let under = breadth.is_one();
     let beside = || plan.side.iter().enumerate().filter(|(_, g)| !g.leads);
     if !under {
         let mut right = top.max(y);
@@ -634,14 +595,6 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         place.foot = line(&plan.foot, x, left, end, 4., FOOT);
         left = place.foot.last().map_or(left, |r| r.end().y);
     }
-    if open {
-        let at = Point::new(SLIM + BESIDE, top);
-        place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
-        left = thing_under(plan, left, &mut place);
-        if !first {
-            left = course(plan, left, true, &mut place);
-        }
-    }
     if under {
         let mut under = left + APART;
         for (g, group) in beside() {
@@ -650,50 +603,9 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             under = end + APART - PAD;
         }
     }
-    let end = left.max(ends(&place)).max(place.beside.end().y);
+    let end = left.max(ends(&place));
     place.size = Point::new(width, end);
     place
-}
-
-/// One search in the column.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Line {
-    pub height: f32,
-    pub open: bool,
-    /// It continues the one over it.
-    pub follows: bool,
-}
-
-/// Where each search begins, under the one before it and clear of what
-/// already lies in the column.
-pub fn stack(lines: &[Line], width: f32, taken: &[Rect]) -> Vec<f32> {
-    let mut y = 0.;
-    let mut before: Option<&Line> = None;
-    lines
-        .iter()
-        .map(|line| {
-            y += match before {
-                None => 0.,
-                Some(b) if b.open || line.open => AROUND,
-                Some(_) if line.follows => 0.,
-                Some(_) => 6.,
-            };
-            // What the person laid here keeps its place, and the column goes
-            // on under it.
-            while let Some(end) = taken
-                .iter()
-                .filter(|t| t.overlaps(Rect::new(-PAD, y, width + 2. * PAD, line.height)))
-                .map(|t| t.end().y + AROUND)
-                .reduce(f32::max)
-            {
-                y = end;
-            }
-            let at = y;
-            y += line.height;
-            before = Some(line);
-            at
-        })
-        .collect()
 }
 
 /// The place nearest to `wanted` that covers none of `taken`, with `gap`
@@ -770,8 +682,6 @@ pub enum Spot {
     Cast(usize),
     /// What is asked next.
     Turn(usize),
-    /// An earlier search.
-    Past(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -968,25 +878,18 @@ mod tests {
 
     #[test]
     fn a_course_stands_beside_its_days_or_over_them() {
-        for (room, beside) in [(1200., false), (560., false), (1200., true)] {
+        for room in [1200., 560.] {
             let plan = SheetPlan {
                 breadth: Breadth::of(room),
                 course: 264.,
                 days: group(vec![30.; 8]),
-                beside: if beside {
-                    Point::new(800., 600.)
-                } else {
-                    Point::default()
-                },
-                pages: Vec::new(),
-                side: Vec::new(),
                 ..plan()
             };
             let place = sheet(&plan);
             let (course, (head, days)) = (place.course, &place.days);
             assert_eq!(days.len(), 8);
             let level = head.origin.y == course.origin.y;
-            assert_eq!(level, room > BOTH && !beside, "{room}");
+            assert_eq!(level, room > BOTH, "{room}");
             // Both end together when they stand side by side.
             assert!(!level || days[7].end().y == course.end().y);
             let all = [course].into_iter().chain(days.iter().copied());
@@ -1077,49 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_opened_beside_the_list_does_not_move_it() {
-        let shut = sheet(&plan());
-        let open = sheet(&SheetPlan {
-            beside: Point::new(928., 696.),
-            ..plan()
-        });
-        // Its rows are cut shorter, and stay where they were.
-        let rows = |sheet: &SheetPlace| {
-            let rows = sheet.pages.iter().chain(&sheet.foot);
-            rows.map(|r| (r.origin, r.size.y)).collect::<Vec<_>>()
-        };
-        assert_eq!(rows(&shut), rows(&open));
-        // Pictures and words go under it, and leave the name where it was.
-        let seen = sheet(&SheetPlan {
-            beside: Point::new(928., 696.),
-            shots: vec![1.5; 5],
-            words: 60.,
-            facts: 40.,
-            ..plan()
-        });
-        assert_eq!(rows(&seen), rows(&open));
-        let foot = seen.foot[0].end().y;
-        let under = seen.shots.iter().chain([&seen.words, &seen.facts]);
-        assert!(under.clone().all(|r| r.origin.y > foot && r.size.x <= SLIM));
-        // More of what can be done with it takes a second line there.
-        let many = sheet(&SheetPlan {
-            beside: Point::new(928., 696.),
-            shots: vec![1.5; 5],
-            foot: vec![90.; 6],
-            ..plan()
-        });
-        let last = many.foot[5];
-        assert!(last.origin.y > many.foot[0].origin.y && last.end().x <= SLIM);
-        assert!(many.shots.iter().all(|r| r.origin.y > last.end().y));
-        for sheet in [&open, &seen, &many] {
-            let rects = all(sheet).into_iter().map(|(_, r)| r);
-            for rect in rects.chain([sheet.words, sheet.facts]) {
-                assert!(!rect.overlaps(sheet.beside));
-            }
-        }
-    }
-
-    #[test]
     fn a_band_is_as_wide_as_the_sheet_and_cuts_nothing() {
         let ratios = [0.67, 1.5, 1.78, 0.7, 1.33, 1., 1.5, 0.7];
         let band = super::band(&ratios, WIDE, 1);
@@ -1139,22 +999,6 @@ mod tests {
         }
         let wall = super::band(&[1.4; 24], WIDE, 12);
         assert_eq!(wall.len(), 24);
-    }
-
-    #[test]
-    fn a_column_goes_around_what_lies_in_it() {
-        let line = |open| Line {
-            height: if open { 500. } else { 40. },
-            open,
-            follows: false,
-        };
-        let lines = [line(false), line(false), line(true), line(false)];
-        let free = stack(&lines, WIDE, &[]);
-        assert_eq!(free, [0., 46., 118., 650.]);
-        let card = Rect::new(300., 300., 200., 100.);
-        let around = stack(&lines, WIDE, &[card]);
-        assert_eq!(around[..2], free[..2]);
-        assert_eq!(around[2], 432.);
     }
 
     #[test]

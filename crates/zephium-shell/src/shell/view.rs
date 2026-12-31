@@ -82,7 +82,9 @@ impl Shell {
             let shell = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = shell.update(cx, |this, cx| {
-                    this.search.update(cx, |l, cx| l.set_room(room, cx));
+                    for stander in &this.searches {
+                        stander.layer.update(cx, |l, cx| l.set_room(room, cx));
+                    }
                     this.rest_again(true, cx);
                 });
             });
@@ -358,7 +360,7 @@ impl Shell {
         let offers = ((empty > 0.01 || self.paper_rises())
             && (!today || private)
             && self.place == Place::Canvas
-            && !self.search.read(cx).is_shown())
+            && !self.shows_searches(cx))
         .then(|| {
             // The words are gone before they lie over what has come. They step
             // back while the field is open over them.
@@ -476,11 +478,11 @@ impl Shell {
                         if let Some(day) = self.day_sheet(window, cx) {
                             layers = layers.child(day.cached(fill()));
                         }
-                        if self.search.read(cx).is_shown() {
+                        for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
                             let reserve=if island.is_some(){self.island.settled()+tokens::space::s8()}else{px(0.)};
-                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(self.search.clone().cached(fill())));
+                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(stander.layer.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));

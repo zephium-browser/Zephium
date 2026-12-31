@@ -44,7 +44,9 @@ mod pictures;
 pub mod places;
 mod private;
 mod rest;
+mod rows;
 pub mod search;
+mod searches;
 mod services;
 pub mod sessions;
 mod side;
@@ -88,7 +90,6 @@ use board::{Board, Face, Kind, Painter};
 pub use field::civil;
 use field::FieldState;
 use note::NoteView;
-use rest::Asked;
 use side::SideState;
 
 pub mod actions {
@@ -506,7 +507,15 @@ pub struct Shell {
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
     /// Sheets shown for a live page: card, sheet, and the page's own ticket.
     question_serial: u64,
+    window: gpui::AnyWindowHandle,
+    /// The search in front: what they ask or say next is about it.
     search: Entity<search::SearchLayer>,
+    /// All that are there, that one among them.
+    searches: Vec<searches::Stander>,
+    offers: searches::Offers,
+    /// What searches showed that are not in view.
+    found: search::Found,
+    rows: rows::Rows,
     flow: flow::FlowState,
     page_notices: Vec<page_notices::Row>,
     silenced: Vec<zephium_core::permissions::PageOrigin>,
@@ -626,142 +635,8 @@ impl Shell {
         })
         .detach();
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
-        let search = {
-            let (canvas, board) = (canvas.clone(), board.clone());
-            cx.new(|cx| {
-                let mut layer = search::SearchLayer::new(canvas, cx);
-                layer.board = Some(board);
-                layer
-            })
-        };
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Chosen, window, cx| {
-                this.choose_result(e, window, cx);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Complete, window, cx| {
-                this.new_field(window, cx);
-                this.write_in_field(&e.0, window, cx);
-            },
-        ));
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Learn, cx| {
-                this.learn_steps(e, cx);
-            }),
-        );
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, _: &search::Alone, window, cx| {
-                this.follow_alone(window, cx);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Handed, window, cx| {
-                this.ask_about(e.0, &e.1, window, cx);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Compare, window, cx| {
-                this.compare_in_field(e.0, window, cx);
-            },
-        ));
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Paired, _| {
-                this.connected.tied.push((e.0, e.1));
-                this.tie_searches();
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, _: &search::Unlike, cx| {
-                this.notice("Too little is known of this to compare it", cx);
-            }),
-        );
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Together, window, cx| {
-                this.open_together(&e.0, window, cx);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, e: &search::Noted, window, cx| {
-                this.note_found(e, window, cx);
-            },
-        ));
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Marked, cx| {
-                this.bookmark_found(&e.0, cx);
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, _: &search::TooMany, cx| {
-                this.notice("Four pages fit beside each other", cx);
-            }),
-        );
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this: &mut Self, _, _: &search::LaidOut, window, cx| {
-                this.seat_pages(window, cx);
-                if this.search.read(cx).unseen()
-                    && this.search.read(cx).subject().is_some()
-                    && matches!(this.place, Place::Canvas | Place::Closing(_))
-                    && !this.canvas.read(cx).touched()
-                {
-                    this.frame_map(cx);
-                } else {
-                    this.rest_again(false, cx);
-                }
-                this.keep_answer_clear(cx)
-            },
-        ));
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Reopened, cx| {
-                this.map_reopened(e.0, cx);
-                if e.0.is_some() {
-                    this.show_search(cx);
-                } else {
-                    this.show_folded(cx);
-                }
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
-                let search = e.0.clone();
-                this.begin_search(search.clone(), cx);
-                cx.emit(SearchAsked {
-                    query: search.query.to_string(),
-                    mode: search.mode,
-                    depth: e.1,
-                });
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Spread, cx| {
-                this.read_spread(e, cx)
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
-                let Some(part) = e.0 else {
-                    return this.come_to(Asked::Search, None, cx);
-                };
-                let to = camera::reveal(this.canvas.read(cx).camera(), part, this.area());
-                this.canvas.update(cx, |c, cx| c.glide(to, cx));
-            }),
-        );
+        // The first one takes its place below.
+        let search = cx.new(|cx| search::SearchLayer::new(canvas.clone(), cx));
         let flow_layer = {
             let canvas = canvas.clone();
             cx.new(|cx| flow::FlowLayer::new(canvas, look, cx))
@@ -822,7 +697,7 @@ impl Shell {
         subs.push(cx.subscribe_in(
             &answer_layer,
             window,
-            |this: &mut Self, _, _: &answer::Seats, window, cx| this.seat_pages(window, cx),
+            |this: &mut Self, _, _: &answer::Seats, window, cx| this.stand_again(window, cx),
         ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
@@ -938,7 +813,12 @@ impl Shell {
             sheet_height: Default::default(),
             outside: Default::default(),
             question_serial: 0,
+            window: window.window_handle(),
             search,
+            searches: Vec::new(),
+            offers: Default::default(),
+            found: Default::default(),
+            rows: Default::default(),
             flow: Default::default(),
             page_notices: Vec::new(),
             silenced: Vec::new(),
@@ -962,6 +842,7 @@ impl Shell {
         };
         #[cfg(windows)]
         shell.observe_voice_window(window, cx);
+        shell.first_search(cx);
         shell.sync(None, window, cx);
         shell.frame_cards(window, cx);
         // From here on somebody in the window always has the keyboard: the
@@ -1010,7 +891,9 @@ impl Shell {
             cx.notify();
         });
         self.update_shapes(&[], &[], cx);
-        self.search.update(cx, |_, cx| cx.notify());
+        for stander in &self.searches {
+            stander.layer.update(cx, |_, cx| cx.notify());
+        }
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |_, cx| cx.notify());
         self.session_layer.update(cx, |_, cx| cx.notify());
@@ -1034,260 +917,6 @@ impl Shell {
     /// announced with [`SearchAsked`] for whoever fills it.
     pub fn draw_searches(&mut self, on: bool) {
         self.draw_searches = on;
-    }
-
-    /// Starts drawing `search` on the canvas and moves the view to it once.
-    /// It lies under the last one, which folds to its line. Results that are
-    /// added later never move the view.
-    pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
-        if self
-            .pages
-            .borrow()
-            .search()
-            .and_then(|source| source.shortcut(&s.query))
-            .is_some()
-        {
-            return;
-        }
-        self.begin_map(s, None, cx);
-    }
-
-    fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
-        if let Some(here) = self.workspace() {
-            self.connected.left_open.remove(&here);
-        }
-        let rate = self.field.rate.as_ref();
-        let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
-        let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
-        let origin = self.column_origin(cx);
-        let room = self.room();
-        self.search
-            .update(cx, |l, cx| l.resume(s, said, card, origin, room, cx));
-        if self.search.read(cx).unseen() {
-            self.lead_view(cx);
-            self.frame_map(cx);
-        }
-    }
-
-    /// Where the column of searches begins: where the first of them was put,
-    /// or under everything that was there before it. New cards of the store
-    /// go by the same rule, so it is the same place the next time.
-    fn column_origin(&self, cx: &gpui::App) -> Point {
-        if let Some(column) = self.search.read(cx).column() {
-            return column;
-        }
-        let stored = &self.store.link.current().canvas.cards;
-        let first = stored
-            .iter()
-            .filter(|c| matches!(c.kind, CardKind::Search(_)))
-            .filter(|c| !self.run_cards().contains_key(&c.id))
-            .min_by_key(|c| c.id.bytes());
-        if let Some(first) = first {
-            return first.bounds.rect().origin;
-        }
-        let below = stored
-            .iter()
-            .filter(|c| !self.navigation.closing.contains(&c.id))
-            .map(|c| c.bounds.rect())
-            .chain(self.answer_room(cx))
-            .chain(self.connected.workflow.rect)
-            .map(|r| r.end().y + 48.)
-            .fold(0., f32::max);
-        Point::new(0., below)
-    }
-
-    /// The view that shows `first` from its first line, in all its width.
-    fn at_its_top(&self, first: Rect) -> Camera {
-        let area = self.area();
-        let free = area.free;
-        let air = f32::from(zephium_ui::tokens::space::s24());
-        let z = (free.size.x / first.size.x).clamp(0.5, 1.);
-        let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
-        let from = area.view.center() - Point::new(left, free.origin.y + air);
-        Camera::new(first.origin + from.scaled(1. / z), z)
-    }
-
-    /// Where little more than folded searches is left, it is shown at a size
-    /// that can be read. Among other things the view stays as it was.
-    fn show_folded(&mut self, cx: &mut Context<Self>) {
-        let is_alone = !self.has_answers()
-            && self.answer_layer.read(cx).is_empty()
-            && self.flow_layer.read(cx).is_empty();
-        if self.place != Place::Canvas || !is_alone {
-            return;
-        }
-        let free = self.area().free.size;
-        let high = free.y - f32::from(zephium_ui::tokens::space::s24());
-        let Some(folded) = self.search.read(cx).folded_view(high) else {
-            return;
-        };
-        let cards = self.cards().iter();
-        let others = cards.filter(|c| !matches!(c.kind, CardKind::Search(_)));
-        let all = others.fold(folded, |all, c| join(all, c.bounds.rect()));
-        let has_room = all.size.x <= free.x.max(folded.size.x) && all.size.y <= high;
-        if all == folded || has_room {
-            let to = self.at_its_top(all);
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-        }
-    }
-
-    fn frame_map(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.place, Place::Canvas | Place::Closing(_)) {
-            return cx.notify();
-        }
-        // The first engine results and their camera appear together.
-        let subject = self.search.read(cx).subject();
-        let is_there = subject.is_some_and(|s| s.engine().is_some() && !s.hits().is_empty());
-        let within = match is_there {
-            true => std::time::Duration::ZERO,
-            false => motion::lead(),
-        };
-        self.come_to(Asked::Search, Some(within), cx);
-    }
-
-    /// Tells the searches which pages were opened from them, and what else
-    /// lies on the canvas for their column to go around.
-    fn link_search(&mut self, cx: &mut Context<Self>) {
-        self.search_came();
-        self.tie_searches();
-        let view = &self.store.state.canvas;
-        let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
-        let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
-        let mut notes = HashMap::new();
-        for c in self.cards() {
-            if matches!(c.kind, CardKind::Search(_)) || self.navigation.closing.contains(&c.id) {
-                continue;
-            }
-            let placed = c.placed_by == m::PlacedBy::Person
-                || self.store.placing.contains_key(&(view.workspace.id, c.id));
-            let from = self.found_by(c);
-            let about = match (&c.kind, c.origin) {
-                (CardKind::Note(_), Origin::Card(search)) => {
-                    let row = self.card(search);
-                    row.filter(|row| matches!(row.kind, CardKind::Search(_)))
-                }
-                _ => None,
-            };
-            if let Some(about) = about {
-                notes.insert(about.id, search::Note { card: c.id, placed });
-            }
-            if from.is_none() && about.is_none() || placed {
-                taken.push(c.bounds.rect());
-            }
-            if let Some((search, key)) = from {
-                opened.entry(search).or_default().push(search::Opened {
-                    card: c.id,
-                    key,
-                    title: c.title.clone().into(),
-                    url: self.page_url(c.id).map(Into::into),
-                    mark: {
-                        let board = self.board.borrow();
-                        let site = board.faces.get(&c.id).and_then(|f| f.site.as_deref());
-                        board.icon(c.id, site)
-                    },
-                    placed,
-                });
-            }
-        }
-        for pages in opened.values_mut() {
-            pages.sort_unstable_by_key(|p| std::cmp::Reverse(p.card.bytes()));
-        }
-        let there = |id: &CardId| self.keeps_search(*id);
-        let is_search = |id: &CardId| {
-            self.card(*id)
-                .is_some_and(|c| matches!(c.kind, CardKind::Search(_)))
-        };
-        let pairs = view.connections.iter().map(|(from, to)| [*from, *to]);
-        let pairs = pairs.filter(|pair| pair.iter().all(is_search)).collect();
-        self.search.update(cx, |l, cx| {
-            l.keep_only(there, cx);
-            l.set_cards(opened, taken, pairs, notes, cx)
-        });
-        self.link_note(cx);
-    }
-
-    /// The search a page was opened from, straight or over other pages, and
-    /// what stands there for the first of them.
-    fn found_by(&self, card: &m::Card) -> Option<(CardId, u64)> {
-        let mut origin = card.origin;
-        for _ in 0..16 {
-            match origin {
-                Origin::Result(search, key) => return Some((search, key)),
-                Origin::Card(parent) => origin = self.card(parent)?.origin,
-                _ => return None,
-            }
-        }
-        None
-    }
-
-    /// Lays the pages of the searches where the column has room for them.
-    fn seat_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let read: Vec<(CardId, Rect)> = self.answer_layer.read(cx).seats().to_vec();
-        self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
-        let clear: Vec<Rect> = (self.search.read(cx).clearing().into_iter())
-            .chain(self.answer_layer.read(cx).clearing())
-            .collect();
-        if self.board.borrow().clear != clear {
-            self.board.borrow_mut().clear = clear;
-            self.canvas.update(cx, |_, cx| cx.notify());
-        }
-        self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
-            .chain((self.answer_layer.read(cx).seated_pages()).map(|card| (card, board::READ_WIDE)))
-            .collect();
-        if self.board.borrow().unread != *self.answer_layer.read(cx).unread() {
-            (self.board.borrow_mut().unread).clone_from(self.answer_layer.read(cx).unread());
-            self.canvas.update(cx, |_, cx| cx.notify());
-        }
-        let seats: HashMap<CardId, Bounds> = self
-            .search
-            .read(cx)
-            .seats()
-            .into_iter()
-            .chain(read)
-            .map(|(card, r)| (card, Bounds::from_rect(r)))
-            .collect();
-        let tucked = self.search.read(cx).tucked().collect();
-        self.board.borrow_mut().tucked = tucked;
-        // Once a page is closed all of it is seen again, as before it came.
-        let is_back = self.search.update(cx, |l, _| l.take_back());
-        if is_back && self.place == Place::Canvas && self.is_at_rest(cx) {
-            self.come_to(Asked::Search, None, cx);
-        }
-        if seats == self.store.seats {
-            return;
-        }
-        let old = self.store.state.canvas.clone();
-        self.store.seats = seats;
-        self.store.show_placing();
-        self.sync(Some(&old), window, cx);
-        // A page grows out of what was pressed for it.
-        let grows = self.search.update(cx, |l, _| l.take_growing());
-        if let Some((card, from)) = grows {
-            let seen = board::face::Seen::of(card, &self.board.borrow());
-            self.search.update(cx, |l, _| l.page_comes = seen);
-            let id = canvas_id(card);
-            self.canvas
-                .update(cx, |canvas, cx| canvas.grow(id, from, cx));
-        }
-    }
-
-    /// Shows the search that is open, with the page beside it.
-    pub fn show_search(&mut self, cx: &mut Context<Self>) {
-        self.canvas.update(cx, |canvas, _| canvas.touch());
-        if self.place != Place::Canvas {
-            return;
-        }
-        self.come_to(Asked::Search, None, cx);
-    }
-
-    /// A free place on the canvas to the right of every card, for something
-    /// new that should sit beside them: a search, pieces, a run's board.
-    pub fn free_spot(&self) -> Point {
-        let laid = self.cards().iter().filter(|c| self.laid(c));
-        match laid.map(|c| c.bounds.rect()).reduce(join) {
-            Some(all) => Point::new(all.end().x + 160., all.origin.y),
-            None => Point::new(0., 0.),
-        }
     }
 
     fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -1868,6 +1497,8 @@ impl Shell {
                 self.picture_soon(id, motion::open(), cx);
             }
             None => {
+                // One the view went to in its place on the canvas.
+                self.give_keyboard(window, cx);
                 let left = self.place.card();
                 let page = left.and_then(|id| self.page_state(id));
                 let page = page.map(|page| page.url.clone());
@@ -1958,27 +1589,15 @@ impl Shell {
                 if ids.is_empty() {
                     ids.extend(self.canvas.read(cx).selection.focus.map(CardId::from));
                 }
-                if ids.is_empty() && self.close_beside(window, cx) {
+                if ids.is_empty() {
+                    ids.extend(self.board.borrow().in_use);
+                }
+                if ids.is_empty() && self.close_beside(cx) {
                     return;
                 }
                 self.remove(ids, window, cx);
             }
         }
-    }
-
-    /// The page that lies open beside its search, while the canvas is in front.
-    pub(super) fn page_beside(&self, cx: &gpui::App) -> Option<CardId> {
-        let is_free = self.place == Place::Canvas && self.places.open.is_none();
-        let (card, _) = self.search.read(cx).seated().filter(|_| is_free)?;
-        // One that lies out of view is not what they mean.
-        let there = self.canvas.read(cx).shown(canvas_id(card))?;
-        let seen = self.canvas.read(cx).heading();
-        let seen = seen.visible(self.area().view);
-        let middle = Rect {
-            origin: there.center(),
-            size: Point::new(1., 1.),
-        };
-        seen.overlaps(middle).then_some(card)
     }
 
     /// All pictures or videos of what was found stand beside it.
@@ -1987,19 +1606,9 @@ impl Shell {
         is_free && self.search.read(cx).is_spread()
     }
 
-    /// It goes back into what it was opened from.
-    pub(super) fn close_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(card) = self.page_beside(cx) else {
-            return self.has_wall(cx) && self.search.update(cx, |l, cx| l.step_out(cx));
-        };
-        if self.navigation.closing.contains(&card) {
-            return true;
-        }
-        if self.board.borrow().in_use == Some(card) {
-            self.use_here(None, window, cx);
-        }
-        self.remove(vec![card], window, cx);
-        true
+    /// All there is of a branch goes back into it.
+    pub(super) fn close_beside(&mut self, cx: &mut Context<Self>) -> bool {
+        self.has_wall(cx) && self.search.update(cx, |l, cx| l.step_out(cx))
     }
 
     fn redo(&mut self) {
@@ -2681,7 +2290,10 @@ impl Shell {
 
     fn drop_bounds(&self, at: gpui::Point<gpui::Pixels>, page: bool, cx: &gpui::App) -> Bounds {
         let world = self.drop_world(at, cx);
-        let (width, height) = if page { (480., 394.) } else { (320., 220.) };
+        let (width, height) = match page {
+            true => (board::PAGE.wide, board::PAGE.high),
+            false => (320., 220.),
+        };
         Bounds::from_rect(Rect::new(
             world.x - width / 2.,
             world.y - height / 2.,

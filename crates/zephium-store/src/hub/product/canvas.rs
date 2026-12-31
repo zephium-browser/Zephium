@@ -331,7 +331,7 @@ pub(super) fn insert(db: &Connection, w: WorkspaceId, c: &Card) -> Result<()> {
 }
 
 /// How large a page lies on a canvas until somebody changes it.
-pub(super) const PAGE: (u16, u16) = (480, 394);
+pub(super) const PAGE: (u16, u16) = (1040, 760);
 /// Between the cards of one group.
 const BESIDE: i32 = 32;
 
@@ -1008,6 +1008,10 @@ impl Edit<'_> {
             }
             Intent::Merge { from, into } => {
                 require(from != into)?;
+                // Both are rows of this workspace, whoever asks.
+                let there = "SELECT 1 FROM card_groups WHERE workspace=?1 AND id=?2";
+                let mut there = db.prepare_cached(there)?;
+                found(there.exists(params![key, into.to_string()])?)?;
                 found(db.execute("UPDATE placements SET grouping=?3,changed=?4 WHERE workspace=?1 AND grouping=?2",params![key,from.to_string(),into.to_string(),self.next])?>0)?;
                 self.changes.push(Change::Groups(w));
             }

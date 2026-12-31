@@ -1,7 +1,7 @@
-//! Two searches held against each other: both stand in one place, each in a
-//! column of its own, with what is known of both in rows across them. They
-//! stay together until they are taken apart. Folded they are one line, and
-//! each can be looked at alone and gone back from.
+//! Two searches held against each other: the second of them shows both, each in
+//! a column of its own, with what is known of both in rows across them. The
+//! first stays where it stands. They stay together until they are taken apart,
+//! and the second can be looked at alone and gone back from.
 
 use super::place::{Below, AIR};
 use super::*;
@@ -17,17 +17,41 @@ use zephium_ui::tokens::{radius, Look};
 /// The most pictures of each. In half the width more are too small to see.
 const SHOTS: usize = 4;
 
-/// The search the open one stands beside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::shell) struct With {
-    pub card: CardId,
+/// The search this one stands beside.
+pub(super) struct Other {
+    pub row: Row,
     /// It is the one at the left.
     pub first: bool,
+    /// Only this one is looked at now.
+    pub alone: bool,
+}
+
+/// A search with the pictures it has, to stand beside another one.
+pub(in crate::shell) struct Lent {
+    pub row: Row,
+    pictures: Vec<(Url, super::reads::Ready)>,
+}
+
+impl Lent {
+    pub fn stored(row: Row) -> Self {
+        Self {
+            row,
+            pictures: Vec::new(),
+        }
+    }
+
+    pub(super) fn parts(self) -> (Row, Vec<(Url, super::reads::Ready)>) {
+        (self.row, self.pictures)
+    }
 }
 
 /// Two searches were put beside each other, or taken apart.
 pub struct Paired(pub [CardId; 2], pub bool);
 impl EventEmitter<Paired> for SearchLayer {}
+
+/// The person wants to look at the other one, where it stands.
+pub struct Toward(pub CardId);
+impl EventEmitter<Toward> for SearchLayer {}
 
 /// The person looks for something to hold this search against.
 pub struct Compare(pub CardId);
@@ -110,11 +134,10 @@ impl SearchLayer {
     /// The two that stand beside each other now, from the left.
     pub(super) fn both(&self) -> Option<[&Row; 2]> {
         let now = self.now.as_ref()?;
-        let with = now.with?;
-        let other = self.trail.get(self.other_at()?)?;
-        Some(match with.first {
-            true => [other, &now.row],
-            false => [&now.row, other],
+        let other = self.other.as_ref().filter(|other| !other.alone)?;
+        Some(match other.first {
+            true => [&other.row, &now.row],
+            false => [&now.row, &other.row],
         })
     }
 
@@ -123,17 +146,9 @@ impl SearchLayer {
         self.both().is_some()
     }
 
-    /// Where the other one is in the trail.
-    pub(super) fn other_at(&self) -> Option<usize> {
-        let with = self.now.as_ref()?.with?;
-        let mut trail = self.trail.iter();
-        trail.position(|row| row.cards.contains(&with.card))
-    }
-
-    /// Which of the two is the open search.
+    /// Which of the two is this search.
     fn open_half(&self) -> Option<usize> {
-        let with = self.now.as_ref()?.with?;
-        Some(usize::from(with.first))
+        Some(usize::from(self.other.as_ref()?.first))
     }
 
     /// What was found for each. The one that is looked for has nothing yet.
@@ -144,265 +159,141 @@ impl SearchLayer {
         }
     }
 
-    /// The one a search is held against, whether they are looked at or not.
-    pub(super) fn partner(&self, card: Option<CardId>) -> Option<With> {
-        let card = card?;
-        let pair = self.pairs.iter().rev().find(|pair| {
-            let is_here = |card: &CardId| self.has(*card);
-            pair.contains(&card) && pair.iter().all(is_here)
-        })?;
-        let first = pair[1] == card;
-        Some(With {
-            card: pair[usize::from(!first)],
-            first,
-        })
-    }
-
-    /// Which of the trail is told of in the same line, where the later one of
-    /// two lies.
-    pub(super) fn twin(&self, i: usize) -> Option<usize> {
-        let with = self.partner(self.trail.get(i)?.card())?;
-        let mut trail = self.trail.iter();
-        trail.position(|row| row.cards.contains(&with.card))
-    }
-
-    /// Whether something else tells of this one of the trail.
-    pub(super) fn is_told_of(&self, i: usize) -> bool {
-        self.other_at() == Some(i) || self.twin(i).is_some_and(|twin| twin > i)
-    }
-
-    /// The names of two that share a line.
-    pub(super) fn names_of(&self, i: usize, twin: usize) -> Option<String> {
-        let first = self.partner(self.trail.get(i)?.card())?.first;
-        let (one, other) = if first { (twin, i) } else { (i, twin) };
-        let name = |i: usize| self.trail.get(i).map(Row::thing);
-        Some(format!("{} and {}", name(one)?, name(other)?))
-    }
-
-    /// Whether a search can stand beside the open one.
-    pub(super) fn compares(&self, card: CardId) -> bool {
-        let Some(now) = self.now.as_ref().filter(|now| !now.run) else {
-            return false;
-        };
-        let row = self.trail.iter().find(|row| row.cards.contains(&card));
-        now.row.card().is_some()
-            && now.row.sheet.compares()
-            && row.is_some_and(|row| row.sheet.compares())
-    }
-
-    /// The open one can stand beside another.
-    pub(super) fn can_compare(&self) -> bool {
+    /// It can stand beside another.
+    pub(in crate::shell) fn can_compare(&self) -> bool {
         self.now.as_ref().is_some_and(|now| {
             let is_there = now.shown.is_some() && now.row.card().is_some();
             is_there && !now.run && now.row.sheet.compares()
         })
     }
 
-    /// The searches here the open one can stand beside, the last one first.
-    pub(in crate::shell) fn comparable(&self) -> Vec<(CardId, SharedString, SharedString)> {
-        let rows = self.trail.iter().rev();
-        let rows = rows.filter_map(|row| {
-            let card = row.card()?;
-            let about = row.sheet.about.clone().unwrap_or_default();
-            let is_like = self.compares(card);
-            is_like.then(|| (card, row.name(), about.into()))
-        });
-        rows.collect()
+    /// Which one it is held against.
+    pub(in crate::shell) fn against(&self) -> Option<CardId> {
+        self.other.as_ref()?.row.card()
     }
 
-    /// Puts the search with `card` at the right of the open one.
-    pub(in crate::shell) fn compare(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let Some(open) = self.card().filter(|_| self.compares(card)) else {
-            return;
-        };
-        if self
-            .partner(Some(open))
-            .is_some_and(|with| with.card == card)
-        {
-            self.stand_beside(cx);
-            return;
-        }
+    /// The same with its pictures, to stand beside another one too.
+    pub(in crate::shell) fn lend(&self) -> Option<Lent> {
+        let row = &self.now.as_ref()?.row;
+        let pictures = pictures(&row.sheet).into_iter();
+        let pictures = pictures.filter_map(|url| Some((url.clone(), self.reads.ready(&url)?)));
+        Some(Lent {
+            row: row.lent(),
+            pictures: pictures.collect(),
+        })
+    }
+
+    /// Puts another one at the left of what is found here.
+    pub(in crate::shell) fn hold_against(&mut self, lent: Lent, cx: &mut Context<Self>) {
         let before = self.here();
-        self.tie([open, card], true, cx);
-        self.stand_with(Some(With { card, first: false }), cx);
+        self.leave_other(cx);
+        self.picked.clear();
+        self.over = None;
+        self.cursor = None;
+        for (url, ready) in lent.pictures {
+            self.reads.lend(url, ready, cx);
+        }
+        if let Some(subject) = &lent.row.subject {
+            self.reads.only_captured(subject);
+        }
+        self.other = Some(Other {
+            row: lent.row,
+            first: true,
+            alone: false,
+        });
+        self.ask_for_pictures(cx);
         self.lay_from(before, cx);
         self.wait_for_shapes(cx);
-        cx.emit(Reveal(None));
     }
 
     /// What was asked for the search this one stands beside.
     pub(in crate::shell) fn asked_beside(&self) -> Option<&Request> {
-        let row = self.trail.get(self.other_at()?)?;
-        Some(row.subject.as_ref()?.request())
-    }
-
-    /// The next search comes to the right of the open one.
-    pub(in crate::shell) fn compare_next(&mut self) {
-        self.next_to = self.card().filter(|_| self.can_compare());
-    }
-
-    /// A search has begun. The one it is for stays beside it.
-    pub(super) fn join_next(&mut self, cx: &mut Context<Self>) {
-        let with = self.next_to.take().map(|card| With { card, first: true });
-        self.stand_with(with, cx);
-    }
-
-    /// Both stand beside each other from now on, with their pictures.
-    pub(super) fn stand_with(&mut self, with: Option<With>, cx: &mut Context<Self>) {
-        let Some(now) = &mut self.now else { return };
-        now.with = with;
-        now.alone = false;
-        self.picked.clear();
-        self.over = None;
-        self.cursor = None;
-        let Some(other) = self.other_at() else {
-            if let Some(now) = &mut self.now {
-                now.with = None;
-            }
-            return;
-        };
-        let (cards, subject) = {
-            let row = &self.trail[other];
-            (row.cards.clone(), row.subject.clone())
-        };
-        for card in cards {
-            self.reads.restore(card);
-        }
-        if let Some(subject) = subject {
-            self.reads.only_captured(&subject);
-        }
-        self.ask_for_pictures(cx);
+        let other = self.other.as_ref().filter(|other| !other.alone)?;
+        Some(other.row.subject.as_ref()?.request())
     }
 
     /// What was looked for is there. It is held against the other one from
     /// now on, or stands alone where it is nothing that can be.
     pub(super) fn meet(&mut self, ended: bool, cx: &mut Context<Self>) {
-        let Some(now) = &mut self.now else { return };
-        let Some(with) = now.with else { return };
+        let (Some(now), Some(other)) = (&self.now, &self.other) else {
+            return;
+        };
         if now.row.sheet.compares() {
-            let card = now.row.card();
-            if let Some(card) = card {
-                let pair = if with.first {
-                    [with.card, card]
-                } else {
-                    [card, with.card]
-                };
-                self.tie(pair, true, cx);
+            if let Some(pair) = self.pair_of() {
+                cx.emit(Paired(pair, true));
             }
-        } else if ended && now.found() {
-            now.with = None;
+        } else if ended && now.found() && !other.alone {
+            self.leave_other(cx);
             cx.emit(Unlike);
         }
     }
 
-    /// An answer stands beside one other, so it leaves the one before.
-    fn tie(&mut self, pair: [CardId; 2], on: bool, cx: &mut Context<Self>) {
-        if on && self.pairs.contains(&pair) {
-            return;
-        }
-        let is_of = |old: &[CardId; 2]| old.iter().any(|card| pair.contains(card));
-        let old: Vec<_> = self.pairs.extract_if(.., |old| is_of(old)).collect();
-        for old in old {
-            self.tied.push((old, false));
-            cx.emit(Paired(old, false));
-        }
-        if on {
-            self.pairs.push(pair);
-            self.tied.push((pair, true));
-            cx.emit(Paired(pair, true));
-        }
+    /// Both cards, from the left.
+    fn pair_of(&self) -> Option<[CardId; 2]> {
+        let (own, other) = (self.card()?, self.other.as_ref()?);
+        let of = other.row.card()?;
+        Some(if other.first { [of, own] } else { [own, of] })
     }
 
-    /// The pairs as the workspace has them. What it does not know yet stays
-    /// as it is here. True if anything is new.
-    pub(super) fn set_pairs(&mut self, mut pairs: Vec<[CardId; 2]>) -> bool {
-        self.tied.retain(|(pair, on)| pairs.contains(pair) != *on);
-        for (pair, on) in &self.tied {
-            match on {
-                true => pairs.push(*pair),
-                false => pairs.retain(|there| there != pair),
-            }
-        }
-        let new = pairs != self.pairs;
-        self.pairs = pairs;
-        new
-    }
-
-    /// One of the two alone, with all that was found for it.
+    /// One of the two alone, with all that was found for it. The other one
+    /// has a place of its own.
     pub(in crate::shell) fn look_at(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(open) = self.open_half() else { return };
+        if self.open_half() == Some(i) {
+            self.look_alone_or_both(true, cx);
+        } else if let Some(card) = self.against() {
+            cx.emit(Toward(card));
+        }
+    }
+
+    fn look_alone_or_both(&mut self, alone: bool, cx: &mut Context<Self>) {
         let before = self.here();
-        if open == i {
-            self.leave_other(cx);
-            if let Some(now) = &mut self.now {
-                now.with = None;
-            }
-            self.arrive(cx);
-        } else {
-            let Some(other) = self.other_at() else { return };
-            let card = self.trail[other].card();
-            self.fold_now(cx);
-            let at = self.trail.iter().position(|row| row.card() == card);
-            let Some(at) = at else { return };
-            let row = self.trail.remove(at);
-            self.open(row, cx);
-            cx.emit(Reopened(card));
-        }
-        let is_pair = self.partner(self.card()).is_some();
-        if let Some(now) = &mut self.now {
-            now.alone = is_pair;
-        }
+        let Some(other) = &mut self.other else { return };
+        other.alone = alone;
+        self.picked.clear();
         self.over = None;
         self.cursor = None;
+        self.ask_for_pictures(cx);
         self.lay_from(before, cx);
+        self.wait_for_shapes(cx);
         cx.emit(Reveal(None));
     }
 
     /// Back to where both stand. False where it was not left.
     pub(in crate::shell) fn back_to_both(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.now.as_ref().is_some_and(|now| now.alone) {
-            return false;
+        let is_left = self.other.as_ref().is_some_and(|other| other.alone);
+        if is_left {
+            self.look_alone_or_both(false, cx);
         }
-        self.stand_beside(cx)
+        is_left
     }
 
-    /// The open one with the one it is held against.
-    pub(super) fn stand_beside(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(with) = self.partner(self.card()) else {
-            return false;
-        };
+    /// They were taken apart somewhere else.
+    pub(in crate::shell) fn stand_alone(&mut self, cx: &mut Context<Self>) {
         let before = self.here();
-        self.stand_with(Some(with), cx);
+        self.leave_other(cx);
+        self.arrive(cx);
         self.lay_from(before, cx);
-        self.wait_for_shapes(cx);
-        cx.emit(Reveal(None));
-        true
     }
 
     /// The two have nothing to do with each other any more.
-    pub(super) fn take_apart(&mut self, cx: &mut Context<Self>) {
-        let Some(cards) = self.both().map(|both| both.map(Row::card)) else {
-            return;
-        };
-        if let [Some(one), Some(other)] = cards {
-            self.tie([one, other], false, cx);
+    pub(in crate::shell) fn take_apart(&mut self, cx: &mut Context<Self>) {
+        if let Some(pair) = self.pair_of() {
+            cx.emit(Paired(pair, false));
         }
-        // The one at the left is what it began with.
-        self.look_at(0, cx);
+        self.stand_alone(cx);
     }
 
     /// The pictures of the other one go with it.
-    pub(super) fn leave_other(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.other_at() else { return };
-        let row = &self.trail[at];
-        let (card, mut own) = (row.card(), pictures(&row.sheet));
+    fn leave_other(&mut self, cx: &mut Context<Self>) {
+        let Some(other) = self.other.take() else {
+            return;
+        };
+        let mut own = pictures(&other.row.sheet);
         if let Some(now) = &self.now {
             let kept = pictures(&now.row.sheet);
             own.retain(|url| !kept.contains(url));
         }
-        if let Some(card) = card {
-            self.reads.leave_own(card, &own, cx);
-        }
+        self.reads.forget(own.into_iter(), cx);
     }
 
     /// Asks for the pictures of both, each as large as it is seen here.

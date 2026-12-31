@@ -488,6 +488,39 @@ impl Canvas {
         self.scene.connections = connections;
         cx.notify();
     }
+    /// Cards stand elsewhere because what is around them became larger or
+    /// smaller. What was looked at came to stand `by` further, and the view
+    /// goes along at once, so that it is not seen to move.
+    pub fn rearrange(&mut self, changed: &[(Id, Rect)], by: Point, cx: &mut Context<Self>) {
+        let now = clock::now();
+        if by != Point::default() {
+            let on = |camera: &mut Camera| {
+                *camera = Camera::new(camera.center + by, camera.zoom());
+            };
+            on(&mut self.camera);
+            if let Some((_, home)) = &mut self.opened {
+                on(home);
+            }
+            if let Some(travel) = &mut self.travel {
+                travel.go_along(by);
+            }
+        }
+        for &(id, to) in changed {
+            let Some(from) = self.shown(id).map(|from| from.translated(by)) else {
+                continue;
+            };
+            let is_near = |a: Point, b: Point| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
+            let stays = is_near(from.origin, to.origin) && is_near(from.size, to.size);
+            if stays || self.style.travel.is_zero() {
+                self.moves.remove(&id);
+            } else {
+                self.moves.insert(id, (from, now));
+            }
+            self.scene.cards.set(id, to);
+        }
+        cx.notify();
+    }
+
     /// What leads from one thing to another.
     pub fn lines(&mut self, lines: Vec<(Id, Id)>, cx: &mut Context<Self>) {
         if self.scene.connections != lines {

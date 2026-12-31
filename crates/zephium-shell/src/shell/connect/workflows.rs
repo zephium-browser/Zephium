@@ -18,6 +18,8 @@ pub(in crate::shell) struct Workflow {
 
     pub(in crate::shell) board: Option<p::ResourceId>,
     pub(in crate::shell) rect: Option<Rect>,
+    /// The card that stands for the board.
+    card: Option<p::CardId>,
     pub(super) problems: Vec<(SharedString, Why)>,
     again: Option<(p::Workflow, p::ResourceId)>,
 
@@ -27,6 +29,11 @@ pub(in crate::shell) struct Workflow {
     pub(in crate::shell) pointing: bool,
 }
 impl Workflow {
+    /// The board on the canvas: its card, and the room it takes.
+    pub(in crate::shell) fn board_at(&self) -> Option<(p::CardId, Rect)> {
+        self.card.zip(self.rect)
+    }
+
     pub(in crate::shell) fn busy(&self) -> bool {
         self.playback.as_ref().is_some_and(|p| p.live)
             || self.action.is_some()
@@ -704,14 +711,9 @@ impl Shell {
             };
             let width = if view.pieces.len() > 1 { 760. } else { 420. };
             let (_, height) = flow::board_places(&view, width);
-            let mut at = self.free_spot();
-            if let Some(answer) = self.answer_bounds(cx) {
-                at.x = at.x.max(answer.end().x + 80.)
-            }
-            if let Some(map) = self.search.read(cx).bounds() {
-                at.x = at.x.max(map.end().x + 80.)
-            }
-            board = Some((view, Rect::new(at.x, at.y, width, height)));
+            // It finds its place in its row.
+            let at = self.connected.workflow.rect.unwrap_or_default().origin;
+            board = Some((board_id, view, Rect::new(at.x, at.y, width, height)));
             break;
         }
         for (&id, piece) in state.canvas.pieces.iter() {
@@ -728,11 +730,14 @@ impl Shell {
                 pieces.push((self.piece_view(id, piece, c), card.bounds.rect()))
             }
         }
-        self.connected.workflow.rect = board.as_ref().map(|(_, r)| *r);
+        self.connected.workflow.rect = board.as_ref().map(|(.., r)| *r);
+        self.connected.workflow.card = board.as_ref().map(|(id, ..)| *id);
+        let board = board.map(|(_, view, rect)| (view, rect));
         self.flow_layer.update(cx, |l, cx| {
             l.set_pieces(pieces, cx);
             l.set_board(board, cx)
         });
+        self.settle_rows(cx);
         if self.connected.workflow.frame && self.connected.workflow.rect.is_some() {
             self.connected.workflow.frame = false;
             self.frame_board(cx)
