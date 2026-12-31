@@ -178,7 +178,7 @@ impl Shell {
                 continue;
             }
             stand(
-                self.row_it_joins(self.subject_row(card, cx)),
+                self.row_it_joins(self.row_of_card(card, cx)),
                 canvas_id(id),
                 self.wants_of(card, None, cx),
             );
@@ -264,7 +264,7 @@ impl Shell {
         (kept.placed_by == PlacedBy::Person).then_some(kept.bounds)
     }
 
-    fn subject_row(&self, card: &m::Card, cx: &gpui::App) -> GroupId {
+    fn row_of_card(&self, card: &m::Card, cx: &gpui::App) -> GroupId {
         let search = matches!(card.kind, CardKind::Search(_));
         let layer = search.then(|| self.search_of(card.id, cx)).flatten();
         let joins = layer.and_then(|layer| self.stander(layer)?.row);
