@@ -39,6 +39,8 @@ pub(super) struct Talk {
     pub rows: Rows<Row>,
     /// What the rows were made from.
     told: Option<(u64, usize, [bool; 7])>,
+    /// How high the part of it is that is seen.
+    high: Pixels,
     /// What was done between two things it said, shown one by one.
     pub opened: HashSet<u64>,
 }
@@ -48,6 +50,7 @@ impl Talk {
         Self {
             rows: Rows::new(size::ask()),
             told: None,
+            high: px(0.),
             opened: HashSet::new(),
         }
     }
@@ -77,6 +80,19 @@ impl Talk {
         rows.extend(asks.then_some(Row::Asks));
         rows.extend(ends.then_some(Row::After));
         self.rows.set(rows);
+    }
+
+    /// How high what it asks may be to be seen whole, with its own air.
+    pub fn room(&self, s: Scale) -> Pixels {
+        (self.high - s.of(space::s12() * 2.)).max(px(0.))
+    }
+
+    /// The part of it that is seen is as high as this now.
+    fn is_high(&mut self, high: Pixels) {
+        if self.high != high {
+            self.high = high;
+            self.rows.again(|row| matches!(row, Row::Asks));
+        }
     }
 
     pub fn unfold(&mut self, first: u64) {
@@ -110,9 +126,23 @@ impl SessionLayer {
             let row = row.ok().flatten();
             row.unwrap_or_else(|| div().into_any_element())
         });
+        let layer = cx.weak_entity();
+        // Known before the rows are laid out, which go by it.
+        let room = gpui::canvas(
+            move |bounds, _, cx| {
+                let _ = layer.update(cx, |this, _| {
+                    if let Some(talk) = this.talks.get_mut(&card) {
+                        talk.is_high(bounds.size.height);
+                    }
+                });
+            },
+            |_, _, _, _| (),
+        );
         div()
             .id(("session-talk", card_number(card)))
+            .relative()
             .size_full()
+            .child(room.absolute().size_full())
             .child(rows.size_full())
             .into_any_element()
     }
