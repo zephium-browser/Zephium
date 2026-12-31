@@ -90,6 +90,44 @@ pub(super) fn field(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("07-rest")
 }
 
+/// Who could answer, for one with keys of their own: from the services that
+/// are known here, and from one that said its models itself.
+pub(super) fn own_keys(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+    use zephium_core::work::model::WorkModelProvider as Service;
+    use zephium_host::settings::services::Offer;
+    fill(shots)?;
+    let offer = |id: &str| Offer {
+        id: format!(":own/openrouter/{id}"),
+        name: id.into(),
+        recommended: false,
+    };
+    let told = ["maker/coder-3-large", "maker/writer-2", "other/small-4b"];
+    let chosen = offer(told[1]).id;
+    let held = || {
+        vec![
+            (Service::OpenAi, None),
+            (Service::OpenRouter, Some(Ok(told.map(offer).to_vec()))),
+        ]
+    };
+    tell(shots, |s, w, cx| {
+        s.canvas.update(cx, |c, _| c.selection = Default::default());
+        s.field.models.know(Some(field::models()));
+        s.pretend_services(held(), false, w, cx);
+        s.set(P::AnswerModel, V::Text(chosen), cx);
+        s.new_field(w, cx);
+        s.turn_agent(true, w, cx);
+        s.open_models(false, w, cx);
+    })?;
+    shots.take("01-list")?;
+    tell(shots, |s, w, cx| {
+        s.field.models.know(None);
+        s.close_models(w, cx);
+        s.open_models(false, w, cx);
+    })?;
+    shots.take("02-without-an-account")
+}
+
 /// Somebody speaks with the chat closed: on the canvas and on a page, in the
 /// same corner.
 pub(super) fn voice(shots: &mut Shots) -> anyhow::Result<()> {
