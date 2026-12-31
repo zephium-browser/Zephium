@@ -44,6 +44,18 @@ impl Recorded {
             url.host_str().unwrap_or_default(),
             url.path()
         );
+        self.answer(address)
+    }
+
+    /// What was sent stands after the address, to be matched with it.
+    pub fn post(&self, url: &Url, body: &serde_json::Value) -> Result<Answer, Failed> {
+        let host = url.host_str().unwrap_or_default();
+        self.answer(format!("{host}{}{body}", url.path()))
+    }
+
+    fn answer(&self, address: String) -> Result<Answer, Failed> {
+        let wikipedia = address.split('/').next().unwrap_or_default();
+        let wikipedia = wikipedia.ends_with("wikipedia.org");
         let found = self
             .answers
             .iter()
@@ -55,7 +67,7 @@ impl Recorded {
         }
         let (status, body) = match found {
             Some((_, body)) => (200, *body),
-            None if url.host_str().is_some_and(|h| h.ends_with("wikipedia.org")) => (200, "{}"),
+            None if wikipedia => (200, "{}"),
             None => (404, ""),
         };
         Ok(Answer {

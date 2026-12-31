@@ -12,6 +12,7 @@ mod food;
 mod private;
 mod release;
 mod support;
+mod weak;
 mod word;
 
 pub(crate) use food::barcode;
@@ -63,6 +64,8 @@ pub enum About {
     Weak {
         package: String,
         version: String,
+        /// "npm", "PyPI", "crates.io", or empty where the words name none.
+        ecosystem: String,
     },
     ThingsToDo {
         place: String,
@@ -156,12 +159,13 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return food::food(words);
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 8] = [
+    let rules: [Rule; 9] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
         |words, _, _| support::support(words),
         |words, _, _| release::release(words),
+        |words, _, _| weak::weak(words),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
         |words, _, _| food::food(words),

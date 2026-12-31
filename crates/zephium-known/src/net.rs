@@ -85,10 +85,24 @@ impl Net {
 
     pub async fn get(&self, url: &Url, since: Option<&str>) -> Result<Answer, Failed> {
         match self {
-            Self::Live(live) => live.get(url, since).await,
+            Self::Live(live) => live.send(url, since, None).await,
             #[cfg(test)]
             Self::Recorded(recorded) => recorded.get(url, since),
         }
+    }
+
+    /// A question too long for an address, sent as JSON.
+    pub async fn post<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        body: &serde_json::Value,
+    ) -> Result<Option<T>, Failed> {
+        let answer = match self {
+            Self::Live(live) => live.send(url, None, Some(body.to_string())).await?,
+            #[cfg(test)]
+            Self::Recorded(recorded) => recorded.post(url, body)?,
+        };
+        read(&answer)
     }
 
     /// Whether this host asked to be left alone for now.
@@ -111,14 +125,17 @@ impl Net {
 
     /// The answer read as JSON, or None where the source has no such thing.
     pub async fn json<T: DeserializeOwned>(&self, url: &Url) -> Result<Option<T>, Failed> {
-        let answer = self.get(url, None).await?;
-        match answer.status {
-            404 => Ok(None),
-            200 => serde_json::from_slice(&answer.body)
-                .map(Some)
-                .map_err(|_| Failed),
-            _ => Err(Failed),
-        }
+        read(&self.get(url, None).await?)
+    }
+}
+
+fn read<T: DeserializeOwned>(answer: &Answer) -> Result<Option<T>, Failed> {
+    match answer.status {
+        404 => Ok(None),
+        200 => serde_json::from_slice(&answer.body)
+            .map(Some)
+            .map_err(|_| Failed),
+        _ => Err(Failed),
     }
 }
 
@@ -246,7 +263,12 @@ impl Live {
             .clone()
     }
 
-    async fn get(&self, url: &Url, since: Option<&str>) -> Result<Answer, Failed> {
+    async fn send(
+        &self,
+        url: &Url,
+        since: Option<&str>,
+        body: Option<String>,
+    ) -> Result<Answer, Failed> {
         let name = url.host_str().ok_or(Failed)?;
         let host = self.host(name);
         host.open()?;
@@ -258,11 +280,15 @@ impl Live {
         }
         host.open()?;
         host.spend()?;
-        let mut request = self
-            .client()
-            .await?
-            .get(url.clone())
-            .header(header::ACCEPT_ENCODING, "gzip");
+        let client = self.client().await?;
+        let request = match body {
+            Some(body) => client
+                .post(url.clone())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body),
+            None => client.get(url.clone()),
+        };
+        let mut request = request.header(header::ACCEPT_ENCODING, "gzip");
         if let Some(since) = since {
             request = request.header(header::IF_MODIFIED_SINCE, since);
         }

@@ -7,6 +7,7 @@ mod holidays;
 mod release;
 mod shops;
 mod support;
+mod weak;
 mod word;
 
 #[cfg(test)]
@@ -67,7 +68,9 @@ fn said(about: &About) -> Vec<&str> {
         About::Support { product } => vec![product],
         About::Trouble { words } => vec![words],
         About::Release { repo_or_name } => vec![repo_or_name],
-        About::Weak { package, version } => vec![package, version],
+        About::Weak {
+            package, version, ..
+        } => vec![package, version],
     }
 }
 
@@ -133,6 +136,11 @@ impl Known {
             About::Release { repo_or_name } => {
                 release::newest(&self.net, repo_or_name, tongue).await
             }
+            About::Weak {
+                package,
+                version,
+                ecosystem,
+            } => weak::holes(&self.net, package, version, ecosystem, tongue).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }

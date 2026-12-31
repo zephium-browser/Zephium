@@ -22,7 +22,7 @@ const ASKING: [&str; 16] = [
 ];
 const BESIDE: [&str; 7] = ["for", "of", "the", "what", "is", "github", "von"];
 /// Things whose versions are not told by releases on GitHub.
-const ELSEWHERE: [&str; 36] = [
+pub(super) const ELSEWHERE: [&str; 36] = [
     "iphone",
     "ipad",
     "ios",

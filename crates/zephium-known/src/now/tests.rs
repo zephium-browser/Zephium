@@ -341,6 +341,37 @@ fn what_changed_is_read_as_whole_plain_lines() {
     );
 }
 
+#[tokio::test]
+async fn the_known_holes_of_a_version_are_listed_with_what_fixes_them() {
+    let empty = r#"{}"#;
+    let known = known(vec![
+        (
+            &["api.osv.dev", r#""ecosystem":"npm""#, "lodash"],
+            recorded!("weak-lodash.json"),
+        ),
+        (&["api.osv.dev"], empty),
+    ]);
+    let question = about("lodash 4.17.15 vulnerability", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "lodash 4.17.15");
+    assert_eq!(fact.is, "5 known vulnerabilities");
+    assert_eq!(fact.also, "all of them fixed in 4.18.0");
+    // The worst stand first.
+    assert_eq!(fact.rows[0].0, "CVE-2021-23337");
+    assert!(
+        fact.rows[0].1.ends_with("(fixed in 4.17.21)"),
+        "{}",
+        fact.rows[0].1
+    );
+    assert_eq!(asked(&known).len(), 3);
+    assert_eq!(fact.from.len(), 2);
+
+    // With the store named only that one is asked; none found tells nothing.
+    let question = about("pip lodash@4.17.15 cve", "PL", "en").unwrap();
+    assert_eq!(known.fact(&question, "en").await, None);
+    assert_eq!(asked(&known).len(), 4);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -385,4 +416,6 @@ const LIVE: &[(&str, &str)] = &[
     ("node 20 eol", "en"),
     ("ripgrep latest release", "en"),
     ("tokio-rs/tokio releases", "en"),
+    ("lodash 4.17.15 vulnerability", "en"),
+    ("django 4.2.0 podatności", "pl"),
 ];
