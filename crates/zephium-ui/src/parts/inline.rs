@@ -70,6 +70,7 @@ pub fn note(
             .bordered(false)
             .px_0()
             .text_size(text::body().size)
+            .line_height(text::body().line)
             .py_0()
             .aria_label(name),
     )
@@ -147,6 +148,7 @@ pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> im
         // The field it lies in keeps the room around it.
         .with_size(gpui_component::Size::XSmall)
         .text_size(text::body().size)
+        .line_height(text::body().line)
         .aria_label(name)
 }
 
@@ -191,6 +193,7 @@ pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) ->
         .px_0()
         .py_0()
         .text_size(text::reading().size)
+        .line_height(text::reading().line)
         .aria_label(name)
 }
 
