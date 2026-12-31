@@ -129,11 +129,10 @@ fn wear(mut look: Look, cx: &mut App) -> Look {
         reduce_motion: look.reduce_motion,
         ..tokens::Look::new(look.appearance.into())
     };
-    tokens::recipe().apply_on(
-        &mut new,
-        cx.default_global::<Settings>().platform.high_contrast,
-        cfg!(windows) && material,
-    );
+    let high = cx.default_global::<Settings>().platform.high_contrast;
+    tokens::recipe().apply_on(&mut new, high, cfg!(windows) && material);
+    #[cfg(windows)]
+    crate::material::acrylic::install(&new, material, cx);
     look.palette = crate::Palette::of(&new);
     cx.set_global(look);
     // The launcher has its own backdrop even on the first Windows 11 release.

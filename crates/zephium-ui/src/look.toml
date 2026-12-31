@@ -11,7 +11,7 @@
 # Dark is the first design. In the dark, edges catch light.
 [dark]
 # Only Windows needs a wash over the system material.
-acrylic_cover = 0.78
+acrylic_cover = 0.61
 sidebar_cover = 0.0
 # The launcher lies over anything, so words on it never depend on what that is.
 launcher_cover = 0.0
@@ -163,7 +163,7 @@ alone = [{ y = 1, blur = 3, spread = 0, dark = 0.2 }, { y = 12, blur = 12, sprea
 # Light is its own answer, not an inversion: the near edge is the paper itself
 # at full white, and the far edge falls into shade.
 [light]
-acrylic_cover = 0.75
+acrylic_cover = 0.08
 sidebar_cover = 0.0
 launcher_cover = 0.0
 buttons = "lit"
