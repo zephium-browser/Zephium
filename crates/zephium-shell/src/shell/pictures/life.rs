@@ -28,11 +28,12 @@ fn downloads(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.set_downloads(rows, cx))
 }
 
-/// Goes to the workspace whose name begins so, and shows all that lies there.
+/// Goes to the newest workspace whose name begins so, and shows all that lies
+/// there.
 fn workspace(shots: &mut Shots, name: &str, step: &str) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         let rows = &s.store.state.places.active;
-        let found = rows.iter().find(|row| row.title().starts_with(name));
+        let found = rows.iter().rev().find(|row| row.title().starts_with(name));
         if let Some(id) = found.map(|row| row.id) {
             s.show_panel(None, cx);
             s.enter_workspace(id, w, cx);
@@ -51,8 +52,12 @@ pub(super) fn screens(shots: &mut Shots) -> anyhow::Result<()> {
     if std::env::var("ZEPHIUM_LIFE").is_ok_and(|size| !size.is_empty()) {
         downloads(shots)?;
     }
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
     shots.take("01-opens")?;
-    shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    shots.bench.update(|s, _, cx| {
+        s.quiet(cx);
+        s.show_all(cx);
+    })?;
     shots.take("02-today-all")?;
     workspace(shots, "Pottery", "03-film")?;
     workspace(shots, "Flat", "04-flat")?;

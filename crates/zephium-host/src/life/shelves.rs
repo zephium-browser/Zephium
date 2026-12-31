@@ -63,7 +63,10 @@ fn bookmarks(profile: &Profile, size: Size, dice: &mut Dice) -> Result<()> {
         };
         let folder = kept(profile, folder)?;
         let own = words::SUBJECTS[subject].pages.lines();
-        let daily = words::DAILY.lines().skip(n * 3);
+        // The places they go every day, each at most once to a collection.
+        let daily = words::DAILY.lines().filter(|line| !line.trim().is_empty());
+        let count = daily.clone().count();
+        let daily = daily.cycle().skip(n * 3).take(count);
         let pages = own
             .chain(daily)
             .filter_map(|line| line.trim().split_once('|'));
