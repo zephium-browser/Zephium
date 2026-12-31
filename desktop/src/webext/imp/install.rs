@@ -429,12 +429,16 @@ fn unsigned_id(dir: &Path, source: &Path) -> Result<ExtensionId, String> {
 /// The identity a manifest `key` names, when the manifest carries a usable
 /// one. Chrome treats `key` as the base64 of the developer public key.
 pub(super) fn manifest_key_id(manifest: &Manifest) -> Option<ExtensionId> {
+    manifest_key(manifest).map(|key| ExtensionId::from_public_key(&key))
+}
+
+pub(super) fn manifest_key(manifest: &Manifest) -> Option<Vec<u8>> {
     use base64::Engine as _;
     let key = manifest.raw().get("key")?.as_str()?;
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(key.trim())
         .ok()?;
-    (!decoded.is_empty()).then(|| ExtensionId::from_public_key(&decoded))
+    (!decoded.is_empty()).then_some(decoded)
 }
 
 pub(in crate::webext) fn confirm(
@@ -1133,17 +1137,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn zip_rebuild_only_restores_the_registered_key() {
+        let staged = tempfile::tempdir().unwrap();
+        let installed = tempfile::tempdir().unwrap();
+        let original = r#"{"manifest_version":3,"name":"Fixture","version":"1.0"}"#;
+        for dir in [staged.path(), installed.path()] {
+            std::fs::write(dir.join("manifest.json"), original).unwrap();
+        }
+        let expected = ExtensionId::from_public_key(b"registered");
+        let restore =
+            || super::super::restore_zip_key(staged.path(), installed.path(), expected.as_str());
+        assert!(restore().is_err());
+        platform::record_signed_key(installed.path(), b"other").unwrap();
+        assert!(restore().is_err());
+        assert!(manifest_key_id(&Manifest::load(staged.path()).unwrap()).is_none());
+        platform::record_signed_key(installed.path(), b"registered").unwrap();
+        restore().unwrap();
+        assert_eq!(
+            manifest_key_id(&Manifest::load(staged.path()).unwrap())
+                .unwrap()
+                .as_str(),
+            expected.as_str()
+        );
+        platform::record_signed_key(staged.path(), b"other").unwrap();
+        assert!(restore().is_err());
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn an_unpacked_folder_without_a_key_loads_on_windows_with_a_stamped_identity() {
+        check_stamped_folder(r#"{"manifest_version":3,"name":"Fixture","version":"1.0"}"#);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn malformed_key_is_replaced_only_in_the_staged_folder_and_snapshot() {
+        check_stamped_folder(
+            r#"{"manifest_version":3,"name":"Fixture","version":"1.0","key":"!invalid!"}"#,
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    fn check_stamped_folder(original: &str) {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("developer");
         std::fs::create_dir(&source).unwrap();
-        std::fs::write(
-            source.join("manifest.json"),
-            r#"{"manifest_version":3,"name":"Fixture","version":"1.0"}"#,
-        )
-        .unwrap();
+        std::fs::write(source.join("manifest.json"), original).unwrap();
         std::fs::write(source.join("worker.js"), "original source").unwrap();
         let staged = stage(
             root.path(),
@@ -1167,9 +1207,9 @@ mod tests {
                 .ends_with(".src"),
             true
         );
-        // The developer's own folder gains no key; only Zephium's copy does.
+        // Only Zephium's copies may change.
         let developer_manifest = std::fs::read_to_string(source.join("manifest.json")).unwrap();
-        assert!(!developer_manifest.contains("\"key\""));
+        assert_eq!(developer_manifest, original);
         for dir in [&staged.pending.staged, &frozen] {
             let manifest = Manifest::load(dir).unwrap();
             let id = manifest_key_id(&manifest).expect("staged copy must carry the stamped key");

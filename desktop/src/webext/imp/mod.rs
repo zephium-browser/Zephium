@@ -440,11 +440,9 @@ impl WebExtensions {
                 }
                 Original::Zip(bytes) => {
                     archive::extract(bytes, &staged, &limits).map_err(|e| e.to_string())?;
-                    // A zip installed before key stamping existed (or still
-                    // carrying no key) keeps its registered identity on
-                    // Windows: stamp the key that names it, never mint a
-                    // new one that would re-identify the extension.
-                    ensure_windows_key(&staged)?;
+                    if cfg!(target_os = "windows") {
+                        restore_zip_key(&staged, &packages.join(&entry.package), &entry.id)?;
+                    }
                 }
                 Original::Folder(path) => {
                     archive::copy_dir(path, &staged, &limits).map_err(|e| e.to_string())?;
@@ -484,22 +482,22 @@ impl WebExtensions {
     }
 }
 
-/// On Windows a rebuilt zip package must still carry the manifest `key`
-/// naming its registered identity. Fresh installs stamp one at install
-/// time (see `unsigned_id`), so the rebuilt copy already has it. A keyless
-/// zip here can only be a legacy install from before Windows required a
-/// key; minting a new key would silently re-identify the extension (its
-/// storage and native grants are keyed by id), so refuse and let the user
-/// reinstall instead.
-fn ensure_windows_key(dir: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "windows") {
-        return Ok(());
+/// The original ZIP predates any key stamped into the installed copy.
+/// Never invent a new identity or copy any other installed manifest fields.
+fn restore_zip_key(staged: &Path, installed: &Path, expected: &str) -> Result<(), String> {
+    let manifest = Manifest::load(staged).map_err(|e| e.to_string())?;
+    if let Some(id) = install::manifest_key_id(&manifest) {
+        return if id.as_str() == expected {
+            Ok(())
+        } else {
+            Err("The original extension identity changed.".into())
+        };
     }
-    let manifest = Manifest::load(dir).map_err(|e| e.to_string())?;
-    if install::manifest_key_id(&manifest).is_some() {
-        return Ok(());
-    }
-    Err("On Windows, this extension has no stable identity. Remove and reinstall it.".into())
+    let previous = Manifest::load(installed).map_err(|e| e.to_string())?;
+    let key = install::manifest_key(&previous)
+        .filter(|key| ExtensionId::from_public_key(key).as_str() == expected)
+        .ok_or("The installed extension key is missing or does not match its identity.")?;
+    platform::record_signed_key(staged, &key)
 }
 
 fn push_failure(failures: &mut Vec<(ExtensionInstallId, String)>, entry: &Entry, message: String) {
