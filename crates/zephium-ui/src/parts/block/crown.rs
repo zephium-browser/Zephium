@@ -17,7 +17,6 @@ pub struct Crown {
 
 /// Longer lines than this are hard to follow, whatever stands below.
 const MEASURE: f32 = 920.;
-const MOST: usize = 2;
 const UNDER: f32 = 12.;
 
 impl Crown {
@@ -27,7 +26,21 @@ impl Crown {
 
     /// Always the same, for nothing below may move when the words come.
     pub fn height() -> f32 {
-        high(text::display(), MOST) + UNDER + high(text::lead(), 1)
+        high(text::display(), 2) + UNDER + high(text::lead(), 2)
+    }
+
+    /// As large as the whole of it fits, for a sentence without its end says
+    /// nothing, and on how many lines.
+    fn size(&self, cx: &App) -> (Step, usize) {
+        let mut large = text::large();
+        large.weight = text::display().weight;
+        let whole = |step: Step, most: usize| fit(&self.says, step, self.room(), most, cx);
+        let most = match whole(text::display(), 2) == self.says {
+            true => (text::display(), 2),
+            false => (large, 3),
+        };
+        let used = lines(&self.says, most.0, self.room(), most.1, cx);
+        (most.0, used.max(1))
     }
 }
 
@@ -40,16 +53,19 @@ impl RenderOnce for Crown {
         } else {
             look.ink.primary
         };
-        let says = fit(&self.says, text::display(), room, MOST, cx);
-        let why = fit(&self.why, text::lead(), room, 1, cx);
+        let (step, used) = self.size(cx);
+        let left = Self::height() - high(step, used) - UNDER;
+        let under = (left / high(text::lead(), 1)) as usize;
+        let says = fit(&self.says, step, room, used, cx);
+        let why = fit(&self.why, text::lead(), room, under, cx);
         div()
             .w(s.at(room))
             .h(s.at(Self::height()))
             .flex()
             .flex_col()
-            .child(say(says, text::display(), MOST, ink, s))
+            .child(say(says, step, used, ink, s))
             .when(!why.is_empty(), |el| {
-                let why = say(why, text::lead(), 1, look.ink.secondary, s);
+                let why = say(why, text::lead(), under, look.ink.secondary, s);
                 el.child(why.mt(s.at(UNDER)))
             })
     }

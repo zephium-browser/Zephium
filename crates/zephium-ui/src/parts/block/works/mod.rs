@@ -251,7 +251,7 @@ impl Works {
         let all = rows(&case.holds, self.columns()).into_iter().map(row);
         div()
             .step(step)
-            .font_family(mono())
+            .when(is_code(&case.holds), |el| el.font_family(mono()))
             .text_color(ink)
             .children(all)
     }
@@ -547,4 +547,11 @@ impl RenderOnce for Works {
                     .children(parts),
             )
     }
+}
+
+/// Whether this is read letter by letter, as figures and code are, and not
+/// as a sentence.
+fn is_code(text: &str) -> bool {
+    let sign = |c: char| c.is_ascii_digit() || "=[]{}()<>|/\\_".contains(c);
+    text.chars().filter(|c| sign(*c)).count() * 8 >= text.chars().count()
 }

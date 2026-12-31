@@ -30,6 +30,7 @@ mod places;
 mod sky;
 mod steps;
 mod ticket;
+mod to_come;
 mod works;
 
 pub use bars::{Amount, Amounts};
@@ -46,6 +47,7 @@ pub use places::{Pin, Places, Written};
 pub use sky::{Sky, SkyDay};
 pub use steps::{StepOf, Steps};
 pub use ticket::{Leg, Ticket, Tickets};
+pub use to_come::{Form, ToCome};
 pub use works::{Case, Node, Spot, Works, WorksWay};
 
 /// What a person does to a block.
