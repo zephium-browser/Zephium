@@ -355,9 +355,8 @@ function results(engine, tileLimit) {
     }
   }
   // A large picture that lies in the page, cut to the small square a row has
-  // room for.
-  let easel;
-  function thumb(img) {
+  // room for, or all of what is sold on the white of a shop.
+  function thumb(img, whole) {
     if (!img || !apply(test, near, [attribute(img, "src")])) return "";
     try {
       if (!apply(complete, img, [])) return void undrawn++ || "";
@@ -365,14 +364,18 @@ function results(engine, tileLimit) {
       const h = apply(get(HTMLImageElement.prototype, "naturalHeight"), img, []);
       const side = w < h ? w : h;
       if (side < 60) return "";
-      if (!easel) {
-        easel = apply(Document.prototype.createElement, doc, ["canvas"]);
-        easel.width = easel.height = 104;
-      }
-      easel.getContext("2d").drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 104, 104);
-      return easel.toDataURL("image/jpeg", 0.7);
+      const by = whole ? 240 / (w < h ? h : w) : 104 / side;
+      const scale = by < 1 ? by : 1;
+      const easel = apply(Document.prototype.createElement, doc, ["canvas"]);
+      const [wide, high] = whole ? [w, h] : [side, side];
+      easel.width = ceil(wide * scale);
+      easel.height = ceil(high * scale);
+      const paint = easel.getContext("2d");
+      paint.fillStyle = "#fff";
+      paint.fillRect(0, 0, easel.width, easel.height);
+      paint.drawImage(img, (w - wide) / 2, (h - high) / 2, wide, high, 0, 0, easel.width, easel.height);
+      return easel.toDataURL("image/jpeg", whole ? 0.8 : 0.7);
     } catch {
-      easel = null;
       return "";
     }
   }

@@ -135,6 +135,7 @@ impl Page {
                             .into_any_element()
                         })
                         .collect(),
+                    boxes: Vec::new(),
                     mark: match style {
                         Style::Steps => Mark::Step,
                         _ => Mark::Point,

@@ -174,14 +174,18 @@ impl AnswerLayer {
         let (s, look) = (sight.scale, sight.look);
         // What is there, and what somebody else is to make. Of what only the
         // person can do, the very next thing has a place; a line says the rest,
-        // and all of it where there is only one.
+        // and all of it where there is only one. Before anybody began, nothing
+        // is on its way: an empty place would only be in the way of the steps.
         let next = road.legs.iter().position(|leg| !leg.stand.closed());
         let next = next.filter(|_| road.legs.len() > 1);
         let mut room = COMING;
         let made: Vec<_> = (road.legs.iter().enumerate())
             .filter(|(i, leg)| {
                 let theirs = matches!(leg.by, By::You(..));
-                let comes = !leg.makes.is_empty() && (!theirs || next == Some(*i)) && room > 0;
+                let comes = road.begun
+                    && !leg.makes.is_empty()
+                    && (!theirs || next == Some(*i))
+                    && room > 0;
                 room -= usize::from(leg.made.is_none() && comes);
                 leg.made.is_some() || comes
             })
@@ -222,7 +226,7 @@ impl AnswerLayer {
                         .into_any_element()
                     }
                     None => {
-                        let line = match !road.begun || leg.line.is_empty() {
+                        let line = match leg.line.is_empty() {
                             true => leg.title.clone(),
                             false => leg.line.clone(),
                         };

@@ -386,7 +386,7 @@
       try { CSS.highlights.delete(name); } catch (_) {}
       return "2";
     }
-    const current = { name, sheet, highlight: CSS.highlights.get(name), done: false };
+    const current = { name, sheet, range, highlight: CSS.highlights.get(name), done: false };
     mark = current;
     const started = now(), rise = still ? 0 : 220, hold = 2600, fall = 1400;
     const frame = () => {
@@ -409,6 +409,20 @@
     // Frames stop while the page is hidden; the mark still goes on time.
     setTimeout(() => { if (mark === current) unmark(); }, rise + hold + fall + 120);
     return "1";
+  }
+
+  // Where the marked words stand in view: how wide and high that is, and the
+  // left, top, right and bottom of them. None while something lies over them.
+  function markPlace() {
+    if (mark === null) return "N";
+    const box = mark.range.getBoundingClientRect();
+    const host = mark.range.startContainer.parentElement;
+    const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+    if (!host || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return "N";
+    const line = mark.range.getClientRects()[0] || box;
+    const over = doc.elementFromPoint(line.left + Math.min(4, line.width / 2), line.top + line.height / 2);
+    if (over && !over.contains(host) && !host.contains(over)) return "N";
+    return "A:" + stringify([innerWidth, innerHeight, box.left, box.top, box.right, box.bottom].map((n) => Math.max(0, Math.round(n))));
   }
 
   const IDENT = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/u;
@@ -1207,6 +1221,7 @@
     if (encoded === "Q1:selection") return selection();
     if (encoded === "Q1:spot") return spot();
     if (encoded === "Q1:outline") return outline();
+    if (encoded === "Q1:markplace") return markPlace();
     if (encoded === "Q1:picked") return picked();
     if (encoded === "Q1:pickcancel") { endPick("C"); return "1"; }
     if (encoded === "Q1:clear") return clearAll();

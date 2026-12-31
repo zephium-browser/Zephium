@@ -2546,6 +2546,27 @@ impl WebviewEngine {
         }
     }
 
+    /// Where the words marked last by [`Self::page_mark_spot`] stand in view:
+    /// how wide and high that is, and the left, top, right and bottom of them.
+    /// None while something lies over them.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_mark_place(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<[u32; 6]>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_mark_place(tab, epoch, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch);
+            done(None);
+        }
+    }
+
     /// The structure and palette of `tab`'s document at `epoch`, for a
     /// style turn. Untrusted: the caller admits it before use.
     #[cfg(feature = "agentic-browser")]
@@ -2943,8 +2964,7 @@ impl WebviewEngine {
         );
     }
 
-    /// Only the app check needs pixels in place of a live native view.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
+    /// All a page shows, as sharp as its window.
     pub fn capture_screen_page(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {
         self.answer_on_host(
             done,

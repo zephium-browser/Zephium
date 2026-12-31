@@ -24,7 +24,7 @@ fn written(block: &Block) -> Option<&Section> {
     }
 }
 
-fn pictured(block: &Block) -> bool {
+pub(super) fn pictured(block: &Block) -> bool {
     matches!(
         written(block),
         Some(Section::Pictures { .. } | Section::Video { .. })

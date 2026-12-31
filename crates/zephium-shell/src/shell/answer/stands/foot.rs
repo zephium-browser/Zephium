@@ -61,7 +61,6 @@ impl AnswerLayer {
             _ => None,
         };
         card.shelf.over = self.at == Some(at) || cite.is_some() && self.hover == cite;
-        self.reads.went.insert(key);
         let name = format!("{}, {}", card.title, card.whose.name);
         let el = self.opens(at, name, go, sight, trace, cx).child(card);
         let part = self.came(("leaf", key));
@@ -111,6 +110,14 @@ impl AnswerLayer {
                         }
                     })
             })
+    }
+
+    /// Whether something stands at the end of it: how it went on from here,
+    /// how it ended, or the way on.
+    pub(super) fn has_foot(&self, on: On, live: bool) -> bool {
+        let state = self.question.as_ref().and_then(|q| self.state(q, on.sight));
+        let done = on.doc.next.is_none() || on.doc.said.is_some();
+        self.followed.is_some() || live && (state.is_some() || done)
     }
 
     pub(super) fn foot_of(
@@ -164,7 +171,11 @@ impl AnswerLayer {
         }
         let way = self.way_open(on, cx);
         div()
-            .pt(s.at(if lined { NEAR } else { APART }))
+            .pt(s.at(match lined {
+                _ if on.apart => 0.,
+                true => NEAR,
+                false => APART,
+            }))
             .flex()
             .flex_col()
             .children(rests)
@@ -184,7 +195,7 @@ impl AnswerLayer {
     fn rests(&mut self, on: On, cx: &mut Context<Self>) -> Option<Div> {
         let layout = on.doc.stands.as_deref()?;
         // It looks finished under this, and is not before the last value.
-        if layout.open {
+        if layout.open || on.way {
             return None;
         }
         let plan = self.plan_of(on.doc);
@@ -484,6 +495,10 @@ impl AnswerLayer {
 
     /// Whether there is something to tell of how it came to this.
     fn has_way(&self, doc: &AnswerView) -> bool {
+        // It stands beside the answer.
+        if self.free && self.question.is_some() {
+            return false;
+        }
         let hits = self.question.as_ref().map(|q| q.hits.is_empty());
         hits.is_some_and(|none| !none || doc.pages() > 0)
     }

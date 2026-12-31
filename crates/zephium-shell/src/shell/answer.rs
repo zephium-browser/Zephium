@@ -41,8 +41,9 @@ pub(in crate::shell) use layer::TURN;
 pub(in crate::shell) use parts::{ground, photograph};
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
-pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
+pub(in crate::shell) use stands::comes::{belongs, subjects};
 pub(in crate::shell) use stands::stands_as;
+pub(in crate::shell) use stands::way::Seats;
 pub use world::{Listing, Twofold};
 pub(in crate::shell) use written::{told_parts, Stretch};
 
@@ -431,6 +432,8 @@ pub struct Hit {
     pub icon: Option<Arc<RenderImage>>,
     /// What it looks like, where it is open on the canvas.
     pub picture: Option<Arc<RenderImage>>,
+    /// That is the page at the line that was taken from it.
+    pub at_line: bool,
     pub fate: Fate,
 }
 

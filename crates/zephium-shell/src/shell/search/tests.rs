@@ -380,7 +380,6 @@ fn a_picture_that_comes_moves_nothing() -> anyhow::Result<()> {
     })
 }
 
-/// Where the films of the open search stand.
 /// Where the picture stands that its own page gives of itself.
 fn own_place(layer: &SearchLayer) -> Option<Rect> {
     let mut spots = layer.laid.spots.iter();
@@ -524,6 +523,44 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 layer.set_reader(None);
                 look(layer, "descale a kettle", KETTLES, cx)?;
                 assert!(layer.wall_state().is_none() && !layer.is_beside());
+                Ok(())
+            })
+        })?
+    })
+}
+
+#[test]
+fn the_wall_of_shops_holds_what_came_with_the_search() -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    super::super::bench::run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.search.update(cx, |layer, cx| {
+                pictured(layer, 1, None, cx)?;
+                let lay = |layer: &mut SearchLayer, count: usize, cx: &mut Context<SearchLayer>| {
+                    if let Some(now) = &mut layer.now {
+                        let mut sheet = (*now.row.sheet).clone();
+                        let page = sheet.pages.first().cloned();
+                        let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
+                        let ware = |i: usize| zephium_search::Page {
+                            id: format!("ware/{i}"),
+                            title: format!("Shop {i}"),
+                            price: Some(format!("${i}99.00")),
+                            ..page.clone()
+                        };
+                        sheet.wares = (1..=count).map(ware).collect();
+                        // Of a question it says what there is to buy.
+                        (sheet.thing, sheet.official) = (false, false);
+                        now.row.sheet = Arc::new(sheet);
+                    }
+                    layer.lay(cx);
+                    anyhow::Ok(layer.walls_of())
+                };
+                assert_eq!(lay(layer, 2, cx)?, []);
+                assert_eq!(lay(layer, 9, cx)?, [Grow::Shops]);
+                layer.grow(Grow::Shops, cx);
+                assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
+                assert_eq!(layer.wall_came(), Some(true));
                 Ok(())
             })
         })?
@@ -1010,6 +1047,72 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
         layer.look_alone(Some(1), cx);
         look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
         assert!(!layer.is_alone());
+        Ok(())
+    })
+}
+
+/// A shop's page: two things that are sold and a few results.
+struct Shop;
+
+impl zephium_search::ResultsSource for Shop {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let ware = |name: &str| {
+            format!(
+                r#"{{"name":"Kettle {name}","price":"$40","picture":"https://encrypted-tbn1.gstatic.com/shopping?q={name}"}}"#
+            )
+        };
+        let html = format!(
+            "<main><article><h2><a href='https://one.example/a'>The best kettles</a></h2></article></main><!--answers:[{{\"kind\":\"goods\",\"all\":[{},{}]}}]-->",
+            ware("one"),
+            ware("two")
+        );
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|_| Box::pin(async { vec![] }));
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+#[test]
+fn what_is_sold_leaves_no_empty_places_when_its_pictures_do_not_come() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let page = HiddenPage {
+            reader: &Shop,
+            engine: SearchEngine::Google,
+        };
+        let mut steps = Vec::new();
+        let request = Request::new("kettle", zephium_search::Mode::Everything);
+        let search = page.search(request, Access::Private, |s| steps.push(s.clone()));
+        let end = tokio::runtime::Handle::current().block_on(search)?;
+        let views = |layer: &SearchLayer| {
+            let spots = layer.laid.form.iter().flat_map(|form| &form.spots);
+            let wares = spots.filter(|(spot, ..)| {
+                matches!(spot, Spot::Side(g, _) if layer.laid.sides[*g].0 == place::Beside::Wares)
+            });
+            wares.map(|(_, _, view)| view.clone()).collect::<Vec<_>>()
+        };
+        begin(layer, "kettle", cx);
+        let first = steps.pop().unwrap();
+        assert_eq!(first.awaits().len(), 2);
+        layer.fill(Some(CardId::generate()), Arc::new(first), cx);
+        assert_eq!(views(layer), [form::View::Goods, form::View::Goods]);
+        layer.fill(None, Arc::new(end), cx);
+        assert_eq!(views(layer), []);
         Ok(())
     })
 }

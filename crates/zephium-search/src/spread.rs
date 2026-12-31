@@ -53,6 +53,25 @@ impl Piece {
         }
     }
 
+    /// Something that happened, a thing that is sold or a place to go, with
+    /// what is asked first of such a one.
+    pub fn of_page(page: &crate::Page) -> Self {
+        let told = page.price.clone().into_iter().chain(page.rated());
+        let told: Vec<String> = told.collect();
+        let clip = crate::Clip {
+            id: page.id.clone(),
+            url: page.url.clone(),
+            title: page.title.clone(),
+            by: told.join(" · "),
+            site: page.site.clone(),
+            icon: page.icon.clone(),
+            when: page.when.clone().or_else(|| page.open.clone()),
+            length: None,
+            picture: page.picture.clone(),
+        };
+        Self::of_clip(&clip)
+    }
+
     /// One the page of results has already.
     pub fn of_shot(shot: &crate::Shot) -> Self {
         let (url, title) = shot.page.clone().unzip();
@@ -163,6 +182,10 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
 /// What all of its pictures are asked for by. A name that something else has
 /// too would bring the pictures of that.
 pub fn pictures_of(request: &Request, sort: crate::form::Sort) -> String {
+    // Whoever says so already says it well.
+    if crate::wants(&request.query).is_some() {
+        return request.query.clone();
+    }
     match sort {
         crate::form::Sort::App => format!("{} app", request.query),
         crate::form::Sort::Game => format!("{} game", request.query),

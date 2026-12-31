@@ -25,6 +25,8 @@ pub struct Layout {
     pub plain: Vec<u16>,
     /// The person settled on the one it takes.
     pub chosen: bool,
+    /// The lines of its lists the person ticked off.
+    pub ticked: Vec<String>,
     /// More of it is still to come, below what stands.
     pub open: bool,
 }
@@ -125,8 +127,10 @@ const SHORT: usize = 280;
 const FIGURES: usize = 4;
 
 impl Layout {
-    /// With the one the person took, whatever the head of it says.
+    /// With the one the person took, whatever the head of it says, and what
+    /// they ticked off.
     pub(crate) fn settled(mut self, answer: &Answer) -> Self {
+        self.ticked = answer.ticked().to_vec();
         if let (
             true,
             Stands::Choice {
@@ -193,6 +197,7 @@ impl Layout {
             rest: vec![],
             plain: vec![],
             chosen: false,
+            ticked: vec![],
             open: false,
         };
         let mut found = Found::default();

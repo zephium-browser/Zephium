@@ -31,7 +31,7 @@ pub(in crate::shell::answer) struct Spots(HashMap<u64, Spot>);
 
 impl Spots {
     /// Where the thing is now that it is to stand at `to`.
-    fn go(&mut self, key: u64, to: Rect, still: bool) -> Rect {
+    pub(super) fn go(&mut self, key: u64, to: Rect, still: bool) -> Rect {
         let spot = self.0.entry(key).or_insert(Spot {
             from: to,
             to,

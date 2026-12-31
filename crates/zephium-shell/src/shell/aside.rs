@@ -266,6 +266,7 @@ fn open_field_clears_the_face_before_the_windows_buttons() {
                     piece: Some(size::field_piece().0),
                     corners: (None, Some(captions)),
                     right_control: Some(face.left()),
+                    ends: None,
                 };
                 let field = hang.bounds();
                 assert!(field.left() >= well.left());

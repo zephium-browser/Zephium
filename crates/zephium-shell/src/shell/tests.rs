@@ -3604,6 +3604,55 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
 }
 
 #[test]
+fn all_that_it_asks_them_first_is_in_view() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::QuestionCard;
+        let show = |b: &mut Bench, answers: Vec<String>| -> anyhow::Result<(Rect, Rect)> {
+            let asks = (!answers.is_empty()).then(|| zephium_host::cards::runs::Asks {
+                question: "What would you use it for most?".into(),
+                answers,
+                said: None,
+            });
+            let question = QuestionCard {
+                hits: vec![],
+                asks,
+                given: None,
+                threads: vec![],
+                pages: vec![],
+                shows: None,
+                at: Point::new(0., 0.),
+                words: "Is it worth it?".into(),
+                plan: vec![],
+                done: false,
+            };
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                let at = question.at;
+                (s.answer_layer).update(cx, |l, cx| l.set_question(Some(question), cx));
+                s.face_question(at, cx);
+            })?;
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let area = s.area();
+                let camera = s.canvas.read(cx).camera();
+                let asked = s.answer_layer.read(cx).asked_alone().unwrap_or_default();
+                (camera.project(asked, area.view), area.free)
+            })
+        };
+        let (alone, _) = show(b, vec![])?;
+        let answers = ["All day", "Now and then"].map(String::from).to_vec();
+        let (with, free) = show(b, answers)?;
+        assert!(with.size.x > alone.size.x);
+        assert!(with.origin.x >= free.origin.x && with.end().x <= free.end().x);
+        assert!(with.origin.y >= free.origin.y && with.end().y <= free.end().y);
+        Ok(())
+    })
+}
+
+#[test]
 fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;

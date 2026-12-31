@@ -55,6 +55,12 @@ pub fn sanitize_page_title(title: &str) -> String {
     }
 }
 
+/// The part of a host that says whose it is: `en.wikipedia.org` is
+/// `wikipedia.org`.
+pub fn domain_of(host: &str) -> Option<&str> {
+    psl::domain_str(host)
+}
+
 /// The title without the name of its site, which many pages end with:
 /// "Eiffel Tower - Wikipedia" is the Eiffel Tower.
 pub fn title_without_site<'a>(title: &'a str, host: &str) -> &'a str {

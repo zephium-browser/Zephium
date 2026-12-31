@@ -12,8 +12,8 @@ use std::sync::Arc;
 use zephium_core::search::SearchEngine;
 use zephium_host::product::CanvasEdit;
 use zephium_search::{
-    Access, HiddenPage, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source as _,
-    Subject,
+    Access, HiddenPage, Kind, PageFailure, Reading, Request, ResultsPage, ResultsSource,
+    Source as _, Subject,
 };
 
 /// A page of results, and the news to the same words.
@@ -33,6 +33,40 @@ impl ResultsSource for Saved {
             })
         })
     }
+
+    /// What the page showed itself lies beside it.
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|asked| {
+                let list = listed();
+                let tile = move |url: url::Url| {
+                    let file = std::fs::read(list.get(url.as_str())?).ok()?;
+                    let image = image::load_from_memory(&file).ok()?.to_rgba8();
+                    Some(zephium_search::PageTile {
+                        url,
+                        width: image.width(),
+                        height: image.height(),
+                        rgba: image.into_raw(),
+                    })
+                };
+                Box::pin(async move { asked.into_iter().filter_map(tile).collect() })
+            });
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+/// The addresses of pictures and the files they lie in.
+fn listed() -> HashMap<String, PathBuf> {
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let lines = list.lines().filter_map(|line| line.split_once('\t'));
+    let file = |(url, file): (&str, &str)| (url.to_owned(), file.into());
+    lines.map(file).collect()
 }
 
 fn captures() -> PathBuf {
@@ -108,7 +142,11 @@ pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
         ),
         engine,
     };
-    let request = Request::new(&query, zephium_search::Mode::Everything);
+    // The saved pages were asked for in this language.
+    let request = Request {
+        language: "en".into(),
+        ..Request::new(&query, zephium_search::Mode::Everything)
+    };
     let search = page.search(request, Access::Private, |_| {});
     Ok(tokio::runtime::Handle::current().block_on(search)?)
 }
@@ -142,6 +180,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .chain(icons)
         .chain(sheet.badges())
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
+        .filter(|url| !zephium_search::only_page_shows(url))
         .cloned()
         .collect();
     pictures_at(name, urls, 640)
@@ -150,8 +189,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
 /// Pictures from their files, and those without one as the product reads them.
 /// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
 fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
-    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
-    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
+    let files = listed();
     let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
     let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);
     let kept = kept.filter(|folder| folder.is_dir());
@@ -162,7 +200,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
-        let file = files.get(url.as_str()).map(PathBuf::from);
+        let file = files.get(url.as_str()).cloned();
         let file = file.or_else(|| file_of(&url));
         match file.and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),
@@ -836,6 +874,8 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
     let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
     let of = match press.as_str() {
         "Videos" => Grow::Videos,
+        "News" => Grow::News,
+        "Shops" => Grow::Shops,
         _ => Grow::Images,
     };
     for name in only.split(',').filter(|name| !name.is_empty()) {
@@ -882,13 +922,29 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
             println!("{name}: no wall");
             continue;
         };
-        let file = captures().join("tabs").join(format!("{name}-images.wall"));
-        if let (Grow::Images, Ok(tab)) = (of, std::fs::read_to_string(file)) {
+        let tab = match of {
+            Grow::Images => {
+                let file = captures().join("tabs").join(format!("{name}-images.wall"));
+                let tab = std::fs::read_to_string(file).ok();
+                tab.map(|tab| (Saved(format!("<main></main>{tab}"), None), Kind::Image))
+            }
+            Grow::News => {
+                let file = std::fs::read(captures().join(format!("{name}.news.json"))).ok();
+                let tab = file.and_then(|f| serde_json::from_slice::<serde_json::Value>(&f).ok());
+                tab.and_then(|tab| {
+                    let html = tab["snapshot"].as_str()?;
+                    let html = html.trim_start_matches(|c: char| c.is_ascii_digit());
+                    Some((Saved(String::new(), Some(with_marks(html))), Kind::News))
+                })
+            }
+            _ => None,
+        };
+        if let Some((tab, kind)) = tab {
             let page = HiddenPage {
-                reader: &Saved(format!("<main></main>{tab}"), None),
+                reader: &tab,
                 engine: original.engine().unwrap_or(SearchEngine::Google),
             };
-            let spread = page.spread(&original, zephium_search::Kind::Image);
+            let spread = page.spread(&original, kind);
             let (spread, subject) = tokio::runtime::Handle::current().block_on(spread)?;
             let urls = spread.pieces.iter().take(60);
             let urls = urls.filter_map(|p| Some(p.picture.as_ref()?.url.clone()));

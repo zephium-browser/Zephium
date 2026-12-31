@@ -410,6 +410,15 @@ pub struct ShelfPlan {
     pub pages: Vec<f32>,
     /// And what is over that much is not shown.
     pub least: f32,
+    /// What is sold hangs under them, below its name.
+    pub goods: Option<Goods>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Goods {
+    pub count: usize,
+    /// How high one is over how wide, and what its words add.
+    pub shape: (f32, f32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -417,10 +426,13 @@ pub struct ShelfPlace {
     pub clips: Vec<Rect>,
     pub rows: Vec<Rect>,
     pub pages: Vec<Rect>,
+    pub goods: Option<(Rect, Vec<Rect>)>,
     pub cables: Vec<Vec<Point>>,
     pub size: Point,
 }
 
+/// One that is sold is never narrower than this in a row of them.
+const SOLD: f32 = 148.;
 const NEARLY: f32 = 56.;
 /// The words of a still under it.
 pub const CLIP_WORDS: f32 = 24.;
@@ -501,8 +513,39 @@ pub fn shelf(plan: &ShelfPlan) -> ShelfPlace {
             .collect();
     }
     out.size = Point::new(wide, y.max(under));
+    if let Some(goods) = plan.goods {
+        let is_hung = !out.cables.is_empty();
+        let x = if is_hung { column + gap + GOODS_IN } else { 0. };
+        let y = out.size.y + if tight { 30. } else { 40. };
+        let space = 12.;
+        let own = wide - x;
+        let across = ((own + space) / (SOLD + space)).floor().clamp(2., 6.);
+        let one = ((own - space * (across - 1.)) / across).floor();
+        let one = one.min(SOLD * 1.4);
+        let high = (one * goods.shape.0 + goods.shape.1).round();
+        let row = y + NAME + UNDER;
+        let at = |i: usize| Rect::new(x + (one + space) * i as f32, row, one, high);
+        let all = (0..goods.count.min(across as usize)).map(at).collect();
+        out.goods = Some((Rect::new(x, y, own, NAME), all));
+        out.size.y = row + high;
+        if is_hung {
+            let trunk = column + gap / 2.;
+            let level = plan.title.y;
+            let from = Point::new(plan.title.x.min(column - LEAD) + 14., level);
+            let name = y + NAME / 2.;
+            out.cables.push(vec![
+                from,
+                Point::new(trunk, level),
+                Point::new(trunk, name),
+                Point::new(x - 10., name),
+            ]);
+        }
+    }
     out
 }
+
+/// How far what hangs under the pages stands from the line it hangs on.
+const GOODS_IN: f32 = 16.;
 
 #[cfg(test)]
 mod tests {
@@ -604,6 +647,7 @@ mod tests {
             rows: vec![32.; 6],
             pages,
             least: 260.,
+            goods: None,
         };
         let long = shelf(&plan(vec![900., 700., 300.]));
         assert!((long.size.y - 735.).abs() < 1.);
@@ -619,6 +663,22 @@ mod tests {
         let one = shelf(&plan(vec![300.]));
         assert_eq!(one.pages.len(), 1);
         assert!(one.cables.is_empty());
+        // What is sold stands clear of the pages, on a line of its own.
+        for room in [560., 804., 1107., 1600.] {
+            let sold = shelf(&ShelfPlan {
+                frame: Frame::of(room, false),
+                goods: Some(Goods {
+                    count: 4,
+                    shape: (0.74, 46.),
+                }),
+                ..plan(vec![300., 280., 200.])
+            });
+            let (name, row) = sold.goods.unwrap();
+            assert!(row.len() >= 2 && row.iter().all(|one| one.size.x >= 120.));
+            assert!(row[row.len() - 1].end().x <= sold.size.x + 0.5);
+            assert!(sold.pages.iter().all(|page| page.end().y < name.origin.y));
+            assert!(sold.size.y >= row[0].end().y);
+        }
     }
 
     #[test]

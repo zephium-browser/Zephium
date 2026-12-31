@@ -84,16 +84,28 @@ impl AnswerLayer {
         shots.into_iter().map(photo).collect()
     }
 
-    /// The photographs of pages that are about one of them alone, first of
-    /// those that say most of its name.
+    /// The photographs of the pages that are each thing's own, or are about it
+    /// alone, first of those that say most of its name. The same thing in two
+    /// shops is one thing.
     fn shots_of(&mut self, things: &[Thing], on: On, cx: &mut Context<Self>) -> Shots {
-        let names: Vec<_> = things.iter().map(|t| letters(&t.name)).collect();
-        let mut pages: Vec<Vec<(usize, String)>> = vec![vec![]; things.len()];
-        for source in on.doc.sources.iter().filter(|s| !s.entered) {
-            let Some(url) = source.url.as_ref() else {
+        let bare = |t: &Thing| letters(t.name.split(", at ").next().unwrap_or(&t.name));
+        let mut names: Vec<Vec<String>> = Vec::new();
+        let mut which = Vec::with_capacity(things.len());
+        for name in things.iter().map(bare) {
+            let at = names.iter().position(|n| *n == name).unwrap_or(names.len());
+            if at == names.len() {
+                names.push(name);
+            }
+            which.push(at);
+        }
+        let mut pages: Vec<Vec<(usize, String)>> = vec![vec![]; names.len()];
+        let own = |n: Cite| things.iter().position(|t| t.own && t.page == Some(n));
+        for (n, source) in (1..).zip(&on.doc.sources) {
+            let Some(url) = source.url.as_ref().filter(|_| !source.entered) else {
                 continue;
             };
-            if let Some((i, said)) = about(&source.title, &names)
+            let own = own(n).map(|i| (which[i], usize::MAX));
+            if let Some((i, said)) = own.or_else(|| about(&source.title, &names))
                 && !pages[i].iter().any(|(_, p)| **p == **url)
             {
                 pages[i].push((said, url.to_string()));
@@ -107,8 +119,8 @@ impl AnswerLayer {
             pages.truncate(SHOTS);
         }
         let mut waits = false;
-        let mut shots = Vec::with_capacity(things.len());
-        let mut seen = Vec::with_capacity(things.len());
+        let mut shots = Vec::with_capacity(names.len());
+        let mut seen = Vec::with_capacity(names.len());
         for pages in pages {
             let mut found = None;
             for (_, url) in &pages {
@@ -131,7 +143,7 @@ impl AnswerLayer {
         }
         match waits {
             true => Shots::Wait,
-            false => Shots::All(shots),
+            false => Shots::All(which.into_iter().map(|i| shots[i].clone()).collect()),
         }
     }
 

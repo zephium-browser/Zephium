@@ -38,7 +38,8 @@ pub use table::{Table, TableRow};
 pub use time::LocalTime;
 pub use translation::Translation;
 pub use video::Video;
-pub use ware::Ware;
+pub(crate) use ware::from_page;
+pub use ware::{only_page_shows, Ware};
 pub use weather::{Blow, Day, Hour, Sky, TemperatureUnit, Weather};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

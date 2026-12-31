@@ -122,7 +122,7 @@ impl AnswerLayer {
         let mut number = 0;
         let mut columns = Vec::with_capacity(days.len());
         for (i, (day, view)) in days.iter().zip(views).enumerate() {
-            let column = self.day_of(i, day, view, number, on.wide(wide), cx);
+            let column = self.day_of((i, false), day, view, number, on.wide(wide), cx);
             number += day.stops.len();
             columns.push(self.coming(("day", i), column.w(s.at(wide)), on.sight));
         }
@@ -181,9 +181,106 @@ impl AnswerLayer {
             .into_any_element()
     }
 
+    /// What all of the days come to, under one view of where they lead. The
+    /// days themselves stand beside it, each in its own column.
+    pub(super) fn days_led(
+        &mut self,
+        (days, costs): (&[Day], Option<&Costs>),
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = on.sight.scale;
+        let mut taken = Vec::new();
+        let views = (days.iter()).filter_map(|day| self.view_of(day, &mut taken, on, cx));
+        let mut views: Vec<_> = views.collect();
+        if views.len() == days.len() && days.len() > 1 {
+            // Each day has its own then.
+            views.clear();
+        }
+        // Two beside each other: what they come to, and where they come to
+        // nothing, a second view. Until all is said the place stays free.
+        let both = !views.is_empty() && on.both();
+        let room = usize::from(both && costs.is_none() && !on.open());
+        views.truncate(1 + room);
+        let each = match both {
+            true => ((on.width - APART) / 2.).floor(),
+            false => on.width,
+        };
+        let views: Vec<_> = (views.into_iter().enumerate())
+            .map(|(i, (n, mut still))| {
+                // It is where they go, and no thing to be seen alone.
+                if let Still::Ready { ground, .. } = &mut still {
+                    *ground = None;
+                }
+                let plate = self.plate(n, still, None, on, cx);
+                let part = self.came(("plate", i));
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(s.at(each))
+                    .h(s.at((each * VIEW.0).min(VIEW.1)))
+                    .child(plate.absolute().size_full().opacity(part))
+            })
+            .collect();
+        let money = costs.map(|costs| {
+            let money = self.money(costs, on.wide(each));
+            let money = self.coming("money", money, on.sight);
+            money.flex_none().w(s.at(each))
+        });
+        (!views.is_empty() || money.is_some()).then(|| {
+            div()
+                .flex()
+                .when(!both, |el| el.flex_col())
+                .gap(s.at(if both { APART } else { 16. }))
+                .children(views)
+                .children(money)
+                .into_any_element()
+        })
+    }
+
+    /// The days one after the other, as they stand in a calendar.
+    pub(super) fn days_under(
+        &mut self,
+        days: &[Day],
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = on.sight.scale;
+        let across = match (on.both(), days.len()) {
+            (false, _) | (_, 1) => 1,
+            (_, 2 | 4) => 2,
+            _ => 3,
+        };
+        let wide = ((on.width - APART * (across - 1) as f32) / across as f32).floor();
+        let mut taken = Vec::new();
+        let mut views: Vec<_> = days
+            .iter()
+            .map(|day| self.view_of(day, &mut taken, on, cx))
+            .collect();
+        // One view for some of the days stands over all they come to.
+        if days.len() == 1 || views.iter().any(Option::is_none) {
+            views.iter_mut().for_each(|v| *v = None);
+        }
+        let mut number = 0;
+        let mut columns = Vec::with_capacity(days.len());
+        for (i, (day, view)) in days.iter().zip(views).enumerate() {
+            let last = i + 1 == days.len() || (i + 1) % across == 0;
+            let column = self.day_of((i, !last), day, view, number, on.wide(wide), cx);
+            number += day.stops.len();
+            columns.push(self.coming(("day", i), column.w(s.at(wide)), on.sight));
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(s.at(APART))
+            .children(columns)
+            .into_any_element()
+    }
+
     fn day_of(
         &mut self,
-        at: usize,
+        (at, leads): (usize, bool),
         day: &Day,
         view: Option<(Cite, Still)>,
         before: usize,
@@ -234,7 +331,18 @@ impl AnswerLayer {
                 .flex()
                 .items_end()
                 .gap(s.of(space::s12()))
-                .child(name.flex_1())
+                .map(|el| match leads && note.is_none() {
+                    // One day leads to the next.
+                    true => el.child(name.flex_none()).child(
+                        div()
+                            .flex_1()
+                            .h(line::edge())
+                            .mr(s.at(8. - APART))
+                            .mb(s.at(f32::from(text::title().line) / 2.))
+                            .bg(on.sight.ink(false)),
+                    ),
+                    false => el.child(name.flex_1()),
+                })
                 .children(note)
         });
         let stops: Vec<AnyElement> = day
@@ -278,8 +386,11 @@ impl AnswerLayer {
             .flex()
             .flex_col()
             .gap(s.of(space::s12()))
-            .children(view)
-            .children(head)
+            .map(|el| match on.apart {
+                // The day before leads to its name.
+                true => el.children(head).children(view),
+                false => el.children(view).children(head),
+            })
             .children(stops)
             .children(way)
     }
@@ -409,6 +520,8 @@ impl AnswerLayer {
             width,
             free: true,
             led: false,
+            way: false,
+            apart: false,
         };
         if days.is_empty() {
             return match costs {

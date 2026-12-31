@@ -214,6 +214,7 @@ impl RenderOnce for Sheet {
             lines: Self::LINES,
             wide: self.wide,
             drawn: self.drawn,
+            hangs: 0.,
             scale: Scale(1.),
         });
         div()

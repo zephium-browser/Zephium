@@ -393,6 +393,21 @@ impl Surfaces {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
         link.note_picture(&self.main.as_ref()?.borrow(), id)
     }
+    pub fn show_line(
+        &self,
+        link: &Link,
+        id: CardId,
+        words: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        link.show_line(&self.main.as_ref()?.borrow(), id, words)
+    }
+    pub fn at_line(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<zephium_host::contract::AtLine>>> {
+        link.at_line(&self.main.as_ref()?.borrow(), id)
+    }
     pub fn task_selection(
         &self,
         link: &Link,

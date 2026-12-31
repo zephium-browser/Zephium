@@ -23,6 +23,7 @@ const MAX_SELECTOR_BYTES: usize = 96;
 const MAX_FONT_BYTES: usize = 48;
 
 const SELECTION: &str = "Q1:selection";
+const MARK_PLACE: &str = "Q1:markplace";
 const SPOT: &str = "Q1:spot";
 const OUTLINE: &str = "Q1:outline";
 const TOUCHED: &str = "Q1:touched";
@@ -63,6 +64,7 @@ enum Kind {
     Spot,
     Outline,
     Mark,
+    MarkPlace,
     Touched,
     /// Numbered marks placed, or none to clear them; answers the numbers
     /// that were.
@@ -153,6 +155,14 @@ impl PageRecipe {
         Self {
             kind: Kind::Selection,
             encoded: SELECTION.to_owned(),
+        }
+    }
+
+    /// Where the words marked last stand in view.
+    pub(crate) fn mark_place() -> Self {
+        Self {
+            kind: Kind::MarkPlace,
+            encoded: MARK_PLACE.to_owned(),
         }
     }
 
@@ -379,6 +389,7 @@ impl PageRecipe {
             Kind::Spot => MAX_SPOT_WIRE_BYTES,
             Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
             Kind::Mark | Kind::Touched | Kind::Short => 1,
+            Kind::MarkPlace => 64,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
             Kind::Pick => MAX_PICK_WIRE_BYTES,
             #[cfg(feature = "page-reader-probe")]
@@ -407,6 +418,8 @@ impl PageRecipe {
                 .strip_prefix("S:")
                 .filter(|words| words.starts_with('['))
                 .map(str::to_owned),
+            Kind::MarkPlace if text == "N" => Some(String::new()),
+            Kind::MarkPlace => text.strip_prefix("A:").map(str::to_owned),
             Kind::Outline | Kind::Workflow => text.starts_with('{').then(|| text.to_owned()),
             Kind::Mark => matches!(text, "0" | "1" | "2").then(|| text.to_owned()),
             Kind::Touched | Kind::Short => matches!(text, "0" | "1").then(|| text.to_owned()),
@@ -507,6 +520,15 @@ pub(crate) fn spot_words(answer: &str) -> Option<[String; 3]> {
         .zip(most)
         .all(|(part, most)| part.chars().count() <= most);
     (fits && !words[1].trim().is_empty()).then_some(words)
+}
+
+/// Where marked words stand in view: how wide and high it is, and the left,
+/// top, right and bottom of them.
+pub(crate) fn mark_place(answer: &str) -> Option<[u32; 6]> {
+    let place: [u32; 6] = serde_json::from_str(answer).ok()?;
+    let [wide, high, left, top, right, bottom] = place;
+    let fits = (100..=16_384).contains(&wide) && (100..=16_384).contains(&high);
+    (fits && left < right && top < bottom && left < wide && top < high).then_some(place)
 }
 
 pub(crate) fn mark_outcome(answer: &str) -> Option<MarkOutcome> {
@@ -721,6 +743,27 @@ mod tests {
         assert!(PageRecipe::outline()
             .decode(&vec![b'{'; MAX_OUTLINE_WIRE_BYTES + 1])
             .is_none());
+    }
+
+    #[test]
+    fn a_mark_says_where_it_stands_in_numbers_only() {
+        let place = PageRecipe::mark_place();
+        assert_eq!(place.decode(b"N"), Some(String::new()));
+        let answer = place.decode(b"A:[1280,860,40,200,600,224]").unwrap();
+        assert_eq!(mark_place(&answer), Some([1280, 860, 40, 200, 600, 224]));
+        assert_eq!(place.decode(b"[1280,860,40,200,600,224]"), None);
+        assert_eq!(place.decode(&[b'A'; 65]), None);
+        for bad in [
+            "",
+            "[]",
+            "[1280,860,600,200,40,224]",
+            "[1280,860,1300,200,1400,224]",
+            "[1,1,0,0,1,1]",
+            "[1280,860,-4,200,600,224]",
+            "[\"a\",860,40,200,600,224]",
+        ] {
+            assert_eq!(mark_place(bad), None, "{bad}");
+        }
     }
 
     #[test]
