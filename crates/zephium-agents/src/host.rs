@@ -14,6 +14,7 @@ const HISTORY_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 struct Session {
     /// What a scripted one answers with.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     reply: Option<String>,
     items: VecDeque<(Item, usize)>,
     bytes: usize,
@@ -61,7 +62,9 @@ impl Session {
             },
             len,
         );
-        let reply = self.reply.as_deref().unwrap_or("Fake reply").to_owned();
+        let reply = "Fake reply".to_owned();
+        #[cfg(all(debug_assertions, feature = "life-check"))]
+        let reply = self.reply.clone().unwrap_or(reply);
         let agent = self.push(
             &turn,
             ItemBody::Agent {
@@ -102,6 +105,7 @@ impl Session {
 #[derive(Default)]
 struct Sessions {
     /// What the next scripted session answers with.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     reply: Option<String>,
     live: HashMap<SessionId, Session>,
     focus: Option<SessionId>,
@@ -199,7 +203,7 @@ impl AgentHost {
     }
 
     /// What a scripted session says next, for a made-up life.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub fn told(&self, id: &SessionId, events: Vec<SessionEvent>) -> bool {
         let batch = Batch::Events(id.clone(), events);
         let output = self.output.as_ref();
@@ -207,7 +211,7 @@ impl AgentHost {
     }
 
     /// What the next scripted session answers its first words with.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub fn answers(&self, words: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.reply = Some(words.to_owned());
@@ -373,10 +377,11 @@ impl AgentHost {
         if state.live.len() == LIVE_LIMIT {
             return Err(StartRefusal::Full);
         }
-        let mut session = Session {
-            reply: state.reply.clone(),
-            ..Default::default()
-        };
+        let mut session = Session::default();
+        #[cfg(all(debug_assertions, feature = "life-check"))]
+        {
+            session.reply = state.reply.clone();
+        }
         let mut batch = vec![
             SessionEvent::Started {
                 native: NativeId(spec.id.0.to_string()),

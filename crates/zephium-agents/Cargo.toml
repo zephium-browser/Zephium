@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 fixture = []
+# A scripted session that says what it is told to, for a made-up life.
+life-check = []
 record = []
 ipc-types = ["dep:specta", "zephium-session-records/ipc-types"]
 

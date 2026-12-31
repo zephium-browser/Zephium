@@ -1029,13 +1029,13 @@ impl Sessions {
     }
 
     /// What a scripted session says next, for a made-up life.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub fn told(&self, id: &agent::SessionId, events: Vec<agent::SessionEvent>) -> bool {
         self.host.told(id, events)
     }
 
     /// What the next scripted session answers its first words with.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub fn answers(&self, words: &str) {
         self.host.answers(words);
     }
