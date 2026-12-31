@@ -7,9 +7,11 @@ mod images;
 mod input;
 mod paint;
 mod stands;
+mod swipe;
 mod thumbnail;
 mod travel;
 pub use stands::{Front, Seen, Standing, Stands, Weight, Wished};
+pub use swipe::Reach;
 pub use thumbnail::thumbnail;
 
 use gpui::{
@@ -186,6 +188,10 @@ pub enum Intent {
     },
     /// Escape: back out of whatever is open.
     Back,
+    /// A swipe went far enough past an end: to the day before, or the one after.
+    Turn {
+        before: bool,
+    },
     /// A travel finished, inside `entered` or back on the canvas.
     Arrived {
         entered: Option<Id>,
@@ -283,6 +289,8 @@ pub struct Canvas {
     page_press: Option<(Id, Point, f32)>,
     /// Fingers are still on the pad for a gesture the canvas took.
     fingers: bool,
+    reach: Option<Reach>,
+    swipe: Option<swipe::Swipe>,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -358,6 +366,8 @@ impl Canvas {
             first_press: None,
             page_press: None,
             fingers: false,
+            reach: None,
+            swipe: None,
             space: false,
             hand: false,
             over: None,
@@ -478,6 +488,39 @@ impl Canvas {
         self.scene.connections = connections;
         cx.notify();
     }
+    /// Cards stand elsewhere because what is around them became larger or
+    /// smaller. What was looked at came to stand `by` further, and the view
+    /// goes along at once, so that it is not seen to move.
+    pub fn rearrange(&mut self, changed: &[(Id, Rect)], by: Point, cx: &mut Context<Self>) {
+        let now = clock::now();
+        if by != Point::default() {
+            let on = |camera: &mut Camera| {
+                *camera = Camera::new(camera.center + by, camera.zoom());
+            };
+            on(&mut self.camera);
+            if let Some((_, home)) = &mut self.opened {
+                on(home);
+            }
+            if let Some(travel) = &mut self.travel {
+                travel.go_along(by);
+            }
+        }
+        for &(id, to) in changed {
+            let Some(from) = self.shown(id).map(|from| from.translated(by)) else {
+                continue;
+            };
+            let is_near = |a: Point, b: Point| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
+            let stays = is_near(from.origin, to.origin) && is_near(from.size, to.size);
+            if stays || self.style.travel.is_zero() {
+                self.moves.remove(&id);
+            } else {
+                self.moves.insert(id, (from, now));
+            }
+            self.scene.cards.set(id, to);
+        }
+        cx.notify();
+    }
+
     /// What leads from one thing to another.
     pub fn lines(&mut self, lines: Vec<(Id, Id)>, cx: &mut Context<Self>) {
         if self.scene.connections != lines {
@@ -739,6 +782,7 @@ impl Canvas {
 
     pub fn manipulating(&self) -> bool {
         self.settle.is_some()
+            || self.pushing()
             || self
                 .gesture
                 .as_ref()

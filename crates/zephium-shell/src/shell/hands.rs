@@ -4,7 +4,7 @@
 
 use gpui::{Context, Focusable as _, Window};
 use tokio::sync::oneshot;
-use zephium_canvas::model::{Point, Rect};
+use zephium_canvas::model::Point;
 use zephium_core::ids::ResourceId;
 use zephium_core::preferences::PreferenceValue;
 use zephium_core::product::WorkspaceId;
@@ -17,7 +17,7 @@ use super::field::Pick;
 use super::over::commands::{self, Change, Here, Stand};
 use super::places::{Act, Panel, SettingsGroup};
 use super::{camera, canvas_id, join, Place, Shell};
-use crate::model::{Ask, Bounds, CanvasBounds as _, CardId, CardKind, Intent, Open, Origin};
+use crate::model::{Ask, CanvasBounds as _, CardId, CardKind, Intent, Open, Origin};
 
 type Answer = oneshot::Receiver<Option<Done>>;
 
@@ -72,9 +72,6 @@ impl Shell {
                         };
                         shown.map(|shown| drop(reply.send(shown.map(|()| opened))))
                     }
-                    Order::Room { size, by, reply } => this.update(cx, |s, cx| {
-                        let _ = reply.send(s.room_for(size, by, cx));
-                    }),
                     Order::Stands(room, card) => this.update(cx, |s, cx| {
                         s.stands = Some((room, card));
                         s.comes_to_stand(cx);
@@ -200,34 +197,6 @@ impl Shell {
             cx.notify();
         });
         answer
-    }
-
-    /// The free place right of this card, or where they are, as near as there
-    /// is room.
-    fn room_for(&self, (wide, high): (u16, u16), by: Option<CardId>, cx: &gpui::App) -> Bounds {
-        use zephium_canvas::model::search::{free_place, BESIDE};
-        let size = Point::new(wide.into(), high.into());
-        let canvas = self.canvas.read(cx);
-        let laid = || self.cards().iter().filter(|card| self.laid(card));
-        let origin = match laid().find(|card| Some(card.id) == by) {
-            Some(card) => {
-                let card = card.bounds.rect();
-                Point::new(card.end().x + BESIDE, card.origin.y)
-            }
-            None => {
-                let view = canvas.home().unwrap_or(canvas.camera());
-                view.center - size.scaled(0.5)
-            }
-        };
-        let search = self.search.read(cx);
-        let mut taken = search.taken();
-        taken.extend(search.bounds());
-        taken.extend(laid().map(|card| card.bounds.rect()));
-        taken.extend(self.answer_room(cx));
-        taken.extend(self.connected.workflow.rect);
-        taken.extend(self.day_rect());
-        let wanted = Rect::new(origin.x, origin.y, size.x, size.y);
-        Bounds::from_rect(free_place(wanted, &taken, BESIDE / 2.))
     }
 
     /// Shows what came to stand here once it is there. A page that is open

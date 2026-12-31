@@ -163,18 +163,6 @@ pub(super) struct Walls {
 }
 
 impl Walls {
-    /// A page comes over it.
-    pub(super) fn under(&mut self) {
-        if let Some(gallery) = &mut self.open {
-            gallery.front = false;
-        }
-    }
-
-    /// It lies over the pages that were opened before it.
-    pub(super) fn is_front(&self) -> bool {
-        self.open.as_ref().is_some_and(|gallery| gallery.front)
-    }
-
     /// This picture did not come.
     pub(super) fn lacks(&mut self, url: &Url) {
         if let Some(gallery) = &mut self.open {
@@ -222,15 +210,13 @@ pub(super) struct Gallery {
     /// What was read while it was still on its way.
     waits: Option<(Vec<Piece>, Arc<Subject>)>,
     subject: Option<Arc<Subject>>,
-    /// Where it stands, from the column's corner.
+    /// Where it stands, from the corner of the search.
     at: Rect,
     /// How wide each piece is for its height, and where it is in the wall.
     shapes: Vec<f32>,
     places: Vec<Rect>,
     high: f32,
     scroll: f32,
-    /// Other pages lie small under it, so it ends over them.
-    ends: bool,
     /// Some of its pictures did not come, or are shaped otherwise.
     gaps: bool,
     here: Turn,
@@ -241,9 +227,6 @@ pub(super) struct Gallery {
     way: Turn,
     /// Those that go between the branch and the wall.
     flying: HashSet<usize>,
-    /// It was asked for after the page that lies there.
-    front: bool,
-    covered: Turn,
     large: Option<Large>,
 }
 
@@ -289,7 +272,7 @@ impl Gallery {
     fn moves(&self) -> bool {
         let large = self.large.iter();
         let mut large = large.flat_map(|l| [Some(l.turn), l.was.map(|(.., turn)| turn)]);
-        [self.here, self.way, self.covered, self.new.1, self.says]
+        [self.here, self.way, self.new.1, self.says]
             .iter()
             .any(Turn::moves)
             || large.any(|turn| turn.is_some_and(|turn| turn.moves()))
@@ -459,9 +442,9 @@ impl SearchLayer {
         open.is_some_and(|gallery| Some(gallery.of) == of)
     }
 
-    /// It is what stands beside the search, with no page over it.
+    /// All there is of one branch stands beside the search.
     pub(in crate::shell) fn is_spread(&self) -> bool {
-        self.has_wall() && self.laid.main.is_none()
+        self.has_wall()
     }
 
     /// The pieces the branch has, and where the picture of each is in it.
@@ -503,14 +486,9 @@ impl SearchLayer {
         if !self.may_grow(of) || self.laid.form.is_none() {
             return;
         }
-        if let Some(gallery) = self.walls.open.as_mut().filter(|gallery| gallery.of == of) {
-            if gallery.front || self.laid.main.is_none() {
-                self.shrink(cx);
-                return;
-            }
-            gallery.front = true;
-            self.lay(cx);
-            return cx.emit(Reveal(None));
+        if self.has_grown(Some(of)) {
+            self.shrink(cx);
+            return;
         }
         if self.walls.open.is_none() && self.take_back_wall(of, cx) {
             return;
@@ -561,15 +539,12 @@ impl SearchLayer {
             places: Vec::new(),
             high: 0.,
             scroll: 0.,
-            ends: false,
             gaps: false,
             here,
             flying: from.keys().copied().collect(),
             from,
             home: HashMap::new(),
             way: here,
-            front: true,
-            covered: Turn::still(0.),
             large: None,
         });
         self.cursor = None;
@@ -720,7 +695,6 @@ impl SearchLayer {
 
     /// Finds the place of the wall and of each piece in it.
     pub(super) fn arrange_wall(&mut self, cx: &mut Context<Self>) {
-        let takes = takes(self, cx);
         let Some(mut gallery) = self.walls.open.take() else {
             return;
         };
@@ -745,13 +719,6 @@ impl SearchLayer {
             };
         }
         gallery.scroll_to(gallery.scroll);
-        let is_covered = self.laid.main.is_some();
-        let covered = if is_covered { 1. } else { 0. };
-        gallery.covered.turn(covered, takes);
-        gallery.ends = self.now.as_ref().is_some_and(|now| {
-            let mut others = self.opened_from(&now.row);
-            others.any(|page| !page.placed)
-        });
         self.walls.open = Some(gallery);
     }
 
@@ -870,7 +837,6 @@ impl SearchLayer {
         self.cursor = None;
         self.over = None;
         self.lay(cx);
-        self.laid.is_back = true;
         self.fold_wall(gallery, cx);
     }
 
@@ -910,7 +876,6 @@ impl SearchLayer {
         gallery.here.turn(1., takes);
         gallery.set_off(gallery.here.left());
         gallery.home.clear();
-        gallery.front = true;
         gallery.large = None;
         self.walls.tickets += 1;
         gallery.ticket = self.walls.tickets;
@@ -1237,7 +1202,7 @@ impl SearchLayer {
         };
         let y = gallery.rest(at).center().y;
         let spots = self.laid.spots.iter();
-        let spots = spots.filter(|(spot, ..)| !matches!(spot, Spot::Name | Spot::Past(_)));
+        let spots = spots.filter(|(spot, ..)| *spot != Spot::Name);
         let off = |at: &Rect| (at.center().y - y).abs() - at.end().x * 0.2;
         let near = spots.min_by(|a, b| off(&a.2).total_cmp(&off(&b.2)));
         if let Some((spot, ..)) = near {
@@ -1297,11 +1262,10 @@ impl SearchLayer {
                 .take_if(|large| large.turn.to == 0. && !large.turn.moves());
             self.want(&gallery, cx);
             self.draw_wall(&gallery, sight, out, cx);
-            let bare = 1. - gallery.covered.value();
             let seen = match self.walls.folds.is_some() {
                 // The names stay when the other one is pressed.
-                true => bare,
-                false => bare * fades(gallery.here.value()).1,
+                true => 1.,
+                false => fades(gallery.here.value()).1,
             };
             self.draw_names(&gallery, seen, sight, out, cx);
             self.walls.open = Some(gallery);
@@ -1310,9 +1274,6 @@ impl SearchLayer {
 
     /// Asks for the pictures that are seen or come next, and holds on to them.
     fn want(&mut self, gallery: &Gallery, cx: &mut Context<Self>) {
-        if gallery.covered.value() >= 1. {
-            return;
-        }
         let near = Point::new(0., gallery.at.size.y / 2.);
         let near = gallery.view().expand(near);
         for (piece, _) in (gallery.pieces.iter().zip(&gallery.places)).filter(|(_, place)| {
@@ -1370,13 +1331,11 @@ impl SearchLayer {
     ) {
         let (scale, look) = (sight.scale, &sight.look);
         let here = gallery.here.value();
-        let bare = 1. - gallery.covered.value();
-        let shown = bare
-            * match gallery.closes() {
-                true => fades(1. - here).0,
-                // What stood there goes first.
-                false => fades(here).1,
-            };
+        let shown = match gallery.closes() {
+            true => fades(1. - here).0,
+            // What stood there goes first.
+            false => fades(here).1,
+        };
         let large = gallery.large.as_ref();
         let grown = large.map_or(0., |large| large.turn.value());
         let around = 1. - zephium_ui::movement::arrival(grown / 0.6, 0.);
@@ -1386,22 +1345,11 @@ impl SearchLayer {
             gallery.at.size.x + 2. * PAD,
             gallery.at.size.y,
         ));
-        if !sight.seen.overlaps(whole) || bare <= 0. {
+        if !sight.seen.overlaps(whole) {
             return;
         }
-        // It goes on to the lower edge of the window.
-        let end = sight.seen.end().y.max(whole.end().y);
-        let whole = match gallery.ends {
-            true => whole,
-            false => Rect::new(
-                whole.origin.x,
-                whole.origin.y,
-                whole.size.x,
-                end - whole.origin.y,
-            ),
-        };
         let frame = sight.at(whole);
-        let is_still = !gallery.closes() && grown <= 0. && bare >= 1.;
+        let is_still = !gallery.closes() && grown <= 0.;
         let seen = Rect::new(-PAD, gallery.scroll - 2., whole.size.x, whole.size.y);
         let mut inside = Vec::new();
         let mut flying = Vec::new();
@@ -1435,7 +1383,7 @@ impl SearchLayer {
                     corner,
                     scale,
                 };
-                let el = placed(div(), sight.at(self.world(at))).opacity(bare);
+                let el = placed(div(), sight.at(self.world(at)));
                 flying.push(el.child(pane).into_any_element());
                 // The words of a film come in where they stay.
                 if gallery.is_films() && !gallery.closes() {
@@ -1446,7 +1394,7 @@ impl SearchLayer {
                     let at = at.translated(Point::default() - frame.origin);
                     if let Some(mut card) = card {
                         card.wide = place.size.x - 2. * PAD;
-                        let el = placed(div(), at).opacity(seen * bare).child(card);
+                        let el = placed(div(), at).opacity(seen).child(card);
                         inside.push(el.into_any_element());
                     }
                 }
@@ -1528,7 +1476,7 @@ impl SearchLayer {
         let wall = placed(div(), frame)
             .id(("wall", gallery.ticket))
             .overflow_hidden();
-        let wall = match gallery.closes() || bare < 1. {
+        let wall = match gallery.closes() {
             true => wall,
             false => wall
                 .occlude()
@@ -1550,7 +1498,7 @@ impl SearchLayer {
         out.extend(flying);
         if let Some(large) = large {
             let seen = match gallery.flies(large.of) {
-                true => bare,
+                true => 1.,
                 false => shown,
             };
             self.draw_large(gallery, large, seen, sight, out, cx);

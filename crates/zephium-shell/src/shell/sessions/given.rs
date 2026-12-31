@@ -4,12 +4,9 @@
 use zephium_host::cards::outside::{named, Selected};
 use zephium_ui::sign::Sign;
 
-use super::layer::{HIGH, WIDE};
 use super::model::{Unread, Work};
 use super::*;
 
-/// The room between what was given and the work that began with it.
-const APART: f32 = 96.;
 /// So much is said where nothing was typed with what was given.
 pub(super) const CARE: &str = "Take care of this.";
 
@@ -218,36 +215,6 @@ impl Shell {
             all = Some(all.map_or(at, |all| around(all, at)));
         }
         all
-    }
-
-    /// A free place beside what it was given: at the right, below or at the
-    /// left. None where all of that is taken, or it was given nothing.
-    pub(super) fn place_by(&self, given: &[Given], card: CardId, cx: &gpui::App) -> Option<Point> {
-        let around = self.around(given)?;
-        let layer = self.session_layer.read(cx);
-        let taken: Vec<Rect> = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .chain(layer.places(card))
-            .chain(self.day_room())
-            .collect();
-        let free = |at: &Point| {
-            let here = Rect::new(at.x - 32., at.y - 32., WIDE + 64., HIGH + 64.);
-            !taken.iter().any(|t| t.overlaps(here))
-        };
-        let right = around.end().x + APART;
-        let below = around.end().y + APART;
-        let ways = [
-            Point::new(right, around.origin.y),
-            Point::new(around.origin.x, below),
-            Point::new(around.origin.x - APART - WIDE, around.origin.y),
-            Point::new(right, below),
-            // Another one that began here lies there already.
-            Point::new(right, around.origin.y + HIGH + APART),
-            Point::new(right + WIDE + APART, around.origin.y),
-        ];
-        ways.into_iter().find(free)
     }
 
     /// What it was given and the work are seen as one from the beginning.

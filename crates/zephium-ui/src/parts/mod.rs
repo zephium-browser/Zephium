@@ -13,6 +13,7 @@ mod choice;
 mod coming;
 pub mod companion;
 pub mod composer;
+pub mod cover;
 mod dial;
 pub mod field;
 mod find;

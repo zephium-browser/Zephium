@@ -67,6 +67,14 @@ impl FlowLayer {
         cx.notify();
     }
 
+    /// It stands elsewhere now.
+    pub fn move_board(&mut self, at: Rect, cx: &mut Context<Self>) {
+        if let Some((_, rect)) = self.board.as_mut().filter(|(_, rect)| *rect != at) {
+            *rect = at;
+            cx.notify();
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pieces.is_empty() && self.board.is_none()
     }

@@ -13,6 +13,7 @@ use gpui::{
     canvas, div, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ParentElement,
     Pixels, SharedString, Styled, Window,
 };
+use zephium_canvas::model::rows::Wants;
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement, Shape};
 use zephium_ui::look::Look;
@@ -36,8 +37,11 @@ const STILL_READABLE: f32 = 0.39;
 /// The same while an agent works on it: what happens there is followed from
 /// farther off.
 pub const FOLLOWED: f32 = 0.22;
-/// How wide a page is laid out that is read in a small place.
+/// How wide a page is laid out at least, however small its place is.
 pub const READ_WIDE: f32 = 840.;
+/// How large a page stands on the canvas until somebody changes it: as wide as
+/// it can be read, and as large as what it was found with.
+pub const PAGE: Wants = Wants::new(1040., 760.);
 /// Below this a page read in a small place is drawn smaller as a whole.
 const WHOLE: f32 = 0.6;
 /// The height of a page nobody sees, as a share of its width.
@@ -147,8 +151,10 @@ pub struct Board {
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
     pub doc_width: f32,
-    /// Pages that are laid out for their own place on the canvas instead.
-    pub seated: Vec<(CardId, f32)>,
+    /// How wide each page of the canvas is laid out for its place there.
+    pub seated: HashMap<CardId, f32>,
+    /// Those that lie in an answer to be read.
+    pub read: HashSet<CardId>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
     /// As much of the canvas as the sidebar leaves free.
@@ -160,8 +166,6 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
-    /// What lies in the line of a folded search and is drawn there.
-    pub tucked: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
     pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
     /// Pages a run has open and has found nothing on yet.
@@ -218,8 +222,7 @@ impl Board {
 
     /// How wide a page on the canvas is laid out before it is made smaller.
     pub(super) fn width_of(&self, card: CardId) -> f32 {
-        let seated = self.seated.iter().find(|(id, _)| *id == card);
-        seated.map_or(self.doc_width, |(_, wide)| *wide)
+        self.seated.get(&card).copied().unwrap_or(self.doc_width)
     }
 
     /// A card in the hand uses the canvas face without attaching a live page.
@@ -259,14 +262,14 @@ impl Board {
             media: Media::default(),
             look,
             doc_width: 1000.,
-            seated: Vec::new(),
+            seated: HashMap::new(),
+            read: HashSet::new(),
             center: point(px(600.), px(400.)),
             seen: crate::pages::Canvas::default(),
             open: None,
             opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
-            tucked: HashSet::new(),
             devices: Default::default(),
             interruptions: Default::default(),
             unread: HashSet::new(),
@@ -650,7 +653,7 @@ impl Cards for Painter {
             // A page never sets its words smaller than it can read them, so
             // made very small it would fall apart. It is laid out as wide as
             // it needs and drawn smaller as a whole.
-            let seated = || board.seated.iter().any(|(on, _)| *on == id);
+            let seated = || board.seated.contains_key(&id);
             let followed = scale < READABLE && board.in_use != Some(id);
             if entered.is_none() && (followed || scale < WHOLE && seated()) {
                 let wide = px(board.width_of(id));
@@ -811,8 +814,7 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        let drawn = !board.waits && !board.tucked.contains(&id);
-        let Some(face) = board.faces.get(&id).filter(|_| drawn) else {
+        let Some(face) = board.faces.get(&id).filter(|_| !board.waits) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
@@ -842,7 +844,7 @@ impl Cards for Painter {
         let board = self.board.borrow();
         let id = CardId::from(frame.id);
         let face = board.faces.get(&id)?;
-        if board.waits || board.tucked.contains(&id) {
+        if board.waits {
             return None;
         }
         face::over(frame, face, &board, cx)

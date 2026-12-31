@@ -335,7 +335,10 @@ impl Canvas {
         if let Some(gesture) = &self.gesture {
             match &gesture.kind {
                 input::Kind::Marquee(_) => window.paint_quad(quad(
-                    bounds(Rect::between(gesture.start, gesture.at)),
+                    bounds(Rect::between(
+                        self.camera.screen(gesture.from, self.viewport),
+                        gesture.at,
+                    )),
                     px(3.),
                     self.style.selection.opacity(0.08),
                     px(1.),
@@ -443,12 +446,13 @@ impl Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.travel.is_some() && !self.tick_pending {
+        if (self.travel.is_some() || self.pushing()) && !self.tick_pending {
             self.tick_pending = true;
             let canvas = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = canvas.update(cx, |this, cx| {
                     this.tick_pending = false;
+                    this.push_on(cx);
                     if this.travel.is_some() {
                         this.tick(cx);
                         cx.notify();

@@ -71,6 +71,18 @@ impl Travel {
         &mut self.to
     }
 
+    /// Everything there is stands this much further.
+    pub fn go_along(&mut self, by: Point) {
+        let on = |place: &mut Place| {
+            let zoom = place.camera.zoom();
+            place.camera = Camera::new(place.camera.center + by, zoom);
+        };
+        on(&mut self.to);
+        if let Some((from, ..)) = &mut self.timed {
+            on(from);
+        }
+    }
+
     /// Moves on from `at` to `now`. Says where it is and whether it is there.
     pub fn step(
         &mut self,

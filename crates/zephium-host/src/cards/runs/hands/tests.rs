@@ -63,8 +63,7 @@ pub(crate) fn sits(hands: &Arc<Hands>, scope: Scope, pretended: Arc<Mutex<Preten
                         None => Err("There is no such setting".into()),
                     });
                 }
-                // It knows no better place than its row.
-                Order::Room { .. } | Order::Stands(..) => {}
+                Order::Stands(..) => {}
                 Order::Focus(minutes, _, reply) => {
                     let _ = reply.send(Ok(format!("{} minutes", minutes.unwrap_or(25))));
                 }

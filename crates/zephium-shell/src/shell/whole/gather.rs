@@ -1,0 +1,343 @@
+//! What a subject is known by from far away, taken from what stands in its
+//! row.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::Arc;
+
+use gpui::{Context, RenderImage, SharedString};
+use zephium_canvas::model::rows::Row;
+use zephium_canvas::model::{Id, Rect};
+use zephium_host::contract::Content;
+
+use crate::media;
+use crate::model::{Card, CardId, CardKind};
+use crate::shell::search::{self, unpacked};
+use crate::shell::{canvas_id, work, Shell};
+
+/// So many pictures one cover has at the most, and so many places are asked
+/// for them.
+const PICTURES: usize = 3;
+const ASKED: usize = 8;
+/// So many marks of sites stand before what came of it.
+const MARKS: usize = 4;
+/// So many names of what was found.
+const NAMES: usize = 8;
+
+/// One subject of the canvas.
+#[derive(Clone, Default)]
+pub(super) struct Subject {
+    pub id: Id,
+    /// Where that page or picture stands on the canvas which is large on it.
+    pub from: Option<Rect>,
+    /// A picture that is there already.
+    pub there: Option<Arc<RenderImage>>,
+    pub name: SharedString,
+    pub said: SharedString,
+    pub when: SharedString,
+    pub marks: Vec<Arc<RenderImage>>,
+    /// How much there is of it.
+    pub things: usize,
+    /// What was found, where there is nothing else to be seen.
+    pub names: Vec<(Option<Arc<RenderImage>>, SharedString)>,
+    /// What came of it in a sentence.
+    pub line: Option<SharedString>,
+    asks: Vec<Asks>,
+}
+
+#[derive(Clone)]
+enum Asks {
+    There(Arc<RenderImage>),
+    /// What was seen of a page.
+    Page(String),
+    Picture(CardId),
+    /// The first pictures a search showed.
+    Found(CardId),
+    Note(CardId),
+}
+
+/// What had to be read for it.
+#[derive(Clone, Default)]
+pub(super) struct Read {
+    pub pictures: Vec<Arc<RenderImage>>,
+    pub words: Option<SharedString>,
+}
+
+impl Shell {
+    /// Every subject of this canvas, in the order they stand.
+    pub(super) fn subjects(&self, cx: &gpui::App) -> Vec<Subject> {
+        let rows = self.rows.order.iter();
+        rows.filter_map(|row| self.cover_of(row, cx)).collect()
+    }
+
+    fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
+        let card = |id: Id| {
+            let id = CardId::from(id);
+            self.card(id).or_else(|| self.run_cards().get(&id))
+        };
+        let cards: Vec<&Card> = row.things.iter().filter_map(|t| card(t.id)).collect();
+        let newest = cards.iter().map(|card| card.id).max_by_key(|id| id.bytes());
+        let of = |is: fn(&CardKind) -> bool| cards.iter().filter(move |card| is(&card.kind));
+        let pages = of(|kind| matches!(kind, CardKind::Page(_)));
+        let searches = of(|kind| matches!(kind, CardKind::Search(_)));
+        let notes = of(|kind| matches!(kind, CardKind::Note(_)));
+        let pictures = of(|kind| matches!(kind, CardKind::Image(_) | CardKind::Piece(_)));
+        let runs = cards.iter().filter_map(|card| match card.kind {
+            CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
+            _ => None,
+        });
+        let run = runs.last();
+
+        let group = cards.first().map(|card| card.group);
+        let groups = self.store.state.canvas.groups.iter();
+        let mut named = groups.filter(|g| Some(g.id) == group);
+        let named = named.find_map(|g| {
+            let name = g.name.trim();
+            (!name.is_empty() && name != "Group").then(|| SharedString::from(name.to_owned()))
+        });
+        let asked = searches
+            .clone()
+            .next()
+            .map(|card| self.search_name(card, cx));
+        let first = cards.first().map(|card| self.card_row(card).name);
+        let name = named
+            .or(asked)
+            .or_else(|| run.as_ref().map(|job| job.title.clone()))
+            .or(first)?;
+
+        // The picture somebody took, what they opened, and what they found.
+        // What came last says most, and one goes on with it.
+        let mut asks = Vec::new();
+        let board = self.board.borrow();
+        for card in pictures.clone().rev().chain(pages.clone().rev()) {
+            let is_page = matches!(card.kind, CardKind::Page(_));
+            asks.extend(match (board.media.picture(card.id), is_page) {
+                (Some(picture), _) => Some(Asks::There(picture)),
+                (None, true) => self
+                    .store
+                    .address(card.id)
+                    .map(|url| Asks::Page(url.to_owned())),
+                (None, false) => Some(Asks::Picture(card.id)),
+            });
+        }
+        let found = searches
+            .clone()
+            .filter_map(|card| self.store.subject(card.id));
+        let found: Vec<_> = found.flat_map(|subject| subject.hits()).collect();
+        for card in searches.clone() {
+            asks.push(Asks::Found(card.id));
+        }
+        let address = |hit: &&zephium_search::Hit| hit.first.item.url.to_string();
+        asks.extend(found.iter().take(ASKED).map(|hit| Asks::Page(address(hit))));
+        asks.truncate(ASKED);
+        let mut lead = pictures.clone().rev().chain(pages.clone().rev());
+        let lead = lead.next().map(|card| canvas_id(card.id));
+        let from = lead.and_then(|id| self.rows.laid.things.get(&id).copied());
+        let there = asks.first().and_then(|asks| match asks {
+            Asks::There(picture) => Some(picture.clone()),
+            _ => None,
+        });
+        asks.extend(notes.clone().next_back().map(|card| Asks::Note(card.id)));
+
+        // Whose it is.
+        let own = pages.clone().filter_map(|card| self.store.address(card.id));
+        let sites = own.filter_map(media::site);
+        let sites = sites.chain(
+            found
+                .iter()
+                .filter_map(|hit| media::site(hit.first.item.url.as_str())),
+        );
+        let mut known = HashSet::new();
+        let sites: Vec<_> = sites.filter(|site| known.insert(site.clone())).collect();
+        let mut marks: Vec<Arc<RenderImage>> = Vec::new();
+        for mark in sites.iter().filter_map(|site| board.site_icon(site)) {
+            if marks.len() < MARKS && !marks.iter().any(|known| known.id == mark.id) {
+                marks.push(mark);
+            }
+        }
+        let names = found.iter().take(NAMES).map(|hit| {
+            let item = &hit.first.item;
+            let mark = media::site(item.url.as_str()).and_then(|site| board.site_icon(&site));
+            (mark, SharedString::from(item.title.clone()))
+        });
+
+        let count = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(one.to_owned()),
+            n => Some(format!("{n} {many}")),
+        };
+        let parts = [
+            count(pages.count(), "One page", "pages"),
+            count(notes.count(), "a note", "notes"),
+            count(pictures.count(), "a picture", "pictures"),
+        ];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        let said = match parts.is_empty() {
+            false => capital(&parts.join(", ")),
+            true => {
+                let mut told = HashSet::new();
+                let sites = found.iter().map(|hit| hit.first.item.site.name.as_str());
+                let sites = sites.filter(|name| told.insert(*name)).take(3);
+                sites.collect::<Vec<_>>().join(", ")
+            }
+        };
+        let line = run
+            .filter(|job| !job.line.is_empty())
+            .map(|job| match job.at {
+                work::At::Asks => "Asks you".into(),
+                work::At::Working => "At work".into(),
+                _ => job.line,
+            });
+        Some(Subject {
+            id: row.id,
+            from,
+            there,
+            name,
+            said: line.clone().unwrap_or_else(|| said.into()),
+            when: newest.map(search::made_when).unwrap_or_default(),
+            marks,
+            things: cards.len(),
+            names: names.collect(),
+            line,
+            asks,
+        })
+    }
+
+    fn search_name(&self, card: &Card, cx: &gpui::App) -> SharedString {
+        let there = self.search_of(card.id, cx);
+        let there = there.and_then(|layer| layer.read(cx).called());
+        there.unwrap_or_else(|| zephium_search::search_name(&self.card_row(card).name, "").into())
+    }
+
+    /// Reads what a cover shows: as many pictures as it has room for, as large
+    /// as they are drawn.
+    pub(super) fn read_subject(
+        &self,
+        subject: &Subject,
+        side: u32,
+        cx: &Context<Self>,
+    ) -> impl Future<Output = Read> + 'static + use<> {
+        type Work = std::pin::Pin<Box<dyn Future<Output = Vec<Got>>>>;
+        let link = &self.store.link;
+        let pages = cx.background_executor().clone();
+        let works: Vec<Work> = (subject.asks.iter().cloned())
+            .map(|asks| -> Work {
+                match asks {
+                    Asks::There(picture) => Box::pin(async move { vec![Got::Picture(picture)] }),
+                    Asks::Page(url) => {
+                        let read = link.page_picture(url);
+                        let pages = pages.clone();
+                        Box::pin(async move {
+                            let Some(picture) = read.await else {
+                                return Vec::new();
+                            };
+                            let draws = pages.spawn(async move {
+                                (!media::blank(&picture)).then(|| media::render(picture))
+                            });
+                            let drawn = draws.await.map(|p| Got::Picture(Arc::new(p)));
+                            drawn.into_iter().collect()
+                        })
+                    }
+                    Asks::Picture(card) => {
+                        let read = link.content(card);
+                        let pages = pages.clone();
+                        Box::pin(async move {
+                            let Ok(Content::Media(bytes)) = read.await else {
+                                return Vec::new();
+                            };
+                            let draws = pages.spawn(async move { media::decode(&bytes, side) });
+                            let drawn = draws.await.map(|p| Got::Picture(Arc::new(p)));
+                            drawn.into_iter().collect()
+                        })
+                    }
+                    Asks::Found(card) => {
+                        let kept = self.found.first(card, PICTURES);
+                        let pages = pages.clone();
+                        Box::pin(async move {
+                            let draws = pages.spawn(async move { unpacked(kept, side) });
+                            draws.await.into_iter().map(Got::Picture).collect()
+                        })
+                    }
+                    Asks::Note(card) => {
+                        let read = link.content(card);
+                        Box::pin(async move {
+                            match read.await {
+                                Ok(Content::Note(text)) => vec![Got::Words(first_words(&text))],
+                                _ => Vec::new(),
+                            }
+                        })
+                    }
+                }
+            })
+            .collect();
+        async move {
+            let mut out = Read::default();
+            for work in works {
+                for got in work.await {
+                    match got {
+                        Got::Picture(picture) if out.pictures.len() < PICTURES => {
+                            out.pictures.push(picture)
+                        }
+                        Got::Words(words) if !words.is_empty() => out.words = Some(words),
+                        _ => {}
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+enum Got {
+    Picture(Arc<RenderImage>),
+    Words(SharedString),
+}
+
+fn capital(words: &str) -> String {
+    let mut all = words.chars();
+    match all.next() {
+        Some(first) => first.to_uppercase().chain(all).collect(),
+        None => String::new(),
+    }
+}
+
+/// What a note says after its name, without the signs it is written with.
+fn first_words(text: &str) -> SharedString {
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let plain = lines.skip(1).filter_map(|line| {
+        if line.starts_with("![") || line.starts_with("---") || line.starts_with("```") {
+            return None;
+        }
+        let line = line.trim_start_matches(['#', '>', '*', '-', '+', ' ']);
+        let line = line
+            .strip_prefix("[ ] ")
+            .or_else(|| line.strip_prefix("[x] "))
+            .unwrap_or(line);
+        Some(line.replace("**", "").replace("__", "").replace('`', ""))
+    });
+    let mut out = String::new();
+    for line in plain.take(12) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        if out.len() > 400 {
+            break;
+        }
+    }
+    out.into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_note_is_told_without_its_signs() {
+        let note =
+            "# Shot list\n\n- [ ] **Hands** at the wheel\n![x](data:image/png;base64,A)\n> dusk";
+        assert_eq!(
+            super::first_words(note).as_ref(),
+            "Hands at the wheel\ndusk"
+        );
+        assert_eq!(super::first_words("Only a name").as_ref(), "");
+    }
+}

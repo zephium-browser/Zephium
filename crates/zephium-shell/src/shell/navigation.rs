@@ -209,12 +209,6 @@ impl Shell {
     pub(super) fn closing_pages(&mut self, ids: &[CardId], w: &mut Window, cx: &mut Context<Self>) {
         self.navigation.closing.extend(ids);
         self.pages.borrow_mut().save_closing(ids);
-        // One beside a search goes back to where it came from as it was seen.
-        let beside = self.search.read(cx).seated().map(|(card, _)| card);
-        if let Some(card) = beside.filter(|card| ids.contains(card)) {
-            let seen = super::board::face::Seen::of(card, &self.board.borrow());
-            self.search.update(cx, |l, _| l.page_seen = seen);
-        }
         if self.switcher.is_none()
             && self.front.beside.is_none()
             && matches!(self.place,Place::Open(id)|Place::Opening(id) if ids.contains(&id))

@@ -389,15 +389,21 @@ impl AnswerLayer {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
-    /// Puts all of it elsewhere.
-    pub(super) fn stand_at(&mut self, at: Point, cx: &mut Context<Self>) {
+    /// All of it, with what was asked before, goes as far as this.
+    pub(in crate::shell) fn shift(&mut self, by: Point, cx: &mut Context<Self>) {
+        if by.x.abs() < 0.5 && by.y.abs() < 0.5 {
+            return;
+        }
+        for turn in &self.history {
+            turn.update(cx, |turn, cx| turn.shift(by, cx));
+        }
         if let Some(q) = &mut self.question {
-            q.at = at;
+            q.at = q.at + by;
         }
-        if let Some((doc, _)) = self.doc.clone() {
-            let end = self.at_its_end(&doc).unwrap_or(at);
-            self.doc = Some((doc, end));
+        if let Some((_, at)) = &mut self.doc {
+            *at = *at + by;
         }
+        self.reads.shift(by);
         cx.notify();
     }
 

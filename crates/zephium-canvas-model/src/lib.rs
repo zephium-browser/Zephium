@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! World geometry, in logical pixels at unit zoom. IDs preserve all 128 bits of the stored identity.
 
+pub mod covers;
 pub mod rows;
 pub mod search;
 mod spatial;
