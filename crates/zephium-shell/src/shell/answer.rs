@@ -40,6 +40,8 @@ pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
 pub(in crate::shell) use parts::{ground, photograph};
 pub use read::{short, shown};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(in crate::shell) use run::READS;
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub(in crate::shell) use stands::comes::{belongs, subjects};
 pub(in crate::shell) use stands::stands_as;

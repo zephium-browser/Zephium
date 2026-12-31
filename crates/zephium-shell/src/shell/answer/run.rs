@@ -85,6 +85,8 @@ const ABOVE: f32 = 0.4;
 const OPEN: f32 = 40.;
 /// How far down an answer reaches at least, for what lies beside it.
 const BESIDE: f32 = 900.;
+/// An answer stands no smaller than this, or it could not be read.
+pub(in crate::shell) const READS: f32 = 0.68;
 
 fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
     taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
@@ -332,8 +334,6 @@ impl Shell {
     pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        /// No smaller than this, or it could not be read.
-        const READS: f32 = 0.68;
         let (area, layer) = (self.area(), self.answer_layer.read(cx));
         let seen = area.free.size.x / READS;
         let whole = match layer.before_it() {
