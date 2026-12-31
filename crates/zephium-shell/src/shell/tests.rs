@@ -819,7 +819,14 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
                 key => press(b, key)?,
             }
             let now = seen(b)?;
-            assert!(now.0 == before.0 && now.1 >= 1, "{way} {now:?} {before:?}");
+            // One that still stands is come back to, where what they saw before
+            // it does not show it.
+            let is_at_it = b.read(|s| {
+                let at = s.rows.laid.things.get(&canvas_id(page));
+                at.is_some_and(|at| camera::sees(now.0, *at, s.area()))
+            });
+            let is_back = now.0 == before.0 || way != close && is_at_it;
+            assert!(is_back && now.1 >= 1, "{way} {now:?} {before:?}");
             // One that was only left still stands, and is not needed again.
             b.update(|s, w, cx| {
                 if s.card(page).is_some() {
@@ -829,6 +836,7 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
             b.settle(|_| true, |s| s.card(page).is_none())?;
         }
         // One after another, and both at once.
+        let before = seen(b)?;
         visit(b, "https://wikipedia.org")?;
         press(b, close)?;
         assert_eq!(seen(b)?.0, before.0);
@@ -843,7 +851,9 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
         let page = visit(b, "https://wikipedia.org")?;
         press(b, "escape")?;
         seen(b)?;
-        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        let stands = b.read(|s| s.rows.laid.things.get(&canvas_id(page)).copied());
+        let stands = stands.unwrap_or_default().center();
+        let since = Camera::new(stands + Point::new(40., -90.), 0.8);
         b.update(|s, w, cx| {
             s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
             s.open(page, w, cx);

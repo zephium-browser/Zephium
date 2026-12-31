@@ -1047,7 +1047,8 @@ fn what_is_sold_leaves_no_empty_places_when_its_pictures_do_not_come() -> anyhow
         layer.fill(Some(CardId::generate()), Arc::new(first), cx);
         assert_eq!(views(layer), [form::View::Goods, form::View::Goods]);
         layer.fill(None, Arc::new(end), cx);
-        assert_eq!(views(layer), []);
+        // They stay, told in rows without a place for a picture.
+        assert_eq!(views(layer), [form::View::Line, form::View::Line]);
         Ok(())
     })
 }

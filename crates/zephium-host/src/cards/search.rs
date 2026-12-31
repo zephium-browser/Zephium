@@ -1,3 +1,4 @@
+mod looks;
 mod owner;
 pub use owner::*;
 mod over;
@@ -680,6 +681,7 @@ pub struct Search {
     /// Open sources that know of a thing by its name, for no private window.
     pub(super) known: Option<Arc<zephium_known::Known>>,
     atlas: Option<Arc<zephium_atlas::Atlas>>,
+    looks: Arc<looks::Looks>,
 }
 
 impl Search {
@@ -706,6 +708,9 @@ impl Search {
             ready,
             admission,
             rate_path: profile.dir.path.join(format!(".rates-{}", profile.id())),
+            looks: Arc::new(looks::Looks::new(
+                profile.dir.path.join(format!(".looks-{}", profile.id())),
+            )),
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
@@ -720,21 +725,19 @@ impl Search {
         self.atlas.clone()
     }
     /// Where pictures of something are that only has a name, as the person's
-    /// own engine finds them. One is asked for after the other.
+    /// own engine finds them.
     pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<String>> {
         const MOST: usize = 3;
         /// Smaller ones are not looked at large.
         const WIDE: u32 = 500;
-        static TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         if self.private || !self.can_map() {
             return None;
         }
-        let _turn = TURN.acquire().await.ok()?;
         let page = HiddenPage {
-            reader: self,
+            reader: &ForAgent(self),
             engine: self.engine_choice(),
         };
-        let found = page.pictures(name).await.ok()?;
+        let found = self.looks.take(page.pictures(name)).await?;
         let is_of = |piece: &&zephium_search::Piece| {
             piece.wide.is_none_or(|wide| wide >= WIDE)
                 && zephium_product::workspace::blocks::about(&piece.title, name)
@@ -879,6 +882,9 @@ impl Search {
                 Error::Wall(
                     Wall::Consent | Wall::Challenge | Wall::LoginRequired | Wall::Denied,
                 ) => {
+                    if engine == own {
+                        self.looks.end();
+                    }
                     if let Ok(mut shut) = self.hidden.agents.shut.lock() {
                         shut.retain(|(e, _)| *e != engine);
                         shut.push((engine, tokio::time::Instant::now()));

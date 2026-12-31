@@ -23,6 +23,13 @@ pub struct Pick {
     pub of: Whose,
 }
 
+impl Pick {
+    /// Whether there is a picture of it, or may still be.
+    fn is_seen(&self) -> bool {
+        !self.picture.is_none()
+    }
+}
+
 #[derive(Clone, IntoElement)]
 pub struct Choice {
     pub name: SharedString,
@@ -67,19 +74,17 @@ impl Choice {
         others.div_ceil(Self::columns(others))
     }
 
-    /// The room for the words beside a picture that is there, or will be.
-    fn room(&self) -> f32 {
-        let seen = if self.is_bare() { 0. } else { SEEN };
-        WIDE - EDGE - seen - 2. * IN
+    /// The room for the words. Where there is a picture, or will be, they stand
+    /// beside it. Without one they have half of it, and the facts the other.
+    fn room(pick: &Pick) -> f32 {
+        match pick.is_seen() {
+            true => WIDE - EDGE - SEEN - 2. * IN,
+            false => (WIDE - 3. * IN) / 2.,
+        }
     }
 
-    /// Whether none of them is there to be looked at.
-    fn is_bare(&self) -> bool {
-        self.all.iter().all(|p| p.picture.is_none())
-    }
-
-    fn words(&self, pick: &Pick, cx: &App) -> f32 {
-        let room = self.room();
+    fn words(pick: &Pick, cx: &App) -> f32 {
+        let room = Self::room(pick);
         let role = match pick.role.is_empty() && pick.rating == Val::None {
             true => 0.,
             false => high(text::body(), 1) + 6.,
@@ -88,29 +93,38 @@ impl Choice {
         let why = lines(&pick.why, text::reading(), room, 4, cx);
         let why = high(text::reading(), why) + if why > 0 { 10. } else { 0. };
         let facts = pick.facts.len().min(FACTS) as f32 * FACT;
-        let facts = if facts > 0. { facts + 18. } else { 0. };
-        2. * IN + role + high(text::heading(), name) + why + facts + FOOT
+        let told = role + high(text::heading(), name) + why + FOOT;
+        let told = match pick.is_seen() {
+            true if facts > 0. => told + facts + 18.,
+            true => told,
+            false => told.max(facts),
+        };
+        2. * IN + told
     }
 
-    /// As high as the one that says the most, so that nothing moves when
-    /// another is taken.
-    fn first(&self, cx: &App) -> f32 {
-        let least = if self.is_bare() { 0. } else { LEAST };
-        let words = self.all.iter().map(|p| self.words(p, cx));
-        words.fold(least, f32::max)
+    /// How high the large one is. Those with a picture are all as high as the
+    /// one that says the most, so that nothing moves when another is taken.
+    fn first(&self, pick: &Pick, cx: &App) -> f32 {
+        let seen = self.all.iter().filter(|p| p.is_seen());
+        match pick.is_seen() {
+            true => seen.map(|p| Self::words(p, cx)).fold(LEAST, f32::max),
+            false => Self::words(pick, cx),
+        }
     }
 
     pub fn height(&self, cx: &App) -> f32 {
         let rows = Self::rows(self.all.len().saturating_sub(1)) as f32;
-        name_high(&self.name) + self.first(cx) + rows * (OTHER + GAP)
+        let first = self.all.iter().map(|p| self.first(p, cx));
+        let first = first.fold(0., f32::max);
+        name_high(&self.name) + first + rows * (OTHER + GAP)
     }
 
     /// The one that is taken.
     fn large(&self, at: usize, pick: &Pick, look: &Look, cx: &App) -> gpui::AnyElement {
         let s = self.scale;
-        let room = self.room();
+        let room = Self::room(pick);
         let corner = s.of(radius::card());
-        let high = self.first(cx);
+        let (high, is_seen) = (self.first(pick, cx), pick.is_seen());
         let name = {
             let most = lines(&pick.name, text::heading(), room, 2, cx).max(1);
             let name = fit(&pick.name, text::heading(), room, 2, cx);
@@ -132,7 +146,8 @@ impl Choice {
                 s,
             ))
             .children(rated(&pick.rating, look, s));
-        let facts = pick.facts.iter().take(FACTS).map(|(name, value)| {
+        let facts = pick.facts.iter().take(FACTS).enumerate();
+        let facts = facts.map(|(n, (name, value))| {
             let value = val(value, text::body(), look.ink.primary, 64., look, s);
             div()
                 .h(s.at(FACT))
@@ -140,12 +155,18 @@ impl Choice {
                 .items_center()
                 .justify_between()
                 .gap(s.at(16.))
-                .border_t(line::edge())
-                .border_color(look.guide)
+                // Beside the words the first of them begins without a line.
+                .when(is_seen || n > 0, |el| {
+                    el.border_t(line::edge()).border_color(look.guide)
+                })
                 .child(say(name.clone(), text::body(), 1, look.ink.tertiary, s).flex_none())
                 .children(value)
         });
         let facts: Vec<_> = facts.collect();
+        let (beside, apart) = match is_seen {
+            true => (facts, vec![]),
+            false => (vec![], facts),
+        };
         let words = div()
             .flex_1()
             .min_w_0()
@@ -157,24 +178,28 @@ impl Choice {
             .when(!why.is_empty(), |el| {
                 el.child(say(why, text::reading(), 4, look.ink.secondary, s).mt(s.at(10.)))
             })
-            .when(!facts.is_empty(), |el| {
-                el.child(div().mt(s.at(18.)).children(facts))
+            .when(!beside.is_empty(), |el| {
+                el.child(div().mt(s.at(18.)).children(beside))
             })
             .child(self.foot(pick, room, look, cx));
         let shown = div()
             .size_full()
             .flex()
-            .when(!self.is_bare(), |el| {
+            .when(is_seen, |el| {
                 el.child(
                     div()
                         .flex_none()
                         .m(s.at(EDGE))
                         .mr_0()
                         .w(s.at(SEEN))
-                        .child(seen(pick, 40., look, s)),
+                        .child(seen(pick, s)),
                 )
             })
-            .child(words);
+            .child(words)
+            .when(!apart.is_empty(), |el| {
+                let facts = div().w(s.at(room)).my(s.at(IN)).mr(s.at(IN));
+                el.child(facts.flex_none().children(apart))
+            });
         // Another one comes into the place in one short breath.
         let shown = match look.reduce_motion {
             true => shown.into_any_element(),
@@ -222,7 +247,9 @@ impl Choice {
         let s = self.scale;
         let pick = &self.all[at];
         let corner = s.of(radius::card());
-        let room = wide - OTHER - 2. * 12.;
+        let is_seen = pick.is_seen();
+        let aside = if is_seen { OTHER } else { 0. };
+        let room = wide - aside - 2. * 14.;
         let price = val(&pick.price, text::label(), look.ink.primary, 48., look, s);
         let per = (pick.price != Val::None && !self.per.is_empty())
             .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
@@ -238,7 +265,7 @@ impl Choice {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(s.at(12.))
+            .px(s.at(14.))
             .py(s.at(14.))
             .child(say(name, text::label(), 1, look.ink.primary, s))
             .child(say(why, text::small(), 2, look.ink.secondary, s).mt(s.at(2.)))
@@ -261,14 +288,10 @@ impl Choice {
             .bg(look.fill.card)
             .hover(|el| el.bg(look.fill.on))
             .lit(corner, look.edge(Relief::Raised, Reach::Control))
-            .child(
-                div()
-                    .flex_none()
-                    .m(s.at(EDGE))
-                    .mr_0()
-                    .size(s.at(SMALL))
-                    .child(seen(pick, 24., look, s)),
-            )
+            .when(is_seen, |el| {
+                let place = div().flex_none().m(s.at(EDGE)).mr_0();
+                el.child(place.size(s.at(SMALL)).child(seen(pick, s)))
+            })
             .child(words);
         pressed(("pick", at), card, Deed::Take(at), &self.does)
     }
@@ -289,32 +312,14 @@ fn rated(rating: &Val, look: &Look, s: Scale) -> Option<Div> {
     )
 }
 
-/// Its picture. Where none could be had after all, the place stays, with the
-/// mark of whoever makes or sells it.
-fn seen(pick: &Pick, mark: f32, look: &Look, s: Scale) -> gpui::AnyElement {
-    let corner = radius::card() - px(EDGE);
-    if !matches!(pick.picture, Still::None | Still::Away) {
-        let pane = Pane {
-            still: pick.picture.clone(),
-            corner,
-            scale: s,
-        };
-        return pane.whole().into_any_element();
-    }
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(s.of(corner))
-        .bg(look.fill.quiet)
-        .children(
-            pick.of
-                .icon
-                .clone()
-                .map(|icon| site_mark(Some(icon), mark, look, s)),
-        )
-        .into_any_element()
+/// Its picture, whole.
+fn seen(pick: &Pick, s: Scale) -> gpui::AnyElement {
+    let pane = Pane {
+        still: pick.picture.clone(),
+        corner: radius::card() - px(EDGE),
+        scale: s,
+    };
+    pane.whole().into_any_element()
 }
 
 impl RenderOnce for Choice {
