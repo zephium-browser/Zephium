@@ -1,3 +1,4 @@
+import {webcrypto as crypto} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -40,7 +41,7 @@ function fixture({defaultIcon} = {}) {
     return {pixel: blob.pixel, close: () => { cost.closes++; }};
   };
   const ImageData = class { constructor(data) { this.data = data; } };
-  vm.runInNewContext(source, {chrome, window, document, setTimeout, clearTimeout, fetch, createImageBitmap, URL, ImageData, Uint8ClampedArray});
+  vm.runInNewContext(source, {chrome, window, document, crypto, setTimeout, clearTimeout, fetch, createImageBitmap, URL, ImageData, Uint8ClampedArray});
   const refresh = async (id = 10) => {
     window.__zephiumRefresh(id);
     queries.at(-1).resolve([{id: id * 10}]);
@@ -199,4 +200,20 @@ test('only the matching worker can request a tab and receive one reply', () => {
   window.__zephiumTabReply(messages[1].seq, {windowId: 7});
   window.__zephiumTabReply(messages[1].seq, null);
   assert.deepEqual(results, [{windowId: 7}]);
+});
+
+test('a recovered host ignores replies from the previous page', () => {
+  const request = () => {
+    const {state, messages, window} = fixture();
+    const sender = {id: 'fixture', url: 'chrome-extension://fixture/worker.js'};
+    const results = [];
+    state.listener({__zephiumWorkerTab: true, op: 'create'}, sender, value => results.push(value));
+    return {window, results, seq: messages.at(-1).seq};
+  };
+  const old = request();
+  const current = request();
+  old.window.__zephiumTabReply(old.seq, null);
+  current.window.__zephiumTabReply(old.seq, {owner: 1});
+  current.window.__zephiumTabReply(current.seq, {owner: 2});
+  assert.deepEqual(current.results, [{owner: 2}]);
 });

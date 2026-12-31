@@ -12,8 +12,14 @@ use zephium_core::extensions::{
 #[derive(Default)]
 pub(super) struct Broker {
     pub(super) enabled: bool,
-    pending: HashMap<RequestId, (u32, Instant, ActionKind)>,
+    pending: HashMap<RequestId, (String, Instant, ActionKind)>,
     owned: HashMap<u64, ItemId>,
+}
+
+fn reply_token(value: &Value) -> Option<&str> {
+    value["seq"]
+        .as_str()
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl Broker {
@@ -24,7 +30,7 @@ impl Broker {
         if !self.enabled || self.pending.len() >= 8 {
             return None;
         }
-        let seq = u32::try_from(value["seq"].as_u64()?).ok()?;
+        let seq = reply_token(value)?.to_owned();
         let url = || {
             value["url"]
                 .as_str()
@@ -52,7 +58,8 @@ impl Broker {
     }
 }
 
-fn reply(install: &Install, seq: u32, result: Value) {
+fn reply(install: &Install, seq: &str, result: Value) {
+    let seq = json!(seq);
     let _ = install
         .bridge
         .view
@@ -70,7 +77,7 @@ impl super::super::EngineHost {
         else {
             return;
         };
-        let Some(seq) = value["seq"].as_u64().and_then(|n| u32::try_from(n).ok()) else {
+        let Some(seq) = reply_token(&value) else {
             return;
         };
         if !self.windows_view_admission_blocked(profile)
@@ -149,7 +156,7 @@ impl super::super::EngineHost {
                 }
                 _ => json!({"error":"Shell rejected worker tab request"}),
             };
-            reply(install, seq, result);
+            reply(install, &seq, result);
             break;
         }
     }
@@ -162,9 +169,12 @@ mod tests {
     fn worker_requests_require_permission_safe_urls_and_local_ownership() {
         let mut broker = Broker::default();
         let profile = ProfileId::generate();
-        let mut request = json!({"seq":1,"op":"create","url":"https://example.com/"});
+        let seq = "0123456789abcdef0123456789abcdef";
+        let mut request = json!({"seq":seq,"op":"create","url":"https://example.com/"});
         assert!(broker.admit(profile, &request).is_none());
         broker.enabled = true;
+        assert!(reply_token(&json!({"seq":1})).is_none());
+        assert!(reply_token(&json!({"seq":"x".repeat(32)})).is_none());
         assert!(matches!(
             broker.admit(profile, &request).unwrap().action(),
             ActionKind::CreateTab { active: false, .. }
@@ -179,7 +189,7 @@ mod tests {
             assert!(broker.admit(profile, &request).is_none());
         }
         assert!(broker
-            .admit(profile, &json!({"seq":2,"op":"close","owner":1}))
+            .admit(profile, &json!({"seq":seq,"op":"close","owner":1}))
             .is_none());
     }
 }
