@@ -1,6 +1,6 @@
 //! The weather of a place: MET Norway's forecast for the days it reaches
-//! (CC BY 4.0), and otherwise what those days were like in the ten years
-//! before, from NASA POWER. The two are never mixed.
+//! (CC BY 4.0) where [`FORECAST_ON`], and otherwise what those days were like
+//! in the ten years before, from NASA POWER. The two are never mixed.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,10 @@ use crate::{
 };
 
 pub(crate) const MAX_DAYS: i32 = 16;
+/// Where the forecast is asked, in one place so that it can be moved.
+const FORECAST: &str = "https://api.met.no/weatherapi/locationforecast/2.0/complete";
+/// Off until the source's terms are accepted for this program.
+pub(crate) const FORECAST_ON: bool = false;
 /// How many days ahead a forecast can reach.
 const AHEAD: i32 = 9;
 const FORECAST_LEAST: i64 = 30 * 60;
@@ -77,7 +81,8 @@ pub(crate) async fn of(
         .to_zoned(spot.zone.clone())
         .date();
     let wanted: Vec<Date> = from.series(1.day()).take_while(|day| *day <= to).collect();
-    let near = from >= today && today.until(to).map_err(|_| Failed)?.get_days() <= AHEAD;
+    let near =
+        known.forecast && from >= today && today.until(to).map_err(|_| Failed)?.get_days() <= AHEAD;
     if near {
         let forecast = forecast(known, spot, now).await?;
         let days: Vec<Day> = wanted
@@ -146,16 +151,14 @@ struct Forecast {
 }
 
 async fn forecast(known: &Known, spot: &Spot, now: i64) -> Result<Forecast, Failed> {
-    let (lat, lon) = (degrees(spot.lat), degrees(spot.lon));
+    // Four decimals are the most the source takes.
+    let (lat, lon) = (format!("{:.4}", spot.lat), format!("{:.4}", spot.lon));
     let key = kept::key(&("forecast", &lat, &lon));
     let held = match known.kept.get::<Forecast>(&key, now) {
         Some((held, _)) if now < held.expires => return Ok(held),
         held => held.map(|(held, _)| held),
     };
-    let url = net::url(
-        "https://api.met.no/weatherapi/locationforecast/2.0/complete",
-        &[("lat", &lat), ("lon", &lon)],
-    )?;
+    let url = net::url(FORECAST, &[("lat", &lat), ("lon", &lon)])?;
     let since = held.as_ref().and_then(|h| h.modified.as_deref());
     let reply = known.net.get(&url, since).await?;
     let expires = reply

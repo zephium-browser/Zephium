@@ -326,10 +326,11 @@ fn days(weather: &Weather) -> Vec<&str> {
 
 #[tokio::test]
 async fn the_forecast_is_told_by_the_places_own_days() {
-    let known = known(vec![(
-        &["met.no", "lat=51.51"],
+    let mut known = known(vec![(
+        &["met.no", "lat=51.5100&lon=-0.1300"],
         recorded!("london-forecast.json"),
     )]);
+    known.forecast = true;
     let weather = known
         .weather("London", date(2026, 12, 31), date(2027, 1, 4))
         .await
@@ -355,6 +356,17 @@ async fn the_forecast_is_told_by_the_places_own_days() {
     let one = date(2027, 1, 2);
     assert!(known.weather("london", one, one).await.is_some());
     assert_eq!(asked(&known).len(), 1);
+}
+
+#[tokio::test]
+async fn with_the_forecast_off_near_days_are_as_the_years_before() {
+    let known = known(vec![(&["power.larc"], recorded!("london-years.json"))]);
+    let day = date(2027, 1, 1);
+    let weather = known.weather("London", day, day).await.unwrap();
+    assert!(weather.usual);
+    assert_eq!(weather.from.name, "NASA POWER");
+    let requests = asked(&known);
+    assert!(requests.iter().all(|url| !url.contains("met.no")));
 }
 
 #[tokio::test]

@@ -17,11 +17,9 @@ use tokio::{
 use url::Url;
 use zephium_public_fetch::RouteSource;
 
-const USER_AGENT: &str = "Zephium/2.0 (desktop browser)";
-/// Wikimedia and MET Norway ask that the name also carry a way to reach who
-/// makes the program: a web address or a mail address. It has to be set before
-/// this ships; without one Wikipedia answers about ten requests a minute.
-const CONTACT: &str = "";
+/// The program and where its makers are found, which the sources ask for.
+/// Nothing about the person who uses it.
+const USER_AGENT: &str = "Zephium/2.0 (https://zephium.app)";
 
 const MAX_ANSWER: u64 = 1024 * 1024;
 const PER_HOST: usize = 2;
@@ -148,7 +146,7 @@ impl Live {
                     .https_only(true)
                     .referer(false)
                     .redirect(same_host)
-                    .user_agent(user_agent())
+                    .user_agent(USER_AGENT)
                     .connect_timeout(Duration::from_secs(4))
                     .timeout(Duration::from_secs(6));
                 self.routes.client(builder).await.map_err(|_| Failed)
@@ -249,14 +247,6 @@ impl Live {
             answer.body = plain;
         }
         Ok(answer)
-    }
-}
-
-fn user_agent() -> String {
-    if CONTACT.is_empty() {
-        USER_AGENT.to_owned()
-    } else {
-        format!("{USER_AGENT} {CONTACT}")
     }
 }
 

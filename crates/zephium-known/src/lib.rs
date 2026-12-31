@@ -48,6 +48,8 @@ pub struct Known {
     kept: Kept,
     things: Flights<Option<Thing>>,
     weathers: Once<Option<Weather>>,
+    /// Whether the forecast is asked: [`weather::FORECAST_ON`].
+    forecast: bool,
     #[cfg(test)]
     clock: Option<i64>,
 }
@@ -65,6 +67,7 @@ impl Known {
             kept: Kept::new(folder),
             things: Flights::default(),
             weathers: Once::default(),
+            forecast: weather::FORECAST_ON,
             #[cfg(test)]
             clock: None,
         }
