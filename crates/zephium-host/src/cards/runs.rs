@@ -41,6 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::blocks;
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,

@@ -1,6 +1,7 @@
 //! The Work lead on a product canvas. One owner drives each Run on Tokio and
 //! delivers its ordered updates. Only a trusted, scope-checked host calls here.
 mod answer;
+pub mod blocks;
 mod call;
 mod comparison;
 mod evidence;

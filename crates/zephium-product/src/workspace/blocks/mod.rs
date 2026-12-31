@@ -1,0 +1,604 @@
+//! The parts a piece of work is made of on the canvas. Whoever does the work
+//! says which part, with what in it and what it belongs to, and never how it
+//! looks. How something looks, what is known of it elsewhere, sums and what
+//! follows from them come from the app, so each of them is as good as the
+//! last one, whoever put it up: our agent, one from outside, a person.
+
+#[cfg(test)]
+mod tests;
+mod tools;
+mod value;
+mod want;
+mod work;
+pub use tools::{call, tools, Told, ToolSpec};
+pub use value::{figure, key, priced, Number, Value, THEIRS};
+pub use want::{Got, Want};
+pub use work::{Amount, Board, Cell, Held, Kit, Line, Row};
+
+use super::answer::{Citation, Op};
+use super::formula::{self, ONE};
+use super::*;
+use std::cell::RefCell;
+use zephium_core::thing::Kind;
+use zephium_core::work::context::truncate;
+
+/// One block, by the name its maker gave it. Put up again under that name it
+/// takes the place of what stood there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// The block, or the thing in it, that this one says more of.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub of: String,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "block", rename_all = "snake_case")]
+pub enum What {
+    Thing(One),
+    Set(Set),
+    Costs(Set),
+    Compare(Compare),
+    Chart(Chart),
+    Control(Control),
+    Weather(Ask),
+    Journey(Journey),
+    Days(Days),
+    Works(Works),
+    FindOut(FindOut),
+    Letter(Letter),
+}
+
+/// A thing in a block. What is not said of it, the app looks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    /// What it is here for: "Graphics card".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// Why this one, in one line.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The page it was seen on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub price: Value,
+    /// How many of it.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub count: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub near: String,
+    #[serde(with = "pairs", skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<(String, Value)>,
+    /// Others that could stand in its place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Item>,
+    /// Which of them does: 0 is this one.
+    #[serde(skip_serializing_if = "is_first")]
+    pub now: usize,
+}
+
+fn is_first(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Kept in the order they were said, which a map would lose.
+mod pairs {
+    use super::*;
+    use serde::ser::SerializeMap as _;
+
+    pub fn serialize<S: serde::Serializer>(
+        all: &[(String, Value)],
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(all.len()))?;
+        for (name, value) in all {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Vec<(String, Value)>, D::Error> {
+        struct All;
+        impl<'de> serde::de::Visitor<'de> for All {
+            type Value = Vec<(String, Value)>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("facts are {\"Battery\": \"30 h\"}")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                Ok(vec![])
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = vec![];
+                while let Some(one) = map.next_entry()? {
+                    out.push(one);
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_any(All)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct One {
+    pub item: Item,
+}
+
+/// Things that make one whole, or amounts that add up.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Set {
+    pub items: Vec<Item>,
+    /// What they have for it.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub limit: Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
+}
+
+/// Something that has to hold for the whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Check {
+    pub says: String,
+    pub holds: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Better {
+    More,
+    Less,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Measure {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub better: Option<Better>,
+    /// Worked out for each of them, where no page says it.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Compare {
+    pub items: Vec<Item>,
+    pub by: Vec<Measure>,
+    /// The one to take, or "least Price", "most Battery" where that follows
+    /// from what a person sets.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub take: String,
+    /// The one they took themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bar {
+    pub name: String,
+    pub value: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chart {
+    pub rows: Vec<Bar>,
+    /// What they have to reach or stay under.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub line: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub line_says: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub better: Option<Better>,
+}
+
+/// Something a person can move. All of its numbers are in millionths.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Control {
+    pub says: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    #[serde(with = "decimal")]
+    pub min: i64,
+    #[serde(with = "decimal")]
+    pub max: i64,
+    #[serde(with = "decimal")]
+    pub step: i64,
+    #[serde(with = "decimal")]
+    pub value: i64,
+    /// Instead of a range: each of them counts as its place, from 0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+/// A number as it is written, kept exact.
+mod decimal {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
+        if *n % ONE as i64 == 0 {
+            s.serialize_i64(*n / ONE as i64)
+        } else {
+            s.serialize_f64(*n as f64 / ONE as f64)
+        }
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<i64, D::Error> {
+        let n = f64::deserialize(d)?;
+        let kept = n.is_finite() && n.abs() < 1e12;
+        let n = kept.then(|| (n * ONE as f64).round() as i64);
+        n.ok_or_else(|| serde::de::Error::custom("that number is too large"))
+    }
+}
+
+/// A place and the days one is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ask {
+    pub place: String,
+    pub from: String,
+    pub to: String,
+    /// What it means for them, in one line.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub says: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Leg {
+    pub day: String,
+    pub leaves: Value,
+    pub from: String,
+    pub lands: Value,
+    pub to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub takes: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stops: String,
+}
+
+/// One ticket.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trip {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub by: String,
+    pub price: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+    pub legs: Vec<Leg>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Journey {
+    pub ways: Vec<Trip>,
+    #[serde(skip_serializing_if = "is_first")]
+    pub taken: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stop {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub at: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub price: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub near: String,
+    /// It is a place or a thing of its own that can be shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Day {
+    /// "2027-03-12", where it has one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub date: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    pub stops: Vec<Stop>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Days {
+    /// Where they are. The weather of these days comes with it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub place: String,
+    pub days: Vec<Day>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub what: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub more: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Way {
+    pub from: String,
+    pub to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub says: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Moment {
+    /// A part, or "from > to" for what goes between two.
+    pub at: String,
+    pub says: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub holds: String,
+}
+
+/// How something works.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Works {
+    pub parts: Vec<Node>,
+    pub ways: Vec<Way>,
+    /// One real case, followed from the first to the last.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub example: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Moment>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reply {
+    pub says: String,
+    /// The question or the end it leads to.
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Question {
+    pub id: String,
+    pub asks: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub how: String,
+    pub answers: Vec<Reply>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct End {
+    pub id: String,
+    pub says: String,
+    pub does: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+/// One question after the other, until one knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FindOut {
+    pub questions: Vec<Question>,
+    pub ends: Vec<End>,
+    /// What they said so far.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Letter {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    pub body: String,
+}
+
+/// What a person changes in a block by hand. Everything that hangs on it
+/// follows at once, and nobody has to be asked for that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// In millionths.
+    Set(i64),
+    Swap {
+        item: usize,
+        now: usize,
+    },
+    Take(usize),
+    /// They said this to the question that stands there.
+    Say(usize),
+    /// Back to the question they answered as this one.
+    Back(usize),
+}
+
+impl Item {
+    /// What stands there now.
+    pub fn is(&self) -> &Self {
+        self.now
+            .checked_sub(1)
+            .and_then(|n| self.others.get(n))
+            .unwrap_or(self)
+    }
+
+    pub fn called(&self) -> String {
+        match self.id.is_empty() {
+            true => key(&self.name),
+            false => key(&self.id),
+        }
+    }
+
+    /// This one and all that could stand in its place.
+    pub fn all(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.others)
+    }
+
+    fn all_mut(&mut self, each: &mut dyn FnMut(&mut Self)) {
+        each(self);
+        self.others.iter_mut().for_each(each);
+    }
+
+    pub fn wants(&self) -> Want {
+        Want::Thing {
+            name: self.name.clone(),
+            kind: self.kind.unwrap_or_default(),
+            near: self.near.clone(),
+        }
+    }
+}
+
+impl Made {
+    pub fn items(&self) -> &[Item] {
+        match &self.what {
+            What::Thing(one) => std::slice::from_ref(&one.item),
+            What::Set(set) | What::Costs(set) => &set.items,
+            What::Compare(compare) => &compare.items,
+            _ => &[],
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [Item] {
+        match &mut self.what {
+            What::Thing(one) => std::slice::from_mut(&mut one.item),
+            What::Set(set) | What::Costs(set) => &mut set.items,
+            What::Compare(compare) => &mut compare.items,
+            _ => &mut [],
+        }
+    }
+
+    /// Changes what a person changed. `None` where nothing of it is there.
+    pub fn turn(&mut self, turn: &Turn) -> Option<()> {
+        match (&mut self.what, turn) {
+            (What::Control(control), Turn::Set(to)) => control.set(*to),
+            (What::Set(_) | What::Costs(_), Turn::Swap { item, now }) => {
+                let item = self.items_mut().get_mut(*item)?;
+                (*now <= item.others.len()).then(|| item.now = *now)?;
+            }
+            (What::Compare(compare), Turn::Take(at)) => {
+                (*at < compare.items.len()).then(|| compare.taken = Some(*at))?;
+            }
+            (What::Journey(journey), Turn::Take(at)) => {
+                (*at < journey.ways.len()).then(|| journey.taken = *at)?;
+            }
+            (What::FindOut(find), Turn::Say(at)) => {
+                let question = find.stands().0?;
+                (*at < question.answers.len()).then(|| find.said.push(*at))?;
+            }
+            (What::FindOut(find), Turn::Back(at)) => find.said.truncate(*at),
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+impl Control {
+    fn set(&mut self, to: i64) {
+        let (min, max) = (self.min, self.max.max(self.min));
+        let to = to.clamp(min, max);
+        let step = self.step.max(1);
+        self.value = (min + (to - min + step / 2) / step * step).min(max);
+    }
+}
+
+impl FindOut {
+    /// The question that stands there now, or the end one came to, and what
+    /// was said on the way.
+    pub fn stands(&self) -> (Option<&Question>, Option<&End>, Vec<(&Question, &Reply)>) {
+        let mut at = self.questions.first();
+        let mut way = vec![];
+        for said in &self.said {
+            let Some((question, reply)) = at.and_then(|q| Some((q, q.answers.get(*said)?))) else {
+                break;
+            };
+            way.push((question, reply));
+            at = self.questions.iter().find(|q| q.id == reply.to);
+            if at.is_none() {
+                let end = self.ends.iter().find(|e| e.id == reply.to);
+                return (None, end, way);
+            }
+        }
+        (at, None, way)
+    }
+}
+
+/// What was read so far and what the person said, to hold a block against,
+/// and what has to be told to whoever puts it up.
+pub struct Evidence<'a> {
+    pub sources: &'a [Source],
+    pub words: &'a str,
+    notes: RefCell<Vec<String>>,
+}
+
+impl<'a> Evidence<'a> {
+    pub fn new(sources: &'a [Source], words: &'a str) -> Self {
+        Self {
+            sources,
+            words,
+            notes: RefCell::default(),
+        }
+    }
+
+    fn page(&self, n: Citation) -> Option<&Source> {
+        self.sources.get(usize::from(n).checked_sub(1)?)
+    }
+
+    fn note(&self, note: String) {
+        let mut notes = self.notes.borrow_mut();
+        if notes.len() < 12 && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
+    pub fn notes(self) -> Vec<String> {
+        self.notes.into_inner()
+    }
+}
