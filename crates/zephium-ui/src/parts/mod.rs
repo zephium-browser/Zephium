@@ -16,6 +16,7 @@ mod dial;
 pub mod field;
 mod find;
 mod flyout;
+pub mod folder;
 pub mod found;
 pub mod ground;
 mod halt;

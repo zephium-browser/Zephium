@@ -12,9 +12,9 @@ use gpui::{
 
 use super::place::apart;
 use super::{Handler, Held, Pointer, Touch, Typed as _};
-use crate::material::{edge_layer, focus_ring, Edge, Lit as _, Reach, Relief};
-use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, radius, size, space, text, ActiveLook as _, Depth, Look, Mode};
+use crate::material::{edge_layer, focus_ring, Lit as _, Reach, Relief};
+
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
 /// The least width of one.
 fn least() -> Pixels {
@@ -43,14 +43,11 @@ pub fn line(wide: Pixels, said: usize) -> Div {
 }
 
 /// What stands on a tile.
-pub enum Shown {
-    Page {
-        picture: Option<Arc<RenderImage>>,
-        /// Its site's icon, for as long as there is no picture.
-        icon: Option<Arc<RenderImage>>,
-        name: SharedString,
-    },
-    Folder(Vec<Option<Arc<RenderImage>>>),
+pub struct Shown {
+    pub picture: Option<Arc<RenderImage>>,
+    /// Its site's icon, for as long as there is no picture.
+    pub icon: Option<Arc<RenderImage>>,
+    pub name: SharedString,
 }
 
 #[derive(IntoElement)]
@@ -191,62 +188,9 @@ impl RenderOnce for Tile {
         } else {
             warm.edge(level, lit, lit)
         };
-        let folder = matches!(self.shown, Shown::Folder(_));
-        let middle = || div().size_full().flex().items_center().justify_center();
-        let shown = match self.shown {
-            Shown::Page {
-                picture: Some(picture),
-                ..
-            } => fill(picture, round).into_any_element(),
-            Shown::Page { icon, name, .. } => stand_in(icon, &name, (round, px(0.)), &look),
-            Shown::Folder(inside) if inside.is_empty() => middle()
-                .child(
-                    Glyph::new(Sign::Folder)
-                        .size(size::icon_l())
-                        .color(look.ink.tertiary),
-                )
-                .into_any_element(),
-            // The first as large as the others together, on one ground.
-            Shown::Folder(inside) => {
-                // Two share the height, and one has it alone.
-                let count = inside.len();
-                let mut inside = inside.into_iter();
-                // Each is told its size: a picture's own never counts.
-                let mut place = |wide: Pixels, high: Pixels, round: Pixels| {
-                    let picture = inside.next();
-                    let light = look.mode == Mode::Light && matches!(picture, Some(Some(_)));
-                    let place = div().flex_none().w(wide).h(high).rounded(round);
-                    place
-                        .relative()
-                        .when(picture.is_some(), |el| el.bg(look.fill.quiet))
-                        .children(picture.flatten().map(|p| {
-                            let seen = img(p).w(wide).h(high).aspect_ratio(wide / high);
-                            seen.object_fit(gpui::ObjectFit::Cover).rounded(round)
-                        }))
-                        // A white page would have no edge on a light card.
-                        .when(light, |el| {
-                            let edge = Edge::closed(look.ink.primary.opacity(0.08), line::edge());
-                            el.child(edge_layer(round, edge))
-                        })
-                };
-                let (gap, all) = (space::s4(), self.wide - space::s8() * 2.);
-                let low = picture_height(self.wide) * 0.33;
-                let high = picture_height(self.wide) - space::s8() * 2. - gap - low;
-                let half = if count > 2 { (all - gap) / 2. } else { all };
-                let high = if count > 1 { high } else { high + gap + low };
-                let first = place(all, high, radius::row());
-                let rest = (1..count.min(3)).map(|_| place(half, low, radius::mark()));
-                let rest = div().flex().gap(gap).children(rest.collect::<Vec<_>>());
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap(space::s4())
-                    .p(space::s8())
-                    .child(first)
-                    .child(rest)
-                    .into_any_element()
-            }
+        let shown = match self.shown.picture {
+            Some(picture) => fill(picture, round).into_any_element(),
+            None => stand_in(self.shown.icon, &self.shown.name, (round, px(0.)), &look),
         };
         let name = match self.editor {
             Some(editor) => div().flex_1().min_w_0().child(editor),
@@ -268,10 +212,7 @@ impl RenderOnce for Tile {
                     .w_full()
                     .h(picture_height(self.wide))
                     .rounded(round)
-                    .map(|el| match folder {
-                        true => el.bg(look.tone.raised).shadow(look.shadow(Depth::Control)),
-                        false => el.bg(look.fill.quiet),
-                    })
+                    .bg(look.fill.quiet)
                     .child(shown)
                     .child(edge_layer(round, edge))
                     .when(self.ring, |el| el.child(focus_ring(round, &look)))
