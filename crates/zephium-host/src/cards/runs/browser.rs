@@ -789,7 +789,8 @@ impl w::Host for Host {
             matches!(is, Is::Front | Is::Card(..) | Is::Page(_))
         });
         for page in pages.collect::<Vec<_>>() {
-            shown.push(self.look_into(key, &hands, page).await?);
+            let read = self.look_into(key, &hands, page.clone()).await;
+            shown.push(read.unwrap_or_else(|_| super::hands::unread(page, true)));
         }
         shown.extend(hands.look(key, look).await?);
         Ok(shown)

@@ -3,6 +3,7 @@
 //! future on cancellation. Only the folded representation is for storage.
 mod added;
 pub mod answers;
+pub use answers::only_page_shows;
 pub mod calculation;
 mod contract;
 mod field;
@@ -28,6 +29,7 @@ mod sheet;
 mod source;
 mod spread;
 mod subject;
+mod tongue;
 mod watching;
 mod words;
 pub use watching::*;

@@ -315,6 +315,24 @@ impl Shell {
         map.unanswered.is_some() && map.waits.as_ref().is_some_and(|(card, _)| *card == page)
     }
 
+    /// As if the engine wanted something from them on this page.
+    #[cfg(test)]
+    pub(in crate::shell) fn wait_on(
+        &mut self,
+        page: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let url = self.page_url(page).unwrap_or_default();
+        self.connected.map.asker = zephium_core::time::normalize_site(&url);
+        self.connected.map.unanswered = Some(SearchAsked {
+            depth: zephium_search::Depth::Engine,
+            query: "rust language".into(),
+            mode: search::Mode::Everything,
+        });
+        self.wait_for_answer(page, window, cx);
+    }
+
     /// Whether the engine still wants its answer on this address. They may
     /// have gone somewhere else in the same page.
     pub(in crate::shell) fn asks_first(&self, address: &str) -> bool {
@@ -672,6 +690,7 @@ impl Shell {
     pub(in crate::shell) fn read_spread(&mut self, e: &search::Spread, cx: &mut Context<Self>) {
         let kind = match e.of {
             zephium_search::form::Grow::Videos => zephium_search::Kind::Video,
+            zephium_search::form::Grow::News => zephium_search::Kind::News,
             _ => zephium_search::Kind::Image,
         };
         let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);

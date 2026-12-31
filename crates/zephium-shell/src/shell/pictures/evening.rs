@@ -134,7 +134,7 @@ fn six(s: &mut Shell) {
 }
 
 /// A day of somebody who never gave anything away.
-fn nobody(s: &mut Shell) {
+pub(super) fn nobody(s: &mut Shell) {
     s.work.pretend = Some(Pretend {
         pictures: Default::default(),
         now: moment(s, 0, 9, 40),

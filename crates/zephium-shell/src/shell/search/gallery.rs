@@ -17,10 +17,12 @@ use gpui::{
 use url::Url;
 use zephium_canvas::model::search::{next, wall, Way, PAD};
 use zephium_canvas::{clock, settle};
+use zephium_core::search::SearchEngine;
+use zephium_host::cards::runs::regional;
 use zephium_search::form::Grow;
-use zephium_search::Piece;
+use zephium_search::{Page, Piece};
 use zephium_ui::parts::found::{
-    say, ClipCard, Pane, Press, Scale, Shelf, Shot, Still, WallButton, WallName, WallTold,
+    say, ClipCard, Line, Pane, Press, Scale, Shelf, Shot, Still, WallButton, WallName, WallTold,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, text};
@@ -29,6 +31,9 @@ use zephium_ui::tokens::{radius, text};
 const OVER: f32 = 12.;
 /// Between films, across and down.
 const FILMS: (f32, f32) = (24., 14.);
+/// How wide a column of what is told is at least, and between its rows.
+const TOLD: f32 = 300.;
+const ROWS: f32 = 6.;
 /// The side a picture is read at in the wall, and looked at large.
 const SMALL: u32 = 480;
 const WHOLE: u32 = 1800;
@@ -209,6 +214,10 @@ pub(super) struct Gallery {
     /// Since when those from this one on are there.
     new: (usize, Turn),
     came: Came,
+    /// Since when it says that the rest did not come.
+    says: Turn,
+    /// Each is told by its words, with a small picture beside them at most.
+    told: bool,
     message_focused: bool,
     /// What was read while it was still on its way.
     waits: Option<(Vec<Piece>, Arc<Subject>)>,
@@ -239,8 +248,9 @@ pub(super) struct Gallery {
 }
 
 impl Gallery {
+    /// Each is shown by a still and the words under it, as a film is.
     fn is_films(&self) -> bool {
-        self.of == Grow::Videos
+        self.of != Grow::Images && !self.told
     }
 
     /// The picture of a piece at its place, scrolled as it is.
@@ -279,7 +289,7 @@ impl Gallery {
     fn moves(&self) -> bool {
         let large = self.large.iter();
         let mut large = large.flat_map(|l| [Some(l.turn), l.was.map(|(.., turn)| turn)]);
-        [self.here, self.way, self.covered, self.new.1]
+        [self.here, self.way, self.covered, self.new.1, self.says]
             .iter()
             .any(Turn::moves)
             || large.any(|turn| turn.is_some_and(|turn| turn.moves()))
@@ -370,6 +380,16 @@ fn merge(there: &mut Vec<Piece>, more: Vec<Piece>) {
             None => there.push(new),
         }
     }
+    // A paper has the same mark wherever it is named.
+    let clips = there.iter().filter_map(|piece| piece.clip.as_ref());
+    let known = clips.filter_map(|clip| Some((clip.site.clone(), clip.icon.clone()?)));
+    let known: HashMap<String, Url> = known.collect();
+    let bare = there.iter_mut().filter_map(|piece| piece.clip.as_mut());
+    for clip in bare.filter(|clip| clip.icon.is_none()) {
+        if let Some(mark) = known.get(&clip.site) {
+            Arc::make_mut(clip).icon = Some(mark.clone());
+        }
+    }
 }
 
 fn takes(this: &SearchLayer, cx: &App) -> Duration {
@@ -383,10 +403,46 @@ impl SearchLayer {
     /// Whether all there is of a branch can be shown beside it.
     pub(super) fn may_grow(&self, of: Grow) -> bool {
         let reader = self.reads.reader.as_ref();
-        matches!(of, Grow::Images | Grow::Videos)
-            && self.has_room()
-            && reader.is_some_and(|reader| reader.has_films())
-            && self.subject().is_some_and(|s| s.engine().is_some())
+        let engine = self.subject().and_then(|s| s.engine());
+        let is_asked = match of {
+            Grow::Images | Grow::Videos => engine.is_some(),
+            // Only one of them has a page of news that can be read.
+            Grow::News => engine == Some(SearchEngine::Google),
+            // All of those came with the search, and none is asked for.
+            Grow::Places | Grow::Shops => return self.has_room(),
+        };
+        self.has_room() && reader.is_some_and(|reader| reader.has_films()) && is_asked
+    }
+
+    /// The walls there are here, by whose names one goes from one to the next.
+    pub(super) fn walls_of(&self) -> Vec<Grow> {
+        let formed = self.laid.form.as_ref();
+        let branches = || formed.iter().flat_map(|formed| &formed.form.branches);
+        let is_there = |of: Grow| {
+            matches!(of, Grow::Images | Grow::Videos)
+                || self.has_grown(Some(of))
+                || branches().any(|branch| branch.grows == Some(of))
+        };
+        let all = Grow::ALL.into_iter();
+        all.filter(|of| is_there(*of) && self.may_grow(*of))
+            .collect()
+    }
+
+    /// What was found of it with the search.
+    fn found_of(sheet: &Sheet, of: Grow) -> Vec<Piece> {
+        let stories = || sheet.pages.iter().filter(|page| page.is_story);
+        let told = |page: &Page| {
+            let mut page = page.clone();
+            page.price = page.price.as_deref().map(regional);
+            Piece::of_page(&page)
+        };
+        match of {
+            Grow::Images => sheet.shots.iter().map(Piece::of_shot).collect(),
+            Grow::Videos => sheet.clips.iter().map(Piece::of_clip).collect(),
+            Grow::News => stories().map(Piece::of_page).collect(),
+            Grow::Places => sheet.nearby.iter().map(told).collect(),
+            Grow::Shops => sheet.wares.iter().map(told).collect(),
+        }
     }
 
     /// Something can stand beside the search.
@@ -463,13 +519,18 @@ impl SearchLayer {
             return;
         };
         let branch = self.in_branch(of);
-        let mut pieces: Vec<Piece> = match of {
-            Grow::Videos => (sheet.clips.iter().map(Piece::of_clip)).collect(),
-            _ => sheet.shots.iter().map(Piece::of_shot).collect(),
-        };
+        let mut pieces = Self::found_of(&sheet, of);
         pieces.retain(|piece| !self.is_gap(piece));
         let place = |piece: &Piece| branch.iter().position(|(id, _)| *id == piece.id);
         pieces.sort_by_key(|piece| place(piece).unwrap_or(usize::MAX));
+        // News are read, and a wall of things of which many have no picture
+        // would be one of empty places.
+        let bare = pieces.iter().filter(|piece| piece.picture.is_none());
+        let told = match of {
+            Grow::Images | Grow::Videos => false,
+            Grow::News => true,
+            Grow::Places | Grow::Shops => 4 * bare.count() > pieces.len(),
+        };
         let from = pieces.iter().enumerate();
         let from = from.filter_map(|(i, piece)| Some((i, branch[place(piece)?].1)));
         let from: HashMap<usize, Rect> = from.collect();
@@ -479,7 +540,7 @@ impl SearchLayer {
         self.walls.tickets += 1;
         let ticket = self.walls.tickets;
         let known = self.known_wall(of);
-        let is_known = known.is_some();
+        let is_known = known.is_some() || matches!(of, Grow::Places | Grow::Shops);
         let subject_of_wall = known.map(|(more, subject)| {
             merge(&mut pieces, more);
             subject
@@ -490,6 +551,8 @@ impl SearchLayer {
             new: (from.len(), here),
             pieces,
             came: if is_known { Came::Whole } else { Came::Asked },
+            says: Turn::still(0.),
+            told,
             message_focused: false,
             waits: None,
             subject: subject_of_wall,
@@ -581,8 +644,12 @@ impl SearchLayer {
             cfg!(windows) && matches!(came, Err(Error::Wall(zephium_search::Wall::Consent)));
         let Some((pieces, found)) = came.ok().filter(|(pieces, _)| !pieces.is_empty()) else {
             gallery.came = if consent { Came::Consent } else { Came::Not };
-            gallery.new = (gallery.pieces.len(), Turn::still(0.));
-            gallery.new.1.turn(1., takes);
+            // What is there still comes in, and then it says so.
+            gallery.says = Turn {
+                at: clock::now() + gallery.here.left(),
+                ..Turn::still(0.)
+            };
+            (gallery.says.to, gallery.says.takes) = (1., takes);
             return cx.notify();
         };
         let of = gallery.of;
@@ -671,9 +738,10 @@ impl SearchLayer {
                 .iter()
                 .map(|piece| self.shape_of_piece(piece));
             gallery.shapes = shapes.collect();
-            (gallery.places, gallery.high) = match gallery.is_films() {
-                true => self.lay_films(&gallery.pieces, at.size.x, cx),
-                false => wall::pictures(&gallery.shapes, at.size.x),
+            (gallery.places, gallery.high) = match (gallery.told, gallery.is_films()) {
+                (true, _) => self.lay_lines(&gallery.pieces, at.size.x, cx),
+                (_, true) => self.lay_films(&gallery.pieces, at.size.x, cx),
+                _ => wall::pictures(&gallery.shapes, at.size.x),
             };
         }
         gallery.scroll_to(gallery.scroll);
@@ -713,6 +781,55 @@ impl SearchLayer {
             y += high + FILMS.1 - 8.;
         }
         (out, y)
+    }
+
+    /// In lines of a good length, and beside each other where there is room.
+    fn lay_lines(&self, pieces: &[Piece], wide: f32, cx: &App) -> (Vec<Rect>, f32) {
+        let across = if wide >= 2. * TOLD + FILMS.0 { 2 } else { 1 };
+        let each = ((wide - FILMS.0 * (across - 1) as f32) / across as f32).floor();
+        let each = each.min(2. * TOLD);
+        let mut out = Vec::with_capacity(pieces.len());
+        let mut y = 0.;
+        for row in pieces.chunks(across) {
+            let mut most = 0_f32;
+            for (i, piece) in row.iter().enumerate() {
+                let still = match piece.picture {
+                    Some(_) => Still::Coming,
+                    None => Still::None,
+                };
+                let line = self.line_of(piece, still, Shelf::default(), Scale(1.));
+                let high = line.map_or(0., |line| Line { wide: each, ..line }.height(cx));
+                let x = (each + FILMS.0) * i as f32;
+                out.push(Rect::new(x - PAD, y, each + 2. * PAD, high));
+                most = most.max(high);
+            }
+            y += most + ROWS;
+        }
+        (out, y)
+    }
+
+    /// One that is told by its words, as in its branch: whose they are and
+    /// since when, or what it costs and how it is rated.
+    fn line_of(&self, piece: &Piece, still: Still, shelf: Shelf, scale: Scale) -> Option<Line> {
+        let clip = piece.clip.as_ref()?;
+        let by = [Some(&clip.site), Some(&clip.by), clip.when.as_ref()];
+        let by = by.into_iter().flatten().filter(|words| !words.is_empty());
+        Some(Line {
+            title: clip.title.clone().into(),
+            by: by.map(|words| words.clone().into()).collect(),
+            icon: self.place_icon(&clip.site, &clip.url, clip.icon.as_ref()),
+            site: clip.site.clone().into(),
+            sign: None,
+            end: SharedString::default(),
+            picture: still,
+            most: 2,
+            wide: 0.,
+            shelf: Shelf {
+                open: false,
+                ..shelf
+            },
+            scale,
+        })
     }
 
     fn film(&self, piece: &Piece, still: Still, shelf: Shelf, scale: Scale) -> Option<ClipCard> {
@@ -1163,7 +1280,8 @@ impl SearchLayer {
                 true => {
                     self.draw_wall(&folds, sight, out, cx);
                     if !is_open {
-                        self.draw_names(&folds, folds.here.value(), sight, out, cx);
+                        let seen = fades(folds.here.value()).1;
+                        self.draw_names(&folds, seen, sight, out, cx);
                     }
                     self.walls.folds = Some(folds);
                 }
@@ -1183,7 +1301,7 @@ impl SearchLayer {
             let seen = match self.walls.folds.is_some() {
                 // The names stay when the other one is pressed.
                 true => bare,
-                false => bare * gallery.here.value(),
+                false => bare * fades(gallery.here.value()).1,
             };
             self.draw_names(&gallery, seen, sight, out, cx);
             self.walls.open = Some(gallery);
@@ -1256,7 +1374,8 @@ impl SearchLayer {
         let shown = bare
             * match gallery.closes() {
                 true => fades(1. - here).0,
-                false => 1.,
+                // What stood there goes first.
+                false => fades(here).1,
             };
         let large = gallery.large.as_ref();
         let grown = large.map_or(0., |large| large.turn.value());
@@ -1345,13 +1464,22 @@ impl SearchLayer {
             let at = sight.at(self.world(at));
             let at = at.translated(Point::default() - frame.origin);
             let title: SharedString = piece.title.clone().into();
-            let face = match self.film(piece, still.clone(), shelf, scale) {
-                Some(mut card) => {
+            let told = gallery
+                .told
+                .then(|| self.line_of(piece, still.clone(), shelf, scale));
+            let film = self.film(piece, still.clone(), shelf, scale);
+            let face = match (told.flatten(), film) {
+                (Some(mut row), _) => {
+                    row.wide = place.size.x - 2. * PAD;
+                    row.icon = row.icon.map(|icon| self.icons.tune(icon, look.is_dark()));
+                    row.into_any_element()
+                }
+                (None, Some(mut card)) => {
                     card.wide = place.size.x - 2. * PAD;
                     card.icon = card.icon.map(|icon| self.icons.tune(icon, look.is_dark()));
                     card.into_any_element()
                 }
-                None => {
+                (None, None) => {
                     let leads = match piece.site.is_empty() {
                         true => title.clone(),
                         false => piece.site.clone().into(),
@@ -1379,7 +1507,9 @@ impl SearchLayer {
             };
             let tile = placed(div(), at).opacity(shown * around * come).child(face);
             let (spot, id) = (Spot::Piece(i), key(&piece.id));
-            let acts = shelf.over && sight.scale.0 > 0.7 && self.has_hold(spot, place);
+            // What can be done with it stands on its picture.
+            let acts = shelf.over && !gallery.told;
+            let acts = acts && sight.scale.0 > 0.7 && self.has_hold(spot, place);
             inside.push(match is_still {
                 true => self
                     .wire(tile, spot, id, title, cx)
@@ -1392,7 +1522,7 @@ impl SearchLayer {
             });
         }
         if gallery.came.has_message() && !gallery.here.moves() {
-            let seen = shown * around * gallery.new.1.value();
+            let seen = shown * around * gallery.says.value();
             inside.extend(self.not_whole(gallery, sight, frame, seen, cx));
         }
         let wall = placed(div(), frame)
@@ -1462,6 +1592,8 @@ impl SearchLayer {
             _ if consent => Self::CONSENT,
             (Grow::Videos, false) => "The other videos didn’t come.",
             (Grow::Videos, true) => "The videos didn’t come.",
+            (Grow::News, false) => "The other news didn’t come.",
+            (Grow::News, true) => "The news didn’t come.",
             (_, false) => "The other pictures didn’t come.",
             (_, true) => "The pictures didn’t come.",
         };
@@ -1659,7 +1791,7 @@ impl SearchLayer {
         let scale = sight.scale;
         let y = gallery.at.origin.y - OVER - WallName::HEIGHT;
         let mut x = gallery.at.origin.x - 10.;
-        for of in [Grow::Images, Grow::Videos] {
+        for of in self.walls_of() {
             let hold = Hold::Wall(of);
             let name = WallName {
                 name: of.name().into(),
@@ -1741,7 +1873,7 @@ impl SearchLayer {
     }
 
     /// Whether the rest of it came, once that is known.
-    #[cfg(feature = "check-app")]
+    #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn wall_came(&self) -> Option<bool> {
         let gallery = self.walls.open.as_ref()?;
         (gallery.came != Came::Asked).then_some(gallery.came == Came::Whole)

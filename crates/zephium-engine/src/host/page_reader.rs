@@ -19,8 +19,8 @@ use crate::page_reader::{
 };
 use crate::platform::imp::{schedule_content_policy_timeout, ContentPolicyTimeout};
 use crate::platform::page_recipe::{
-    mark_outcome, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome, MarkTarget,
-    PageRecipe, PickState, MAX_MARKS,
+    mark_outcome, mark_place, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome,
+    MarkTarget, PageRecipe, PickState, MAX_MARKS,
 };
 
 #[cfg(target_os = "macos")]
@@ -564,6 +564,20 @@ impl EngineHost {
                     Some(MarkOutcome::Marked | MarkOutcome::Scrolled)
                 ));
             }),
+        );
+    }
+
+    pub(crate) fn page_mark_place(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<[u32; 6]>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::mark_place(),
+            Box::new(move |answer| done(answer.as_deref().and_then(mark_place))),
         );
     }
 

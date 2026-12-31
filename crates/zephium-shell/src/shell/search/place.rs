@@ -400,6 +400,59 @@ pub(super) fn when_settled(part: f32) -> f32 {
     to
 }
 
+/// Those of these, each from where it was to where it stands now, that would go
+/// over others on their way. What goes the same way goes together, and the
+/// largest of it is what the eye follows.
+fn crossing(all: &[(u64, Rect, Rect)]) -> HashSet<u64> {
+    type Way<'a> = &'a (u64, Rect, Rect);
+    let mut together: HashMap<(i32, i32), Vec<Way>> = HashMap::new();
+    for one in all {
+        let by = one.2.origin - one.1.origin;
+        let by = (by.x.round() as i32, by.y.round() as i32);
+        together.entry(by).or_default().push(one);
+    }
+    let area = |of: &Vec<Way>| of.iter().map(|w| w.1.size.x * w.1.size.y).sum::<f32>();
+    let mut together: Vec<_> = together.into_iter().collect();
+    together.sort_by(|(a, x), (b, y)| area(y).total_cmp(&area(x)).then(a.cmp(b)));
+    let meet = |one: Way, other: Way| {
+        [0.2, 0.4, 0.6, 0.8].into_iter().any(|t| {
+            let at = |way: Way| Rect {
+                origin: way.1.origin.lerp(way.2.origin, t),
+                size: way.1.size.lerp(way.2.size, t),
+            };
+            // Lines that only touch do not hide each other.
+            at(one).expand(Point::new(-3., -3.)).overlaps(at(other))
+        })
+    };
+    let (mut stays, mut out): (Vec<Way>, _) = (Vec::new(), HashSet::new());
+    for (_, group) in together {
+        let crosses = |one: &Way| stays.iter().any(|other| meet(one, other));
+        match group.iter().any(crosses) {
+            true => out.extend(group.iter().map(|way| way.0)),
+            false => stays.extend(group),
+        }
+    }
+    out
+}
+
+#[test]
+fn what_would_go_over_others_fades_from_place_to_place() {
+    let row = |x: f32, y: f32| Rect::new(x, y, 200., 40.);
+    // Two rows trade their places, and a third goes on beside them.
+    let all = [
+        (1, row(0., 0.), row(0., 100.)),
+        (2, row(0., 100.), row(0., 0.)),
+        (3, row(300., 0.), row(300., 100.)),
+    ];
+    // The larger group stays on its way.
+    assert_eq!(crossing(&all), HashSet::from([2]));
+    let all = [
+        (1, row(0., 0.), row(0., 60.)),
+        (2, row(0., 60.), row(0., 120.)),
+    ];
+    assert!(crossing(&all).is_empty());
+}
+
 /// What is over the open search at the least.
 pub(super) const AIR: f32 = 24.;
 
@@ -1514,6 +1567,9 @@ impl SearchLayer {
         was.folds = folds;
         was.leaves.clear();
         was.comes.clear();
+        let both = new.iter().filter(|_| !folds);
+        let both = both.filter_map(|(id, one)| Some((*id, old.get(id)?.at, one.at)));
+        let crossing = crossing(&both.collect::<Vec<_>>());
         for (id, one) in &new {
             let Some(before) = old.get(id) else {
                 was.comes.insert(*id);
@@ -1522,6 +1578,8 @@ impl SearchLayer {
             let to = match folds && !(before.own && one.own) {
                 // A straight way there would lead over the thing.
                 true => None,
+                // Nor may it lead over what goes elsewhere.
+                false if crossing.contains(id) => None,
                 false if before.face == one.face => continue,
                 false => Some(one.at),
             };

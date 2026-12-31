@@ -1,8 +1,8 @@
 //! A note as one reads and writes it: its lines, one under the other.
 
 use gpui::{
-    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Focusable as _,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _,
 };
 use words::{Face, Kind};
@@ -77,13 +77,19 @@ pub(crate) trait Draws: Desk {
         let lines = gpui::list(
             self.note().list()?,
             cx.processor(move |s, i, w, cx| {
+                let line = s.book_row(i, w, cx);
+                let bar = s.bar_over(i, w, cx);
+                let named = i == 0 && s.note().begins_with_name();
+                let facts = named.then(|| s.under_name(gpui::Pixels::ZERO, cx));
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .px(side)
-                    .child(s.book_row(i, w, cx))
+                    .children(bar)
+                    .child(line)
+                    .children(facts.flatten())
                     .children(s.under_note(i, cx))
                     .into_any_element()
             }),
@@ -91,18 +97,56 @@ pub(crate) trait Draws: Desk {
         Some(lines.size_full().pt(self.room_above()).into_any_element())
     }
 
+    /// What can be done with words that are marked over several lines stands
+    /// above the first of them.
+    fn bar_over(&self, row: usize, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let d = self.note().doc.as_ref()?;
+        let first = d.anchor?.row;
+        if first != row || first >= d.row || d.press.is_some() {
+            return None;
+        }
+        let (field, _) = d.input.as_ref()?;
+        if !field.focus_handle(cx).is_focused(w) {
+            return None;
+        }
+        let bar = gpui::deferred(
+            gpui::anchored()
+                .anchor(gpui::Anchor::BottomLeft)
+                .snap_to_window_with_margin(space::s8())
+                .child(self.word_bar(d.row, cx)),
+        );
+        // It takes no room of the line.
+        let bar = div()
+            .w_full()
+            .max_w(note_width())
+            .h_0()
+            .child(bar.with_priority(1));
+        Some(bar.into_any_element())
+    }
+
     /// The room under the last line, where a press goes on writing.
     fn under_note(&self, row: usize, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.note().doc.as_ref()?;
         (row + 1 == d.body.lines_len()).then(|| {
-            div()
+            let room = div()
                 .id("under-note")
                 .w_full()
                 .max_w(note_width())
-                .h(self.room_below())
                 .cursor_text()
-                .on_click(cx.listener(move |s, _, w, cx| s.write_on(w, cx)))
-                .into_any_element()
+                .on_click(cx.listener(move |s, _, w, cx| s.write_on(w, cx)));
+            match self.under_all(cx) {
+                // Some of the room goes on over what stands under it.
+                Some(under) => div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(room.h(space::s32()))
+                    .child(under)
+                    .pb(self.room_below() / 2.)
+                    .into_any_element(),
+                None => room.h(self.room_below()).into_any_element(),
+            }
         })
     }
 
@@ -145,13 +189,28 @@ pub(crate) trait Draws: Desk {
                 .and_then(|s| s.split_once("](data:image/"))
                 .and_then(|(_, s)| s.split_once(";base64,"))
         {
-            let mut slot = div().w_full().h(size::menu_wide());
+            // It lies in the note as wide as the words, in its own shape.
+            let shape = d.images.get(&row).and_then(|pic| pic.image.as_deref());
+            let shape = shape.map_or(1.6, crate::media::aspect).max(1.);
+            let mut slot = div()
+                .id(("picture", row))
+                .relative()
+                .w_full()
+                .max_w(note_width())
+                .my(space::s8())
+                .rounded(radius::row())
+                .overflow_hidden()
+                .bg(look.fill.quiet);
+            slot.style().aspect_ratio = Some(shape);
             if let Some(pic) = d.images.get(&row) {
                 if let Some(img) = pic.image.clone() {
                     slot = slot.child(
                         gpui::img(img)
+                            .absolute()
+                            .inset_0()
                             .size_full()
-                            .object_fit(gpui::ObjectFit::Contain),
+                            .rounded(radius::row())
+                            .object_fit(gpui::ObjectFit::Cover),
                     );
                 }
             } else if let Some(d) = &mut self.note_mut().doc {
@@ -176,6 +235,10 @@ pub(crate) trait Draws: Desk {
                             .and_then(|d| d.images.get_mut(&row))
                         {
                             pic.image = image;
+                        }
+                        // It has its own shape now, and so has its line.
+                        if let Some(d) = &s.note().doc {
+                            d.list.remeasure();
                             cx.notify()
                         }
                     });
@@ -198,6 +261,17 @@ pub(crate) trait Draws: Desk {
                 .w_full()
                 .max_w(note_width())
                 .child(self.page_in_note(row, &url, card, cx))
+                .into_any_element();
+        }
+        if !code
+            && !(d.row == row && d.input.is_some())
+            && let Some(id) = belongs::lone_task(&source)
+            && let Some(task) = self.draw_task(row, id, &source, cx)
+        {
+            return div()
+                .w_full()
+                .max_w(note_width())
+                .child(task)
                 .into_any_element();
         }
         let active = d.row == row && d.input.is_some();
@@ -864,9 +938,24 @@ pub(crate) trait Draws: Desk {
         let Some((left, top, below)) = at else {
             return line.into_any_element();
         };
-        // It never lies on the words that are marked under it.
-        let up = d.anchor.is_some_and(|anchor| anchor.row > row);
-        let over = |el: AnyElement| {
+        // What can be done with marked words stands above the first of them,
+        // so all of them are seen.
+        // Words left alone show no mark, and have none of it over them.
+        let marked = field.focus_handle(cx).is_focused(w)
+            && (!input.selected_range().is_empty() || d.anchor.is_some());
+        let up = d.linking.is_some() || marked;
+        let first = {
+            let start = input.selected_range().start;
+            let first = input.range_to_bounds(&(start..start));
+            first
+                .map(|b| b.top() - space::s4())
+                .filter(|_| d.anchor.is_none())
+        };
+        let top = first.unwrap_or(top).min(top);
+        // Nor does it leave the lines it belongs to.
+        let edge = input.input_bounds().right();
+        let over = |wide: gpui::Pixels, el: AnyElement| {
+            let left = left.min(edge - wide).max(input.input_bounds().left());
             gpui::deferred(
                 gpui::anchored()
                     .anchor(if up {
@@ -880,9 +969,19 @@ pub(crate) trait Draws: Desk {
             )
             .with_priority(1)
         };
-        let marked = !input.selected_range().is_empty() || d.anchor.is_some();
+        // Over several lines it stands at the first, see `note_lines`.
+        if d.anchor.is_some_and(|anchor| anchor.row < row) {
+            return line.into_any_element();
+        }
         if d.linking.is_some() || marked && d.press.is_none() {
-            return line.child(over(self.word_bar(row, cx))).into_any_element();
+            let wide = if d.linking.is_some() {
+                size::menu_wide() + size::control_l()
+            } else {
+                size::control_s() * 8. + space::s4()
+            };
+            return line
+                .child(over(wide, self.word_bar(row, cx)))
+                .into_any_element();
         }
         let Some((mention, items)) = self.note_offers(cx) else {
             return line.into_any_element();
@@ -926,6 +1025,7 @@ pub(crate) trait Draws: Desk {
             );
         }
         line.child(over(
+            wide + space::s8(),
             popped(Depth::Overlay, cx).child(choices).into_any_element(),
         ))
         .into_any_element()
@@ -1089,7 +1189,12 @@ pub(crate) trait Draws: Desk {
             watched,
         } = self.known(url, card);
         let title = title.unwrap_or_else(|| site.clone());
-        let high = size::table_row() + space::s16();
+        let bare = picture.is_none();
+        let high = if bare {
+            size::table_row() + space::s4()
+        } else {
+            size::table_row() + space::s16()
+        };
         let front: AnyElement = match picture {
             Some(picture) => gpui::img(picture)
                 .w(high * 1.25)
@@ -1102,8 +1207,7 @@ pub(crate) trait Draws: Desk {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .w(high)
-                .h(high)
+                .pl(space::s12())
                 .child(page_mark(icon.clone(), &site, size::icon_l(), cx))
                 .into_any_element(),
         };
@@ -1148,7 +1252,9 @@ pub(crate) trait Draws: Desk {
                             .gap(space::s6())
                             .step(text::small())
                             .text_color(look.ink.tertiary)
-                            .child(page_mark(icon, &site, size::ring_m(), cx))
+                            .when(!bare, |el| {
+                                el.child(page_mark(icon, &site, size::ring_m(), cx))
+                            })
                             .child(div().min_w_0().one_line().child(site)),
                     ),
             )

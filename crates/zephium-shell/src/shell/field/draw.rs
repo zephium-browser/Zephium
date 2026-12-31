@@ -18,17 +18,19 @@ use zephium_ui::parts::{
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
 
+use super::room::{beside_who, Line};
 use super::{card_sign, Pick, Row, Target};
 use crate::model::CardKind;
 use crate::shell::actions::TurnField;
 use crate::shell::island::Voice;
+use crate::shell::page::Kept;
 use crate::shell::search::Mode;
 use crate::shell::{creature, view, Place, Shell};
 
-const HINT: &str = "Search, open or ask";
+pub(super) const HINT: &str = "Search, open or ask";
 /// Where nobody is asked here: in a private window, and beside the open chat.
-const OPEN_HINT: &str = "Search or open";
-const ASK_HINT: &str = "Ask or hand over anything";
+pub(super) const OPEN_HINT: &str = "Search or open";
+pub(super) const ASK_HINT: &str = "Ask or hand over anything";
 const OFFLINE: &str = "The last search couldn’t connect. Check your connection.";
 const GOES_ON: &str = "Your search goes on once you answer";
 
@@ -52,6 +54,10 @@ pub(in crate::shell) struct Drawn {
     pub outline: AnyElement,
     pub field: AnyElement,
     pub covers: Bounds<Pixels>,
+    /// Where its line lies once it is closed.
+    pub closed: Bounds<Pixels>,
+    /// The card under it, and how far that has come.
+    pub card: Option<(Bounds<Pixels>, f32)>,
 }
 
 /// The card under the field on its way: how much of it is seen, and where it
@@ -139,29 +145,18 @@ impl Shell {
             beside,
             corners: self.cut_corners(),
             right_control: self.field_control(),
+            ends: Some(self.field_ends()),
             over,
         };
         let settled = Hang { open: 1., ..hang };
+        let closed = Hang { open: 0., ..hang }.bounds();
         let typed = !self.field.text(cx).is_empty();
         let writing = Writing {
             input: self.field.input.clone(),
             typed,
-            hint: self.hint(),
+            hint: self.hint_in(self.hint(), settled.bounds().size.width, cx),
         };
-        let (rest, end) = self.rest(over_page, cx);
-        let extensions = self.extension_buttons(hang.bounds(), cx);
-        let end = match (extensions, end) {
-            (Some(mark), end) => Some(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .child(mark)
-                    .children(end)
-                    .into_any_element(),
-            ),
-            (None, end) => end,
-        };
+        let (rest, end) = self.rest(over_page, closed, cx);
         let mut field = Field::new(hang, rest, writing)
             .closing(!opens && open > 0.)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
@@ -186,6 +181,7 @@ impl Shell {
 
         let (below, below_moves) = self.under_line(settled, open, now, cx);
         moving |= below_moves;
+        let card = below.as_ref().map(|b| (b.at, b.shown));
         let under = below.map(|b| {
             let sheet = under(b.at, b.shown, b.content, window, cx);
             movement::pointer_when(self.field.under.heads_open(), sheet)
@@ -227,6 +223,8 @@ impl Shell {
                 .child(field)
                 .into_any_element(),
             covers,
+            closed,
+            card,
         }
     }
 
@@ -383,7 +381,11 @@ impl Shell {
             return (None, moving);
         }
         let at = place(&hang, Pixels::ZERO);
-        let room = hang.well.bottom() - at.top() - space::s32();
+        // It never lies over the canvas's tools.
+        let tools = self.island_bounds.filter(|_| self.place == Place::Canvas);
+        let foot = hang.well.bottom() - space::s32();
+        let foot = tools.map_or(foot, |at| foot.min(at.top() - space::s12()));
+        let room = foot - at.top();
         let (content, high) = self.under_parts(self.field.shows, at.size.width, room, cx);
         // On its way out it keeps the size it had.
         if shows != Shows::Nothing {
@@ -442,7 +444,7 @@ impl Shell {
             high += size::control_l();
         }
         if self.glancing(cx) && high + Glances::height() <= room {
-            parts.push(self.glance_strip(cx));
+            parts.push(self.glance_strip(wide, cx));
             high += Glances::height();
             if !self.field.rows.is_empty() {
                 parts.push(div().flex_none().h(space::s4()).into_any_element());
@@ -454,7 +456,7 @@ impl Shell {
             .floor()
             .max(1.) as usize;
         if !self.field.rows.is_empty() {
-            let (found, rows) = self.found(fits.min(ROWS), cx);
+            let (found, rows) = self.found(fits.min(ROWS), wide, cx);
             parts.push(found.into_any_element());
             high += rows;
         }
@@ -482,9 +484,28 @@ impl Shell {
     }
 
     /// What the line says while nobody types in it, and what it offers.
-    fn rest(&mut self, over_page: bool, cx: &mut Context<Self>) -> (Rest, Option<AnyElement>) {
-        if let Some(rest) = over_page.then(|| self.open_card_line()).flatten() {
-            return (rest, self.page_end(cx));
+    fn rest(
+        &mut self,
+        over_page: bool,
+        at: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> (Rest, Option<AnyElement>) {
+        let wide = at.size.width;
+        if let Some(line) = over_page.then(|| self.open_card_line()).flatten() {
+            let few = usize::from(wide >= size::field_narrow()) + 1;
+            for kept in [Kept::All, Kept::Main, Kept::Warning] {
+                let all = kept == Kept::All;
+                let marks = if all { self.extension_count(few) } else { 0 };
+                let own = size::control_s() * marks as f32 + self.page_end_wide(kept, cx);
+                let Some(rest) = line.fit(wide, own, kept == Kept::Warning, cx) else {
+                    continue;
+                };
+                let marks = all.then(|| self.extension_buttons(few, cx)).flatten();
+                let end = div().flex().flex_none().items_center();
+                let end = end.children(marks).children(self.page_end(kept, cx));
+                let end = (own > gpui::px(0.)).then(|| end.into_any_element());
+                return (rest, end);
+            }
         }
         let typed = self.field.text(cx);
         if typed.is_empty() {
@@ -496,7 +517,8 @@ impl Shell {
                 hint: true,
                 keys: Some(self.shortcut("url.focus")),
             };
-            return (rest, None);
+            let line = Line::of(rest.clone());
+            return (line.fit(wide, gpui::px(0.), true, cx).unwrap_or(rest), None);
         }
         let clear = Button::icon("field-clear", Sign::Close, "Clear")
             .size(ButtonSize::Small)
@@ -519,7 +541,7 @@ impl Shell {
 
     /// The open card's mark and address: the site, and the rest of it while
     /// the pointer is here.
-    fn open_card_line(&self) -> Option<Rest> {
+    fn open_card_line(&self) -> Option<Line> {
         let id = self.shown_card()?;
         let card = self.card(id)?;
         let info = self.page_state(id);
@@ -552,14 +574,17 @@ impl Shell {
             }
             None => (card.title.clone(), None),
         };
-        let goes_on = waits.then(|| GOES_ON.to_owned());
-        Some(Rest {
+        let line = Line::of(Rest {
             lead,
             words: words.into(),
-            detail: goes_on.or(detail).map(SharedString::from),
+            detail: detail.map(SharedString::from),
             aside: page && !waits,
             hint: false,
             keys: None,
+        });
+        Some(match waits {
+            true => line.waits(GOES_ON),
+            false => line,
         })
     }
 
@@ -599,10 +624,20 @@ impl Shell {
         }
         let short = wide < size::field_narrow();
         let shell = cx.weak_entity();
+        // Their names give way to their signs, and what has no room beside
+        // them whole is left out.
+        let who = [("Search", Sign::Search), ("Agent", Sign::Agent)];
+        let (beside, named) = beside_who(wide, &who.map(|(name, _)| name), cx);
+        let button = size::control_m() + space::s4();
+        let has_left = beside >= button + space::s24();
         let who = Segmented::new(
             "who-answers",
             "Who answers",
-            vec![Segment::new("Search"), Segment::new("Agent")],
+            who.map(|(name, sign)| match named {
+                true => Segment::new(name),
+                false => Segment::icon(name, sign),
+            })
+            .to_vec(),
             usize::from(asks),
         )
         .bare()
@@ -611,8 +646,12 @@ impl Shell {
         });
         let piece = Piece::new().middle(who);
         if !asks {
-            let piece = piece.left(self.where_choice(short, cx));
-            return match self.extra_choice(short, cx) {
+            let piece = match has_left {
+                true => piece.left(self.where_choice(short, cx)),
+                false => piece,
+            };
+            let extra = has_left.then(|| self.extra_choice(short, cx)).flatten();
+            return match extra {
                 Some(extra) => piece.right(extra),
                 None => piece,
             };
@@ -632,14 +671,24 @@ impl Shell {
             this.field.focus(window, cx);
             this.toggle_voice(window, cx);
         }));
-        let mut piece = piece.left(self.model_choice(false, short, cx));
-        for along in self.along(short, cx) {
-            piece = piece.right(along);
+        let mut piece = piece;
+        if has_left {
+            piece = piece.left(self.model_choice(false, short, cx));
         }
-        if let Some(add) = self.attach_choice(cx) {
-            piece = piece.right(add);
+        let mut places = (beside / button).floor() as usize;
+        let add = self.attach_choice(cx).filter(|_| places >= 2);
+        places = places.saturating_sub(1 + usize::from(add.is_some()));
+        let along = self.along(short, cx);
+        let along = if short && along.len() > places {
+            Vec::new()
+        } else {
+            along
+        };
+        piece = along.into_iter().chain(add).fold(piece, Piece::right);
+        match beside >= size::control_m() {
+            true => piece.right(speak),
+            false => piece,
         }
-        piece.right(speak)
     }
 
     /// What Return does with the words, and what it costs.
@@ -667,7 +716,7 @@ impl Shell {
     }
 
     /// What was found, and how high it is: at most `many` rows of it.
-    fn found(&self, many: usize, cx: &mut Context<Self>) -> (Hits, Pixels) {
+    fn found(&self, many: usize, wide: Pixels, cx: &mut Context<Self>) -> (Hits, Pixels) {
         // Keep the keyboard target in view even with room for a single row.
         // Keep the page still when the pointer moves between visible rows.
         let first = self.field.highlight / many.max(1) * many;
@@ -724,7 +773,9 @@ impl Shell {
             } else if i == chosen {
                 Some(KeyHint("↩".into()).into_any_element())
             } else {
-                row.tag.clone().map(|tag| {
+                // Where there is less room its name goes before what it is.
+                let tag = row.tag.clone().filter(|_| wide >= size::field_least());
+                tag.map(|tag| {
                     div()
                         .step(text::small())
                         .text_color(look.ink.tertiary)

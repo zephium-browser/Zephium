@@ -130,6 +130,8 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .iter()
                     .all(|id| frame.attention.workflows.contains_key(id))
         }
+        // The talk may have moved on to another workspace since.
+        Ask::Run(RunAsk::Keep(said)) => said.scope.profile == c.scope.profile,
         Ask::Run(RunAsk::Answer(card, url, _)) => {
             c.bindings.pages.contains(card) && page_reader::public_target(url)
         }

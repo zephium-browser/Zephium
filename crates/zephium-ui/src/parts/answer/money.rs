@@ -42,6 +42,8 @@ const LEAST: f32 = 128.;
 /// From here on they stand side by side with their words in them.
 const ROOMY: f32 = 560.;
 const BAR: f32 = 10.;
+/// What says of a row which part of the bar is its own.
+const MARK: f32 = 8.;
 /// What a letter of its name takes.
 const LETTER: f32 = 6.4;
 /// Rows are read across, so they run no wider than this.
@@ -121,7 +123,8 @@ impl RenderOnce for Money {
         // Either each of them says that it is set aside, or one line for all.
         let all = shares.len() > 1 && shares.iter().all(|share| share.aside || share.left);
         let mut aside = shares.iter().zip(&wide).filter(|(share, _)| share.aside);
-        let each = !all && (!roomy || aside.all(|(share, wide)| share.fits(*wide)));
+        let each = !all && roomy && aside.all(|(share, wide)| share.fits(*wide));
+        let is_told = !each && shares.iter().any(|share| share.aside);
         let corner = s.of(if roomy { radius::row() } else { radius::mark() });
         let bar = shares.iter().zip(wide).enumerate().map(|(i, (share, w))| {
             let (ink, soft) = share.inks(&look);
@@ -136,10 +139,11 @@ impl RenderOnce for Money {
                 })
                 .rounded(corner)
                 .map(|el| match share.source.is_some() && !share.over {
-                    true => el.bg(if lit {
-                        look.fill.quiet_hover
-                    } else {
-                        look.fill.quiet
+                    true => el.bg(match (roomy, lit) {
+                        (true, true) => look.fill.quiet_hover,
+                        (true, false) => look.fill.quiet,
+                        (false, true) => look.ink.primary,
+                        (false, false) => look.ink.tertiary,
                     }),
                     false => el
                         .border(line::link())
@@ -176,23 +180,32 @@ impl RenderOnce for Money {
         let rows = (!roomy).then(|| {
             div().flex().flex_col().children(shares.iter().map(|share| {
                 let (ink, soft) = share.inks(&look);
-                let name = if each {
-                    share.called()
-                } else {
-                    share.name.clone()
-                };
-                let name = trace.words(name, text::body(), 1, soft, s);
+                let name = trace.words(share.name.clone(), text::body(), 2, soft, s);
                 let value = trace.words(share.value.clone(), text::label(), 1, ink, s);
+                // Marked as its part of the bar is.
+                let mark = div()
+                    .flex_none()
+                    .size(s.at(MARK))
+                    .mt(s.at((f32::from(text::body().line) - MARK) / 2.))
+                    .rounded_full()
+                    .map(|el| match share.source.is_some() && !share.over {
+                        true => el.bg(look.ink.tertiary),
+                        false => el
+                            .border(line::link())
+                            .border_dashed()
+                            .border_color(look.link),
+                    });
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .py(s.of(space::s4()))
-                    .gap(s.of(space::s12()))
+                    .gap(s.of(space::s8()))
+                    .child(mark)
                     .child(name.flex_1())
                     .child(value.flex_none().figures())
             }))
         });
-        let note = (!each).then(|| {
+        let note = is_told.then(|| {
             let said = match all {
                 true => "All of it is only set aside. No page has asked for it yet.",
                 false => "What is only outlined is set aside, no page asks it.",

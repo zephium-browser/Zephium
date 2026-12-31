@@ -393,6 +393,21 @@ impl Surfaces {
     ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
         link.note_picture(&self.main.as_ref()?.borrow(), id)
     }
+    pub fn show_line(
+        &self,
+        link: &Link,
+        id: CardId,
+        words: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        link.show_line(&self.main.as_ref()?.borrow(), id, words)
+    }
+    pub fn at_line(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<zephium_host::contract::AtLine>>> {
+        link.at_line(&self.main.as_ref()?.borrow(), id)
+    }
     pub fn task_selection(
         &self,
         link: &Link,
@@ -921,11 +936,18 @@ impl Surfaces {
             }
             self.frame.insert(id);
             let page = picture_div(live, self.pictures.get(&id));
-            // Give the picture the same blocking hitbox as a Windows page.
+            // It takes the pointer and the keyboard as a page of the system
+            // does: only once the window has let the press go.
             #[cfg(test)]
             let page = {
                 use gpui::InteractiveElement as _;
-                page.occlude().track_focus(&self.stand_ins[&id].0)
+                let keys = self.stand_ins[&id].0.clone();
+                let takes = div().absolute().inset_0().occlude();
+                page.track_focus(&keys).child(
+                    takes.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        keys.focus(window, cx)
+                    }),
+                )
             };
             return Some(page.into_any_element());
         };

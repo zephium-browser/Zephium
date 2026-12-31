@@ -11,7 +11,7 @@ use zephium_core::product::{
 };
 use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
 
-pub(super) fn task(title: &str, due: Option<Date>) -> Task {
+pub(in crate::shell) fn task(title: &str, due: Option<Date>) -> Task {
     Task {
         plan: Box::default(),
         id: ResourceId::generate(),
@@ -537,8 +537,21 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     seed(shots)?;
     shots.bench.update(|s, _, cx| {
+        super::evening::nobody(s);
+        s.bring(Panel::Time, cx)
+    })?;
+    shots
+        .bench
+        .settle(|_| true, |s| s.list_called("Home").is_some())?;
+    shots.bench.update(|s, _, cx| {
         let today = s.today();
+        let [show, home] = ["Winter exhibition", "Home"].map(|list| s.list_called(list));
         let at = |title: &str, day: i32, time: &str, long: u32| Task {
+            project: match title {
+                "Swim" | "Buy tape" | "Call the insurer" | "Coffee with Mara" => home,
+                "Lunch with Leon" | "Train to Warsaw" | "Send the invoice" => None,
+                _ => show,
+            },
             due_time: Some(time.into()),
             plan: Box::new(TaskPlan {
                 duration: Some(long),
@@ -575,7 +588,12 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.bring(Panel::Time, cx))?;
     shots.rest()?;
     shots.take("01-beside")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.round_ended("Write the opening text", cx))?;
+    shots.take("01-round-ended")?;
     shots.bench.update(|s, w, cx| {
+        s.end_rounds(cx);
         if let Some(day) = s.today().add_days(1) {
             s.open_calendar_on(day, false, w, cx);
         }
@@ -652,6 +670,18 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
         s.open_calendar_on(today, false, w, cx);
     })?;
     shots.take("15-day-whole")?;
+    shots.bench.update(|s, w, cx| {
+        if let Some(id) = s.planned("Review the proofs") {
+            s.unfold_at(At::Time, id, w, cx);
+        }
+    })?;
+    shots.take("15-day-whole-open")?;
+    shots.bench.update(|s, w, cx| {
+        s.escape(w, cx);
+        s.time_for_all(cx);
+    })?;
+    shots.rest()?;
+    shots.take("15-day-whole-planned")?;
     shots.bench.update(|s, _, cx| s.show_time_spent(true, cx))?;
     shots.take("16-spent-none")?;
     shots.bench.update(|s, _, cx| {
@@ -719,17 +749,34 @@ PAGE
 1. Frames, 420 for twelve
 2. Paper, 96 a ream
 
-Try a second proof on *warm white* paper, and look at <https://www.apple.com/iphone/> for the captions.";
+Try a second proof on *warm white* paper, and look at <https://www.apple.com/iphone/> for the captions.
+TASK";
 
 fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
+    let task = task("Hang the first room", None);
+    let link = format!("[{}](task:{})", task.title, task.id);
+    shots.bench.update(|s, _, cx| {
+        let task = Task {
+            due: s.today().add_days(1),
+            due_time: Some("10:00".into()),
+            ..task
+        };
+        s.commit_plan(Edit::Add(vec![task], None), cx);
+    })?;
+    shots.bench.settle(|_| true, |s| s.settled_tasks())?;
+    let exhibition = EXHIBITION.replace("TASK", &link);
+    let press = format!(
+        "# Places to print\nThe small press by the river, open until six.\n![Window]({})",
+        own_picture()?
+    );
     let notes = [
         "# Paper sizes\nCut four test sheets before Friday. The A2 ones go to the framer.",
         "# Gallery visit with the whole family and everyone who said that they would come along\nThe west wall catches the last light, so the big print goes there and not by the door.",
         "Milk, bread, the good olives",
-        "# Places to print",
+        &press,
         "# Questions for the landlord\nWho pays for the boiler? Can the bikes stay in the yard?",
         "# Lisbon in January\nFly on the 9th, back on the 14th. Alfama is steep with a suitcase.",
-        EXHIBITION,
+        &exhibition,
     ];
     keep_notes(shots, &notes)
 }
@@ -767,6 +814,7 @@ pub(super) fn keep_notes(shots: &mut Shots, notes: &[&str]) -> anyhow::Result<()
 
 pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
+    seed(shots)?;
     page(shots)?;
     write_notes(shots)?;
     shots.take("01-beside")?;
@@ -810,6 +858,84 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.notes_fail(cx))?;
     shots.take("11-failed")?;
     Ok(())
+}
+
+/// A picture as it is copied into a note.
+fn own_picture() -> anyhow::Result<String> {
+    use base64::Engine as _;
+    let dir = std::path::PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+    let picture = image::open(dir.join("teenage.png"))?.crop_imm(0, 0, 1280, 720);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let small = picture.thumbnail(640, 640).into_rgb8();
+    small.write_to(&mut bytes, image::ImageFormat::Jpeg)?;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+    Ok(format!("data:image/jpeg;base64,{data}"))
+}
+
+/// A note on the canvas, read and written in.
+pub(super) fn note_card(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    let page = |s: &Shell| {
+        let mut cards = s.cards().iter();
+        cards
+            .find(|c| matches!(c.kind, CardKind::Page(_)))
+            .map(|c| c.id)
+    };
+    let page = shots
+        .bench
+        .read(page)
+        .ok_or_else(|| anyhow::anyhow!("no page"))?;
+    let picture = own_picture()?;
+    let words = format!(
+        "# Winter exhibition\n\nThe first room is about **light**. Keep the two small prints \
+         together.\n[A page](page:{page})\n## Before the opening\n- [x] Reserve the press\n\
+         - [ ] Check the paper stock\n- [ ] Send the final dimensions to Mara\n\
+         > Start with the palest ink.\n1. Frames, 420 for twelve\n2. Paper, 96 a ream\n\
+         ![Picture]({picture})\nThat is the wall."
+    );
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.new_note(words);
+    })?;
+    let note = |s: &Shell| {
+        let mut cards = s.cards().iter();
+        cards
+            .find(|c| matches!(c.kind, CardKind::Note(_)))
+            .map(|c| c.id)
+    };
+    shots.bench.settle(|_| true, |s| note(s).is_some())?;
+    let id = shots
+        .bench
+        .read(note)
+        .ok_or_else(|| anyhow::anyhow!("no note"))?;
+    shots.bench.update(|s, w, cx| {
+        if let Some(at) = s.card(id).map(|c| c.bounds) {
+            let at = crate::model::Bounds {
+                width: 460,
+                height: 760,
+                ..at
+            };
+            s.enqueue(crate::model::Ask::Place(vec![(id, at)]));
+        }
+        s.go_back(w, cx);
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.card(id).is_some_and(|c| c.bounds.width == 460),
+    )?;
+    shots.bench.update(|s, _, cx| s.go_to(id, cx))?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.notes.contains_key(&id) && s.focus_note.is_none(),
+    )?;
+    shots.bench.update(|s, w, cx| s.focus_canvas(w, cx))?;
+    shots.take("01-read")?;
+    shots.bench.update(|s, w, cx| {
+        let note = s.notes[&id].0.clone();
+        note.update(cx, |note, cx| note.focus(w, cx));
+    })?;
+    types(shots, "\n- frames\nlabels")?;
+    shots.take("02-written")
 }
 
 /// Presses each key as a person does, and lets the window follow.

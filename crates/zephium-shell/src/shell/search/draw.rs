@@ -700,8 +700,9 @@ impl Render for SearchLayer {
         if !self.focus.is_focused(window) {
             self.cursor = None;
         }
-        let root = div()
-            .quantize_glyphs()
+        // What has the keys has no size of its own. It takes the keyboard from
+        // every press it lies over, and a page under it never got one.
+        let keys = div()
             .id(("searches", cx.entity_id().as_u64()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e, window, cx| {
@@ -709,6 +710,12 @@ impl Render for SearchLayer {
                     this.key(e, window, cx);
                 }
             }))
+            .absolute()
+            .top_0()
+            .left_0();
+        let root = div()
+            .quantize_glyphs()
+            .id(("found", cx.entity_id().as_u64()))
             .absolute()
             .top_0()
             .left_0()
@@ -724,7 +731,7 @@ impl Render for SearchLayer {
             }));
         let (camera, view) = *self.frame.read(cx);
         if !self.is_shown() || view.size.x < 1. {
-            return root;
+            return root.child(keys);
         }
         let look = cx.look();
         let sight = Sight {
@@ -774,6 +781,6 @@ impl Render for SearchLayer {
                 self.finished_map.get_or_insert_with(Instant::now);
             }
         }
-        root.children(things)
+        root.child(keys.children(things))
     }
 }

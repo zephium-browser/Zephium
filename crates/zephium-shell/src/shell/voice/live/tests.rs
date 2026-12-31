@@ -170,7 +170,7 @@ fn a_cut_off_answer_says_so_until_the_words_are_known() -> anyhow::Result<()> {
             ] {
                 s.live_event(event, w, cx);
             }
-            assert_eq!(line(s, cx), CUT);
+            assert_eq!(line(s, cx), spoken::CUT);
             s.live_event(Event::Thinking, w, cx);
             s.live_event(Event::Listening([0.5; 5]), w, cx);
             assert_eq!(line(s, cx), "Listening");
@@ -421,6 +421,100 @@ fn references_are_local_to_the_visible_turn() -> anyhow::Result<()> {
                 assert_eq!(matches!(status, Status::Submitted), fine);
             }
             assert_eq!(s.canvas_selection(cx), vec![cards[1].0]);
+        })
+    })
+}
+
+/// What was put into the talk: their words, and what came of them.
+fn kept(s: &Shell) -> Vec<(&str, &str)> {
+    let kept = s.voice.kept.iter();
+    kept.map(|said| (&*said.words, &*said.told)).collect()
+}
+
+fn caption(own: bool, words: &str, complete: bool) -> Event {
+    Event::Caption {
+        own,
+        words: words.into(),
+        complete,
+    }
+}
+
+#[test]
+fn what_was_said_stands_in_the_talk_once_the_voice_is_gone() -> anyhow::Result<()> {
+    bench::run(|b| {
+        let _events = unanswered(b)?;
+        b.update(|s, w, cx| {
+            let first = vec![
+                Event::Hearing,
+                Event::Thinking,
+                // It is written down only while the answer is read out.
+                Event::Speaking,
+                caption(false, "In the evening it is", false),
+                caption(true, "When is the light best in Lisbon?", true),
+                caption(false, "In the evening it is softest, near eight.", true),
+                // A door, and then it goes on.
+                Event::Hearing,
+                Event::Speaking,
+                Event::Waiting,
+            ];
+            happen(s, first, w, cx);
+            assert!(kept(s).is_empty());
+            // What comes next makes room for it.
+            let next = vec![
+                Event::Hearing,
+                caption(true, "And in the morning?", true),
+                Event::Speaking,
+                caption(false, "Clear, but it is", false),
+            ];
+            happen(s, next, w, cx);
+            assert_eq!(kept(s).len(), 1);
+            // They close it in the middle of the answer.
+            s.cancel_voice(cx);
+            let first = (
+                "When is the light best in Lisbon?",
+                "In the evening it is softest, near eight.",
+            );
+            assert_eq!(
+                kept(s),
+                [first, ("And in the morning?", "Clear, but it is")]
+            );
+            let here = s.store.scope().0;
+            assert!(s.voice.kept.iter().all(|k| k.scope == here && !k.private));
+        })
+    })
+}
+
+#[test]
+fn what_ends_by_itself_is_kept_and_a_question_stands_only_once() -> anyhow::Result<()> {
+    bench::run(|b| {
+        let _events = unanswered(b)?;
+        b.update(|s, w, cx| {
+            // An agent has this one, so it stands there already.
+            happen(
+                s,
+                vec![Event::Hearing, caption(true, "Compare the two", true)],
+                w,
+                cx,
+            );
+            s.said_done(Action::Agent, Status::Submitted);
+            happen(s, vec![caption(false, "I am looking.", true)], w, cx);
+            // Nobody keeps this.
+            let secret = "My key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+            happen(s, vec![Event::Hearing, caption(true, secret, true)], w, cx);
+            happen(s, vec![caption(false, "Better not.", true)], w, cx);
+            // It did something, and said nothing to it.
+            let task = vec![Event::Hearing, caption(true, "Add milk to my list", true)];
+            happen(s, task, w, cx);
+            s.said_done(Action::Task, Status::Submitted);
+            // The line is gone before anything is answered.
+            let lost = vec![
+                Event::Hearing,
+                caption(true, "And what does", false),
+                Event::Ended(Failure::Network),
+            ];
+            happen(s, lost, w, cx);
+            let milk = ("Add milk to my list", "Added to your tasks.");
+            assert_eq!(kept(s), [milk, ("And what does", "")]);
         })
     })
 }

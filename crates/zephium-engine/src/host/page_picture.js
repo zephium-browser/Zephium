@@ -11,7 +11,13 @@
   };
   const all = (words) => (words || "").split(/\s+/).map((word) => full(word.replace(/,$/, "")));
   const shown = (el) => [full(el.currentSrc), ...["src", "srcset"].flatMap((name) => all(el.getAttribute(name)))];
-  const kept = (el) => [...all(el.dataset.src), ...all(el.dataset.srcset)];
+  // A page of results keeps what is not in view in lists, by the picture's name.
+  const lists = ["ldi", "pim", "ldilf"].map((name) => globalThis.google?.[name]);
+  const kept = (el) => [
+    ...all(el.dataset.src),
+    ...all(el.dataset.srcset),
+    ...lists.map((list) => full(el.id && list?.[el.id])),
+  ];
   const parts = (img) => [img, ...(img.closest("picture")?.querySelectorAll("source") ?? [])];
   const find = (url) => {
     const images = [...document.images];

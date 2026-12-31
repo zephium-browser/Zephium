@@ -1,6 +1,7 @@
 use super::*;
 mod aside;
 mod conversation;
+mod lines;
 pub(super) use aside::Behind;
 pub(in crate::shell) use conversation::words_of;
 mod road;
@@ -79,6 +80,7 @@ pub(in crate::shell) struct Agent {
     stop_after_start: Option<bool>,
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
+    pub(in crate::shell) lines: lines::Lines,
     pub(in crate::shell) done: bool,
     /// What they replied to the answer, which is gone through again with it.
     said: Option<gpui::SharedString>,
@@ -1023,7 +1025,14 @@ impl Shell {
         } else if let Some(id) = row.needs_page {
             Now::NeedsPage(id)
         } else if row.live {
-            Now::Working(doing(row, &self.store))
+            // On the canvas its work is seen where it happens.
+            Now::Working(match self.connected.agent.aside {
+                true => doing(row, &self.store),
+                false => as_you(row, &self.store).unwrap_or_else(|| {
+                    let asked = self.connected.agent.words.lines().next();
+                    answer::short(asked.unwrap_or_default(), 40).into()
+                }),
+            })
         } else if let Some(asks) = asks {
             Now::Asks(asks.question.clone().into())
         } else if row.state == p::TaskState::Done {
@@ -1226,7 +1235,10 @@ impl Shell {
                             host.as_deref()
                                 .and_then(|h| media.site_icon(h).or_else(|| board.icons.bundled(h)))
                         }),
-                    picture: live.and_then(|card| media.picture(card)),
+                    picture: media
+                        .at_line(url)
+                        .or_else(|| live.and_then(|card| media.picture(card))),
+                    at_line: media.at_line(url).is_some(),
                     fate: answer::Fate::Read,
                     open: Some(live.map_or_else(
                         || AnswerIntent::OpenRead(*id, url.clone()),
@@ -1302,6 +1314,10 @@ impl Shell {
             }
             hits
         };
+        let lines = (hits.iter())
+            .filter(|h| h.fate == answer::Fate::Read && !h.found.is_empty())
+            .filter_map(|h| Some((h.card?, h.url.clone(), h.found.clone())));
+        let lines: Vec<_> = lines.collect();
         let missing = hits
             .iter()
             .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
@@ -1331,24 +1347,35 @@ impl Shell {
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             done: agent.done,
         };
-        let first = self.answer_layer.read(cx).question.is_none();
-        // Once the run is at a page, that is what there is to see.
-        if first
-            && !self.canvas.read(cx).touched()
-            && agent.live
-            && agent.shown.is_none()
-            && agent.of_pages.is_empty()
-            && self.place == Place::Canvas
-        {
-            let at = question.at;
-            self.face_question(at, cx);
-        }
+        // Close to the question first, farther off for what it asks them, and
+        // back once when its pages come.
+        let alone = |this: &Self, cx: &gpui::App| {
+            let layer = this.answer_layer.read(cx);
+            let waits = layer.waits_for_them();
+            (layer.question.is_some()).then(|| layer.asked_alone().map(|_| waits))
+        };
+        let (was, at) = (alone(self, cx), question.at);
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
             l.set_reader(reader);
             l.set_question(Some(question), cx)
         });
+        // Once the run is at a page, that is what there is to see.
+        if was != alone(self, cx)
+            && was != Some(None)
+            && !self.canvas.read(cx).touched()
+            && self.answer_layer.read(cx).doc.is_none()
+            && self.place == Place::Canvas
+            && {
+                let agent = &self.connected.agent;
+                let asks = self.answer_layer.read(cx).waits_for_them();
+                (agent.live || asks) && agent.shown.is_none() && agent.of_pages.is_empty()
+            }
+        {
+            self.face_question(at, cx);
+        }
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
+        self.go_to_lines(lines, w, cx);
         self.ask_icons(missing);
         if changed {
             self.mark_pages(key, cx);
@@ -1756,9 +1783,17 @@ impl Shell {
             Some(core::Part::Plan { items, .. }) => items.iter().map(|i| i.text.clone()).collect(),
             Some(core::Part::Written {
                 section: core::Section::List { items, .. },
-            }) => items.iter().map(|words| core::spoken(words)).collect(),
+            }) => {
+                // What is done already is nothing to keep.
+                let done = doc.answer.ticked();
+                let lines = items.iter().map(|words| core::spoken(words));
+                lines.filter(|line| !done.contains(line)).collect()
+            }
             _ => return,
         };
+        if items.is_empty() {
+            return;
+        }
         let remaining = std::rc::Rc::new(std::cell::Cell::new(items.len().min(16)));
         for item in items.iter().take(16) {
             let remaining = remaining.clone();
@@ -1938,6 +1973,21 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
     })
 }
 
+/// The site it reads signed in as the person. Whose eyes it reads with is said
+/// as long as it reads.
+fn as_you(row: &runs::RunView, store: &Product) -> Option<gpui::SharedString> {
+    let site = row.activity.iter().rev().find_map(|a| match a {
+        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
+        _ => None,
+    });
+    let reads = matches!(
+        row.activity.last(),
+        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
+    );
+    let site = site.filter(|_| reads)?;
+    Some(format!("Reading {site} as you").into())
+}
+
 /// What a run is at, in a few words: what goes on, not what was logged last.
 pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
@@ -1947,17 +1997,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         n => return format!("Reading {n} pages").into(),
     }
     let written = row.answer.is_some();
-    // Whose eyes it reads with is said as long as it reads.
-    let site = row.activity.iter().rev().find_map(|a| match a {
-        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
-        _ => None,
-    });
-    let reads = matches!(
-        row.activity.last(),
-        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
-    );
-    if let Some(site) = site.filter(|_| reads) {
-        return format!("Reading {site} as you").into();
+    if let Some(reads) = as_you(row, store) {
+        return reads;
     }
     let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
     let looked = row.activity.iter().any(looks);

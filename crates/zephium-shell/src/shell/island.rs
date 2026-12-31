@@ -153,6 +153,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// Someone speaks, and it is not seen in the chat.
+    fn voice_apart(&self) -> Option<&Voice> {
+        self.island.voice.as_ref().filter(|_| !self.voice_here())
+    }
+
     /// Opens the island into the run it speaks of, or closes it.
     pub fn open_run(&mut self, open: bool, cx: &mut Context<Self>) {
         self.island.focus_open = false;
@@ -195,17 +200,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
-        if let Some(voice) = self.island.voice.clone() {
+        if let Some(voice) = self.voice_apart().cloned() {
             let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
-            // Nothing counts down before them. It is said once it matters.
-            let ends = self.live_limits().and_then(|(seconds, _, low)| {
-                if seconds <= 30 {
-                    Some("Voice ends in less than half a minute")
-                } else {
-                    low.then_some("Voice is close to its limit")
-                }
-            });
-            let limits = ends.map(|words| {
+            let limits = self.voice_ends().map(|words| {
                 div()
                     .px(space::s12())
                     .pt(space::s6())
@@ -318,21 +315,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.island.voice.is_none()
+        if self.voice_apart().is_none()
             && self.places.open.is_some()
             && self.focus_status().is_none()
         {
             return None;
         }
         // Full hands press what they do not mean to.
-        if self.island.voice.is_none() && self.steps_alone(cx) {
+        if self.voice_apart().is_none() && self.steps_alone(cx) {
             return None;
         }
         let beside = self.beside_card(cx);
         let whole = self.whole_talk(well.width, cx);
-        let has_tools = self.island.voice.is_none() && whole.is_none() && self.has_tools(cx);
-        let room = whole.unwrap_or(well.width);
+        let has_tools = self.voice_apart().is_none() && whole.is_none() && self.has_tools(cx);
+        // It stands in the middle of what is seen of the canvas.
+        let seen = self.seen_in_well();
+        let (from, room) = match whole {
+            Some(talk) => (px(0.), talk),
+            None => (seen.0, seen.1 - seen.0),
+        };
         let most = room - space::s16() * 2.;
+        if most < size::control_m() * 5. {
+            return None;
+        }
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.with_focus(wide, window, cx);
         let reduce = self.reduce();
@@ -354,7 +359,7 @@ impl Shell {
         }
         // Where the bar is short of room, names are the first to go.
         let named = room >= size::named_room();
-        let tools = has_tools.then(|| self.tools_row(named, cx));
+        let tools = has_tools.then(|| self.tools_row(named, most, cx));
         let island = &mut self.island;
         let (over_w, over_h) = island.laid.get();
         let tools_w = if has_tools { island.tools.get() } else { 0. };
@@ -396,7 +401,10 @@ impl Shell {
                 }));
             (el.into_any_element(), px(over_w), island.words.part())
         });
-        let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
+        let at = point(
+            from + (room - now_w) / 2.,
+            well.height - space::s16() - now_h,
+        );
         let covers = Bounds::new(at, area(now_w, now_h));
         if whole.is_some() {
             // The talk ends above the field that stands over it.
@@ -817,8 +825,14 @@ impl Shell {
             .into_any_element()
     }
 
-    fn tools_row(&self, named: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Without room for all of them, those go that have another way: who
+    /// codes, then how near the canvas is.
+    fn tools_row(&self, named: bool, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let wide = self.island.tools.clone();
+        let zoom = size::control_s() * 3. + space::s12();
+        let least = size::control_m() * 4. + space::s32() + Island::pad() * 2.;
+        let zooms = room >= least + zoom;
+        let codes = room >= least + zoom + size::control_m() * 2.5;
         div()
             .relative()
             .flex()
@@ -830,10 +844,10 @@ impl Shell {
             .child(self.adds(cx))
             .child(self.talk_tool(named, cx))
             .when(!self.store.link.private, |el| {
-                el.child(self.asks(cx)).children(self.starts(cx))
+                let el = el.child(self.asks(cx));
+                el.children(codes.then(|| self.starts(cx)).flatten())
             })
-            .child(apart(cx))
-            .child(self.nearness(cx))
+            .when(zooms, |el| el.child(apart(cx)).child(self.nearness(cx)))
             .child(noted(move |size| {
                 let now = f32::from(size.width);
                 (wide.replace(now) - now).abs() > 0.5

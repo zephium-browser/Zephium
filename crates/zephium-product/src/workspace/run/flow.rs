@@ -1456,7 +1456,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if (answers || silent) && !bare && !cut {
             let draft = self.draft(text)?;
             back = self
-                .sent_back(&draft, text)
+                .sent_back(&draft, text, true)
                 .filter(|_| hidden && (answers || !self.has_answer()));
             if back.is_none() && answers {
                 second = self.second_reading(&draft).filter(|_| !turn.last);
@@ -1552,6 +1552,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 speech::Back::Fill(ask) => {
                     self.trace(|| "the table lacks values, told so".into());
                     self.state.chat.filling = true;
+                    ask
+                }
+                speech::Back::Whole(ask) => {
+                    self.trace(|| "not all they asked for, told so".into());
+                    (self.state.chat.whole, self.state.chat.filling) = (true, true);
                     ask
                 }
                 speech::Back::Again(ask) => {

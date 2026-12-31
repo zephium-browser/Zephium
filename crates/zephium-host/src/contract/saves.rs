@@ -459,9 +459,9 @@ impl Queue {
             | Ask::Grow(..)
             | Ask::SidebarScroll(_)
             | Ask::AddTask { .. }
-            | Ask::Run(RunAsk::Adjust(..) | RunAsk::Hand(..) | RunAsk::Road(..)) => {
-                Some(OnClose::Save)
-            }
+            | Ask::Run(
+                RunAsk::Adjust(..) | RunAsk::Hand(..) | RunAsk::Road(..) | RunAsk::Keep(_),
+            ) => Some(OnClose::Save),
             Ask::Planner(..) => Some(OnClose::Plan),
             Ask::Visit(id, _) | Ask::Reopen(id, _) => Some(OnClose::Visit(*id)),
             Ask::Edit(Intent::SetOpen(id, open)) => Some(OnClose::State(*id, *open)),

@@ -544,6 +544,64 @@ fn wiki_links_resolve_and_report_backlinks() {
 }
 
 #[test]
+fn an_older_index_learns_what_its_notes_show_and_loses_nothing() {
+    use zephium_core::ids::ResourceId;
+    const PROFILE: &str = "profile";
+    let base = tempfile::tempdir().unwrap();
+    let mut library = Library::open(base.path(), PROFILE).unwrap();
+    let task = ResourceId::generate();
+    let text = format!("# Room\n\n- [x] Reserve\n- [ ] [Frames](task:{task})");
+    let note = create(&mut library, 1, &text);
+    library.call(
+        NoteCall::SetPinned {
+            id: note.id.clone(),
+            pinned: true,
+        },
+        NOW,
+    );
+    drop(library);
+    // As one left it that knew nothing of glances.
+    let index = base.path().join("notes").join(PROFILE).join("index.sqlite");
+    let old = rusqlite::Connection::open(&index).unwrap();
+    old.execute_batch(
+        "DROP TABLE note_glances; DELETE FROM note_links;
+         DELETE FROM settings WHERE key='glances';",
+    )
+    .unwrap();
+    drop(old);
+    let mut library = Library::open(base.path(), PROFILE).unwrap();
+    library.reconcile(NOW).unwrap();
+    let NoteResponse::Page { items, .. } = library.call(NoteCall::OfTask { task }, NOW).0 else {
+        panic!()
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, note.id);
+    assert!(items[0].pinned);
+    assert_eq!((items[0].glance.lines, items[0].glance.ticked), (2, 1));
+    assert_eq!(items[0].glance.tasks, [task]);
+}
+
+#[test]
+fn what_is_found_in_a_note_is_shown() {
+    let (_base, mut library) = library();
+    create(&mut library, 1, "# Lisbon\n\nThe tram is number 28.");
+    let mut found = |search: &str| {
+        let query = zephium_core::notes::NoteQuery {
+            search: search.into(),
+            trashed: false,
+            after: None,
+            limit: 10,
+        };
+        match library.call(NoteCall::List { query }, NOW).0 {
+            NoteResponse::Page { mut items, .. } => items.remove(0).glance.found,
+            other => panic!("expected a page, got {other:?}"),
+        }
+    };
+    assert_eq!(found("tra").as_deref(), Some("The tram is number 28."));
+    assert_eq!(found("lis"), None);
+}
+
+#[test]
 fn desk_note_titles_bind_live_owned_notes_and_follow_edits() {
     use zephium_core::ids::ResourceId;
     use zephium_core::work::desk::MAX_DESK_NON_REQUEST_ELEMENTS;

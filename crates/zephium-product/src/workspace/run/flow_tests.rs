@@ -2529,3 +2529,73 @@ async fn a_price_that_is_known_is_not_waited_for() {
     run.state.sources.push(page("Kettle 4 for 35 €"));
     assert_eq!(waits(&run), Duration::from_secs(6));
 }
+
+/// Something to buy comes with another one and with what both cost, and it is
+/// told so once.
+#[tokio::test]
+async fn what_they_would_buy_has_a_second_choice_and_a_price() {
+    // As it was once written.
+    let one = json!("**Beko BDFS26042XQ** looks like a good fit: **41 dB** and **44.8 cm wide**. [1]\n\nby: a freestanding dishwasher");
+    let two = json!("| | Noise | Price today |\n|---|---|---|\n| **Beko BDFS26042XQ** | 41 dB [1] | 1,749 zł [1] |\n| Amica DFM46C8EOiBD | 44 dB [2] | 1,599 zł [2] |\n\n# Take the Beko\n\nIt is the quieter one. [1] The Amica is for you if the kitchen has a door.");
+    let (_dir, service, mut run, lead, script) =
+        run(vec![(0, vec![("say", one)]), (0, vec![("say", two)])]).await;
+    run.state.request.words = "I need a quiet dishwasher, 45 cm wide, under 2000 zł".into();
+    run.state.guides = vec!["Shop".into()];
+    run.state.sources = vec![
+        page("Beko BDFS26042XQ: 41 dB, 44.8 cm wide, 1,749 zł"),
+        page("Amica DFM46C8EOiBD: 44 dB, 44.8 cm wide, 1,599 zł"),
+    ];
+    through(&mut run, &lead).await;
+    let asked = told(&script, 1);
+    assert!(asked.contains("name nothing beside it") && asked.contains("No price of today"));
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    assert_eq!(run.status_now(), TaskState::Done);
+    let grid = |b: &Block| matches!(&b.part, Part::Written { section: answer::Section::Grid { rows, .. } } if rows.len() == 2);
+    assert!(run.answer().blocks().iter().any(grid));
+    service.product.close().await.unwrap();
+}
+
+/// What was said aloud and answered at once stands there like what they
+/// write, and what they ask next goes on from it. No model is asked.
+#[tokio::test]
+async fn what_was_said_aloud_is_kept_as_it_was() {
+    let (_dir, service, run, _, script) = run(vec![]).await;
+    let scope = run.key().scope();
+    let said = |told: &str, private| Said {
+        scope,
+        words: "When is the light best in Lisbon?".into(),
+        told: told.into(),
+        private,
+    };
+    let key = service
+        .keep(said("In the evening, near 8. It costs nothing.", false))
+        .await
+        .unwrap();
+    let talk = service.talk(key).await.unwrap();
+    assert!(talk.aside && talk.words == "When is the light best in Lisbon?");
+    let kept = service.load(key).await.unwrap();
+    let document = service.document(scope, kept.card.unwrap().0).await.unwrap();
+    let blocks = document.answer.blocks();
+    assert!(
+        matches!(blocks, [Block { part: Part::Written { section: answer::Section::Text { words } }, .. }]
+        if answer::spoken(words) == "In the evening, near 8. It costs nothing.")
+    );
+    let run = service.resume(key).await.unwrap();
+    assert_eq!(run.status_now(), TaskState::Done);
+    let next = go_on(&service, &run, "And in the morning?").await;
+    assert!(!next.state.given());
+    assert!(next.state.sources.iter().any(|s| s.text.contains("near 8")));
+    // What it was told of theirs stays theirs.
+    let key = service
+        .keep(said("You are free at 8.", true))
+        .await
+        .unwrap();
+    let run = service.resume(key).await.unwrap();
+    assert!(go_on(&service, &run, "And at 9?").await.state.given());
+    // Cut off before an answer, their words stand there alone.
+    let key = service.keep(said("", false)).await.unwrap();
+    let kept = service.load(key).await.unwrap();
+    assert!(kept.card.is_none() && kept.status == TaskState::Cancelled);
+    assert!(script.1.lock().unwrap().is_empty());
+    service.product.close().await.unwrap();
+}

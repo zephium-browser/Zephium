@@ -87,9 +87,9 @@ impl Shell {
             self.everyday.settings.refused = Some((
                 command,
                 if cfg!(target_os = "macos") {
-                    "This shortcut belongs to the system or to writing. Add ⌘ or ⌃ to it."
+                    "Already used for typing or by the system. Add ⌘ or ⌃."
                 } else {
-                    "This shortcut belongs to the system or to writing. Add Ctrl to it."
+                    "Already used for typing or by the system. Add Ctrl."
                 },
             ));
             return;
@@ -220,7 +220,7 @@ impl Shell {
                 .when(customized && still, |el| {
                     let default = entry.and_then(|e| e.default_accelerator.clone());
                     el.child(
-                        Button::icon(("reset-keys", n), Sign::Reload, "Use the usual shortcut")
+                        Button::icon(("reset-keys", n), Sign::Reload, "Restore default")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
                                 this.bind(id, default.clone(), None, cx)
@@ -232,7 +232,7 @@ impl Shell {
                     let owner = (clash.own.is_none()).then_some(clash.owner);
                     let own = clash.own.clone();
                     el.child(
-                        Button::new(("keep-keys", n), "Leave it")
+                        Button::new(("keep-keys", n), "Cancel")
                             .kind(ButtonKind::Bare)
                             .size(ButtonSize::Small)
                             .on_press(act(cx, |this, _, cx| {
@@ -240,7 +240,7 @@ impl Shell {
                             })),
                     )
                     .child(
-                        Button::new(("take-keys", n), "Use it here")
+                        Button::new(("take-keys", n), "Reassign")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
                                 if let Some(own) = &own {
@@ -264,7 +264,7 @@ impl Shell {
                     clash.with
                 ));
             } else if listening {
-                row = row.about("Escape leaves it as it is. Delete removes the shortcut.");
+                row = row.about("Esc to cancel, Delete to remove.");
             }
             row = row.error(
                 place
@@ -288,9 +288,10 @@ impl Shell {
             let reset = Button::new("reset-all-keys", "Restore defaults…").on_press(act(
                 cx,
                 |this, w, cx| {
-                    this.confirm_setting(
+                    this.confirm_change(
                         w,
-                        "Remove all your custom keyboard shortcuts?".into(),
+                        "Restore all shortcuts to default?".into(),
+                        "Restore",
                         |this, cx| {
                             this.settings_escape(cx);
                             this.browse(Ask::Set(SettingChange::ResetKeys), cx);
@@ -301,7 +302,7 @@ impl Shell {
             ));
             let row = (
                 "restore reset all keyboard shortcuts defaults".into(),
-                SettingRow::new("all-keys", "Custom shortcuts")
+                SettingRow::new("all-keys", "All shortcuts")
                     .control(reset)
                     .into_any_element(),
             );

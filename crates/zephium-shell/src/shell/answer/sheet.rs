@@ -22,10 +22,14 @@ use super::*;
 pub(super) const FACT: f32 = 460.;
 const READ: f32 = super::written::MEASURE + PAD * 2.;
 const WIDE: f32 = 880.;
-/// The room an answer may come to need.
-pub(super) const WIDTH: f32 = super::stands::BROAD;
+/// The room an answer may come to need, with the way that leads to it.
+pub(super) const WIDTH: f32 = super::stands::SPREAD + super::stands::way::WHOLE;
 /// What the window keeps free beside the sheet.
 const AIR: f32 = 64.;
+/// So much smaller the pages and the answer may be to be seen together, and
+/// how wide an answer is that needs no more.
+const BOTH_SEEN: f32 = 0.9;
+const ENOUGH: f32 = 880.;
 /// Where lines from open pages reach the sheet, and how far off they end.
 const LEVEL: f32 = 38.;
 const OFF: f32 = 11.;
@@ -35,6 +39,9 @@ const FAR: f32 = 0.44;
 const NEAR: f32 = 0.48;
 /// Marks of pages beside the line the work folds into.
 const MARKS: usize = 8;
+
+/// How large something came out, once it was drawn.
+type Extent = Rc<Spot<Option<Point>>>;
 
 pub(in crate::shell) type Probe = Rc<Spot<Option<Bounds<Pixels>>>>;
 
@@ -123,21 +130,33 @@ pub(super) fn wide(view: &AnswerView) -> f32 {
     }
 }
 
-/// The room for an answer on a canvas this wide.
-fn room(view: f32) -> f32 {
-    (view - AIR).max(FACT)
-}
-
-/// How wide a question stands on a canvas this wide, and most of what comes
-/// of it.
-pub(super) fn across(view: f32) -> f32 {
-    super::stands::BROAD.min(room(view))
+/// The room for an answer on a canvas this wide, where `before` of it stands
+/// at its left. It is seen with that where both can be read, and else alone,
+/// with the lines that lead to it.
+pub(super) fn room(view: f32, before: Option<f32>) -> f32 {
+    let all = view - AIR;
+    let room = match before {
+        Some(before) => {
+            let beside = all - before;
+            let nearly = (all / BOTH_SEEN - before).min(ENOUGH);
+            match (beside >= ENOUGH, nearly >= super::stands::BOTH) {
+                (true, _) => beside,
+                (_, true) => nearly,
+                _ => all - super::stands::way::ON,
+            }
+        }
+        None => all,
+    };
+    room.max(FACT)
 }
 
 /// How large an answer will be, before it has been drawn.
 pub(super) fn guess(view: &AnswerView) -> Point {
     let parts: f32 = view.blocks.iter().map(|b| high(&b.part)).sum();
-    Point::new(wide(view), 130. + parts)
+    match &view.stands {
+        Some(layout) => Point::new(super::stands::guess(layout), (130. + parts).min(720.)),
+        None => Point::new(wide(view), 130. + parts),
+    }
 }
 
 impl Part {
@@ -201,6 +220,18 @@ impl Plan {
     }
 }
 
+/// Plain ground under what is read on the canvas itself.
+pub(super) fn clear_ground(sight: &Sight) -> Div {
+    let reach = -sight.scale.of(space::s16());
+    div()
+        .absolute()
+        .top(reach)
+        .bottom(reach)
+        .left(reach)
+        .right(reach)
+        .bg(sight.look.tone.well)
+}
+
 impl AnswerLayer {
     pub(super) fn plan_of(&mut self, doc: &AnswerView) -> Rc<Plan> {
         let plan = self.plan.take().unwrap_or_else(|| Rc::new(Plan::of(doc)));
@@ -208,16 +239,10 @@ impl AnswerLayer {
         plan
     }
 
-    /// Where the sheet stands, as a question or as an answer.
+    /// Where all of it stands: what was asked, the way, and the answer.
     pub(in crate::shell) fn paper(&self) -> Option<Rect> {
-        self.bounds().or_else(|| {
-            let q = self.question.as_ref()?;
-            let size = self
-                .extent
-                .get()
-                .unwrap_or(Point::new(super::stands::BROAD, 320.));
-            Some(Rect::new(q.at.x, q.at.y, size.x, size.y))
-        })
+        let both = self.way().into_iter().chain(self.bounds());
+        both.reduce(crate::model::union)
     }
 
     /// How wide the sheet is now. It only grows while an answer comes in.
@@ -226,7 +251,8 @@ impl AnswerLayer {
             .doc
             .as_ref()
             .map_or(super::stands::BROAD, |(doc, _)| wide(doc));
-        let room = room(view);
+        let before = self.before_it().map(|r| r.size.x + super::stands::way::ON);
+        let room = room(view, before);
         self.room = room;
         let now = match self.wide {
             Some((from, to, at)) if to != wants => {
@@ -270,46 +296,67 @@ impl AnswerLayer {
         self.earlier(paper, sight, lines, kids, cx);
         let doc = self.doc.clone().map(|d| d.0);
         self.cables_in(doc.as_deref(), paper, sight, lines);
-        let drawn = self.extent.get().is_some();
-        if drawn && !sight.sees(paper) {
+        let seen = self.extent.get().or(self.way_extent.get()).is_some();
+        if seen && !sight.sees(paper) {
             return;
         }
-        let s = sight.scale;
-        let reduce = sight.look.reduce_motion || !drawn;
-        let off = if self.far.heads_open() {
-            s.0 < NEAR
-        } else {
-            s.0 < FAR
-        };
-        self.far.turn(off && drawn, reduce);
-        let width = self.width(sight.wide());
-        let sheet = match &doc {
-            Some(doc) => self.answered(doc, width, drawn.then_some(paper), sight, Some(window), cx),
-            None => match self.question.take() {
-                Some(q) => {
-                    let sheet = self.asked_large(&q, width, sight, cx);
-                    self.question = Some(q);
-                    sheet
-                }
-                None => return,
-            },
-        };
-        let name = match &doc {
-            Some(doc) => doc.name(),
-            None => "A question being answered".into(),
-        };
-        // Over pages that lie on the canvas itself there is no ground.
-        let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
-        let bare = bare && self.clearing().is_none();
+        if let Some(doc) = &doc {
+            kids.push(
+                self.sheet_of(doc, sight, Some(window), cx)
+                    .into_any_element(),
+            );
+        }
+        let way = self.way_to_it(doc.as_deref(), sight, cx);
+        kids.extend(way.map(IntoElement::into_any_element));
         self.settle_seats(window, cx);
-        let sheet = self.laid(paper.origin, width, bare, sheet, sight, cx);
-        kids.push(
-            self.holds(sheet, cx)
-                .id("answer")
-                .role(gpui::Role::Article)
-                .aria_label(name)
-                .into_any_element(),
-        );
+    }
+
+    /// The answer itself, at the end of the way.
+    fn sheet_of(
+        &mut self,
+        doc: &AnswerView,
+        sight: &Sight,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let bounds = self.bounds().unwrap_or_default();
+        let drawn = self.extent.get().is_some();
+        let s = sight.scale;
+        let live = window.is_some();
+        if live {
+            let reduce = sight.look.reduce_motion || !drawn;
+            let off = if self.far.heads_open() {
+                s.0 < NEAR
+            } else {
+                s.0 < FAR
+            };
+            self.far.turn(off && drawn, reduce);
+        }
+        let width = self.width(sight.wide());
+        let drawn = (drawn && live).then_some(bounds);
+        let sheet = self.answered(doc, width, drawn, sight, window, cx);
+        let at = self.stands_at(bounds.origin, sight);
+        let bare = doc.stands.is_some();
+        let sheet = self.laid(at, width, bare, sheet, sight, cx);
+        self.holds(sheet, cx)
+            .id("answer")
+            .role(gpui::Role::Article)
+            .aria_label(doc.name())
+    }
+
+    /// What was asked, and the pages that lead from it to the answer.
+    fn way_to_it(
+        &mut self,
+        doc: Option<&AnswerView>,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let q = self.question.take()?;
+        let way = self.way_drawn(&q, doc, sight, cx);
+        let name = SharedString::from(format!("What was asked: {}", first_line(&q.words)));
+        self.question = Some(q);
+        let way = self.holds(way, cx).id("the-way");
+        Some(way.role(gpui::Role::Group).aria_label(name))
     }
 
     /// An answer in its place on the canvas, which notes how large it is.
@@ -323,15 +370,37 @@ impl AnswerLayer {
         cx: &Context<Self>,
     ) -> Div {
         let s = sight.scale;
-        let extent = self.extent.clone();
         let place: Probe = Probe::default();
         #[cfg(feature = "check-app")]
         {
             self.measured = Some(place.clone());
         }
-        let measured_at = self.measured_at.clone();
+        let sizes = (self.extent.clone(), self.measured_at.clone());
+        let probe = self.probe(sizes, place, s, cx);
+        // What stands on the canvas itself is read on plain ground.
+        let clear = bare.then(|| clear_ground(sight));
+        let at = sight.at(Rect::new(at.x, at.y, 1., 1.));
+        div()
+            .absolute()
+            .left(px(at.origin.x))
+            .top(px(at.origin.y))
+            // What stands on the canvas itself is as wide as all of it.
+            .when(!bare, |el| el.w(s.at(width)))
+            .children(clear)
+            .child(sheet)
+            .child(probe)
+    }
+
+    /// Notes how large the thing around it is, in canvas units.
+    pub(super) fn probe(
+        &self,
+        (extent, measured_at): (Extent, Rc<Spot<f32>>),
+        place: Probe,
+        s: zephium_ui::parts::answer::Scale,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let layer = cx.weak_entity();
-        let probe = canvas(
+        canvas(
             move |bounds, _, cx| {
                 let size = Point::new(
                     f32::from(bounds.size.width) / s.0,
@@ -341,7 +410,12 @@ impl AnswerLayer {
                 // Words break a little differently on the way to another
                 // nearness.
                 let is_still = measured_at.replace(s.0) == s.0;
-                if is_still && was.is_none_or(|was| (was.y - size.y).abs() > 1.) {
+                if is_still
+                    && was.is_none_or(|was| {
+                        let off = was - size;
+                        off.x.abs().max(off.y.abs()) > 1.
+                    })
+                {
                     // Whoever keeps it in view hears how high it came out.
                     cx.defer(move |cx| {
                         let _ = layer.update(cx, |_, cx| cx.notify());
@@ -354,27 +428,7 @@ impl AnswerLayer {
         .absolute()
         .top_0()
         .left_0()
-        .size_full();
-        // What stands on the canvas itself is read on plain ground.
-        let clear = bare.then(|| {
-            let reach = -s.of(space::s16());
-            div()
-                .absolute()
-                .top(reach)
-                .bottom(reach)
-                .left(reach)
-                .right(reach)
-                .bg(sight.look.tone.well)
-        });
-        let at = sight.at(Rect::new(at.x, at.y, 1., 1.));
-        div()
-            .absolute()
-            .left(px(at.origin.x))
-            .top(px(at.origin.y))
-            .w(s.at(width))
-            .children(clear)
-            .child(sheet)
-            .child(probe)
+        .size_full()
     }
 
     /// What was asked and answered before this, and the lines along which
@@ -390,23 +444,23 @@ impl AnswerLayer {
         self.line_up(paper.origin, cx);
         let mut next = paper;
         for (i, turn) in self.history.clone().iter().enumerate().rev() {
-            let Some(place) = turn.read(cx).bounds() else {
+            let turn_ = turn.read(cx);
+            let Some((answer, place)) = turn_.bounds().zip(turn_.paper()) else {
                 continue;
             };
-            lines.push(turn.read(cx).goes_on(place, next, sight));
+            lines.push(turn_.goes_on(answer, next, sight));
             next = place;
-            let known = turn.read(cx).extent.get().is_some();
+            let known = turn_.extent.get().is_some();
             turn.update(cx, |turn, cx| {
                 turn.looks.frame();
                 turn.marks.anew(turn.by_hand(cx));
                 if (!known || sight.sees(place))
-                    && let Some((doc, at)) = turn.doc.clone()
+                    && let Some((doc, _)) = turn.doc.clone()
                 {
-                    let width = turn.width(sight.wide());
-                    let page = turn.answered(&doc, width, None, sight, None, cx);
-                    let page = turn.laid(at, width, doc.stands.is_some(), page, sight, cx);
-                    let page = turn.holds(page, cx);
+                    let page = turn.sheet_of(&doc, sight, None, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
+                    let way = turn.way_to_it(Some(&doc), sight, cx);
+                    kids.extend(way.map(|way| way.id(("earlier-way", i)).into_any_element()));
                 }
                 turn.looks.trim(cx);
             });
@@ -419,7 +473,7 @@ impl AnswerLayer {
         let asked = super::stands::asked_at(self.led).and_then(|key| spots.of(key));
         let y = asked.map_or(from.end().y - LEVEL, |at| at.center().y);
         let (start, end) = (from.end().x + OFF, to.origin.x - OFF);
-        let level = to.origin.y + LEVEL;
+        let level = to.origin.y + super::stands::way::LINE_AT;
         sight.cable(Point::new(start, y), Point::new(end, level), false)
     }
 
@@ -438,7 +492,10 @@ impl AnswerLayer {
             .flat_map(|q| q.pages.iter().map(|p| p.0));
         let cards = self.plan.iter().flat_map(|plan| plan.cards.iter().copied());
         let lit = self.hover.and_then(|n| doc?.source(n)).and_then(|s| s.card);
-        let level = paper.origin.y + LEVEL;
+        let level = match self.question.is_some() {
+            true => paper.origin.y + super::stands::way::LINE_AT,
+            false => paper.origin.y + LEVEL,
+        };
         for card in own.chain(cards).filter(|c| seen.insert(*c)) {
             let Some(page) = self.cards.get(&card) else {
                 continue;

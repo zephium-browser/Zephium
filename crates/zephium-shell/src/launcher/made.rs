@@ -316,6 +316,7 @@ impl Things {
             editable: true,
             created_at: at.to_string(),
             modified_at: at.to_string(),
+            glance: Default::default(),
         };
         NoteRecord { summary, markdown }
     }

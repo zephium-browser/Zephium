@@ -44,8 +44,8 @@ use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
-    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection,
-    Source,
+    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Said,
+    Selection, Source,
 };
 pub use zephium_product::workspace::{
     spoken, taken, Basis, By, Chapter, Cost, Costs, Day, Drawn, Hand, Item, Known, Layout, Leg,

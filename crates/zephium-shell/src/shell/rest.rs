@@ -31,6 +31,8 @@ pub(super) struct Rests {
     to: Camera,
     /// The view was the person's own already when they went there.
     touched: bool,
+    /// The answer had something beside its first part by then.
+    spread: bool,
 }
 
 /// How something stands in the view.
@@ -122,6 +124,7 @@ impl Shell {
             at,
             to: self.canvas.read(cx).heading(),
             touched,
+            spread: self.answer_layer.read(cx).is_spread(),
         });
         cx.notify();
     }
@@ -148,7 +151,11 @@ impl Shell {
         let waits = match rests.at {
             Asked::Search => !at_once && self.search.read(cx).is_used(),
             // The place of one that still comes in is kept until its end.
-            Asked::Answer => !self.is_answer_whole(cx),
+            // It goes on to the right once, and the view with it.
+            Asked::Answer => {
+                let anew = !rests.spread && self.answer_layer.read(cx).is_spread();
+                !anew && !self.is_answer_whole(cx)
+            }
         };
         if waits {
             if rests.at == Asked::Answer && self.answer_layer.read(cx).busy() {

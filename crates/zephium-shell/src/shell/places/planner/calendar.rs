@@ -8,6 +8,7 @@ use gpui::{point, Pixels, Point, ScrollHandle, SharedString};
 use zephium_ui::tokens::{size, space};
 
 mod draw;
+mod free;
 mod grid;
 mod threads;
 
@@ -137,6 +138,8 @@ pub(super) struct Calendar {
     week: bool,
     /// It has the middle of the window.
     pub(super) whole: bool,
+    /// The open task has a place of its own beside the hours.
+    pub(super) beside: bool,
     /// The month that is shown to pick a day from.
     month: Option<Date>,
     /// What has no day yet is unfolded.
@@ -173,6 +176,7 @@ impl Calendar {
             day,
             week: true,
             whole: false,
+            beside: false,
             month: None,
             loose: false,
             writing: None,
@@ -196,6 +200,8 @@ impl Calendar {
         self.loading = None;
         self.key = None;
         self.hold = None;
+        // Opened again it begins at the hour it is then.
+        self.placed = false;
     }
     /// Seven days stand side by side only in the middle of the window.
     fn weeks(&self) -> bool {
@@ -226,7 +232,10 @@ impl Calendar {
     /// What can be gone through with the keys: what stands on the days shown,
     /// and what has none.
     fn visible(&self, t: &p::Planned) -> bool {
-        !t.done && t.date.is_none_or(|d| self.shows(d))
+        let day = self.day;
+        !t.done
+            && t.date
+                .is_none_or(|d| self.shows(d) || t.time.is_none() && d < day)
     }
     fn task(&self, id: ResourceId) -> Option<&p::Planned> {
         self.agenda.as_ref()?.tasks.iter().find(|t| t.id == id)
@@ -240,6 +249,23 @@ impl Calendar {
             t.time = Some(clock(slot.from));
             t.minutes = Some(slot.long());
         }
+    }
+    /// Brings what matters into the upper third, once.
+    fn place(&mut self, today: Date, current: u16) {
+        let Some(agenda) = self.agenda.as_ref().filter(|_| !self.placed) else {
+            return;
+        };
+        let first = if self.shows(today) {
+            Some(current)
+        } else {
+            let tasks = agenda.tasks.iter().filter_map(Slot::of);
+            tasks.filter(|s| self.shows(s.day)).map(|s| s.from).min()
+        };
+        // From a whole hour on: the one before says where it stands.
+        let from = first.unwrap_or(9 * HOUR).saturating_sub(HOUR / 2) / HOUR * HOUR;
+        self.placed = true;
+        let top = (y(from) - space::s8()).max(Pixels::ZERO);
+        self.scroll.set_offset(point(Pixels::ZERO, -top));
     }
     fn reveal(&self, m: u16) {
         let top = -self.scroll.offset().y;
@@ -468,19 +494,9 @@ impl Shell {
         };
         cal.key = Some((scope, rev, cal.first_of_week()));
         cal.loading = None;
-        if !std::mem::replace(&mut cal.placed, true) {
-            let first = if cal.shows(today) {
-                Some(current)
-            } else {
-                let tasks = agenda.tasks.iter().filter_map(Slot::of);
-                tasks.filter(|s| cal.shows(s.day)).map(|s| s.from).min()
-            };
-            // An hour before it says where it stands in the day.
-            let from = first.unwrap_or(9 * HOUR).saturating_sub(HOUR);
-            cal.scroll.set_offset(point(Pixels::ZERO, -y(from)));
-        }
         let read = agenda.revision;
         cal.agenda = Some(agenda);
+        cal.place(today, current);
         self.places
             .ticks
             .retain(|t| t.saved.is_none_or(|saved| saved > read));
@@ -644,11 +660,29 @@ impl Shell {
 
     /// What the calendar says for this minute.
     pub(in crate::shell::places) fn planned_now(&self) -> Option<ResourceId> {
-        let (today, now) = (self.today(), now());
-        let mut tasks = self.calendar_agenda()?.tasks.iter().filter(|t| !t.done);
-        tasks
-            .find(|t| Slot::of(t).is_some_and(|s| s.day == today && (s.from..s.to).contains(&now)))
-            .map(|t| t.id)
+        self.block_now().map(|(t, _)| t.id)
+    }
+
+    fn block_now(&self) -> Option<(&p::Planned, Slot)> {
+        let (today, now) = (self.today(), self.minute_now());
+        let tasks = self.calendar_agenda()?.tasks.iter().filter(|t| !t.done);
+        let mut tasks = tasks.filter_map(|t| Some((t, Slot::of(t)?)));
+        tasks.find(|(_, s)| s.day == today && (s.from..s.to).contains(&now))
+    }
+
+    /// When what goes on now ends.
+    pub(in crate::shell::places) fn block_ends(&self) -> Option<u16> {
+        self.block_now().map(|(_, slot)| slot.to)
+    }
+
+    /// What comes next today, and when.
+    pub(in crate::shell::places) fn block_next(&self) -> Option<(SharedString, u16)> {
+        let (today, now) = (self.today(), self.minute_now());
+        let tasks = self.calendar_agenda()?.tasks.iter().filter(|t| !t.done);
+        let tasks = tasks.filter_map(|t| Some((t, Slot::of(t)?)));
+        let next = tasks.filter(|(_, s)| s.day == today && s.from > now);
+        let (task, slot) = next.min_by_key(|(_, s)| s.from)?;
+        Some((task.title.clone().into(), slot.from))
     }
 
     pub(in crate::shell) fn calendar_agenda(&self) -> Option<&p::Agenda> {
@@ -699,6 +733,7 @@ impl Shell {
         self.cancel_slot(w, cx);
         if let Some(agenda) = &mut self.calendar().agenda {
             agenda.tasks.push(p::Planned {
+                project: None,
                 id: task.id,
                 title: task.title.clone(),
                 date: Some(slot.day),
@@ -770,6 +805,12 @@ impl Shell {
         let mut tasks = self.calendar_agenda()?.tasks.iter();
         tasks.find(|t| t.title.starts_with(title)).map(|t| t.id)
     }
+    pub(in crate::shell) fn time_for_all(&mut self, cx: &mut Context<Self>) {
+        let today = self.today();
+        let tasks = self.calendar().any_time(today).into_iter();
+        let ids = tasks.map(|t| t.id).collect();
+        self.find_time(ids, cx);
+    }
     pub(in crate::shell) fn loose_tasks(&mut self, cx: &mut Context<Self>) {
         self.calendar().loose = true;
         cx.notify();
@@ -809,8 +850,13 @@ fn stack(spans: &[(Pixels, Pixels)], first: Pixels) -> (Vec<Option<Lies>>, Vec<M
     let mut laid: Vec<Option<Lies>> = Vec::with_capacity(spans.len());
     let mut more: Vec<More> = Vec::new();
     for (i, &(start, end)) in spans.iter().enumerate() {
-        let live = laid.iter_mut().zip(spans).filter(|(_, s)| s.1 > start);
-        let mut live: Vec<_> = live.filter_map(|(l, _)| l.as_mut()).collect();
+        // One that was moved down is there for longer than its time.
+        let live = laid
+            .iter_mut()
+            .zip(spans)
+            .filter_map(|(l, s)| Some((l.as_mut()?, s)));
+        let live = live.filter(|(l, s)| s.1 > start || l.bottom > start);
+        let mut live: Vec<_> = live.map(|(l, _)| l).collect();
         let free = live.iter().map(|l| l.top + first).fold(start, Pixels::max);
         if live.len() >= 2 {
             // Under the last one where that is too short to lie on it.
@@ -889,5 +935,48 @@ mod tests {
         let mut hold = Hold::new(What::Top(1u128.into()), hold.slot, point(y(0), y(0)));
         hold.follow(day, 700, point(y(0), y(60)));
         assert_eq!((hold.slot.from, hold.slot.to), (600, 615));
+    }
+
+    /// The day puts what has no hour into its free time in one step, and one
+    /// step takes it back. Shown somewhere else, it opens at what matters.
+    #[test]
+    fn a_day_finds_time_for_all_in_one_step() -> anyhow::Result<()> {
+        use crate::shell::{bench::run, pictures, tools};
+        run(|b| {
+            b.update(|s, w, cx| {
+                s.show_tool(tools::Tool::Tasks, w, cx);
+                let day = s.today().add_days(1);
+                let tasks = [("Swim", Some("12:00")), ("Frames", None), ("Paper", None)];
+                let tasks = tasks.map(|(title, time)| p::Task {
+                    due_time: time.map(String::from),
+                    ..pictures::task(title, day)
+                });
+                s.commit_plan(Edit::Add(tasks.to_vec(), None), cx);
+            })?;
+            b.settle(|_| true, |s| s.settled_tasks())?;
+            b.update(|s, w, cx| {
+                let day = s.today().add_days(1).unwrap();
+                s.open_calendar_on(day, false, w, cx);
+            })?;
+            let hours = |s: &Shell| {
+                let agenda = s.places.planner.calendar.as_ref()?.agenda.as_ref()?;
+                let times = agenda.tasks.iter().filter(|t| t.time.is_some());
+                Some((agenda.tasks.len(), times.count()))
+            };
+            b.settle(|_| true, |s| hours(s) == Some((3, 1)))?;
+            b.update(|s, _, cx| {
+                let day = s.today().add_days(1).unwrap();
+                let cal = s.places.planner.calendar.as_ref().unwrap();
+                assert_eq!(cal.any_time(day).len(), 2);
+                // An hour whole above noon.
+                assert_eq!(cal.scroll.offset().y, space::s8() - y(11 * HOUR));
+                let ids = cal.any_time(day).iter().map(|t| t.id).collect();
+                s.find_time(ids, cx);
+            })?;
+            b.settle(|_| true, |s| s.settled_tasks() && hours(s) == Some((3, 3)))?;
+            b.update(|s, _, cx| s.undo_task(cx))?;
+            b.settle(|_| true, |s| s.settled_tasks() && hours(s) == Some((3, 1)))?;
+            Ok(())
+        })
     }
 }

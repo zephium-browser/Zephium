@@ -520,7 +520,10 @@ impl Edit<'_> {
                 } else {
                     let mut old = Vec::new();
                     let mut bytes = 0;
-                    for id in ids {
+                    if let TaskChange::Plan(_, times) = &change {
+                        require(times.len() == ids.len())?;
+                    }
+                    for (at, id) in ids.into_iter().enumerate() {
                         let t = detail(db, space, id)?;
                         bytes += json(&t)?.len();
                         limit(bytes <= 4 * 1024 * 1024)?;
@@ -595,6 +598,14 @@ impl Edit<'_> {
                                 next.plan.duration = *minutes;
                             }
                             TaskChange::Span(day, time, minutes) => {
+                                require(!next.state.closed() && (1..=1440).contains(minutes))?;
+                                next.due = Some(*day);
+                                next.due_time = Some(time.clone());
+                                next.plan.duration = Some(*minutes);
+                                next.plan.someday = false;
+                            }
+                            TaskChange::Plan(day, times) => {
+                                let (time, minutes) = &times[at];
                                 require(!next.state.closed() && (1..=1440).contains(minutes))?;
                                 next.due = Some(*day);
                                 next.due_time = Some(time.clone());
@@ -934,13 +945,16 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
     let area = scope.space.to_string();
     let mut tasks = db
         .prepare_cached(&format!(
-            "SELECT id,title,coalesce(due_date,task_deadline),due_time,task_duration,completed
+            "SELECT id,title,coalesce(due_date,task_deadline),due_time,task_duration,completed,task_project
         FROM user_resources WHERE {LIVE} AND {AREA} AND someday=0
         AND (completed=0 OR (due_time IS NOT NULL AND status='done'))
-        AND (coalesce(due_date,task_deadline) BETWEEN ?2 AND ?3 OR day_due IS NULL)
+        AND (coalesce(due_date,task_deadline) BETWEEN ?2 AND ?3 OR day_due IS NULL
+            OR (completed=0 AND coalesce(due_date,task_deadline)<?2))
         AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
                     AND ordinal=0 AND json_type(body,'$.plan')='object')
-        ORDER BY day_due IS NULL,due_date,due_time,id LIMIT 257"
+        ORDER BY CASE WHEN day_due IS NULL THEN 1
+            WHEN coalesce(due_date,task_deadline)<?2 THEN 2 ELSE 0 END,
+            due_date,due_time,id LIMIT 257"
         ))?
         .query_map(
             params![
@@ -956,6 +970,7 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
                     time: r.get(3)?,
                     minutes: r.get(4)?,
                     done: r.get(5)?,
+                    project: r.get::<_, Option<String>>(6)?.map(parse).transpose()?,
                 })
             },
         )?

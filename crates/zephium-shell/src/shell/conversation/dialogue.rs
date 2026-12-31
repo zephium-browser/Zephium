@@ -144,6 +144,8 @@ pub(in crate::shell) struct Came {
     pub streaming: Arc<str>,
     /// What it has to know from them, and waits for.
     pub asks: Option<Asks>,
+    /// Why it asks before it does it.
+    pub why: Option<SharedString>,
     /// How it ended, where it did not come to its end.
     pub ended: Option<SharedString>,
     /// It can be taken up again where it stopped.
@@ -270,6 +272,8 @@ pub struct Dialogue {
     turns: IndexMap<ResourceId, Turn>,
     /// What was said last and has no run yet.
     fresh: Option<Turn>,
+    /// Someone speaks, and what is heard leads.
+    hears: bool,
     wakes: Option<(Instant, Task<()>)>,
     /// The last one.
     pub(super) last: Option<ResourceId>,
@@ -476,6 +480,7 @@ impl Dialogue {
             board,
             turns: IndexMap::new(),
             fresh: None,
+            hears: false,
             last: None,
             from: None,
             again: false,
@@ -790,6 +795,15 @@ impl Dialogue {
         self.looks.set_reader(reader);
     }
 
+    /// What was said before gives way to what is heard now.
+    pub(super) fn hears(&mut self, hears: bool, cx: &mut Context<Self>) {
+        if self.hears != hears {
+            self.hears = hears;
+            self.told = true;
+            cx.notify();
+        }
+    }
+
     /// The place is closed, and gives back what it held to be seen.
     pub fn put_away(&mut self, cx: &mut Context<Self>) {
         self.looks.clear(cx);
@@ -870,7 +884,7 @@ impl Dialogue {
 
     /// Which of them are large, which are told, and which are one line.
     fn settle(&mut self, at_once: bool) {
-        let fresh = self.fresh.is_some();
+        let fresh = self.fresh.is_some() || self.hears;
         let opened = &self.opened;
         let set = |way: &mut Opening, open: bool| {
             if way.heads_open() != open {

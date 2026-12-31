@@ -17,22 +17,22 @@ const SHOWN: usize = 40;
 
 /// What a site can be let do, in words, and what stands for undecided.
 const KINDS: &[(Kind, &str, &str)] = &[
-    (Kind::Camera, "Camera", "Asks"),
-    (Kind::Microphone, "Microphone", "Asks"),
-    (Kind::Geolocation, "Location", "Asks"),
-    (Kind::Downloads, "Downloads", "Asks"),
+    (Kind::Camera, "Camera", "Ask"),
+    (Kind::Microphone, "Microphone", "Ask"),
+    (Kind::Geolocation, "Location", "Ask"),
+    (Kind::Downloads, "Downloads", "Ask"),
     (Kind::Popups, "Pop-up windows", "Not allowed"),
-    (Kind::Notifications, "Notifications", "Asks"),
+    (Kind::Notifications, "Notifications", "Ask"),
     #[cfg(windows)]
-    (Kind::ClipboardRead, "Read the clipboard", "Asks"),
+    (Kind::ClipboardRead, "Read the clipboard", "Ask"),
     #[cfg(windows)]
-    (Kind::AutomaticDownloads, "Many downloads at once", "Asks"),
+    (Kind::AutomaticDownloads, "Many downloads at once", "Ask"),
     #[cfg(windows)]
-    (Kind::Midi, "Music devices", "Asks"),
+    (Kind::Midi, "MIDI devices", "Ask"),
     #[cfg(windows)]
-    (Kind::Sensors, "Motion sensors", "Asks"),
+    (Kind::Sensors, "Motion sensors", "Ask"),
     #[cfg(windows)]
-    (Kind::LocalFonts, "Fonts on this computer", "Asks"),
+    (Kind::LocalFonts, "Fonts on this computer", "Ask"),
 ];
 
 #[derive(Default)]
@@ -80,8 +80,8 @@ impl Site {
             said.push("Shows ads".into());
         }
         match self.agent {
-            Some(Access::Never) => said.push("No agent".into()),
-            Some(_) => said.push("The agent may read it".into()),
+            Some(Access::Never) => said.push("Agent blocked".into()),
+            Some(_) => said.push("Agent allowed".into()),
             None => {}
         }
         said
@@ -137,13 +137,11 @@ impl Shell {
         if let Some(open) = &open {
             sites.entry(open.clone()).or_default();
         }
-        let line = SettingRow::new("a-site", "Find a site")
-            .about("Or write one that isn’t listed yet.")
-            .control(TextField::new(
-                &find,
-                "Find or add a site",
-                size::kept() * 1.7,
-            ));
+        let line = SettingRow::new("a-site", "Find a site").control(TextField::new(
+            &find,
+            "Find or add a site",
+            size::kept() * 1.7,
+        ));
         let mut top: Vec<Row> = vec![(
             "sites permissions camera microphone location notifications pop-up windows downloads \
              clipboard sensors fonts ads cookies agent access allow block"
@@ -179,23 +177,17 @@ impl Shell {
             rows.push(if written.is_empty() {
                 (
                     "sites decided".into(),
-                    SettingRow::new("no-sites", "No site has its own settings")
-                        .about(
-                            "When one asks for your camera, or you let one show ads, it is \
-                             listed here.",
-                        )
+                    SettingRow::new("no-sites", "No custom site settings")
+                        .about("Sites appear here when you allow or block something.")
                         .into_any_element(),
                 )
             } else {
-                note(
-                    "no-such-site",
-                    "No site here has that name. Return adds it.".into(),
-                )
+                note("no-such-site", "Not listed. Press Return to add it.".into())
             });
         }
         let mut parts = vec![
             Part::new("", top),
-            Part::new("Sites with settings of their own", rows).close(),
+            Part::new("Sites with custom settings", rows).close(),
         ];
         parts.push(self.cookie_part(&sites, &written, cx));
         parts
@@ -207,7 +199,7 @@ impl Shell {
         if let Some((line, _)) = &self.everyday.settings.sites.line {
             return line.clone();
         }
-        let line = cx.new(|cx| InputState::new(window, cx).placeholder("Find or add a site"));
+        let line = cx.new(|cx| InputState::new(window, cx).placeholder("example.com"));
         let sub = cx.subscribe_in(&line, window, |this, line, e: &InputEvent, w, cx| match e {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
@@ -300,7 +292,7 @@ impl Shell {
                 &[("Not allowed", None), ("Allowed", Some(Decision::Allow))]
             } else {
                 &[
-                    ("Asks", None),
+                    ("Ask", None),
                     ("Allowed", Some(Decision::Allow)),
                     ("Not allowed", Some(Decision::Deny)),
                 ]
@@ -446,12 +438,12 @@ impl Shell {
         let shows = place.cookies && place.stored.is_some();
         let words = "cookies storage site data stored sign out";
         let about = match (&place.stored, shows) {
-            (Some((_, true)), true) => "Some may be missing: the system doesn’t tell of all.",
-            _ => "Remove a site’s cookies, and it forgets you.",
+            (Some((_, true)), true) => "This list may be incomplete.",
+            _ => "Removing them signs you out.",
         };
         let mut rows = vec![(
             words.to_owned(),
-            SettingRow::new("cookie-sites", "Other sites with cookies")
+            SettingRow::new("cookie-sites", "Cookies from other sites")
                 .about(about)
                 .control(
                     Button::new("cookie-sites-show", if shows { "Hide" } else { "Show" })

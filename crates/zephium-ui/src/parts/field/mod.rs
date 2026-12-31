@@ -36,7 +36,16 @@ fn pad() -> Pixels {
 /// How wide it is closed in a canvas `wide`, with `beside` free on each side:
 /// as wide as it is open wherever there is room for that.
 pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
-    size::field_open().min(wide - beside.max(space::s32()) * 2.)
+    let free = wide - beside.max(space::s32()) * 2.;
+    size::field_open().min(free).max(Pixels::ZERO)
+}
+
+/// Where the field ends at most in a small window, closed and open: from what
+/// stands at its left to what stands at its right.
+#[derive(Clone, Copy, Debug)]
+pub struct Ends {
+    pub closed: (Pixels, Pixels),
+    pub open: (Pixels, Pixels),
 }
 
 /// How far the field hangs into the canvas.
@@ -62,6 +71,8 @@ pub struct Hang {
     pub corners: (Option<Pixels>, Option<Pixels>),
     /// The left edge of a control that stays beside the open field.
     pub right_control: Option<Pixels>,
+    /// In a small window it comes nearer to what stands beside it.
+    pub ends: Option<Ends>,
 }
 
 impl Hang {
@@ -76,6 +87,7 @@ impl Hang {
             over,
             corners,
             right_control,
+            ends,
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
@@ -89,11 +101,27 @@ impl Hang {
         for end in [corners.1, right_control].into_iter().flatten() {
             to = to.min(end - space::s24());
         }
+        let mut from = from;
+        if let Some(ends) = ends {
+            let (narrow, least) = (size::field_narrow(), size::field_least());
+            let usual = ((to - from - least) / (narrow - least)).clamp(0., 1.);
+            let near = (
+                mix(ends.closed.0, ends.open.0, wide),
+                mix(ends.closed.1, ends.open.1, wide),
+            );
+            (from, to) = (mix(near.0, from, usual), mix(near.1, to, usual));
+        }
+        let to = to.max(from);
         // At rest both sides lie on whole points; on the way they glide.
         let closed = match over {
             Some((left, right)) => (whole.left() + left, whole.left() + right),
             None => {
                 let width = closed(whole.size.width, beside);
+                // What stands beside it gives way before its words do.
+                let width = match ends {
+                    Some(_) => width.max(size::field_least().min(to - from)),
+                    None => width,
+                };
                 let middle = whole.center().x.round();
                 (middle - width / 2., middle + width / 2.)
             }

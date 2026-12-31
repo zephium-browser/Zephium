@@ -47,7 +47,7 @@ impl Shell {
 
     fn keep_destinations(&mut self, entries: &[SearchShortcut], cx: &mut Context<Self>) -> bool {
         let Some(value) = zephium_host::settings::search_shortcuts(entries) else {
-            self.notice("Choose a unique shortcut. You can keep up to 64.", cx);
+            self.notice("That shortcut is taken, or the list is full.", cx);
             return false;
         };
         self.set(P::Shortcuts, value, cx);
@@ -73,7 +73,7 @@ impl Shell {
                     return false;
                 }
                 if words.is_empty() && this.word(P::Engine, "") == "custom" {
-                    this.notice("Choose another search engine first.", cx);
+                    this.notice("Switch to another search engine first.", cx);
                 } else if let Some(value) = P::CustomSearch.decode(&words) {
                     this.set(P::CustomSearch, value, cx);
                     if std::mem::take(&mut this.everyday.settings.own_engine) {
@@ -90,7 +90,7 @@ impl Shell {
         (
             "custom search engine template url address".into(),
             SettingRow::new("engine-url", "Search address")
-                .about("The address of a search there, with {searchTerms} where the words go.")
+                .about("Use {searchTerms} where the query goes.")
                 .under(TextField::new(
                     &address,
                     "Search address",
@@ -105,8 +105,8 @@ impl Shell {
         let registry = self.destinations();
         let editing = self.everyday.settings.editing.clone();
         let new = editing.as_deref() == Some("");
-        let add = SettingRow::new("custom-shortcut", "Search a site from the field")
-            .about("Write ! and its word before what you look for, like !w Lisbon.")
+        let add = SettingRow::new("custom-shortcut", "Site shortcuts")
+            .about("Type !w Lisbon to search Wikipedia.")
             .control(
                 Button::new("new-destination", "Add a site…")
                     .disabled(new)
@@ -137,10 +137,11 @@ impl Shell {
         }
         if !self.word(P::Shortcuts, "").is_empty() {
             let reset =
-                Button::new("reset-destinations", "Put back…").on_press(act(cx, |this, w, cx| {
-                    this.confirm_setting(
+                Button::new("reset-destinations", "Restore…").on_press(act(cx, |this, w, cx| {
+                    this.confirm_change(
                         w,
-                        "Remove the sites you added and put the list back as it was?".into(),
+                        "Restore the default sites? Sites you added are removed.".into(),
+                        "Restore",
                         |this, cx| {
                             this.end_edit();
                             this.set(P::Shortcuts, P::Shortcuts.spec().default_value(), cx);
@@ -150,7 +151,7 @@ impl Shell {
                 }));
             rows.push((
                 "reset search shortcuts restore defaults".into(),
-                SettingRow::new("restore-destinations", "The list as it came")
+                SettingRow::new("restore-destinations", "Default sites")
                     .control(reset)
                     .into_any_element(),
             ));
@@ -192,7 +193,7 @@ impl Shell {
                         let id = remove.clone();
                         this.confirm_setting(
                             w,
-                            format!("Remove {name} from the sites you search?"),
+                            format!("Remove {name}?"),
                             move |this, cx| {
                                 let mut entries = this.destinations().entries().to_vec();
                                 entries.retain(|e| e.id != id);
@@ -262,7 +263,7 @@ impl Shell {
         );
         let keyword = self.typed(
             "keyword",
-            "Its word",
+            "Shortcut",
             of.map(|e| e.keywords.join(" ")).unwrap_or_default(),
             |_, _, _| false,
             w,
@@ -286,17 +287,18 @@ impl Shell {
                 )
             }
         };
-        const WRONG: &str = "Give it a word of letters or numbers, and an https address with {query} where the words go.";
+        const WRONG: &str =
+            "Use letters or numbers for the shortcut, and an https address with {query}.";
         let tried = written.clone();
         let fields = div()
             .flex()
             .flex_wrap()
             .gap(space::s8())
-            .child(TextField::new(&name, "Name of the site", size::kept()))
-            .child(TextField::new(&keyword, "Its word", size::kept() * 0.8))
+            .child(TextField::new(&name, "Name", size::kept()))
+            .child(TextField::new(&keyword, "Shortcut", size::kept() * 0.8))
             .child(TextField::new(
                 &template,
-                "Address of a search there",
+                "Search address",
                 size::kept() * 2.6,
             ));
         let actions = div()
@@ -318,10 +320,7 @@ impl Shell {
                         None | Some("") => entries.insert(0, entry),
                         Some(id) => {
                             let Some(slot) = entries.iter_mut().find(|e| e.id == id) else {
-                                this.notice(
-                                    "This one was changed in another window. Try again.",
-                                    cx,
-                                );
+                                this.notice("Changed in another window. Try again.", cx);
                                 return;
                             };
                             entry.enabled = slot.enabled;
@@ -390,7 +389,7 @@ impl Shell {
                 }
             })
             .collect();
-        let other = MenuItem::new("engine-own", "Another one…").on_press(act(cx, |this, _, cx| {
+        let other = MenuItem::new("engine-own", "Other…").on_press(act(cx, |this, _, cx| {
             if this.word(P::CustomSearch, "").is_empty() {
                 this.everyday.settings.own_engine = true;
             } else {
@@ -400,11 +399,10 @@ impl Shell {
         }));
         items.push(if own { other.ticked() } else { other });
         let menu = Menu::new("engine-menu", size::kept() * 1.7).group(items);
-        let name = if own { "Another one" } else { now.name() };
+        let name = if own { "Other" } else { now.name() };
         let mut rows = vec![(
             "search with engine google duckduckgo bing brave".into(),
-            SettingRow::new("engine", "Search with")
-                .about("Who answers when you search from the field.")
+            SettingRow::new("engine", "Search engine")
                 .control(
                     Opens::new(
                         "engine-open",
@@ -426,11 +424,11 @@ impl Shell {
                 "web results search map canvas direct page".into(),
                 self.choice(
                     P::Map,
-                    "Results open",
-                    "Laid out on the canvas, or as the page of the search engine.".into(),
+                    "Show results",
+                    String::new(),
                     vec![
                         ("On the canvas".into(), V::Text("on".into())),
-                        ("On their page".into(), V::Text("off".into())),
+                        ("As a web page".into(), V::Text("off".into())),
                     ],
                     usize::from(self.word(P::Map, "on") == "off"),
                     cx,
@@ -445,7 +443,7 @@ impl Shell {
                     P::Suggestions,
                     "Suggest searches",
                     self.is_on(P::Suggestions, true),
-                    &format!("{} sees what you type, letter by letter.", now.name()),
+                    &format!("Sends what you type to {}, letter by letter.", now.name()),
                     cx,
                 ),
             ));
@@ -456,7 +454,7 @@ impl Shell {
                 P::History,
                 "Suggest from your history",
                 self.is_on(P::History, true),
-                "Pages you were on. They stay on this computer.",
+                "Stays on this computer.",
                 cx,
             ),
         ));
@@ -464,9 +462,9 @@ impl Shell {
             "currency exchange rates conversions money".into(),
             self.switch(
                 P::CurrencyRates,
-                "Keep exchange rates fresh",
+                "Update exchange rates",
                 self.is_on(P::CurrencyRates, true),
-                "Once a day, for sums like 40 euros in pounds.",
+                "Daily, for conversions like 40 euros in pounds.",
                 cx,
             ),
         ));

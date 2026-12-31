@@ -68,6 +68,11 @@ pub(in crate::shell) struct Speech {
     pub(super) hangs: Opening,
     /// That, also while it goes back.
     pub(super) need: Option<Need>,
+    /// What is heard stands under the field.
+    pub(super) hears: Opening,
+    /// That, also while it goes back, and how many questions there were then.
+    pub(super) heard: (SharedString, SharedString),
+    pub(super) before: u64,
     /// What is pointed at in the conversation, wherever it stands.
     pub(super) pointed: Option<CardId>,
     /// What the pointer is on, on the canvas.
@@ -92,6 +97,9 @@ impl Default for Speech {
             grows: Opening::fold(),
             hangs: Opening::fold(),
             need: None,
+            hears: Opening::fold(),
+            heard: Default::default(),
+            before: 0,
             pointed: None,
             over: None,
             found: false,
@@ -202,6 +210,30 @@ impl Shell {
         let line = self.keep_speaking(w, cx);
         line.update(cx, |line, cx| {
             line.set_value(words.to_owned(), w, cx);
+            line.focus(w, cx);
+        });
+    }
+
+    /// Goes on with what stands there, where the caret is.
+    pub(in crate::shell) fn write_on(
+        &mut self,
+        words: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.keep_speaking(w, cx);
+        line.update(cx, |line, cx| {
+            let before = line.value();
+            // Words that were put there leave the caret before them.
+            let at = Some(line.cursor()).filter(|at| (1..=before.len()).contains(at));
+            let end = before.encode_utf16().count();
+            let place = at.is_none().then_some(end..end);
+            let at = at.unwrap_or(before.len());
+            let apart = before
+                .get(..at)
+                .is_some_and(|b| b.ends_with(|c: char| !c.is_whitespace()));
+            let words = format!("{}{words}", if apart { " " } else { "" });
+            gpui::EntityInputHandler::replace_text_in_range(line, place, &words, w, cx);
             line.focus(w, cx);
         });
     }

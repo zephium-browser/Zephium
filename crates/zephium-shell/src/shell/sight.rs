@@ -91,6 +91,12 @@ impl Shell {
         self.layout().seen()
     }
 
+    /// From where to where that is, counted from the canvas's own corner.
+    pub(super) fn seen_in_well(&self) -> (gpui::Pixels, gpui::Pixels) {
+        let (well, seen) = (self.well(), self.seen());
+        (seen.left() - well.left(), seen.right() - well.left())
+    }
+
     /// The canvas once everything lies still.
     pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
         Layout {

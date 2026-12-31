@@ -99,6 +99,20 @@ impl Shell {
         if hangs {
             self.companion.need = need;
         }
+        let heard = self.heard_now(cx);
+        let hears = heard.is_some();
+        let asked = self.question_serial;
+        let speech = &mut self.companion;
+        if let Some(heard) = heard {
+            (speech.heard, speech.before) = (heard, asked);
+        }
+        if speech.hears.heads_open() != hears {
+            // What became a question stands at its place in the talk.
+            speech.hears.turn(hears, reduce || speech.before != asked);
+        }
+        let hearing = speech.hears.step(cx.background_executor().now());
+        let leads = speech.hears.heads_open();
+        self.dialogue.update(cx, |d, cx| d.hears(leads, cx));
         let speech = &mut self.companion;
         if speech.grows.heads_open() != writes {
             speech.grows.turn(writes, reduce);
@@ -108,7 +122,7 @@ impl Shell {
         }
         let now = cx.background_executor().now();
         let grows = speech.grows.step(now);
-        if speech.hangs.step(now) || grows {
+        if speech.hangs.step(now) || grows || hearing {
             w.request_animation_frame();
         } else if !hangs {
             speech.need = None;
@@ -139,12 +153,18 @@ impl Shell {
             let mut here = self.works_here(cx);
             here.next().filter(|_| here.next().is_none())
         };
-        let aloud = self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx));
+        // Without a word there one talks; with some, one says the rest.
+        let aloud = self.on_shell(cx, move |s, w, cx| match writes {
+            true => s.toggle_voice(w, cx),
+            false => s.start_live(w, cx),
+        });
+        let spoken = self.spoken_field(cx);
         let aloud: Handler = std::rc::Rc::new(aloud);
         // Both are there while the field grows, each under its own name.
         let speak = |id: &'static str| {
             let aloud = aloud.clone();
-            Button::icon(id, Sign::Speak, "Speak").on_press(move |w, cx| aloud(w, cx))
+            let name = if writes { "Dictate" } else { "Speak" };
+            Button::icon(id, Sign::Speak, name).on_press(move |w, cx| aloud(w, cx))
         };
         let rests = if begins || works.is_some() {
             let serial = agent.serial();
@@ -160,7 +180,7 @@ impl Shell {
         };
         // What stands at its end in one line, in the middle of that line.
         let edge = (size::control_l() - size::control_m()) / 2.;
-        let rests = (grows < 1.).then(|| {
+        let rests = (grows < 1. && spoken.is_none()).then(|| {
             div()
                 .absolute()
                 .top(edge)
@@ -176,7 +196,7 @@ impl Shell {
             })
             .collect();
         let along = self.talk_along(writes, cx);
-        let tools = (grows > 0.).then(|| {
+        let tools = (grows > 0. && spoken.is_none()).then(|| {
             let send = Button::icon("talk-send", Sign::Send, "Send")
                 .kind(ButtonKind::Main)
                 .on_press(self.on_shell(cx, |s, w, cx| s.converse(None, w, cx)));
@@ -194,6 +214,11 @@ impl Shell {
             folded(grows, self.field_wide(), row)
         });
         let line_high = text::body().line;
+        let hidden = spoken.is_some() && !writes;
+        let end = match spoken.is_some() {
+            true => space::s8(),
+            false => size::control_m() + edge * 2.,
+        };
         let corner = radius::card();
         Some(
             div()
@@ -209,10 +234,14 @@ impl Shell {
                 .child(
                     div()
                         .pl(space::s8())
-                        .pr(size::control_m() + edge * 2.)
+                        .pr(end)
                         .py((size::control_l() - line_high) / 2.)
+                        // It keeps the keyboard, also while the voice is seen
+                        // in its place.
+                        .when(hidden, |el| el.absolute().inset_0().opacity(0.))
                         .child(inline::field(line, creature::ask())),
                 )
+                .children(spoken)
                 .when(!along.is_empty(), |el| {
                     el.child(
                         div()
@@ -544,13 +573,25 @@ impl Shell {
         let need = self.companion.need.clone().filter(|_| hangs > 0.);
         let need = need.map(|need| folded(hangs, room.width - pad * 2., self.hanging(&need, cx)));
         let marked = self.marked_here(cx);
+        let hears = self.companion.hears.part();
+        let heard = self.heard_here(cx).filter(|_| hears > 0.);
+        let heard = heard.map(|heard| {
+            let inside = div().pt(space::s24()).px(pad).child(heard);
+            folded(hears, room.width - pad * 2., inside)
+        });
+        let unheard = self.unheard(cx);
+        let needs = self.voice_needs(room.width - pad * 2., cx);
         let can_ask = !self.store.link.private;
         let field = can_ask.then(|| self.talk_field(cx)).flatten();
         let picks = self.picks_here(room.height - size::field_bar() * 2., cx);
-        let under = says.is_some() || marked.is_some() || waits.is_some();
+        let under = says.is_some()
+            || marked.is_some()
+            || waits.is_some()
+            || unheard.is_some()
+            || needs.is_some();
         let body = match empty {
             // Later the answer itself says what comes next.
-            true if waits.is_none() && need.is_none() => {
+            true if waits.is_none() && need.is_none() && hears == 0. && unheard.is_none() => {
                 let begins = self.begins_with(cx);
                 self.beginning(begins, cx)
             }
@@ -585,11 +626,14 @@ impl Shell {
                         .pt(space::s12())
                         .px(pad)
                         .children(says)
+                        .children(unheard.map(|it| div().px(pad).child(it)))
+                        .children(needs)
                         .children(marked)
                         .children(waits),
                 )
             })
             .children(need.map(|need| div().flex_none().px(pad).child(need)))
+            .children(heard.map(|heard| div().flex_none().px(pad).child(heard)))
             .child(div().flex_1().min_h_0().pt(space::s24()).child(body))
             .into_any_element()
     }

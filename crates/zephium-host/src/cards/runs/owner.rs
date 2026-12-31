@@ -29,6 +29,8 @@ pub enum RunAsk {
     TakeBack(Key),
     /// They change the way there, or start it.
     Road(Key, Travel),
+    /// Something said aloud and answered at once.
+    Keep(Said),
     /// Put an answer into the page's own field, for the person to send: the
     /// page's card, its address, the words.
     Answer(CardId, String, String),
@@ -38,7 +40,7 @@ pub enum RunAsk {
 impl RunAsk {
     pub(crate) fn key(&self) -> Option<Key> {
         match self {
-            Self::Workflow(_) | Self::Start(_) | Self::Answer(..) => None,
+            Self::Workflow(_) | Self::Start(_) | Self::Keep(_) | Self::Answer(..) => None,
             #[cfg(debug_assertions)]
             Self::Script(_, _, key) => *key,
             Self::Continue(k)
@@ -444,6 +446,16 @@ impl Book {
             Answer(card, url, words) => {
                 let written = runs.answer_on(card, &url, &words).await;
                 return written.map(|()| None).map_err(refusal);
+            }
+            Keep(said) => {
+                if said.scope.profile != scope.profile {
+                    return Err(Refusal::Scope);
+                }
+                runs.scope = said.scope;
+                let key = runs.at_rest().keep(said).await.map_err(refusal)?;
+                let row = RunView::saved(&runs, key).await.map_err(refusal)?;
+                self.publish(row);
+                return Ok(Some(key));
             }
             Start(_) | Continue(_) | Reply(..) => {}
             #[cfg(debug_assertions)]

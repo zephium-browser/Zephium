@@ -797,6 +797,8 @@ numbers! {
         field_open: Pixels,
         field_bar: Pixels,
         field_narrow: Pixels,
+        field_least: Pixels,
+        glance_least: Pixels,
         field_piece: (Pixels, Pixels),
         field_alone: Pixels,
         field_sources: Pixels,

@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::board::spoken;
 use crate::shell::side::NO_TITLE;
+use std::rc::Rc;
 use std::sync::Arc;
 use zephium_host::contract::{CanvasView, Content};
 
@@ -497,7 +498,8 @@ impl Shell {
                                 }) && view.read(cx).text(cx) != body.as_ref()
                             });
                             if replace {
-                                let view = cx.new(|cx| NoteView::new(body, window, cx));
+                                let board = Rc::downgrade(&this.board);
+                                let view = cx.new(|cx| NoteView::new(body, board, window, cx));
                                 let sub =
                                     cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
                                         this.reads.remove(&id);

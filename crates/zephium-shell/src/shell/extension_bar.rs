@@ -3,8 +3,8 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    div, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Styled, Window,
+    div, Anchor, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Styled, Window,
 };
 use zephium_core::{
     extensions::{ExtensionActionSnapshot, ExtensionActionState},
@@ -154,9 +154,19 @@ impl Shell {
     }
 
     /// What the page bar shows of them while a page is in front.
+    /// How many buttons that makes when `few` of them are pinned at most.
+    pub(super) fn extension_count(&self, few: usize) -> usize {
+        let added = self.added();
+        if self.open_page_id().is_none() || !added.installed.iter().any(|e| e.enabled) {
+            return 0;
+        }
+        let pinned = added.installed.iter().filter(|e| e.enabled && e.pinned);
+        pinned.take(few).count() + 1
+    }
+
     pub(super) fn extension_buttons(
         &mut self,
-        bounds: Bounds<Pixels>,
+        few: usize,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         self.open_page_id()?;
@@ -171,7 +181,6 @@ impl Shell {
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let list = Mark::default();
-        let few = usize::from(bounds.size.width >= size::field_narrow()) + 1;
         let mut icons = Vec::new();
         let mut anchors = vec![(None, list.clone())];
         let pinned = added.installed.iter().filter(|e| e.enabled && e.pinned);

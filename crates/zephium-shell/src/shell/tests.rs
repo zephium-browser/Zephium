@@ -1144,6 +1144,67 @@ fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Re
     })
 }
 
+/// A press and its release at the middle of a card, and whether the window
+/// leaves the press to the page there, as the system asks it.
+fn press_card(b: &mut Bench, card: CardId) -> anyhow::Result<bool> {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    let at = b.update(|s, _, cx| {
+        let canvas = s.canvas.read(cx);
+        let rect = canvas.lies(canvas_id(card))?;
+        let at = canvas.camera().screen(rect.center(), canvas.viewport());
+        Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+    })?;
+    let position = at.ok_or_else(|| anyhow::anyhow!("not on the canvas"))?;
+    let down = MouseDownEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let let_go = b.cx.update_window(b.window, |_, w, cx| {
+        let told = w.dispatch_event(PlatformInput::MouseDown(down), cx);
+        w.dispatch_event(PlatformInput::MouseUp(up), cx);
+        told.propagate && !told.default_prevented
+    })?;
+    b.cx.run_until_parked();
+    Ok(let_go)
+}
+
+#[test]
+fn a_click_reaches_a_page_on_a_canvas_with_a_search_on_it() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        let (first, second) = pages_on_canvas(b)?;
+        let subject = found("descale a kettle", KETTLES)?;
+        super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        b.update(|s, w, cx| s.use_here(None, w, cx))?;
+        for card in [first, second, first] {
+            b.update(|s, _, cx| {
+                assert!(s.search.read(cx).is_shown());
+                let at = s.canvas.read(cx).lies(canvas_id(card)).expect("a card");
+                let near = Camera::new(at.center(), 1.6);
+                s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            for _ in 0..2 {
+                assert!(press_card(b, card)?, "the window kept the press");
+                b.update(|s, w, cx| {
+                    assert_eq!(s.board.borrow().in_use, Some(card));
+                    assert!(s.pages.borrow().has_keyboard(card, w, cx));
+                })?;
+                draw(b)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
     run(|b| {
@@ -3227,6 +3288,40 @@ fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let text =
+            |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text(cx).to_string());
+        b.update(|s, w, cx| {
+            let note = s.notes[&id].0.clone();
+            note.update(cx, |n, cx| n.write_words("- [ ] milk", w, cx));
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(enter, cx)
+        })?;
+        b.cx.run_until_parked();
+        let now = text(b)?;
+        assert!(now.contains("- [ ] milk\n- [ ] "), "{now}");
+        let row = now
+            .lines()
+            .filter(|l| !l.starts_with("# ") && !l.is_empty());
+        let row = row.take_while(|l| !l.contains("milk")).count();
+        b.update(|s, w, cx| {
+            let note = s.notes[&id].0.clone();
+            note.update(cx, |n, cx| n.tick(row, true, w, cx));
+        })?;
+        let now = text(b)?;
+        assert!(now.contains("- [x] milk"), "{now}");
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        Ok(())
+    })
+}
+
+#[test]
 fn a_note_keeps_up_with_what_is_written_and_undo_leaves_its_height() -> anyhow::Result<()> {
     run(|b| {
         let id = notes(b, 1)?[0].0;
@@ -3565,6 +3660,55 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             s.take_back_answer(cx);
         })?;
         assert_eq!(settle(b)?, away);
+        Ok(())
+    })
+}
+
+#[test]
+fn all_that_it_asks_them_first_is_in_view() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::QuestionCard;
+        let show = |b: &mut Bench, answers: Vec<String>| -> anyhow::Result<(Rect, Rect)> {
+            let asks = (!answers.is_empty()).then(|| zephium_host::cards::runs::Asks {
+                question: "What would you use it for most?".into(),
+                answers,
+                said: None,
+            });
+            let question = QuestionCard {
+                hits: vec![],
+                asks,
+                given: None,
+                threads: vec![],
+                pages: vec![],
+                shows: None,
+                at: Point::new(0., 0.),
+                words: "Is it worth it?".into(),
+                plan: vec![],
+                done: false,
+            };
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                let at = question.at;
+                (s.answer_layer).update(cx, |l, cx| l.set_question(Some(question), cx));
+                s.face_question(at, cx);
+            })?;
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let area = s.area();
+                let camera = s.canvas.read(cx).camera();
+                let asked = s.answer_layer.read(cx).asked_alone().unwrap_or_default();
+                (camera.project(asked, area.view), area.free)
+            })
+        };
+        let (alone, _) = show(b, vec![])?;
+        let answers = ["All day", "Now and then"].map(String::from).to_vec();
+        let (with, free) = show(b, answers)?;
+        assert!(with.size.x > alone.size.x);
+        assert!(with.origin.x >= free.origin.x && with.end().x <= free.end().x);
+        assert!(with.origin.y >= free.origin.y && with.end().y <= free.end().y);
         Ok(())
     })
 }

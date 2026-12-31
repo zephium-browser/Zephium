@@ -126,6 +126,7 @@ pub struct Subject {
     pub(crate) entity_at: usize,
     pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
     pub(crate) stills: Vec<Still>,
+    pub(crate) awaits: Vec<Url>,
     pub(crate) answers: std::sync::Arc<[answers::Answer]>,
     pub(crate) shown: std::sync::Arc<[Shown]>,
     hits: Vec<Hit>,
@@ -148,6 +149,7 @@ impl Subject {
             entity_at: 0,
             tiles: vec![],
             stills: vec![],
+            awaits: vec![],
             answers: Default::default(),
             shown: Default::default(),
             hits: vec![],
@@ -165,6 +167,10 @@ impl Subject {
     /// The pictures that came with the page itself.
     pub fn take_stills(&mut self) -> Vec<Still> {
         std::mem::take(&mut self.stills)
+    }
+    /// Pictures that the page itself is about to show.
+    pub fn awaits(&self) -> &[Url] {
+        &self.awaits
     }
     pub fn contains_action(&self, url: &url::Url) -> bool {
         use answers::Answer;

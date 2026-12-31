@@ -1,6 +1,8 @@
 //! The island at the foot of the canvas: one piece that grows upwards out of
 //! its tools, which never move, and goes back into them.
 
+use std::collections::VecDeque;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels,
@@ -97,13 +99,85 @@ pub fn apart(cx: &App) -> impl IntoElement {
 }
 
 /// The person speaks, or is spoken to: how loud it is, and the words.
-#[derive(IntoElement)]
+#[derive(IntoElement, Default)]
 pub struct Spoken {
     /// From 0 to 1, the newest last.
     pub loud: [f32; 5],
     pub words: SharedString,
     /// The person is heard, and is not being spoken to.
     pub own: bool,
+    /// Those are words somebody said, not what is going on.
+    pub said: bool,
+    /// What the person said last, and what was said to it.
+    pub heard: SharedString,
+    pub told: SharedString,
+    past: VecDeque<f32>,
+}
+
+/// What stands there while there is only something to hear.
+pub const LISTENS: &str = "Listening";
+pub const SPEAKS: &str = "Speaking";
+/// They spoke into what was said to them.
+pub const CUT: &str = "Stopped. Listening";
+/// As many levels as a wide field has room for.
+const PAST: usize = 96;
+
+impl Spoken {
+    pub fn new(words: impl Into<SharedString>) -> Self {
+        Self {
+            words: words.into(),
+            own: true,
+            ..Self::default()
+        }
+    }
+
+    /// How loud it is now.
+    pub fn sounds(&mut self, loud: [f32; 5]) {
+        self.loud = loud;
+        self.past.push_front(loud[4]);
+        self.past.truncate(PAST);
+    }
+
+    pub fn quiet(&mut self) {
+        self.loud = [0.; 5];
+        self.past.clear();
+    }
+
+    /// Words somebody says. What they say next takes the place of both.
+    pub fn says(&mut self, words: SharedString, own: bool) {
+        if own != self.own {
+            self.past.clear();
+        }
+        if own {
+            self.hears(words.clone());
+            self.told = SharedString::default();
+        } else {
+            self.told = words.clone();
+        }
+        (self.words, self.own, self.said) = (words, own, true);
+    }
+
+    /// What they said, written down once the answer has begun.
+    pub fn hears(&mut self, words: SharedString) {
+        self.heard = words;
+    }
+
+    /// It stands in the talk now.
+    pub fn taken(&mut self) {
+        self.heard = SharedString::default();
+        self.told = SharedString::default();
+    }
+
+    /// What goes on, while there is nothing to hear.
+    pub fn state(&self) -> Option<SharedString> {
+        let sounds = self.said || [LISTENS, SPEAKS, CUT].contains(&&*self.words);
+        (!sounds).then(|| self.words.clone())
+    }
+
+    /// The levels, the newest first.
+    pub fn past(&self) -> impl Iterator<Item = f32> + '_ {
+        self.past.iter().copied()
+    }
 }
 
 impl RenderOnce for Spoken {
@@ -158,6 +232,7 @@ impl gpui::Render for Spoken {
             loud: self.loud,
             words: self.words.clone(),
             own: self.own,
+            ..Self::default()
         }
     }
 }

@@ -28,7 +28,7 @@ pub use zephium_webext_macos::SystemNotice;
 mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{
-    Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+    AtLine, Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
 };
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]

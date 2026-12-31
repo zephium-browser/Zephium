@@ -21,7 +21,8 @@ pub(crate) use money::prices;
 pub use money::{currency, regional, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
-    asks, Command, Commands, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS,
+    asks, Command, Commands, Control, Document, Listing, Run, RunService, Said, ATTACHED_PAGE,
+    MOST_WORDS,
 };
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};

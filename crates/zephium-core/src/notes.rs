@@ -35,6 +35,28 @@ pub struct NoteSummary {
     pub modified_at: String,
     /// Folder-relative path with `/` separators, for display only.
     pub path: String,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub glance: NoteGlance,
+}
+
+/// What shows of a note before it is opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoteGlance {
+    /// Its lines to tick, and those of them that are.
+    pub lines: u16,
+    pub ticked: u16,
+    /// The first page or picture in it, as it is linked.
+    pub face: Option<String>,
+    /// The tasks it speaks of, the first first.
+    pub tasks: Vec<ResourceId>,
+    /// The words around what was looked for.
+    pub found: Option<String>,
+}
+
+impl NoteGlance {
+    /// The face of a note whose first picture lies in its words.
+    pub const OWN_PICTURE: &str = "own:picture";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -109,6 +131,12 @@ pub enum NoteCall {
     },
     Backlinks {
         id: String,
+    },
+    /// The notes that speak of a task.
+    #[serde(skip)]
+    #[specta(skip)]
+    OfTask {
+        task: ResourceId,
     },
     /// Shows the note, or the folder when `id` is absent, in the system file manager.
     Reveal {
@@ -219,6 +247,7 @@ impl NoteCall {
             | Self::Restore { id }
             | Self::Delete { id }
             | Self::Backlinks { id } => valid_id(id),
+            Self::OfTask { .. } => true,
             Self::Reveal { id } => id.as_deref().is_none_or(valid_id),
             Self::Create {
                 request_id,

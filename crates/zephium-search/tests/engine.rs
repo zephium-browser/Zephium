@@ -353,6 +353,51 @@ async fn a_tab_of_films_says_where_each_is_and_who_made_it() {
 }
 
 #[tokio::test]
+async fn all_that_happened_of_late_is_read_where_the_engine_tells_it() {
+    struct News(std::sync::Mutex<Option<String>>);
+    impl ResultsSource for News {
+        fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+            *self.0.lock().unwrap() = url.query().map(str::to_owned);
+            Page(concat!(
+                "<main><article><h2><a href='/goto?url=CAESone' data-result-kind='story' ",
+                "data-result-still='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=='>",
+                "The coast moves back a metre</a></h2></article></main><!--answers:[",
+                r#"{"kind":"story","title":"The coast moves back a metre","#,
+                r#""publisher":"The Shore","published":"16 hours ago","#,
+                r#""url":"/goto?url=CAESone"},"#,
+                r#"{"kind":"story","title":"New walls against the sea","#,
+                r#""publisher":"Coast","url":"https://coast.org/news/walls"}]-->"#,
+            ))
+            .load(url)
+        }
+    }
+    const WEB: &str =
+        "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>";
+    let coast = |engine| read(engine, WEB, Request::new("coast", Mode::Everything));
+    let (found, elsewhere) = (coast(Google).await, coast(DuckDuckGo).await);
+    let (found, elsewhere) = (found.unwrap(), elsewhere.unwrap());
+    let reader = News(std::sync::Mutex::default());
+    let page = |engine| HiddenPage {
+        engine,
+        reader: &reader,
+    };
+    let (all, after) = page(Google).spread(&found, Kind::News).await.unwrap();
+    assert_eq!(reader.0.lock().unwrap().take().unwrap(), "q=coast&tbm=nws");
+    let clip = |i: usize| all.pieces[i].clip.as_ref().unwrap();
+    assert_eq!(all.pieces.len(), 2);
+    // The small picture beside a row belongs to what is told there.
+    assert!(clip(0).picture.is_some() && clip(1).picture.is_none());
+    assert_eq!(clip(0).title, "The coast moves back a metre");
+    assert_eq!(clip(0).site, "The Shore");
+    assert_eq!(clip(0).when.as_deref(), Some("16 hours ago"));
+    assert_eq!(clip(1).title, "New walls against the sea");
+    assert_eq!(after.hits().len(), found.hits().len());
+    // The other one has no such page, and is not asked.
+    let none = page(DuckDuckGo).spread(&elsewhere, Kind::News).await;
+    assert!(none.is_err() && reader.0.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn pages_keep_the_engines_order_and_say_when_they_were_written() {
     let found = read(
         Google,
@@ -676,4 +721,75 @@ async fn a_page_with_two_rows_is_shown_as_it_is() {
     let (found, noted) = rewritten(projected(2, 2, "words")).await;
     assert_eq!(found.unwrap().hits().len(), 2);
     assert!(noted.is_empty());
+}
+
+/// A page that can show the first of the pictures it is asked for.
+struct Shop;
+
+impl ResultsSource for Shop {
+    fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+        Page(concat!(
+            "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+            r#"<!--answers:[{"kind":"goods","all":["#,
+            r#"{"name":"Coast 2","price":"$199.00","picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:a"},"#,
+            r#"{"name":"Coast 3","price":"$299.00","picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:b"}]}]-->"#,
+        ))
+        .load(url)
+    }
+
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<std::result::Result<OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: PagePictures = Box::new(|asked| {
+                let tile = PageTile {
+                    url: asked[0].clone(),
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                };
+                Box::pin(async move { vec![tile] })
+            });
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_words_of_a_shop_wait_for_none_of_its_pictures() {
+    let page = HiddenPage {
+        engine: Google,
+        reader: &Shop,
+    };
+    let mut steps = Vec::new();
+    let request = Request::new("coast", Mode::Everything);
+    let mut found = page
+        .search(request, Access::Private, |s| {
+            steps.push((s.hits().len(), s.awaits().len()));
+        })
+        .await
+        .unwrap();
+    assert_eq!(steps.last(), Some(&(1, 2)));
+    assert!(found.awaits().is_empty());
+    let wares = Sheet::new(&found).wares;
+    let came = found.take_tiles();
+    let picture = |i: usize| wares[i].picture.as_ref().unwrap().url.clone();
+    assert_eq!((came.len(), &came[0].url), (1, &picture(0)));
+    // And nobody else is asked for the other one.
+    assert!(only_page_shows(&picture(1)));
+    // Where the page is not there to show them, none is promised.
+    let bare = HiddenPage {
+        engine: Google,
+        reader: &Page(concat!(
+            "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+            r#"<!--answers:[{"kind":"goods","all":[{"name":"Coast 2","price":"$199.00","#,
+            r#""picture":"https://encrypted-tbn1.gstatic.com/shopping?q=tbn:a"}]}]-->"#,
+        )),
+    };
+    let request = Request::new("coast", Mode::Everything);
+    let bare = bare.search(request, Access::Private, |_| {}).await.unwrap();
+    assert!(Sheet::new(&bare).wares[0].picture.is_none());
 }

@@ -139,10 +139,9 @@ impl Shell {
                 "Offer to save passwords",
                 offers,
                 if offers {
-                    "Zephium asks once, after a sign-in that worked. It fills one in only when \
-                     you ask."
+                    "Asks once after you sign in. Fills only when you choose."
                 } else {
-                    "Nothing new is saved. What is here can still be filled in."
+                    "Nothing new is saved. Saved passwords can still be filled."
                 },
                 cx,
             ),
@@ -161,14 +160,14 @@ impl Shell {
         let count = view.logins.len();
         if count == 0 {
             let (name, about) = if view.lock == Lock::Unread {
-                ("Opening them…", "")
+                ("Loading…", "")
             } else {
                 (
                     "None yet",
                     if offers {
                         "Sign in to a site, and Zephium offers to save the password."
                     } else {
-                        "Bring passwords from a file or turn on offers to save them."
+                        "Import a file or turn on saving."
                     },
                 )
             };
@@ -234,7 +233,7 @@ impl Shell {
                     }))
             });
             let never = SettingRow::new("passwords-never", "Never saved for")
-                .about("Take a site away, and Zephium offers to save its password again.")
+                .about("Remove a site to be asked again.")
                 .under(div().flex().flex_wrap().gap(space::s6()).children(chips));
             rows.push((
                 "never asked passwords sites".into(),
@@ -247,8 +246,8 @@ impl Shell {
     fn lost_row(&self, cx: &Context<Self>) -> Row {
         let row = SettingRow::new("passwords-lost", "Your passwords can’t be opened")
             .about(
-                "The key to them is not on this computer, which happens when only Zephium’s \
-                 files were copied here. Nothing was changed.",
+                "Their key isn’t on this computer, as when only Zephium’s files were copied \
+                 here. Nothing was changed.",
             )
             .control(
                 Button::new("passwords-forget", "Remove them all")
@@ -294,7 +293,7 @@ impl Shell {
         if !login.name.is_empty() {
             let name = login.name.clone();
             copy.push(
-                MenuItem::new(("password-name", n), "Copy name")
+                MenuItem::new(("password-name", n), "Copy username")
                     .sign(Sign::Copy)
                     .on_press(act(cx, move |this, _, cx| this.copy_name(name.clone(), cx))),
             );

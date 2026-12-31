@@ -68,8 +68,13 @@ pub struct AnswerLayer {
     /// Site icons tuned to the appearance they are drawn on.
     pub(super) icons: crate::shell::icons::Icons,
     pub(super) looks: Looks,
+    /// How far to the right each column beside its first part reaches.
+    pub(super) ends: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    /// The size of the way that leads to it.
+    pub(super) way_extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    pub(super) way_measured: std::rc::Rc<std::cell::Cell<f32>>,
     /// The nearness it was measured at.
     pub(super) measured_at: std::rc::Rc<std::cell::Cell<f32>>,
     #[cfg(feature = "check-app")]
@@ -101,7 +106,7 @@ pub struct AnswerLayer {
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
     /// The search as it branches out while it is read.
-    pub(super) reads: super::stands::comes::Reads,
+    pub(super) reads: super::stands::way::Reads,
     /// The note that holds what the answer wrote, while nobody put it
     /// elsewhere, and its words once they are there.
     pub(super) noted: Option<(CardId, Option<SharedString>)>,
@@ -329,6 +334,9 @@ impl AnswerLayer {
             icons: Default::default(),
             looks: Default::default(),
             extent: Default::default(),
+            ends: Default::default(),
+            way_extent: Default::default(),
+            way_measured: Default::default(),
             measured_at: Default::default(),
             #[cfg(feature = "check-app")]
             measured: None,
@@ -376,6 +384,18 @@ impl AnswerLayer {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
+    /// Puts all of it elsewhere.
+    pub(super) fn stand_at(&mut self, at: Point, cx: &mut Context<Self>) {
+        if let Some(q) = &mut self.question {
+            q.at = at;
+        }
+        if let Some((doc, _)) = self.doc.clone() {
+            let end = self.at_its_end(&doc).unwrap_or(at);
+            self.doc = Some((doc, end));
+        }
+        cx.notify();
+    }
+
     /// Where the answer's source cards are, so a figure can point at its own.
     pub fn set_cards(&mut self, cards: HashMap<CardId, Rect>, cx: &mut Context<Self>) {
         self.cards = cards;
@@ -410,6 +430,10 @@ impl AnswerLayer {
                 came: std::mem::take(&mut self.came),
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
+                ends: std::mem::take(&mut self.ends),
+                way_extent: std::mem::take(&mut self.way_extent),
+                reads: std::mem::take(&mut self.reads),
+                landed: std::mem::take(&mut self.landed),
                 wide: self.wide.take(),
                 room: self.room,
                 cards: self.cards.clone(),
@@ -535,6 +559,11 @@ impl AnswerLayer {
             self.failures = false;
             self.landed.clear();
             self.forget_reads(cx);
+            // What was asked may be there before the run that works at it.
+            if let Some(q) = self.question.take() {
+                self.note_landed(&q, q.done || cx.look().reduce_motion);
+                self.question = Some(q);
+            }
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -545,8 +574,10 @@ impl AnswerLayer {
     /// Whether what the answer comes to can be read in this view.
     fn reads(&self, sight: &Sight) -> bool {
         self.bounds().is_some_and(|answer| {
+            // Its headline and what is said first. The rest stands beside it.
             let high = answer.size.y.min(200.);
-            let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+            let wide = answer.size.x.min(self.first_wide());
+            let says = Rect::new(answer.origin.x, answer.origin.y, wide, high);
             let at = sight.camera.project(says, sight.view);
             let (from, to) = (sight.view.origin, sight.view.end());
             sight.camera.zoom() >= 0.5
@@ -687,7 +718,33 @@ impl AnswerLayer {
         // On its way to another width it already counts as that wide, and the
         // last frame may have caught it there.
         let wide = super::sheet::wide(view).min(self.room);
-        Some(Rect::new(at.x, at.y, wide, size.y))
+        // What stands beside its first part is there as well.
+        let all = match view.stands {
+            Some(_) => wide.max(size.x),
+            None => wide,
+        };
+        Some(Rect::new(at.x, at.y, all, size.y))
+    }
+
+    /// How wide its first part is.
+    pub(in crate::shell) fn first_wide(&self) -> f32 {
+        let first = self.doc.as_ref().map(|(view, _)| super::sheet::wide(view));
+        first.map_or(0., |wide| wide.min(self.room))
+    }
+
+    /// How much of it can be seen in this width without cutting a column. The
+    /// first part always is.
+    pub(in crate::shell) fn whole_in(&self, room: f32) -> f32 {
+        let first = self.first_wide();
+        let ends = self.ends.borrow();
+        let seen = ends.iter().copied().filter(|end| *end <= room);
+        seen.fold(first, f32::max)
+    }
+
+    /// Whether something stands beside its first part.
+    pub(in crate::shell) fn is_spread(&self) -> bool {
+        let first = self.first_wide();
+        self.extent.get().is_some_and(|all| all.x > first + 1.)
     }
 
     /// Remembers where rows and bars were, so they travel to where they go,

@@ -379,13 +379,6 @@ const OWN: &[Own] = &[
         &["automatic updates", "auto update"],
     ),
     own(
-        "protection",
-        "Warn about dangerous pages",
-        Sign::Warning,
-        Does::Switch(&[P::Protection]),
-        &["phishing", "malware", "safe browsing"],
-    ),
-    own(
         "settings.look",
         "Look settings",
         Sign::Palette,
@@ -745,7 +738,6 @@ pub fn commands(here: &Here) -> Named {
                 None => continue,
             },
             Does::FocusEnd if here.focus.is_none() => continue,
-            Does::Switch([P::Protection]) if !cfg!(windows) => continue,
             Does::Clear(_) => "History".to_owned(),
             Does::Focus => "A round without distractions".to_owned(),
             Does::Copied => "What you copied before".to_owned(),

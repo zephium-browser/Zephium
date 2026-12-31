@@ -15,7 +15,7 @@ use crate::look::text::mono;
 use crate::material::{Lit as _, Reach, Relief};
 use crate::parts::{Handler, Typed as _};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Depth};
 
 /// Something that opens, and why it matters.
 #[derive(Clone)]
@@ -148,6 +148,8 @@ pub enum Mark {
 pub struct Lines {
     pub items: Vec<gpui::AnyElement>,
     pub mark: Mark,
+    /// The box before each that is to do, and whether it is done.
+    pub boxes: Vec<(gpui::AnyElement, bool)>,
     pub scale: Scale,
 }
 
@@ -162,8 +164,10 @@ impl RenderOnce for Lines {
             Mark::ToDo | Mark::Made => 28.,
         };
         let ring = size::icon_m();
+        let mut boxes = self.boxes.into_iter();
         div().flex().flex_col().gap(s.of(space::s8())).children(
             self.items.into_iter().enumerate().map(|(i, said)| {
+                let (tick, done) = boxes.next().unzip();
                 let mark = div()
                     .flex()
                     .flex_none()
@@ -179,6 +183,7 @@ impl RenderOnce for Lines {
                         let dot = s.of(line::dot());
                         mark.child(div().size(dot * 2.).rounded_full().bg(look.ink.tertiary))
                     }
+                    Mark::ToDo if tick.is_some() => mark.children(tick),
                     Mark::ToDo => mark.child(
                         div()
                             .size(s.of(ring))
@@ -201,11 +206,13 @@ impl RenderOnce for Lines {
                             ),
                     ),
                 };
-                div()
-                    .flex()
-                    .items_start()
-                    .child(mark)
-                    .child(div().flex_1().min_w_0().child(said))
+                div().flex().items_start().child(mark).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(done == Some(true), |el| el.opacity(opacity::disabled()))
+                        .child(said),
+                )
             }),
         )
     }

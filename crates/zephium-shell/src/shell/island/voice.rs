@@ -51,10 +51,7 @@ impl Shell {
                 } else {
                     Button::new("live-settings", "Settings")
                         .size(ButtonSize::Small)
-                        .on_press(self.on_shell(cx, move |s, _, cx| {
-                            s.cancel_voice(cx);
-                            cx.open_url(setting)
-                        }))
+                        .on_press(self.on_shell(cx, move |s, _, cx| s.voice_settings(setting, cx)))
                 })
                 .child(close),
             Voice::Listening(line) => base
@@ -85,17 +82,7 @@ impl Shell {
                             if setting.is_empty() {
                                 s.listen_voice(issue == Fault::NeedsConsent, w, cx)
                             } else {
-                                s.cancel_voice(cx);
-                                #[cfg(all(debug_assertions, feature = "check-app"))]
-                                {
-                                    s.voice.settings_requested = true;
-                                    println!("FAIL voice system settings requested");
-                                }
-                                #[cfg(not(any(
-                                    test,
-                                    all(debug_assertions, feature = "check-app")
-                                )))]
-                                cx.open_url(setting)
+                                s.voice_settings(setting, cx)
                             }
                         })),
                     )
@@ -108,7 +95,9 @@ impl Shell {
                 } else {
                     words
                 };
-                base.child(Spoken { loud, words, own }).child(
+                let mut line = Spoken::new(words);
+                (line.loud, line.own) = (loud, own);
+                base.child(line).child(
                     Button::new("voice-stop", "Stop")
                         .kind(ButtonKind::Bare)
                         .size(ButtonSize::Small)
@@ -117,6 +106,28 @@ impl Shell {
             }
         }
         .into_any_element()
+    }
+
+    /// Goes to where the system lets the microphone be used.
+    pub(in crate::shell) fn voice_settings(&mut self, _place: &str, cx: &mut Context<Self>) {
+        self.cancel_voice(cx);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        {
+            self.voice.settings_requested = true;
+            println!("FAIL voice system settings requested");
+        }
+        #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
+        cx.open_url(_place)
+    }
+
+    /// Nothing counts down before them. It is said once it matters.
+    pub(in crate::shell) fn voice_ends(&self) -> Option<&'static str> {
+        let (seconds, _, low) = self.live_limits()?;
+        if seconds <= 30 {
+            Some("Voice ends in less than half a minute")
+        } else {
+            low.then_some("Voice is close to its limit")
+        }
     }
 }
 

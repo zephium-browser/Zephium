@@ -21,6 +21,10 @@ pub const MENU_OUT: Duration = Duration::from_millis(100);
 pub const REVEAL: Duration = Duration::from_millis(140);
 /// How long the pointer rests on a workspace before its quick look opens.
 pub const PEEK_DELAY: Duration = Duration::from_millis(500);
+/// What was found is seen for this long before all of a kind goes out of it.
+pub const FOUND_STANDS: Duration = Duration::from_millis(600);
+/// So long an open page takes to go to a line and to mark it.
+pub const LINE_GOES: Duration = Duration::from_millis(900);
 /// How long the place of a row of pictures stays empty until they tell their
 /// shapes.
 pub const SHAPES: Duration = Duration::from_millis(1500);

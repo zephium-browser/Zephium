@@ -206,7 +206,9 @@ impl Searches {
                 let running = publish.clone();
                 running(SearchState::Running(card), Some(card), None);
                 let update = Box::new(move |s: &Subject| {
-                    if s.engine().is_none() || s.hits().is_empty() {
+                    // Only pictures of its page can still come after this.
+                    let is_whole = !s.awaits().is_empty();
+                    if s.engine().is_none() || s.hits().is_empty() || is_whole {
                         running(
                             SearchState::Running(card),
                             Some(card),

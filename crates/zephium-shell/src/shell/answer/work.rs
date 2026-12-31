@@ -79,6 +79,7 @@ impl AnswerLayer {
                     site: source.site.clone(),
                     icon: source.icon.clone(),
                     picture: source.picture.clone(),
+                    at_line: false,
                     fate: Fate::Read,
                     found: plan
                         .found

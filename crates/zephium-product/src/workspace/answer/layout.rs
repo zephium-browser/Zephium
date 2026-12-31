@@ -25,6 +25,8 @@ pub struct Layout {
     pub plain: Vec<u16>,
     /// The person settled on the one it takes.
     pub chosen: bool,
+    /// The lines of its lists the person ticked off.
+    pub ticked: Vec<String>,
     /// More of it is still to come, below what stands.
     pub open: bool,
 }
@@ -125,8 +127,10 @@ const SHORT: usize = 280;
 const FIGURES: usize = 4;
 
 impl Layout {
-    /// With the one the person took, whatever the head of it says.
+    /// With the one the person took, whatever the head of it says, and what
+    /// they ticked off.
     pub(crate) fn settled(mut self, answer: &Answer) -> Self {
+        self.ticked = answer.ticked().to_vec();
         if let (
             true,
             Stands::Choice {
@@ -193,6 +197,7 @@ impl Layout {
             rest: vec![],
             plain: vec![],
             chosen: false,
+            ticked: vec![],
             open: false,
         };
         let mut found = Found::default();
@@ -840,7 +845,7 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
     else {
         return Default::default();
     };
-    let places = pages.places(rows, heads);
+    let places = pages.places(columns, rows, heads);
     let label = |i: usize| columns.get(i).cloned().unwrap_or_default();
     let page = |n: Citation| (n > 0).then_some(n);
     let across = pick.is_some() || !heads.is_empty();
@@ -1030,7 +1035,7 @@ mod tests {
         };
         let told: Vec<String> = rows.iter().map(|r| spoken(&r.cells[1])).collect();
         assert_eq!(told, ["110 €", "4 €", "114 €"]);
-        let basis = |i: usize| match &Pages::new(&sources, "").places(rows, &[])[i][0] {
+        let basis = |i: usize| match &Pages::new(&sources, "").places(&[], rows, &[])[i][0] {
             Place::Known(known) => Some(known.basis()),
             _ => None,
         };
@@ -1038,6 +1043,19 @@ mod tests {
             (basis(1), basis(2)),
             (Some(Basis::Page(1)), Some(Basis::Worked))
         );
+        // A column that says for how many it is, and one that does not.
+        let stay = |column: &str, sum: &str| {
+            let table = format!(
+                "| | A night | {column} |\n|---|---|---|\n| **Room** [1] | 110 € [1] | {sum} |"
+            );
+            let parts = read(&table, &Pages::new(&sources, "a room"));
+            serde_json::to_string(&parts).unwrap().contains(sum)
+        };
+        assert!(stay("3-night rate", "330 €"));
+        assert!(!stay("3-night rate", "310 €"));
+        assert!(!stay("The stay", "330 €"));
+        assert!(stay("Three-night estimate", "330 € (110 € a night)"));
+        assert!(!stay("Three-night estimate", "350 € (110 € a night)"));
     }
 
     #[test]

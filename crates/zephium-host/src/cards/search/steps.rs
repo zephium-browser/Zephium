@@ -3,7 +3,6 @@
 //! of them are taken from the page itself, as it shows them.
 
 use super::*;
-use zephium_engine::PagePicture;
 use zephium_search::steps::{told, Told};
 use zephium_search::PageTile;
 
@@ -23,7 +22,6 @@ pub struct Guide {
 /// How long its pictures have, all of them and each.
 const PICTURES: Duration = Duration::from_secs(8);
 const PICTURE: Duration = Duration::from_millis(2500);
-const COMES: Duration = Duration::from_millis(40);
 /// No page shows more of them, and so many bytes hold all.
 const MOST: usize = 24;
 const BYTES: f32 = (24 << 20) as f32;
@@ -31,12 +29,9 @@ const BYTES: f32 = (24 << 20) as f32;
 /// The page the steps were read from, still open for its pictures. Dropping
 /// it closes the page.
 pub struct Visit {
-    read: Read,
+    page: drawn::Drawn,
     scope: Scope,
-    _events: async_channel::Sender<EngineEvent>,
-    at: (String, NavigationPresentationId),
     wanted: Vec<url::Url>,
-    names: Arc<[String]>,
     next: usize,
     until: tokio::time::Instant,
 }
@@ -44,8 +39,8 @@ pub struct Visit {
 impl Visit {
     /// The pictures that are wanted of it, the most needed first.
     pub fn ask(&mut self, wanted: Vec<url::Url>) {
-        let names = wanted.iter().take(MOST).map(url::Url::to_string);
-        self.names = names.collect();
+        let asked = &wanted[..wanted.len().min(MOST)];
+        self.page.ask(asked, side(asked.len()));
         self.wanted = wanted;
         self.next = 0;
         self.until = tokio::time::Instant::now() + PICTURES;
@@ -57,39 +52,16 @@ impl Visit {
         let at = self.next;
         self.next += 1;
         let until = self.until.min(tokio::time::Instant::now() + PICTURE);
-        let read = tokio::time::timeout_at(until, self.picture(at, picture.clone()));
-        let is_asked = at < self.names.len();
+        let is_open = || self.page.read.search.is_open_for(self.scope);
+        let read = self.page.picture(at, picture.clone(), is_open);
+        let read = tokio::time::timeout_at(until, read);
+        let is_asked = at < self.page.names.len();
         let tile = if is_asked {
             read.await.ok().flatten()
         } else {
             None
         };
         Some((picture, tile))
-    }
-
-    async fn picture(&self, at: usize, picture: url::Url) -> Option<PageTile> {
-        let (search, (url, navigation)) = (&self.read.search, &self.at);
-        let page = || (url.clone(), *navigation);
-        loop {
-            if !search.is_open_for(self.scope) {
-                return None;
-            }
-            let (send, recv) = oneshot::channel();
-            let side = side(self.names.len());
-            let names = self.names.clone();
-            search
-                .engine
-                .page_picture(self.read.id, page(), names, at, side, move |said| {
-                    let _ = send.send(said);
-                });
-            match recv.await.ok()? {
-                PagePicture::Missing => return None,
-                PagePicture::Coming => tokio::time::sleep(COMES).await,
-                PagePicture::Before(place) => {
-                    return tiles::one(&self.read, page(), picture, place).await;
-                }
-            }
-        }
     }
 }
 
@@ -173,12 +145,15 @@ impl WorkspaceSearch {
             Err(_) => last,
         }?;
         let visit = Visit {
-            read: lease,
+            page: drawn::Drawn {
+                read: lease,
+                events: send,
+                at,
+                names: Arc::default(),
+                side: 0,
+            },
             scope: self.scope,
-            _events: send,
-            at,
             wanted: vec![],
-            names: Arc::default(),
             next: 0,
             until: tokio::time::Instant::now(),
         };

@@ -111,7 +111,7 @@ impl Shell {
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
-        let head = self.render_head(well, drawn.covers, cx);
+        let head = self.render_head(well, (drawn.covers, drawn.closed), cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some();
@@ -304,9 +304,14 @@ impl Shell {
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
         }
-        let downloads = self.render_downloads(cw, ch, cx).map(|(el, b)| {
+        let downloads = self.render_downloads(ch, window, cx).map(|(el, b)| {
             overlays.push(b);
-            el
+            // What the field opens over it takes its place for as long.
+            let card = drawn
+                .card
+                .filter(|(at, _)| at.intersects(&(b + well.origin)));
+            let part = card.map_or(0., |(_, shown)| shown);
+            div().absolute().size_full().opacity(1. - part).child(el)
         });
         let permission = self.render_outside(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
@@ -529,7 +534,6 @@ impl Shell {
             .children(grab)
             .children(recorder)
             .children(review)
-            .children(downloads)
             .children(notices)
             .children(said)
             .children(permission)
@@ -539,6 +543,7 @@ impl Shell {
         let mut parts = vec![ground::material(px(0.), &look).into_any_element()];
         parts.push(within(content.into_any_element()));
         parts.push(ground::turning(seen).into_any_element());
+        parts.extend(downloads.map(|el| within(place().child(el).into_any_element())));
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());

@@ -91,7 +91,8 @@ const WINDOW_PIXELS: usize = 64 << 20;
 pub(crate) const PICTURE_BYTES: usize = WINDOW_PIXELS / 4;
 const SMALL_BYTES: usize = 12 << 20;
 const PAGE_BYTES: usize = 4 << 20;
-const CARD_BYTES: usize = WINDOW_PIXELS - 2 * PICTURE_BYTES - SMALL_BYTES - PAGE_BYTES;
+const LINE_BYTES: usize = 6 << 20;
+const CARD_BYTES: usize = WINDOW_PIXELS - 2 * PICTURE_BYTES - SMALL_BYTES - PAGE_BYTES - LINE_BYTES;
 pub(crate) const PREVIEW: u32 = 160;
 type Pictures<K, V> = Cache<K, V, PICTURE_BYTES>;
 
@@ -170,6 +171,69 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
     two_sizes(bytes, 960, 336)
 }
 
+/// So much of a page's width is seen around a line at least, and so much
+/// higher than wide what is seen of it is.
+const AROUND: f32 = 0.5;
+const SHAPE: f32 = 0.66;
+/// As wide as it is ever drawn.
+const AT_LINE: u32 = 760;
+
+/// What to show of a page as large as `size`, so that the line at `place`
+/// stands in the middle of it: left, top, width and height.
+fn around_line((wide, high): (u32, u32), place: [u32; 6]) -> [u32; 4] {
+    let [seen, _, left, top, right, bottom] = place.map(|n| n as f32);
+    let by = wide as f32 / seen.max(1.);
+    let (wide, high) = (wide as f32, high as f32);
+    // One that runs further is seen from its first word.
+    let long = (right.min(seen) - left) * by;
+    let across = (long * 1.16).clamp(wide * AROUND, wide).min(high / SHAPE);
+    let down = across * SHAPE;
+    let left = match long > across {
+        true => left * by - across * 0.06,
+        false => (left * by + long / 2.) - across / 2.,
+    };
+    let middle = (top + bottom) / 2. * by;
+    [
+        left.clamp(0., wide - across),
+        (middle - down / 2.).clamp(0., (high - down).max(0.)),
+        across,
+        down.min(high),
+    ]
+    .map(|n| n as u32)
+}
+
+/// A page at the line that was taken from it.
+pub fn at_line(bytes: &[u8], place: [u32; 6]) -> Option<RenderImage> {
+    let page = pixels(bytes, u32::MAX)?;
+    if blank(&page) {
+        return None;
+    }
+    let [left, top, wide, high] = around_line(page.dimensions(), place);
+    let part = image::imageops::crop_imm(&page, left, top, wide.max(1), high.max(1)).to_image();
+    let part = match wide > AT_LINE {
+        true => image::imageops::thumbnail(&part, AT_LINE, (high * AT_LINE / wide).max(1)),
+        false => part,
+    };
+    Some(render(part))
+}
+
+#[test]
+fn a_line_stands_in_the_middle_of_what_is_shown_of_its_page() {
+    // Twice as many points as the page is wide, as on most screens here.
+    let size = (2560, 1720);
+    let [left, top, wide, high] = around_line(size, [1280, 860, 100, 400, 500, 424]);
+    assert_eq!((wide, high), (1280, 844));
+    assert_eq!(left, 0);
+    assert!((top + high / 2).abs_diff(824) < 2);
+    // Near an edge of the page nothing beyond it is shown.
+    let [left, top, wide, high] = around_line(size, [1280, 860, 1100, 830, 1270, 856]);
+    assert_eq!(left + wide, 2560);
+    assert!((top + high).abs_diff(1720) < 2);
+    // A line that runs all across is seen whole.
+    let [left, _, wide, _] = around_line(size, [1280, 860, 20, 400, 1260, 424]);
+    assert_eq!((left, wide), (0, 2560));
+}
+
 /// The same of a capture just taken, unless the page had drawn nothing yet.
 pub fn page_snapshot(bytes: &[u8]) -> Option<Snapshot> {
     let image = pixels(bytes, 960)?;
@@ -233,6 +297,8 @@ pub struct Media {
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
+    /// Pages at the line a run took from them, by their address.
+    lines: Cache<String, Arc<RenderImage>, LINE_BYTES>,
     /// Pages whose last picture shows them and not a question of their site.
     clear: std::collections::HashSet<CardId>,
 }
@@ -256,6 +322,17 @@ impl Media {
             .or_else(|| self.snapshots.get(&id))
             .or_else(|| self.small.get(&id))
             .cloned()
+    }
+
+    /// The page at the line that was taken from it, with that line marked.
+    pub fn at_line(&self, url: &str) -> Option<Arc<RenderImage>> {
+        self.lines.get(url).cloned()
+    }
+
+    pub fn set_at_line(&mut self, url: String, image: Arc<RenderImage>, cx: &mut App) {
+        let size = bytes(&image);
+        self.lines
+            .insert(url, image, size, |old| cx.drop_image(old, None));
     }
 
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]

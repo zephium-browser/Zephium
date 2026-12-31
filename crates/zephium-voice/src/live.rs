@@ -83,7 +83,7 @@ fn declaration() -> serde_json::Value {
         (Action::Note, "Write a new note, whatever it says. Text is what it says."),
         (Action::Task, "Add a task. Text is its title in their words without the day. If they said a day, a second line has it in English: today, tomorrow, friday or YYYY-MM-DD, then at HH:MM."),
         (Action::Arrange, "Move a card. Text is two lines: the card as for find, then left, right, up or down if they name a direction, otherwise the card to put it next to. Or only these two."),
-        (Action::Agent, "Start the main agent for research, decisions or work. Text is the request."),
+        (Action::Agent, "Give it to the main agent: research, decisions and work, and everything in the app no other tool does, such as finding or changing tasks, time, bookmarks, downloads, history, settings and workspaces, several things at once, and taking back what was done. Text is the request in their words."),
         (Action::Coding, "Start a specifically named coding agent. Text is its name, a newline and the task."),
         (Action::Status, "Check one agent. Text is empty for the current run or the name of its agent.")
     ];

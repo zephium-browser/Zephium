@@ -143,13 +143,10 @@ impl Shell {
         };
         let Some(s) = &state.signed else {
             let mut first = SettingRow::new("no-account", "You’re signed out")
-                .about(
-                    "Everything on this computer works without an account. With one, Zephium’s \
-                     own models answer, and you see what you used.",
-                )
+                .about("Optional. Sign in to use Zephium’s models.")
                 .error(state.message);
             if !self.keeps_keys() {
-                first = first.about("A temporary window keeps no sign-in.");
+                first = first.about("You can’t sign in from a temporary window.");
             } else if busy && !state.checked {
                 first = SettingRow::new("reading-account", self.tr("Zephium account"))
                     .about(self.tr("Checking…"))
@@ -266,7 +263,7 @@ impl Shell {
                             let id = id.clone();
                             this.confirm_change(
                                 w,
-                                "Sign out on this device remotely?".into(),
+                                "Sign out that device?".into(),
                                 "Sign out",
                                 move |this, cx| this.read_account(Request::Revoke(id), cx),
                                 cx,
@@ -277,12 +274,12 @@ impl Shell {
                 .collect(),
         };
         if !devices.is_empty() {
-            parts.push(Part::new("Where you are signed in", devices));
+            parts.push(Part::new("Your devices", devices));
         }
 
         let deletion = (s.id.clone(), s.email.clone());
         let gone = SettingRow::new("account-removal", self.tr("Delete account"))
-            .about("Your account and what it keeps at Zephium. What is on this computer stays.")
+            .about("Removes your account and its data. Nothing on this computer is deleted.")
             .control(
                 Button::new("delete-account", "Delete…")
                     .disabled(busy)
@@ -297,7 +294,7 @@ impl Shell {
     pub(super) fn model_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         let state = &self.everyday.settings.account;
         let selected = self.word(P::AnswerModel, "");
-        let mut options = vec![("Zephium’s choice".into(), V::Text(String::new()))];
+        let mut options = vec![(self.tr("Automatic").into(), V::Text(String::new()))];
         if state.provider.is_some() || selected == OWN {
             let own = state.own().map_or("My own model", |(model, _)| model);
             options.push((own.to_owned().into(), V::Text(OWN.into())));
@@ -324,10 +321,10 @@ impl Shell {
                 if selected == OWN {
                     match state.own() {
                         Some((_, host)) => format!("Your own, from {host}."),
-                        None => "It isn’t connected any more. Look in Connections.".into(),
+                        None => "Not connected. Check Connections.".into(),
                     }
                 } else {
-                    "Who answers when you ask.".into()
+                    String::new()
                 },
                 options,
                 chosen,
@@ -341,7 +338,7 @@ impl Shell {
                 rows.push(row(
                     PROVIDER,
                     SettingRow::new("catalog", "More models")
-                        .about("Sign in, and Zephium’s own models are here too.")
+                        .about("Sign in to add Zephium’s models.")
                         .control(
                             Button::new("read-models", "Sign in")
                                 .disabled(busy)
@@ -370,7 +367,7 @@ impl Shell {
                 rows.push(row(
                     PROVIDER,
                     SettingRow::new("own-model", "A model of your own")
-                        .about("With your own key, or one that runs on this computer.")
+                        .about("Use your own API key or a local model.")
                         .control(
                             Button::new("own-provider", "Connect…")
                                 .on_press(act(cx, |this, w, cx| {
@@ -393,7 +390,7 @@ impl Shell {
                 self.choice(
                     P::Thinking,
                     "Thinking",
-                    "More thinking can take longer and use more credits.".into(),
+                    "Higher can be slower and use more credits.".into(),
                     modes
                         .iter()
                         .map(|(label, id)| (self.tr(label).into(), V::Text((*id).into())))
@@ -553,7 +550,7 @@ impl Shell {
                 row(
                     PROVIDER,
                     SettingRow::new(("server-here", n), name)
-                        .about("No key, and what you ask it stays here.")
+                        .about("Runs locally, so what you ask stays here. No key needed.")
                         .control(choose),
                 )
             })
@@ -568,12 +565,16 @@ impl Shell {
             if let Some([base, model, key]) = &state.fields {
                 rows.extend(self.here_rows(cx));
                 for (n, (field, name, about)) in [
-                    (base, "Address", "Of a chat service that can use tools."),
-                    (model, "Model", "Its name, the way the service writes it."),
+                    (
+                        base,
+                        "Address",
+                        "Your provider’s API URL (must support tools).",
+                    ),
+                    (model, "Model", "Exactly as your provider writes it."),
                     (
                         key,
                         "Key",
-                        "Kept by the system. A server on this computer may not need one.",
+                        "Stored by your system. Local models may not need one.",
                     ),
                 ]
                 .into_iter()
@@ -614,7 +615,7 @@ impl Shell {
                     }));
                 rows.push(row(
                     PROVIDER,
-                    SettingRow::new("provider-save", "Where it goes")
+                    SettingRow::new("provider-save", "Your data")
                         .about(if kept {
                             "Your questions and the pages you share go straight to Anthropic, which keeps them for 30 days."
                         } else {
@@ -656,24 +657,20 @@ impl Shell {
                 );
             }
             if state.provider.is_some() && !used {
-                controls = controls.child(
-                    Button::new("use-provider", "Use it").on_press(act(cx, |this, _, cx| {
+                controls = controls.child(Button::new("use-provider", "Use this model").on_press(
+                    act(cx, |this, _, cx| {
                         this.set(P::AnswerModel, V::Text(OWN.into()), cx)
-                    })),
-                );
+                    }),
+                ));
             }
             let (name, about) = match state.own() {
                 Some((model, host)) => {
-                    let used = if used {
-                        "It answers you."
-                    } else {
-                        "Another model answers."
-                    };
+                    let used = if used { "In use." } else { "Not in use." };
                     (model.to_owned(), format!("From {host}. {used}"))
                 }
                 None => (
                     "No model connected".to_owned(),
-                    "With your own key, or a model that runs on this computer.".to_owned(),
+                    "Use your own API key or a local model.".to_owned(),
                 ),
             };
             rows.push(row(
@@ -687,7 +684,7 @@ impl Shell {
             rows.push(row(
                 PROVIDER,
                 SettingRow::new("temporary-provider", "No model connected")
-                    .about("A temporary window keeps no key."),
+                    .about("Not available in temporary windows."),
             ));
         }
         rows
@@ -698,11 +695,11 @@ impl Shell {
         if let Some(host) = self.connected.outside.clone() {
             let on = host.enabled();
             let failed = host.failed();
-            let name = "Let other agents ask to work here";
+            let name = "Let other agents connect";
             let about = if on {
-                "Each one asks you first, and works in one space only."
+                "Each asks first and stays in one space."
             } else {
-                "Nobody can ask. Those you let in before wait outside."
+                "Off. Agents you allowed before are paused."
             };
             let setting = self.connected.setting.is_some();
             let weak = cx.weak_entity();
@@ -724,7 +721,7 @@ impl Shell {
             };
             let mut line = SettingRow::new("outside", name).about(about);
             line = if failed {
-                line.error(Some("The way in couldn’t be opened.")).control(
+                line.error(Some("Couldn’t start the connection.")).control(
                     Button::new("outside-again", "Try again")
                         .disabled(setting)
                         .on_press(move |_, cx| change(true, cx)),
@@ -747,8 +744,8 @@ impl Shell {
             let Some(kind) = coder.kind() else { continue };
             let on = kept.lines().any(|k| k == kind);
             let name = format!("Use your own {} setup", coder.name);
-            let about = "Its servers, plugins and hooks can then run commands and reach the \
-                         network without a question here.";
+            let about = "Its servers, plugins and hooks can then run commands and use the \
+                         network without asking.";
             let weak = cx.weak_entity();
             let switch = Switch::new(SharedString::from(format!("own-{kind}")), name.clone(), on)
                 .on_change(move |to, _, cx| {
@@ -795,9 +792,9 @@ impl Shell {
                                     Button::new(
                                         ("work-client", i),
                                         if works {
-                                            "Only let it look"
+                                            "Make read-only"
                                         } else {
-                                            "Let it work"
+                                            "Allow actions"
                                         },
                                     )
                                     .on_press(act(
