@@ -337,7 +337,19 @@ const DAYS: [&str; 7] = [
     "Sunday",
 ];
 
-fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
+/// What the period before is called that this one is held against. Of a day
+/// that isn't over, only as much counts as there was of it by now.
+fn week_before(week: bool, previous: i32, date: zephium_core::tasks::Date) -> String {
+    let day = DAYS[date.weekday() as usize % 7];
+    match (week, previous) {
+        (true, 0) => "last week by now".into(),
+        (true, _) => "the week before".into(),
+        (false, 0) => format!("last {day} by now"),
+        (false, _) => format!("the {day} before"),
+    }
+}
+
+fn insight(data: &Overview, values: &[i64], total: i64, before: &str) -> Option<String> {
     if total < 60000 {
         return None;
     }
@@ -350,7 +362,7 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
     }
     if data.last_week > 0 && (total - data.last_week).abs() >= 60000 {
         return Some(format!(
-            "{} {} than the week before.",
+            "{} {} than {before}.",
             duration((total - data.last_week).abs()),
             if total > data.last_week {
                 "more"
@@ -362,6 +374,11 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
     (values.len() == 24 && values[..12].iter().sum::<i64>() > total / 2)
         .then(|| "Most of this time was before noon.".into())
 }
+/// All that has no colour of its own in the bars.
+fn other_ink(look: &Look) -> Hsla {
+    look.ink.primary.opacity(0.12)
+}
+
 /// So much of a bar's place is left between it and the next.
 const APART: f32 = 0.74;
 
@@ -417,10 +434,13 @@ impl Shell {
             .collect();
         let peak = values.iter().copied().max().unwrap_or_default();
         let total = values.iter().sum::<i64>();
+        let ago = if h.week { 0 } else { h.previous };
+        let date = self.today().add_days(-ago).unwrap_or(self.today());
+        let before = week_before(h.week, h.previous, date);
         let mut column = stack()
             .child(div().step(text::display()).child(duration(total)))
             .children(
-                insight(&h.data, &values, total)
+                insight(&h.data, &values, total, &before)
                     .map(|sentence| div().text_color(look.ink.secondary).child(sentence)),
             );
         let (start, end) = if h.week {
@@ -438,7 +458,7 @@ impl Shell {
         let height = space::s32() * if wide { 6. } else { 3. };
         let inks = self.site_inks(&look);
         let sites = &h.data.report.sites;
-        let other = look.ink.primary.opacity(0.12);
+        let other = other_ink(&look);
         let held = h
             .bars
             .get_or_init(|| cx.focus_handle().tab_index(0).tab_stop(true))
@@ -605,6 +625,9 @@ impl Shell {
         let pending = h.selected.is_some() && h.read.is_some();
         let data = h.detail.as_ref().unwrap_or(&h.data);
         let inks = self.site_inks(&look);
+        let hours = h.data.report.buckets.iter().enumerate();
+        let hours = hours.filter(|(i, _)| h.selected.is_none_or(|one| one as usize == *i));
+        let whole: i64 = hours.map(|(_, b)| b.browse_ms + b.work_ms).sum();
         let mut lists = div()
             .flex()
             .min_w_0()
@@ -646,7 +669,7 @@ impl Shell {
                     "Workspaces"
                 }),
             );
-            let items = if sites {
+            let mut items = if sites {
                 data.report
                     .sites
                     .iter()
@@ -655,20 +678,39 @@ impl Shell {
             } else {
                 data.workspaces.iter().map(|(k, m)| (k, *m)).collect()
             };
+            // What was on no site is part of the bars, so it is named too.
+            let cut = data.report.sites.len() >= zephium_core::time::MAX_REPORT_SITES;
+            let here = if cut { "Everywhere else" } else { "In Zephium" };
+            let here = here.to_owned();
+            if sites && h.site.is_none() {
+                let named: i64 = items.iter().map(|(_, ms)| *ms).sum();
+                let left = whole - named;
+                if left >= 60_000 {
+                    items.push((&here, left));
+                    items.sort_by_key(|(_, ms)| std::cmp::Reverse(*ms));
+                }
+            }
             if items.is_empty() {
                 continue;
             }
             let most = items.iter().map(|(_, ms)| *ms).max().unwrap_or(1).max(1);
             for (i, (name, ms)) in items.into_iter().enumerate() {
-                let lead = if sites {
+                let on_site = sites && !std::ptr::eq(name, &here);
+                let lead = if sites && !on_site {
+                    Lead::Sign(Sign::Home)
+                } else if sites {
                     self.site_lead(&format!("https://{name}"), name)
                 } else {
                     Lead::Sign(Sign::Canvas)
                 };
                 let site = name.clone();
                 let week = h.week;
+                let plain = match sites {
+                    true => other_ink(&look),
+                    false => look.ink.primary.opacity(0.3),
+                };
                 let ink = inks.iter().find(|(of, _)| sites && of == name);
-                let ink = ink.map_or(look.ink.primary.opacity(0.3), |(_, ink)| *ink);
+                let ink = ink.map_or(plain, |(_, ink)| *ink);
                 let part = ms as f32 / most as f32;
                 list = list.child(
                     row()
@@ -707,7 +749,7 @@ impl Shell {
                                         .bg(ink),
                                 ),
                         )
-                        .when(sites && h.site.is_none(), |el| {
+                        .when(on_site && h.site.is_none(), |el| {
                             el.role(gpui::Role::Button)
                                 .aria_label(format!("{name}, {}", duration(ms)))
                                 .tab_index(0)
