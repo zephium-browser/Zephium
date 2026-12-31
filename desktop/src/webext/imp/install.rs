@@ -1133,6 +1133,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn an_unpacked_folder_without_a_key_loads_on_windows_with_a_stamped_identity() {
         let root = tempfile::tempdir().unwrap();
