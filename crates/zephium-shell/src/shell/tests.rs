@@ -819,7 +819,7 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
                 key => press(b, key)?,
             }
             let now = seen(b)?;
-            assert!(now.0 == before.0 && now.1 >= 1, "{way} {now:?}");
+            assert!(now.0 == before.0 && now.1 >= 1, "{way} {now:?} {before:?}");
             // One that was only left still stands, and is not needed again.
             b.update(|s, w, cx| {
                 if s.card(page).is_some() {

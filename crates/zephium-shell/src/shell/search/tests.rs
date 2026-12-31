@@ -393,7 +393,13 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
             s.search.update(cx, |layer, cx| {
                 let there = |layer: &SearchLayer| {
                     let mut all = layer.laid.spots.iter().map(|(spot, _, r)| (*spot, *r));
-                    let grow = all.clone().find(|(spot, _)| matches!(spot, Spot::Grow(_)));
+                    let formed = layer.laid.form.as_ref();
+                    let of = |i: usize| formed?.form.branches.get(i)?.grows;
+                    // What there is to read can always be gone through.
+                    let grow = all.clone().find(|(spot, _)| match spot {
+                        Spot::Grow(i) => of(*i) != Some(Grow::Pages),
+                        _ => false,
+                    });
                     (grow, all.find(|(spot, _)| *spot == Spot::Shot(1)))
                 };
                 // In a private window nothing more is asked for.
@@ -491,7 +497,9 @@ fn the_wall_of_shops_holds_what_came_with_the_search() -> anyhow::Result<()> {
                         now.row.sheet = Arc::new(sheet);
                     }
                     layer.lay(cx);
-                    anyhow::Ok(layer.walls_of())
+                    // What there is to read is always there.
+                    let walls = layer.walls_of().into_iter();
+                    anyhow::Ok(walls.filter(|of| *of != Grow::Pages).collect::<Vec<_>>())
                 };
                 assert_eq!(lay(layer, 2, cx)?, []);
                 assert_eq!(lay(layer, 9, cx)?, [Grow::Shops]);

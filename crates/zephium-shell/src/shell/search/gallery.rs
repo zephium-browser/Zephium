@@ -526,8 +526,11 @@ impl SearchLayer {
         self.walls.tickets += 1;
         let ticket = self.walls.tickets;
         let known = self.known_wall(of);
-        // Only one of them goes on after its first page.
-        let is_last = of == Grow::Pages && subject.engine() != Some(SearchEngine::Google);
+        // Only one of them goes on after its first page, and in a private
+        // window none is asked to.
+        let asks = self.reads.reader.as_ref().is_some_and(|r| r.has_films());
+        let goes_on = asks && subject.engine() == Some(SearchEngine::Google);
+        let is_last = of == Grow::Pages && !goes_on;
         let is_known = known.is_some() || is_last || matches!(of, Grow::Places | Grow::Shops);
         let subject_of_wall = known.map(|(more, subject)| {
             merge(&mut pieces, more);
