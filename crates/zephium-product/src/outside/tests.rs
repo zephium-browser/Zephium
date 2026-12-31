@@ -147,6 +147,13 @@ async fn one_goes_on_where_its_copy_was_put_away() {
         rows.into_iter().find(|r| r.0 == key).unwrap().2
     };
     let (native, copy) = (row().await.native.unwrap(), row().await.copy.unwrap());
+    // It began as one does by itself, and is told to ask from now on.
+    let may = |mode: &str| agent::ConfigChange::Mode(agent::ModeId(mode.into()));
+    assert_eq!(row().await.asks, None);
+    // The made-up one cannot be told so while it runs. It holds for its next
+    // start all the same.
+    assert!(driver.configure(key, may("ask")).await.is_err());
+    assert_eq!(row().await.asks.unwrap().0, "ask");
 
     // What it changed was brought in, so nothing is left in its copy.
     std::fs::write(copy.folder.join("notes"), "after").unwrap();
@@ -163,6 +170,8 @@ async fn one_goes_on_where_its_copy_was_put_away() {
         .await
         .unwrap();
     assert_eq!((old, &again.folder), (key, &copy.folder));
+    // Whoever starts it again need not know what it was told.
+    assert_eq!(again.mode.0, "ask");
     assert_eq!(std::fs::read(copy.folder.join("notes")).unwrap(), b"after");
     let (aside, shelf) = (aside.unwrap().to_string(), p.shelf.clone().unwrap());
     let back = tokio::task::spawn_blocking(move || shelf.take_back(&aside));

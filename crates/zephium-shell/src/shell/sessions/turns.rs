@@ -17,6 +17,14 @@ pub(super) struct Held {
     begins: Box<Starting>,
 }
 
+#[cfg(test)]
+impl Held {
+    /// How much it may do once it begins.
+    pub fn may(&self) -> Option<&protocol::ModeId> {
+        self.begins.mode.as_ref()
+    }
+}
+
 /// The same, as it stands below the one it waits for.
 #[derive(Clone)]
 pub(in crate::shell) struct Next {

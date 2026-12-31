@@ -117,6 +117,9 @@ pub struct Conversation {
     /// Where the talk stood when each turn ended, the last turn last.
     #[serde(default)]
     pub points: Vec<(agent::TurnId, String)>,
+    /// How it asks, where the person said so. It comes back asking no less.
+    #[serde(default)]
+    pub asks: Option<agent::ModeId>,
     /// What a program that came in by itself said about its work.
     #[serde(default)]
     pub told: Vec<String>,
@@ -318,7 +321,7 @@ pub use conversation::*;
 pub mod words;
 
 /// Whether it still asks before it changes anything.
-fn careful(mode: &agent::ModeId) -> bool {
+pub fn careful(mode: &agent::ModeId) -> bool {
     matches!(mode.0.as_str(), "ask" | "default" | "plan" | "read_only")
 }
 
@@ -1279,6 +1282,7 @@ impl Sessions {
         if spec.mode.0 == "edits" && guarded {
             return Err(Error::Invalid);
         }
+        let asks = Some(spec.mode.clone()).filter(|mode| chosen && careful(mode));
         let mut place = spec.place;
         if place == Place::OwnCopy && or_there && self.product.shelf.is_none() {
             (place, spec.place) = (Place::Folder, Place::Folder);
@@ -1431,6 +1435,7 @@ impl Sessions {
                     .conversation;
                 conversation.folder = Some(folder);
                 conversation.place = place;
+                conversation.asks = asks;
                 if let Some((id, copy, original, native)) = resumed {
                     conversation.copy_id = Some(id);
                     conversation.folder = original;

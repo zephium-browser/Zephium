@@ -23,6 +23,8 @@ pub(in crate::shell) struct Live {
     pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
+    /// How it asks, where the person said so.
+    asks: Option<agent::ModeId>,
     /// The model it said it began with.
     pub(super) model: Option<String>,
     /// Where it works, which may be a copy of the folder it works for.
@@ -111,6 +113,7 @@ impl Shell {
             };
             if let Some(live) = self.working.live.get_mut(&key.card) {
                 live.folder = actual.clone();
+                live.asks = told.asks;
                 self.session_layer.update(cx, |l, cx| {
                     l.change(
                         key.card,
@@ -152,6 +155,7 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
+                    asks: told.asks,
                     model: None,
                     place: told.place,
                     folder: actual,
@@ -605,6 +609,11 @@ impl Shell {
                     return s.notice("This can be changed once it has its answer.", cx);
                 }
                 s.working.keep_set(&provider, &change);
+                if let agent::ConfigChange::Mode(mode) = &change
+                    && let Some(live) = s.working.live.get_mut(&card)
+                {
+                    live.asks = Some(mode.clone()).filter(careful);
+                }
                 s.session_layer.update(cx, |l, cx| {
                     l.change(card, |w| w.configured(&change), cx);
                 });
@@ -912,8 +921,8 @@ impl Shell {
                 launch: agent::Launch::Continue(native),
                 model: None,
                 effort: None,
-                mode: None,
-                begins: None,
+                mode: live.asks.clone(),
+                begins: live.asks.clone(),
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
@@ -979,6 +988,7 @@ impl Shell {
         };
         let (key, place, provider) = (live.key, live.place, live.provider.clone());
         let (home, copy) = (live.home.clone(), live.folder.clone());
+        let asks = live.asks.clone();
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
             return;
@@ -1016,8 +1026,8 @@ impl Shell {
                         launch,
                         model: None,
                         effort: None,
-                        mode: None,
-                        begins: None,
+                        mode: asks.clone(),
+                        begins: asks,
                         words,
                         given,
                         instead: Some((key, before)),
@@ -1131,7 +1141,6 @@ impl Shell {
         let (model, effort) = (model.or(set.model), effort.or(set.effort));
         let plain = model.is_none() && matches!(launch, agent::Launch::New { .. });
         // Every maker names asking first in its own way.
-        let mode = mode.or(set.mode);
         let chosen = mode.clone();
         let mode = mode.unwrap_or_else(|| {
             let asks = match provider {
@@ -1224,7 +1233,13 @@ impl Shell {
                 _ => None,
             };
             let (review, changes) = review.unzip();
+            let freely = chosen.as_ref().is_some_and(|m| m.0 == "edits");
+            let there = (provider.clone(), folder.clone());
             let started = async {
+                // What was said before it was known where it is to work.
+                if freely && !outside.begins(there.0, there.1, Some(place)).await.may {
+                    return Err("Nobody edits freely in this folder. Let it ask first.");
+                }
                 let spec = agent::StartSpec {
                     id: agent::SessionId(
                         u128::from_be_bytes(zephium_core::product::ResourceId::generate().bytes())

@@ -21,9 +21,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, made_here, named, place_in, words::Reading, Attachment, Begins, Conversation,
-    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
-    TurnChanges, Visited,
+    asks, careful, handed, made_here, named, place_in, words::Reading, Attachment, Begins,
+    Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session,
+    Settlement, TurnChanges, Visited,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -1229,7 +1229,7 @@ async fn pump(
                 let result = match action {
                     Action::Pause => sessions.pause(key),
                     _ if !visible.active_scope(key.scope) => Err(Error::Invalid),
-                    Action::Configure(change) => sessions.configure(key, change),
+                    Action::Configure(change) => sessions.configure(key, change).await,
                     Action::Finish => sessions.finish(key).await,
                 };
                 let _ = tx.send(result);
