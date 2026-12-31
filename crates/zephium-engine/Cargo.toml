@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 check-app = []
+# Says how far a wall of pictures came. It never brings the fixture along.
+wall-check = []
 # Builds native, main-thread probe executables used only by platform CI. These
 # binaries are excluded from ordinary desktop builds unless explicitly enabled.
 native-isolation-probes = []

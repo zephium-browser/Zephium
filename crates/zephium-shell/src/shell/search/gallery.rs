@@ -124,8 +124,15 @@ impl Turn {
 enum Came {
     Asked,
     Whole,
+    Consent,
     /// The rest of it could not be read.
     Not,
+}
+
+impl Came {
+    fn has_message(self) -> bool {
+        matches!(self, Self::Not | Self::Consent)
+    }
 }
 
 /// The one that is looked at large.
@@ -202,6 +209,7 @@ pub(super) struct Gallery {
     /// Since when those from this one on are there.
     new: (usize, Turn),
     came: Came,
+    message_focused: bool,
     /// What was read while it was still on its way.
     waits: Option<(Vec<Piece>, Arc<Subject>)>,
     subject: Option<Arc<Subject>>,
@@ -287,7 +295,7 @@ impl Gallery {
     }
 
     fn most(&self) -> f32 {
-        let foot = if self.came == Came::Not { 60. } else { 0. };
+        let foot = if self.came.has_message() { 60. } else { 0. };
         // The last of them comes clear of what lies on the window.
         (self.high + foot + ENDS - self.at.size.y).max(0.)
     }
@@ -482,6 +490,7 @@ impl SearchLayer {
             new: (from.len(), here),
             pieces,
             came: if is_known { Came::Whole } else { Came::Asked },
+            message_focused: false,
             waits: None,
             subject: subject_of_wall,
             at: Rect::default(),
@@ -560,7 +569,7 @@ impl SearchLayer {
     pub(in crate::shell) fn fill_wall(
         &mut self,
         ticket: u64,
-        came: Option<(Vec<Piece>, Prepared)>,
+        came: zephium_search::Result<(Vec<Piece>, Prepared)>,
         cx: &mut Context<Self>,
     ) {
         let takes = takes(self, cx);
@@ -568,8 +577,10 @@ impl SearchLayer {
         let Some(gallery) = open.filter(|gallery| gallery.ticket == ticket) else {
             return;
         };
-        let Some((pieces, found)) = came.filter(|(pieces, _)| !pieces.is_empty()) else {
-            gallery.came = Came::Not;
+        let consent =
+            cfg!(windows) && matches!(came, Err(Error::Wall(zephium_search::Wall::Consent)));
+        let Some((pieces, found)) = came.ok().filter(|(pieces, _)| !pieces.is_empty()) else {
+            gallery.came = if consent { Came::Consent } else { Came::Not };
             gallery.new = (gallery.pieces.len(), Turn::still(0.));
             gallery.new.1.turn(1., takes);
             return cx.notify();
@@ -786,7 +797,7 @@ impl SearchLayer {
         gallery.large = None;
         self.walls.tickets += 1;
         gallery.ticket = self.walls.tickets;
-        let again = (gallery.came != Came::Whole).then_some(gallery.ticket);
+        let again = matches!(gallery.came, Came::Asked | Came::Not).then_some(gallery.ticket);
         self.walls.open = Some(gallery);
         self.lay(cx);
         cx.emit(Reveal(None));
@@ -891,6 +902,7 @@ impl SearchLayer {
         let Some(gallery) = &mut self.walls.open else {
             return;
         };
+        gallery.message_focused = false;
         match gallery.large.as_mut().filter(|large| large.turn.to == 1.) {
             Some(large) if large.of == i => {
                 self.shrink(cx);
@@ -941,9 +953,44 @@ impl SearchLayer {
         gallery.scroll_to(to);
     }
 
+    fn press_wall_message(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        let Some(subject) = self.subject().cloned() else {
+            return;
+        };
+        let open = self.walls.open.as_mut();
+        let Some(gallery) = open.filter(|g| g.ticket == ticket) else {
+            return;
+        };
+        let of = gallery.of;
+        match gallery.came {
+            Came::Consent if gallery.large.is_none() => {
+                let kind = match of {
+                    Grow::Videos => zephium_search::Kind::Video,
+                    _ => zephium_search::Kind::Image,
+                };
+                if let Some(page) = subject.spread_page(kind) {
+                    self.open_engine(page, Wish::Whole, cx);
+                }
+            }
+            Came::Not => {
+                gallery.came = Came::Asked;
+                cx.emit(Spread {
+                    subject,
+                    of,
+                    ticket,
+                });
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     /// The keys of the wall. False for those that are not its own.
     pub(super) fn wall_key(&mut self, pressed: &str, whole: bool, cx: &mut Context<Self>) -> bool {
-        let Some(gallery) = self.walls.open.as_ref().filter(|_| self.is_spread()) else {
+        if !self.is_spread() {
+            return false;
+        }
+        let Some(gallery) = self.walls.open.as_mut() else {
             return false;
         };
         let count = gallery.pieces.len();
@@ -961,6 +1008,23 @@ impl SearchLayer {
                 _ => return false,
             }
             return true;
+        }
+        if gallery.came == Came::Consent {
+            let ticket = gallery.ticket;
+            if gallery.message_focused && pressed == "enter" {
+                self.press_wall_message(ticket, cx);
+                return true;
+            }
+            if pressed == "tab" {
+                gallery.message_focused = !gallery.message_focused;
+                if gallery.message_focused {
+                    gallery.scroll_to(f32::MAX);
+                    self.cursor = None;
+                }
+                cx.notify();
+                return true;
+            }
+            gallery.message_focused = false;
         }
         let at = match self.cursor {
             Some(Spot::Piece(i)) if i < count => Some(i),
@@ -1079,6 +1143,7 @@ impl SearchLayer {
             && gallery.large.is_none()
             && gallery.scroll_to(gallery.scroll - f32::from(by.y) / zoom)
         {
+            gallery.message_focused = false;
             cx.notify();
         }
         cx.stop_propagation();
@@ -1326,7 +1391,7 @@ impl SearchLayer {
                 false => tile.into_any_element(),
             });
         }
-        if gallery.came == Came::Not && !gallery.here.moves() {
+        if gallery.came.has_message() && !gallery.here.moves() {
             let seen = shown * around * gallery.new.1.value();
             inside.extend(self.not_whole(gallery, sight, frame, seen, cx));
         }
@@ -1372,11 +1437,20 @@ impl SearchLayer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scale = sight.scale;
+        let consent = gallery.came == Came::Consent;
+        let action = if consent {
+            "Open the page"
+        } else {
+            "Try again"
+        };
         let again = Press {
-            words: "Try again".into(),
+            words: action.into(),
             sign: None,
             main: false,
-            shelf: Shelf::default(),
+            shelf: Shelf {
+                focused: gallery.message_focused,
+                ..Shelf::default()
+            },
             scale,
         };
         let wide = again.width(cx);
@@ -1385,33 +1459,23 @@ impl SearchLayer {
         let at = sight.at(self.world(at.translated(gallery.at.origin)));
         let at = at.translated(Point::default() - frame.origin);
         let words = match (gallery.of, gallery.pieces.is_empty()) {
+            _ if consent => Self::CONSENT,
             (Grow::Videos, false) => "The other videos didn’t come.",
             (Grow::Videos, true) => "The videos didn’t come.",
             (_, false) => "The other pictures didn’t come.",
             (_, true) => "The pictures didn’t come.",
         };
-        let (of, ticket) = (gallery.of, gallery.ticket);
+        let ticket = gallery.ticket;
         let press = div()
             .id("wall-again")
             .role(Role::Button)
-            .aria_label("Try again")
+            .aria_label(action)
             .cursor_pointer()
             .flex_none()
             .w(scale.at(wide))
             .h(scale.at(Press::HEIGHT))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let subject = this.subject().cloned();
-                let open = this.walls.open.as_mut();
-                let gallery = open.filter(|gallery| gallery.ticket == ticket);
-                if let Some((gallery, subject)) = gallery.zip(subject) {
-                    gallery.came = Came::Asked;
-                    cx.emit(Spread {
-                        subject,
-                        of,
-                        ticket,
-                    });
-                    cx.notify();
-                }
+                this.press_wall_message(ticket, cx);
             }))
             .child(again);
         let row = placed(div(), at)
@@ -1419,7 +1483,13 @@ impl SearchLayer {
             .flex()
             .items_center()
             .gap(scale.at(16.))
-            .child(say(words, text::body(), 1, sight.look.ink.secondary, scale))
+            .child(say(
+                words,
+                text::body(),
+                if consent { 2 } else { 1 },
+                sight.look.ink.secondary,
+                scale,
+            ))
             .child(press);
         Some(row.into_any_element())
     }

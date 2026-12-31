@@ -272,6 +272,15 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
         .await
         .unwrap();
         assert_eq!(web.hits().len(), 1);
+        let consent = HiddenPage {
+            engine,
+            reader: &Tab(images, "<main><p>Before you continue</p></main>"),
+        };
+        assert!(matches!(
+            consent.spread(&web, Kind::Image).await,
+            Err(Error::Wall(Wall::Consent))
+        ));
+        assert_eq!(web.spread_page(Kind::Image).unwrap().query(), Some(images));
         let wall = HiddenPage {
             engine,
             reader: &Tab(images, fixture!("search/google-sorry")),

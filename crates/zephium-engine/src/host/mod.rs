@@ -91,6 +91,8 @@ mod stages;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod store_button;
 mod style_worker;
+#[cfg(all(windows, feature = "wall-check"))]
+pub mod wall_check;
 #[cfg(target_os = "macos")]
 mod webext;
 #[cfg(target_os = "macos")]

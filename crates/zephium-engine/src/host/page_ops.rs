@@ -2,6 +2,8 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
+#[cfg(windows)]
+use zephium_core::ports::engine::Partition;
 use zephium_core::ports::engine::{
     DocumentReadId, DocumentReadRefusal, DocumentSnapshot, EngineEvent, FindRequest,
     HistoryEntries, HistoryRequestId, PageHtml, ZoomRequestId,
@@ -12,6 +14,69 @@ use super::{EngineHost, ObservedView};
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
 
 type HtmlRead = Result<(String, bool), DocumentReadRefusal>;
+
+#[cfg(windows)]
+fn holds_search_store(
+    partition: Partition,
+    source: Option<(&Partition, &super::EventPermit)>,
+    token: &Arc<AtomicBool>,
+) -> bool {
+    source.is_some_and(|(owner, permit)| *owner == partition && permit.matches_token(token))
+}
+
+#[cfg(windows)]
+impl crate::WebviewEngine {
+    /// Keep a temporary search's store alive before its last page closes.
+    pub fn hold_search_store(
+        &self,
+        from: ItemId,
+        id: ItemId,
+        partition: Partition,
+        ready: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        if !matches!(partition, Partition::Ephemeral(_))
+            || crate::store_allows_extensions(partition)
+        {
+            return false;
+        }
+        let Some(token) = crate::lock_retirement_gate(&self.retirement).active_item(from) else {
+            return false;
+        };
+        self.queue_view(id, partition, move |host, active| {
+            let current = |host: &EngineHost| {
+                let permit = host.views.get(&from).map(|view| &view.event_permit);
+                holds_search_store(partition, host.partitions.get(&from).zip(permit), &token)
+            };
+            if current(host) {
+                host.create_view(id, partition, "about:blank", Rect::default(), active);
+                if current(host) && host.views.contains_key(&id) {
+                    ready();
+                }
+            }
+        })
+    }
+}
+
+#[cfg(all(windows, feature = "wall-check"))]
+fn wall_counts(html: &mut String) -> Option<[u16; 6]> {
+    let end = html.as_bytes().iter().take(32).position(|&b| b == b';')?;
+    let mut fields = html[..end].strip_prefix("wall/")?.split('/');
+    let mut counts = [0; 6];
+    for (count, limit) in counts.iter_mut().zip([599, 7, 3, 100, 100, 100]) {
+        *count = fields.next()?.parse::<u16>().ok().filter(|n| *n <= limit)?;
+    }
+    let [status, _, _, images, pending, lazy] = counts;
+    if fields.next().is_some()
+        || end + 1 == html.len()
+        || (1..100).contains(&status)
+        || lazy > pending
+        || pending > images
+    {
+        return None;
+    }
+    html.drain(..=end);
+    Some(counts)
+}
 
 struct HtmlReply<F: FnOnce(HtmlRead)>(Mutex<Option<F>>);
 
@@ -296,12 +361,28 @@ impl EngineHost {
         let script = EXTRACT_HTML_JS.replace("__MAX__", &args);
         let done = Arc::new(HtmlReply(Mutex::new(Some(done))));
         let on_result = done.clone();
+        #[cfg(all(windows, feature = "wall-check"))]
+        let requested = std::time::Instant::now();
         let started = view.evaluate_script_with_callback(&script, move |result| {
             let read = if navigation.shareable() == Some(epoch) {
                 decode_html(&result)
             } else {
                 Err(DocumentReadRefusal::DocumentChanged)
             };
+            #[cfg(all(windows, feature = "wall-check"))]
+            let read = read.map(|(mut html, truncated)| {
+                if tile_limit == 6 && engine.is_some()
+                    && let Some([status, flags, state, images, pending, lazy]) = wall_counts(&mut html)
+                {
+                    let grid = ["skipped", "exception", "missing", "found"][state as usize];
+                    let question = html == "<main><p>Before you continue</p></main>";
+                    eprintln!(
+                        "SEEN wall step=dom source=hidden status={status} count={images} ms={} hidden={} sized={} complete={} grid={grid} pending={pending} lazy={lazy} question={question}",
+                        requested.elapsed().as_millis(), flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
+                    );
+                }
+                (html, truncated)
+            });
             on_result.finish(read);
         });
         if started.is_err() {
@@ -583,6 +664,26 @@ impl EngineHost {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn a_search_keeps_only_the_store_of_the_page_that_answered() {
+        use crate::host::EventPermit;
+        use zephium_core::ids::ProfileId;
+
+        let own = Partition::Ephemeral(ProfileId::generate());
+        let other = Partition::Ephemeral(ProfileId::generate());
+        let token = Arc::new(AtomicBool::new(true));
+        let permit = EventPermit::bound(&token);
+        let page = Some((&own, &permit));
+        assert!(holds_search_store(own, page, &token));
+        assert!(!holds_search_store(other, page, &token));
+        assert!(!holds_search_store(own, None, &token));
+        let replacement = Arc::new(AtomicBool::new(true));
+        assert!(!holds_search_store(own, page, &replacement));
+        permit.revoke();
+        assert!(!holds_search_store(own, page, &token));
+    }
+
     #[test]
     fn html_evaluation_settles_once_when_the_native_callback_is_dropped() {
         let mut answers = Vec::new();
@@ -601,6 +702,23 @@ mod tests {
             evaluation.finish(Ok(("late".into(), false)));
         }
         assert_eq!(answers, [Err(DocumentReadRefusal::Evaluation)]);
+    }
+
+    #[cfg(all(windows, feature = "wall-check"))]
+    #[test]
+    fn wall_check_accepts_only_bounded_counts() {
+        let mut html = "wall/403/7/2/12/4/3;<main></main>".to_owned();
+        assert_eq!(wall_counts(&mut html), Some([403, 7, 2, 12, 4, 3]));
+        assert_eq!(html, "<main></main>");
+        for bad in [
+            "wall/200/7/4/1/1/0;<main>",
+            "wall/200/7/2/1/1/2;<main>",
+            "wall/200/7/2/1/1/text;<main>",
+            "wall/200/7/2/1/1/1/0;<main>",
+            "wall/200/7/2/1/1/1;",
+        ] {
+            assert_eq!(wall_counts(&mut bad.to_owned()), None);
+        }
     }
 
     #[test]

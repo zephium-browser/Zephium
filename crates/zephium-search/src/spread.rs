@@ -110,15 +110,32 @@ fn public(raw: &str) -> Option<Url> {
 
 /// The pictures a page of pictures told of.
 pub(crate) fn pieces(html: &str) -> Vec<Piece> {
+    #[cfg(all(windows, feature = "check-pages"))]
+    let started = std::time::Instant::now();
+    #[cfg(all(windows, feature = "check-pages"))]
+    let seen = |status: &'static str, count: usize| {
+        eprintln!(
+            "SEEN wall step=parse source=grid status={status} count={count} ms={}",
+            started.elapsed().as_millis()
+        );
+    };
     let Some((_, tail)) = html.split_once(BEGINS) else {
+        #[cfg(all(windows, feature = "check-pages"))]
+        seen("missing", 0);
         return Vec::new();
     };
     let Some(json) = tail.strip_suffix("-->") else {
+        #[cfg(all(windows, feature = "check-pages"))]
+        seen("incomplete", 0);
         return Vec::new();
     };
     let Ok(all) = serde_json::from_str::<Vec<Raw>>(json) else {
+        #[cfg(all(windows, feature = "check-pages"))]
+        seen("invalid", 0);
         return Vec::new();
     };
+    #[cfg(all(windows, feature = "check-pages"))]
+    seen("decoded", all.len());
     let words = |s: &str, most: usize| {
         let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
         line.chars().take(most).collect::<String>()
@@ -157,6 +174,8 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
             out.push(piece);
         }
     }
+    #[cfg(all(windows, feature = "check-pages"))]
+    seen("kept", out.len());
     out
 }
 

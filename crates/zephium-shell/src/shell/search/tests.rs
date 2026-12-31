@@ -440,6 +440,33 @@ fn its_own_picture_has_a_place_before_it_comes_and_none_if_it_does_not() -> anyh
     })
 }
 
+#[cfg(windows)]
+#[test]
+fn a_consent_question_belongs_to_its_wall_and_keeps_the_branch() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let runtime = tokio::runtime::Handle::current();
+        let reader = runtime.block_on(zephium_host::cards::public_pictures());
+        layer.set_reader(Some(reader.with_films(true)));
+        let urls = pictured(layer, 8, Some(600), cx)?;
+        for url in urls {
+            let image = crate::media::render(image::RgbaImage::new(600, 600));
+            layer.prime(url, image, cx);
+        }
+        layer.lay(cx);
+        layer.grow(zephium_search::form::Grow::Images, cx);
+        let (ticket, count) = layer.wall_state().expect("open wall");
+        let consent = || Err(Error::Wall(zephium_search::Wall::Consent));
+        layer.fill_wall(ticket + 1, consent(), cx);
+        assert!(!layer.wall_key("tab", false, cx));
+        layer.fill_wall(ticket, consent(), cx);
+        assert!(layer.wall_key("tab", false, cx));
+        assert!(layer.wall_key("enter", false, cx));
+        assert!(layer.wall_key("tab", false, cx));
+        assert_eq!(layer.wall_state(), Some((ticket, count)));
+        Ok(())
+    })
+}
+
 #[test]
 fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result<()> {
     use zephium_search::form::Grow;
@@ -498,7 +525,7 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 let more = [urls[0].as_str(), "https://pictures.example/new"];
                 let more = more.map(piece).into_iter().collect::<Result<Vec<_>, _>>()?;
                 let subject: Arc<Subject> = found("eiffel tower", &[("tower.example/", "Tower")])?;
-                let came = |more| Some((more, reads::Prepared::new((*subject).clone())));
+                let came = |more| Ok((more, reads::Prepared::new((*subject).clone())));
                 layer.fill_wall(ticket + 1, came(more.clone()), cx);
                 assert_eq!(layer.wall_state(), Some((ticket, 8)));
                 layer.fill_wall(ticket, came(more), cx);

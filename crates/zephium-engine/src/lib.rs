@@ -39,6 +39,8 @@ mod host;
 pub use host::panels;
 #[cfg(windows)]
 pub use host::release_main_thread_host;
+#[cfg(all(windows, feature = "wall-check"))]
+pub use host::wall_check;
 mod view_construction;
 #[cfg(target_os = "macos")]
 pub use host::{extension_appearance, extension_window};
