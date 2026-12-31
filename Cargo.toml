@@ -19,6 +19,7 @@ license = "MPL-2.0"
 [workspace.dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.24" }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24" }
+zephium-atlas = { path = "crates/zephium-atlas", version = "=0.1.0" }
 zephium-canvas-model = { path = "crates/zephium-canvas-model", version = "=0.1.0" }
 zephium-search = { path = "crates/zephium-search", version = "=0.1.0" }
 zephium-workflows = { path = "crates/zephium-workflows", version = "=0.1.0" }

@@ -95,7 +95,15 @@ Institute, https://api.met.no/
 Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, and the
 Norwegian Licence for Open Government Data (NLOD 2.0),
 https://data.norge.no/nlod/en/2.0
-Changed: hours are summed up into days."""
+Changed: hours are summed up into days.
+
+Map: OpenFreeMap (c) OpenMapTiles, data from OpenStreetMap.
+Map data: (c) OpenStreetMap contributors, Open Database License (ODbL) 1.0,
+https://www.openstreetmap.org/copyright
+Tile schema: (c) OpenMapTiles, https://openmaptiles.org/, CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/
+Tiles: OpenFreeMap, https://openfreemap.org/
+The files under crates/zephium-atlas/tests/data are parts of such tiles."""
 
 
 def license_texts(directory: Path) -> list[tuple[str, str]]:

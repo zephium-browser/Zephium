@@ -10076,6 +10076,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-atlas"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "tokio",
+ "url",
+ "zephium-public-fetch",
+]
+
+[[package]]
 name = "zephium-blocker"
 version = "0.1.0"
 dependencies = [
