@@ -105,7 +105,7 @@ pub(crate) fn week_start() -> u8 {
 pub mod words;
 
 pub use needs::Suggestion;
-pub(super) use needs::{named, Act, DayNeed, Need};
+pub(super) use needs::{named, Act, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};

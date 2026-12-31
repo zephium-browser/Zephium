@@ -623,7 +623,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Its name, which is written where it stands.
+    /// Its name, which is written where it stands. A day has its own.
     fn name_line(&self, cx: &Context<Self>) -> Div {
         let look = cx.look();
         let step = text::display();
@@ -646,6 +646,10 @@ impl Shell {
                     .text_align(TextAlign::Center)
                     .aria_label("Workspace name"),
             );
+        }
+        if let Some(day) = self.day_here() {
+            let name = div().step(step).text_color(look.ink.primary);
+            return line.child(name.child(self.day_called(day)));
         }
         line.child(
             div()

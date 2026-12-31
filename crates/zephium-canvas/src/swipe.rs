@@ -63,6 +63,19 @@ impl Canvas {
         }
     }
 
+    /// Whatever a swipe drew past an end goes back there.
+    pub fn end_swipe(&mut self, cx: &mut Context<Self>) {
+        let Some(swipe) = self.swipe else {
+            return;
+        };
+        let (left, right) = self.ends(swipe.from);
+        let at = self.camera.center;
+        let end = Point::new(at.x.clamp(left, right), at.y);
+        if end != at {
+            self.animate(Camera::new(end, self.camera.zoom()), 0., cx);
+        }
+    }
+
     /// How far a swipe has drawn the canvas past its end: -1 is a turn to the
     /// day before, 1 to the day after.
     pub fn turning(&self) -> f32 {
@@ -187,12 +200,7 @@ impl Canvas {
             });
             return;
         }
-        let (left, right) = self.ends(swipe.from);
-        let at = self.camera.center;
-        let end = Point::new(at.x.clamp(left, right), at.y);
-        if end != at {
-            self.animate(Camera::new(end, self.camera.zoom()), 0., cx);
-        }
+        self.end_swipe(cx);
     }
 
     /// What the system sends on once the fingers have lifted moves nothing

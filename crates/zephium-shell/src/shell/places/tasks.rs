@@ -575,22 +575,6 @@ impl Shell {
         row.into_any_element()
     }
 
-    pub(in crate::shell) fn toggle_task(
-        &mut self,
-        id: ResourceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(task) = self.places_task(id).filter(|t| !t.run) else {
-            return;
-        };
-        let intent = match task.state {
-            TaskState::Done | TaskState::Stopped => PlaceIntent::Reopen(id),
-            _ => PlaceIntent::Complete(id),
-        };
-        self.place_intent(intent, window, cx);
-    }
-
     fn open_row(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.places_task(id) else {
             return;

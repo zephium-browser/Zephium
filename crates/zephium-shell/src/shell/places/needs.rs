@@ -169,55 +169,7 @@ pub(in crate::shell) fn named(
     parts.join(" · ").into()
 }
 
-/// The same in one line, for the day.
-pub(in crate::shell) struct DayNeed {
-    key: SharedString,
-    pub sign: Sign,
-    pub asks: SharedString,
-    pub about: SharedString,
-}
-
-impl DayNeed {
-    pub fn key(&self) -> &SharedString {
-        &self.key
-    }
-}
-
 impl Shell {
-    pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
-        self.findings()
-            .into_iter()
-            .take(3)
-            .map(|(r, f)| {
-                let (title, change, details) = self.finding_words(r, f);
-                DayNeed {
-                    key: format!("watch-{}-{}", r.key.task, f.id).into(),
-                    sign: Sign::Show,
-                    asks: format!("{title} {change}").into(),
-                    about: details.into(),
-                }
-            })
-            .collect()
-    }
-
-    /// Shows what a watched page brought.
-    pub(in crate::shell) fn open_change(
-        &mut self,
-        change: &SharedString,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let there = self
-            .findings()
-            .into_iter()
-            .take(3)
-            .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == change.as_ref())
-            .map(|(r, f)| (r.key, f.id.clone()));
-        if let Some((key, id)) = there {
-            self.read_finding(key, &id, true, window, cx);
-        }
-    }
-
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)

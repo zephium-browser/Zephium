@@ -19,7 +19,7 @@ pub(crate) mod coming;
 mod connect;
 mod conversation;
 pub mod creature;
-mod day;
+mod days;
 pub mod downloads;
 mod edge;
 mod extension_bar;
@@ -539,11 +539,9 @@ pub struct Shell {
     asked: connect::agent::stands::Stands,
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
-    day_layer: Entity<day::DayLayer>,
     whole: Entity<whole::WholeLayer>,
     edge: Entity<edge::EdgeLayer>,
     work: work::Work,
-    sight: day::Sight,
     running: Option<answer::Running>,
     places: places::PlacesState,
     everyday: places::everyday::Everyday,
@@ -620,7 +618,6 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 this.account_time(window);
-                this.came_or_went(active);
                 if active {
                     this.store.link.in_front();
                 }
@@ -683,10 +680,6 @@ impl Shell {
                 this.session_intent(e, window, cx)
             },
         ));
-        let day_layer = {
-            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
-            cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
-        };
         let whole = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
@@ -827,11 +820,9 @@ impl Shell {
             asked: Default::default(),
             session_layer,
             working: Default::default(),
-            day_layer,
             whole,
             edge,
             work: Default::default(),
-            sight: None,
             running: None,
             places: Default::default(),
             everyday: Default::default(),
@@ -1129,7 +1120,9 @@ impl Shell {
             return;
         }
         if Some(w) != self.workspace() {
+            let turns = self.turns_to(w);
             self.leave_workspace(window, cx);
+            self.coming.turns = turns;
             self.then(m::Ask::Enter(w), Self::switched);
             return;
         } else {
@@ -1659,8 +1652,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match intent {
-            // Nothing follows past the ends of a canvas yet.
-            CanvasIntent::Turn { .. } => {}
+            CanvasIntent::Turn { before } => {
+                self.turn_day(*before, window, cx);
+            }
             CanvasIntent::Place(edits) => {
                 let moves: Vec<_> = edits
                     .iter()

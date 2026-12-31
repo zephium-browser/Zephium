@@ -101,7 +101,6 @@ impl Shell {
             b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
-        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
         if self.move_sides(cx.background_executor().now()) {
@@ -148,8 +147,6 @@ impl Shell {
             overlays.push(b);
             self.draw_tools((el, b), cx)
         });
-        let capsule = self.render_capsule(well.size, self.seen_in_well(), window, cx);
-        self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
         let capsule = capsule.map(|(el, b)| {
             overlays.push(b);
             el
@@ -373,7 +370,7 @@ impl Shell {
         let private = self.store.link.private;
         let beside = self.beside_card(cx);
         let offers = ((empty > 0.01 || self.paper_rises())
-            && (!today || private)
+            && (!today || private || self.is_first_day(cx))
             && self.place == Place::Canvas
             && !self.shows_searches(cx))
         .then(|| {
@@ -464,8 +461,8 @@ impl Shell {
                             && this.board.borrow().in_use.is_none()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && if this.is_today() {
-                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
+                            && if this.has_days(cx) {
+                                this.walk_days(&e.keystroke.key, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -491,9 +488,6 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
-                        if let Some(day) = self.day_sheet(window, cx) {
-                            layers = layers.child(day.cached(fill()));
-                        }
                         for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
@@ -692,13 +686,20 @@ impl Render for Shell {
             // Their keys are the canvas's own while no page is in front.
             .on_action(cx.listener(|this, _: &GoBack, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    // From a day the way back is the day before.
+                    if !this.turn_day(true, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Back, w, cx);
             }))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    if !this.turn_day(false, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Forward, w, cx);
             }))

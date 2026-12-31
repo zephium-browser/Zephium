@@ -51,6 +51,32 @@ pub(super) fn seen_pages(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A page on the canvas that is being used, and the choice of what stands
+/// beside it.
+pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
+    workspace(shots, "Pottery", "01-film")?;
+    shots.bench.update(|s, w, cx| {
+        let is_page = |c: &&std::sync::Arc<crate::model::Card>| {
+            matches!(c.kind, crate::model::CardKind::Page(_))
+        };
+        let page = s.cards().iter().find(is_page).map(|c| c.id).unwrap();
+        let near = s.view_at(crate::shell::canvas_id(page)).unwrap();
+        s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+        s.close_covers(true, cx);
+        s.use_here(Some(page), w, cx);
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("02-used")?;
+    shots.bench.update(|s, w, cx| {
+        let page = s.board.borrow().in_use.unwrap();
+        let at = gpui::point(gpui::px(900.), gpui::px(260.));
+        s.open_menu(crate::shell::menu::Subject::Beside(page), at, w, cx);
+    })?;
+    shots.rest()?;
+    shots.take("03-beside")
+}
+
 /// Comes back to a workspace, looks at all of it and goes into one subject.
 pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.quiet(cx))?;
@@ -62,6 +88,7 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     shots.take("02-today-all")?;
+    days(shots)?;
     for (name, step) in [
         ("Pottery", "03-film"),
         ("Flat", "04-flat"),
@@ -71,6 +98,7 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
         workspace(shots, name, step)?;
         if name == "Pottery" {
             far_right(shots)?;
+            asked_there(shots)?;
         }
         if name == "Dad" {
             asked_from_anywhere(shots)?;
@@ -126,6 +154,99 @@ fn far_right(shots: &mut Shots) -> anyhow::Result<()> {
     shots.rest()?;
     seen_pages(shots)?;
     shots.take("03-film-right")
+}
+
+/// The morning after: nothing stands on Today yet. Run with
+/// `ZEPHIUM_AFTER=22`.
+pub(super) fn new_day(shots: &mut Shots) -> anyhow::Result<()> {
+    let days = |s: &Shell, cx: &gpui::App| s.only_day(cx) && s.has_days(cx);
+    for _ in 0..40 {
+        shots.rest()?;
+        if shots.bench.update(|s, _, cx| days(s, cx))? {
+            break;
+        }
+    }
+    let why = shots.bench.update(|s, _, cx| {
+        let cards = s.cards().len();
+        (
+            days(s, cx),
+            s.is_today(),
+            s.has_days(cx),
+            s.store.state.places.days.len(),
+            cards,
+        )
+    })?;
+    let names = shots.bench.read(|s| {
+        let past = &s.store.state.places.days;
+        let first = past.first().map(|p| (p.day, p.about.len()));
+        let rows: Vec<_> = s
+            .store
+            .state
+            .places
+            .active
+            .iter()
+            .filter_map(|r| r.day)
+            .collect();
+        let cards: Vec<_> = s.cards().iter().map(|c| c.title.clone()).collect();
+        format!(
+            "DBG today {:?} past {first:?} rows {rows:?} cards {cards:?}",
+            s.today()
+        )
+    });
+    println!("{names}");
+    shots.take("00-now")?;
+    anyhow::ensure!(why.0, "no empty Today: {why:?}");
+    shots.rest()?;
+    shots.take("01-morning")?;
+    shots.bench.update(|s, _, cx| {
+        s.walk_days("down", cx);
+        s.walk_days("down", cx);
+        s.walk_days("down", cx);
+    })?;
+    shots.rest()?;
+    shots.take("02-older")?;
+    shots.bench.update(|s, _, cx| s.walk_days("enter", cx))?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("03-there")
+}
+
+/// Two days back, and one on again.
+fn days(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| s.close_covers(true, cx))?;
+    shots.rest()?;
+    for (n, before) in [true, true, false].into_iter().enumerate() {
+        anyhow::ensure!(shots.bench.update(|s, w, cx| s.turn_day(before, w, cx))?);
+        shots.rest()?;
+        seen_pages(shots)?;
+        shots.take(&format!("02-day-{}", n + 1))?;
+    }
+    Ok(())
+}
+
+/// Every question that was asked there, with what came of it.
+fn asked_there(shots: &mut Shots) -> anyhow::Result<()> {
+    let runs = shots.bench.read(|s| {
+        let cards = s.run_cards().values();
+        let runs = cards.filter(|c| matches!(c.kind, CardKind::AgentSession(_)));
+        runs.map(|card| super::super::canvas_id(card.id))
+            .collect::<Vec<_>>()
+    });
+    for (n, id) in runs.into_iter().enumerate() {
+        let is_there = shots.bench.update(|s, _, cx| {
+            let to = s.view_at(id);
+            if let Some(to) = to {
+                s.canvas.update(cx, |canvas, cx| canvas.set_camera(to, cx));
+            }
+            to.is_some()
+        })?;
+        if is_there {
+            shots.rest()?;
+            seen_pages(shots)?;
+            shots.take(&format!("03-film-asked-{}", n + 1))?;
+        }
+    }
+    Ok(())
 }
 
 /// From all of it and from an open page a press leads to the question, and
