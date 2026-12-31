@@ -185,6 +185,14 @@ impl Shell {
                 note("no-such-site", "Not listed. Press Return to add it.".into())
             });
         }
+        // It says nothing is wrong, for nothing is: only not everything is known.
+        let partly = (self.everyday.view.as_ref()).is_some_and(|v| v.sites.value.grants_partly);
+        if partly && written.is_empty() {
+            rows.push(note(
+                "sites-later",
+                "Some sites are listed only once a page has been open.".into(),
+            ));
+        }
         let mut parts = vec![
             Part::new("", top),
             Part::new("Sites with custom settings", rows).close(),
@@ -539,7 +547,7 @@ fn plain(
         .into_any_element()
 }
 
-fn note(id: &'static str, words: String) -> Row {
+pub(super) fn note(id: &'static str, words: String) -> Row {
     (String::new(), SettingRow::new(id, words).into_any_element())
 }
 

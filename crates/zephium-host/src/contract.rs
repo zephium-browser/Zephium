@@ -15,7 +15,7 @@ use crate::owner;
 mod library;
 mod services;
 pub use crate::settings::SettingChange;
-pub use zephium_product::workspace::SkillInfo;
+pub use zephium_product::{workspace::SkillInfo, SkillEdit};
 #[derive(Default)]
 pub struct Prompts {
     pub revision: u64,
@@ -994,7 +994,7 @@ impl Window {
     }
     pub fn edit_skills(
         &self,
-        add: Option<(String, String, String)>,
+        edit: Option<SkillEdit>,
     ) -> impl Future<Output = Result<Vec<SkillInfo>>> + Send + 'static + use<> {
         let service = self.service.clone();
         let scope = self.issued.canvas.scope;
@@ -1003,7 +1003,7 @@ impl Window {
             if !allowed {
                 return Err(Error::Missing);
             }
-            service.skills(scope, add).await
+            service.skills(scope, edit).await
         }
     }
 
