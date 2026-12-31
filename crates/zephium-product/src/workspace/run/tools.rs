@@ -1679,11 +1679,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let layout = layout::Layout::of(blocks, sources, question);
                 // One line answers it, so there is nothing to come back to
                 // and it is no work with a name.
-                let short = matches!(
-                    layout.stands,
-                    layout::Stands::Fact(_) | layout::Stands::Said
-                );
-                let named = layout.name(question).or(self.called.take());
+                let short = !self.has_made()
+                    && matches!(
+                        layout.stands,
+                        layout::Stands::Fact(_) | layout::Stands::Said
+                    );
+                let named = self.made_name().or(layout.name(question));
+                let named = named.or(self.called.take());
                 let name = named.unwrap_or_else(|| {
                     let mut name: String = question
                         .chars()

@@ -22,6 +22,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         !self.answer().made().is_empty()
     }
 
+    /// What a workspace is called that this was made in: the few things that
+    /// are held beside each other, or what the first of the parts is.
+    pub(super) fn made_name(&self) -> Option<String> {
+        const MOST: usize = 40;
+        let fits = |name: &String| !name.is_empty() && name.chars().count() <= MOST;
+        let all = self.answer().made();
+        let first = (all.iter()).find(|m| !matches!(m.what, blocks::What::Control(_)))?;
+        let beside = matches!(first.what, blocks::What::Compare(_)).then(|| {
+            let names = first.items().iter().map(|i| i.name.as_str());
+            names.collect::<Vec<_>>().join(", ")
+        });
+        (beside.filter(fits)).or(Some(first.title.clone()).filter(fits))
+    }
+
     /// Something to look at, and not only something to move.
     pub(super) fn stands_something(&self) -> bool {
         let made = self.answer().made().iter();
