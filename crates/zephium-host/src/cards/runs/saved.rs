@@ -49,6 +49,23 @@ pub(super) fn searched(query: &str, began: Instant, found: &str) {
     }
 }
 
+/// The engine's own page for these words, as the drawn scenes read it.
+#[cfg(feature = "pages-check")]
+pub(in crate::cards) fn results(query: &str, url: &url::Url, html: &str) {
+    let Some(kept) = folder().map(|kept| kept.join("engine")) else {
+        return;
+    };
+    let name: String = query
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .take(60)
+        .collect();
+    let is = json!({"url": url.as_str(), "snapshot": html});
+    if std::fs::create_dir_all(&kept).is_ok() {
+        let _ = std::fs::write(kept.join(format!("{name}.json")), is.to_string());
+    }
+}
+
 /// What a page said, and whether it had to be opened for it.
 #[cfg(feature = "pages-check")]
 pub(super) fn read(url: &str, began: Instant, opened: bool, found: Option<&Found>) {

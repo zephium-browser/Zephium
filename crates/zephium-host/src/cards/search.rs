@@ -409,6 +409,8 @@ impl Search {
                             if page.html.contains("</main><!--wall:") {
                                 return Ok((page, vec![]));
                             }
+                            #[cfg(feature = "pages-check")]
+                            super::runs::saved::results(&query, &page.url, &page.html);
                             // The source validates and parses it off thread. Avoid
                             // parsing the whole page twice for readiness.
                             let come = if engine == SearchEngine::Google
