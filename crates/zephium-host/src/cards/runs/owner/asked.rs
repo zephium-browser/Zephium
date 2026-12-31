@@ -689,8 +689,16 @@ impl Person {
     {
         let profile = Profile::prepare(dir).await.unwrap();
         let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        // A workspace of its own that has no name yet, as in a window where
+        // somebody just asks.
+        let mut scope = link.advance().canvas.scope;
+        let product = profile.product();
+        let base = product.snapshot(scope).await.unwrap().revision;
+        let made = Intent::CreateWorkspace(String::new());
+        let made = product.submit(scope, base, made).await.unwrap();
+        scope.workspace = made.workspace;
         Self {
-            scope: link.advance().canvas.scope,
+            scope,
             host: Arc::new(Asked(profile.product(), web, Arc::default())),
             lead: lead.clone(),
             profile,

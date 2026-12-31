@@ -291,17 +291,20 @@ impl State {
             .get(usize::from(id).wrapping_sub(1))
             .ok_or(Error::Invalid)
     }
+    /// Whether their work may be called this: in words they used themselves.
+    fn may_name(&self, name: &str) -> bool {
+        let words = &self.request.words;
+        let copied = words.to_lowercase().contains(&name.to_lowercase());
+        safe(name, 160) && (copied || answer::layout::worded(name, words))
+    }
+
     fn validate(&self, key: Key) -> Result<()> {
         require(
             self.version == 1
                 && self.key == key
                 && self.generation > 0
                 && self.revision > 0
-                && self.named.as_ref().is_none_or(|name| {
-                    let words = &self.request.words;
-                    let copied = words.to_lowercase().contains(&name.to_lowercase());
-                    safe(name, 160) && (copied || answer::layout::worded(name, words))
-                })
+                && self.named.as_ref().is_none_or(|name| self.may_name(name))
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
                 && self.guides.iter().all(|n| safe(n, 128))
@@ -756,6 +759,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         // Recreate translated leads saved with an earlier sentence format.
         if state.answer.has_verdict() {
             state.answer.refresh(&state.sources, &state.request.words)?;
+        }
+        // The work keeps its name either way, and a name is no reason to lose
+        // what was made in it.
+        if state.named.as_ref().is_some_and(|n| !state.may_name(n)) {
+            state.named = None;
         }
         state.validate(key)?;
         Ok(state)
@@ -1263,6 +1271,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let previous = self.state.generation;
         let next = previous.checked_add(1).ok_or(Error::Capacity)?;
         self.state.generation = next;
+        if let Err(e) = self.state.validate(self.key()) {
+            // What is written has to be read again, or it is lost.
+            self.trace(|| format!("could not be read back: {e:?}"));
+            #[cfg(test)]
+            panic!("a run was saved that cannot be read back: {e:?}");
+        }
         let encoded = encoded(&self.state).and_then(|bytes| {
             if bytes.len() <= 512 * 1024 {
                 return Ok(bytes);

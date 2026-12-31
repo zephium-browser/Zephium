@@ -23,10 +23,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// What a workspace is called that this was made in: the few things that
-    /// are held beside each other, or what the first of the parts is.
+    /// are held beside each other, or what the first of the parts is. Only in
+    /// words they used themselves.
     pub(super) fn made_name(&self) -> Option<String> {
         const MOST: usize = 40;
-        let fits = |name: &String| !name.is_empty() && name.chars().count() <= MOST;
+        let fits = |name: &String| {
+            let is_short = !name.is_empty() && name.chars().count() <= MOST;
+            is_short && self.state.may_name(name)
+        };
         let all = self.answer().made();
         let first = (all.iter()).find(|m| !matches!(m.what, blocks::What::Control(_)))?;
         let beside = matches!(first.what, blocks::What::Compare(_)).then(|| {

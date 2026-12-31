@@ -795,7 +795,8 @@ impl Book {
                 match runs.document(id).await {
                     Ok(d) if d.answer.is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
-                    Err(e) if !row.live => row.error = Some(e),
+                    // What stands there stays, whatever became of it since.
+                    Err(e) if !row.live && row.document.is_none() => row.error = Some(e),
                     _ => {}
                 }
             }

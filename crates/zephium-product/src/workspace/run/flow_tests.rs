@@ -255,7 +255,7 @@ async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
     });
     let op = product.submit(scope, 0, space).await.unwrap();
     let op = product
-        .submit(scope, op.revision, Intent::Today)
+        .submit(scope, op.revision, Intent::CreateWorkspace(String::new()))
         .await
         .unwrap();
     scope.workspace = op.workspace;
@@ -2628,7 +2628,7 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
     ];
     let long = "# It comes to €40 for food\n\nThree nights at the river. Take the bus.\n\n- a list\n- of things\n\nby: three nights";
     let second = vec![("say", json!(long))];
-    let (_dir, _service, mut run, lead, script) = run(vec![(0, first), (0, second)]).await;
+    let (_dir, service, mut run, lead, script) = run(vec![(0, first), (0, second)]).await;
     let mut made = 0;
     for _ in 0..60 {
         let events = run.advance(&lead).await.unwrap();
@@ -2654,6 +2654,35 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
         }
     )));
     assert!(!said.is_empty());
+    // Their work is called by their own words, and it can be read again.
+    let named = run.state.named.clone().expect("a name");
+    assert!(run.state.may_name(&named), "{named}");
+    let card = run.answer_card().unwrap().0;
+    let document = service.document(run.key().scope(), card).await.unwrap();
+    assert_eq!(document.answer.made().len(), 2);
+}
+
+#[tokio::test]
+async fn what_stands_there_stays_when_the_rest_fails() {
+    let costs = json!({"id":"trip","title":"What it comes to","items":[
+        {"name":"Room","price":"€100"},{"name":"Food","price":"€40"}]});
+    let long = (0, vec![("too_long", Value::Null)]);
+    let script = vec![
+        (0, vec![("costs", costs)]),
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        long,
+    ];
+    let (_dir, service, mut run, lead, _script) = run(script).await;
+    for _ in 0..60 {
+        if run.advance(&lead).await.is_err() || run.status_now().closed() {
+            break;
+        }
+    }
+    let card = run.answer_card().expect("it stands").0;
+    let document = service.document(run.key().scope(), card).await.unwrap();
+    assert_eq!(document.answer.made().len(), 1);
 }
 
 #[tokio::test]

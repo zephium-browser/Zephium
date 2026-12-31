@@ -1686,22 +1686,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     );
                 let named = self.made_name().or(layout.name(question));
                 let named = named.or(self.called.take());
-                let name = named.unwrap_or_else(|| {
-                    let mut name: String = question
-                        .chars()
-                        .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
-                        .take(40)
-                        .collect();
-                    if question[name.len()..].starts_with(char::is_alphanumeric)
-                        && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
-                    {
-                        name.truncate(head.len());
-                    }
-                    zephium_search::search_name(&name, "")
-                });
+                let name = named.unwrap_or_else(|| asked_name(question));
                 if !short
                     && !self.control.stopping()
-                    && safe(&name, 160)
+                    && self.state.may_name(&name)
                     && self
                         .submit(Intent::RenameWorkspace(name.clone()))
                         .await
@@ -1910,5 +1898,61 @@ pub(super) fn answer_resource(title: &str) -> ResourceDraft {
                 },
             },
         },
+    }
+}
+
+/// What work is called by the question alone: its first few words, up to where
+/// it takes a breath.
+fn asked_name(question: &str) -> String {
+    const MOST: usize = 40;
+    /// Fewer say too little by themselves.
+    const LEAST: usize = 12;
+    const HOLDS: [&str; 16] = [
+        "a", "an", "and", "by", "for", "from", "in", "is", "of", "on", "or", "that", "the", "to",
+        "which", "with",
+    ];
+    let line = question
+        .split(['/', '\n', '\r', '?'])
+        .next()
+        .unwrap_or_default();
+    let first = line.find([',', ';', '.', ':']).map(|at| line[..at].trim());
+    let line = first
+        .filter(|first| first.chars().count() >= LEAST)
+        .unwrap_or(line.trim());
+    let mut name: String = line.chars().take(MOST).collect();
+    let rest = &line[name.len()..];
+    if rest.starts_with(char::is_alphanumeric) {
+        name.truncate(name.rfind(char::is_whitespace).unwrap_or(name.len()));
+    }
+    if !rest.is_empty() {
+        while let Some((head, last)) = name.trim_end().rsplit_once(char::is_whitespace)
+            && HOLDS.contains(&last.to_lowercase().as_str())
+        {
+            name.truncate(head.len());
+        }
+    }
+    zephium_search::search_name(name.trim(), "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_without_a_name_is_called_by_the_first_breath_of_its_question() {
+        for (question, name) in [
+            (
+                "my sourdough bread does not rise, what am i doing wrong",
+                "My sourdough bread does not rise",
+            ),
+            (
+                "a phone for my mother who only calls and takes photos",
+                "A phone for my mother who only calls",
+            ),
+            ("Hi, what now", "Hi, what now"),
+            ("what is a cpu?", "What is a cpu"),
+        ] {
+            assert_eq!(asked_name(question), name);
+        }
     }
 }

@@ -94,6 +94,19 @@ impl AnswerLayer {
         self.finds = finds;
     }
 
+    /// What stands over parts that never got their sentence. They stay, and
+    /// it says why there is no more of them.
+    fn unfinished(&self) -> Head {
+        let why = match self.now.as_ref().map(|now| &now.1) {
+            Some(Now::Failed { what, .. }) => what.clone(),
+            _ => SharedString::default(),
+        };
+        Head {
+            says: "This is how far it came".into(),
+            why,
+        }
+    }
+
     /// Hands the blocks of `doc` to the view that draws them, which stays
     /// the same for as long as the answer is.
     pub(in crate::shell::answer) fn keep_blocks(
@@ -117,7 +130,10 @@ impl AnswerLayer {
         let Some(Kept { view, .. }) = &self.of_blocks else {
             return;
         };
-        let (head, works) = doc.head();
+        let (mut head, works) = doc.head();
+        if head.says.is_empty() && !works {
+            head = self.unfinished();
+        }
         let sources = doc.sources.clone();
         view.update(cx, |view, cx| {
             let Blocks { made, got, planned } = (*blocks).clone();

@@ -1517,6 +1517,7 @@ impl Shell {
         if !agent.live
             && !agent.done
             && view.stands.is_none()
+            && doc.answer.made().is_empty()
             && view
                 .blocks
                 .iter()
