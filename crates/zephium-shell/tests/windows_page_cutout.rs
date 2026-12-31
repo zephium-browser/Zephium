@@ -38,6 +38,7 @@ fn a_page_shows_through_the_ground_and_under_what_is_painted_after_it() {
         bounds: page,
         content_mask: ContentMask { bounds: page },
         background: Hsla::transparent_black(),
+        erases: true,
     });
     scene.insert_primitive(filled(square(20., 8.), 0xff00_00ff));
     scene.finish();
