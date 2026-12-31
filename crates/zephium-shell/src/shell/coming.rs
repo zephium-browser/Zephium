@@ -129,10 +129,13 @@ impl Shell {
         });
     }
 
-    /// What lies nearest the middle of this view, where it shows any.
+    /// What lies nearest to where one reads in this view, where it shows any:
+    /// a third of the way down, for a subject is read from its first line.
     pub(super) fn thing_seen(&self, last: Camera) -> Option<Id> {
         let area = self.area();
-        let middle = last.visible(area.view).center();
+        let (free, view) = (area.free, area.view.center());
+        let at = Point::new(free.center().x, free.origin.y + free.size.y / 3.);
+        let middle = last.center + (at - view).scaled(1. / last.zoom());
         let off = |r: &Rect| {
             let near = middle - r.center();
             let past = |by: f32, whole: f32| (by.abs() - whole / 2.).max(0.);
