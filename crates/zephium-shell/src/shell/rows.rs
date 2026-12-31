@@ -3,8 +3,9 @@
 //! alone, so nothing here decides about a corner of its own.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use gpui::{Context, Window};
+use gpui::{Context, Task, Window};
 use zephium_canvas::model::rows::{lay, Distance, Laid, Row, Thing, Wants};
 use zephium_canvas::model::{Id, Point, Rect};
 
@@ -16,6 +17,8 @@ use crate::model::{self as m, Bounds, CanvasBounds as _, CardId, CardKind, Group
 #[derive(Default)]
 pub(super) struct Rows {
     pub laid: Laid,
+    /// The same as it was told: what stands in each, in its order.
+    pub order: Vec<Row>,
     /// How large what draws itself came out here. It is asked for again where
     /// that is away.
     pub sizes: HashMap<CardId, Point>,
@@ -23,6 +26,19 @@ pub(super) struct Rows {
     pub distance: Distance,
     /// The part of it the searches were made ready for.
     pub near: Option<(Rect, Distance)>,
+    /// What was seen of the pages of older searches is on its way, or was
+    /// looked for.
+    pub seen: HashMap<CardId, Task<()>>,
+    returns: Returns,
+}
+
+type Searches = Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>;
+
+/// Subjects that came back later, and the row they began in.
+#[derive(Default)]
+struct Returns {
+    of: Option<Searches>,
+    rows: HashMap<GroupId, GroupId>,
 }
 
 /// What is there and has no card yet stands at the end.
@@ -31,8 +47,10 @@ const COMES: Id = Id::MAX;
 const ANSWER: Id = Id::MAX - 1;
 /// A search nobody measured yet.
 const SEARCH: Wants = Wants::new(1028., 640.);
+/// A note stands beside pages, and is read from as far as they are.
+const NOTE: (f32, f32) = (480., 320.);
 
-pub(super) fn row_id(group: GroupId) -> Id {
+fn row_id(group: GroupId) -> Id {
     Id::from_be_bytes(group.bytes())
 }
 
@@ -40,7 +58,9 @@ impl Shell {
     /// Where everything stands now. What draws itself is told, and the cards
     /// have their places from here.
     pub(super) fn settle_rows(&mut self, cx: &mut Context<Self>) {
-        let laid = lay(&self.rows_now(cx));
+        self.know_returns();
+        let order = self.rows_now(cx);
+        let laid = lay(&order);
         self.rearrange(&laid, cx);
         self.place_layers(&laid, cx);
         let read = self.answer_layer.read(cx).seats().to_vec();
@@ -50,12 +70,14 @@ impl Shell {
             .map(|(id, rect)| (CardId::from(*id), Bounds::from_rect(*rect)))
             .collect();
         seats.extend((read.iter()).map(|(card, rect)| (*card, Bounds::from_rect(*rect))));
-        self.rows.laid = laid;
+        (self.rows.laid, self.rows.order) = (laid, order);
         self.show_ground(cx);
         if seats != self.store.seats {
             self.store.seats = seats;
             self.store.show_placing();
         }
+        self.follow_coming(cx);
+        self.follow_covers(cx);
     }
 
     /// The same where something may be seen now that was not before.
@@ -89,8 +111,43 @@ impl Shell {
         let anchor = before.min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
         let by = anchor.map(|(id, at)| laid.things[id].origin - at.origin);
         let by = by.filter(|_| !canvas.manipulating()).unwrap_or_default();
+        self.coming.go_along(by);
         self.canvas
             .update(cx, |canvas, cx| canvas.rearrange(&changed, by, cx));
+    }
+
+    /// Whoever searches for the same again goes on in its row, also where the
+    /// workspace has the two apart.
+    fn know_returns(&mut self) {
+        let canvas = &self.store.state.canvas;
+        let known = self.rows.returns.of.as_ref();
+        if known.is_some_and(|known| Arc::ptr_eq(known, &canvas.searches)) {
+            return;
+        }
+        let mut first: HashMap<(zephium_search::Mode, String), GroupId> = HashMap::new();
+        let mut rows = HashMap::new();
+        let searches = canvas.searches.iter();
+        // The oldest is first in this list.
+        for (card, subject) in searches.filter_map(|(id, s)| Some((self.card(*id)?, s))) {
+            let request = subject.request();
+            let about = zephium_search::about(&request.query);
+            let is_plain = !about.is_empty() && self.put_by_hand(card).is_none();
+            if !is_plain || canvas.run_cards.contains_key(&card.id) {
+                continue;
+            }
+            let row = *first.entry((request.mode, about)).or_insert(card.group);
+            if row != card.group {
+                rows.insert(card.group, row);
+            }
+        }
+        self.rows.returns = Returns {
+            of: Some(canvas.searches.clone()),
+            rows,
+        };
+    }
+
+    pub(super) fn row_it_joins(&self, group: GroupId) -> Id {
+        row_id(*self.rows.returns.rows.get(&group).unwrap_or(&group))
     }
 
     /// The rows in their order, with everything that stands in them.
@@ -121,7 +178,7 @@ impl Shell {
                 continue;
             }
             stand(
-                row_id(self.subject_row(card, cx)),
+                self.row_it_joins(self.subject_row(card, cx)),
                 canvas_id(id),
                 self.wants_of(card, None, cx),
             );
@@ -136,7 +193,11 @@ impl Shell {
             let of_run = layer.card().and_then(|id| canvas.run_cards.get(&id));
             let row = stander.row.or(of_run.map(|card| card.group));
             let id = Id::from(stander.layer.entity_id().as_u64());
-            stand(row.map_or(COMES, row_id), id, size(all.size));
+            stand(
+                row.map_or(COMES, |group| self.row_it_joins(group)),
+                id,
+                size(all.size),
+            );
         }
         if let Some((id, row, all)) = self.answer_stands(cx) {
             stand(row, id, size(all.size));
@@ -147,13 +208,17 @@ impl Shell {
             let known = canvas.run_cards.get(&work.card);
             match known.and_then(|card| self.put_by_hand(card)) {
                 Some(at) => alone.push(apart(id, at.rect().origin, wants)),
-                None => stand(known.map_or(COMES, |card| row_id(card.group)), id, wants),
+                None => stand(
+                    known.map_or(COMES, |card| self.row_it_joins(card.group)),
+                    id,
+                    wants,
+                ),
             }
         }
         if let Some((card, rect)) = self.connected.workflow.board_at() {
             let group = canvas.run_cards.get(&card).map(|card| card.group);
             stand(
-                group.map_or(COMES, row_id),
+                group.map_or(COMES, |group| self.row_it_joins(group)),
                 canvas_id(card),
                 size(rect.size),
             );
@@ -186,7 +251,9 @@ impl Shell {
     pub(super) fn put_by_hand(&self, card: &m::Card) -> Option<Bounds> {
         let canvas = &self.store.state.canvas;
         let moved = self.store.placing.get(&(canvas.workspace.id, card.id));
-        if let Some((_, bounds)) = moved {
+        // One that only grew stays in its row.
+        let grew = self.store.grows.get(&card.id);
+        if let Some((_, bounds)) = moved.filter(|(ticket, _)| Some(ticket) != grew) {
             return Some(*bounds);
         }
         let stored = &self.store.link.current().canvas;
@@ -207,9 +274,11 @@ impl Shell {
     /// How large a card is in its row.
     fn wants_of(&self, card: &m::Card, put: Option<Bounds>, cx: &gpui::App) -> Wants {
         let kept = || {
+            let canvas = &self.store.state.canvas;
+            let grows = self.store.placing.get(&(canvas.workspace.id, card.id));
             let stored = &self.store.link.current().canvas;
             let own = stored.card(card.id).map_or(card.bounds, |c| c.bounds);
-            put.unwrap_or(own)
+            put.or(grows.map(|(_, to)| *to)).unwrap_or(own)
         };
         match card.kind {
             CardKind::Search(_) => {
@@ -218,6 +287,10 @@ impl Shell {
                 let known = there.map(|all| all.size);
                 let known = known.or_else(|| self.rows.sizes.get(&card.id).copied());
                 known.map_or(SEARCH, size)
+            }
+            CardKind::Note(_) if put.is_none() => {
+                let own = kept().rect().size;
+                Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, PAGE.high))
             }
             CardKind::Page(_) => put.map_or(PAGE, |put| size(put.rect().size)),
             _ => size(kept().rect().size),
@@ -233,7 +306,7 @@ impl Shell {
         let of = card.and_then(|id| self.run_cards().get(&id).or_else(|| self.card(id)));
         let row = self.connected.agent.row.or(of.map(|card| card.group));
         let id = card.map_or(ANSWER, canvas_id);
-        Some((id, row.map_or(COMES, row_id), all))
+        Some((id, row.map_or(COMES, |group| self.row_it_joins(group)), all))
     }
 
     /// What draws itself goes to its place.
@@ -338,18 +411,18 @@ fn size(of: Point) -> Wants {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::model::{Ask, Intent, Open, Origin};
     use crate::shell::bench::{run, Bench};
     use crate::shell::search::tests::{found, KETTLES};
     use zephium_canvas::model::Camera;
 
-    fn draw(b: &mut Bench) -> anyhow::Result<()> {
+    pub(in crate::shell) fn draw(b: &mut Bench) -> anyhow::Result<()> {
         b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
     }
 
-    fn asks(b: &mut Bench, words: &str) -> anyhow::Result<CardId> {
+    pub(in crate::shell) fn asks(b: &mut Bench, words: &str) -> anyhow::Result<CardId> {
         let subject = found(words, KETTLES)?;
         let show = crate::shell::pictures::search::show;
         let (card, _) = show(b, words, (*subject).clone(), None, false)?;

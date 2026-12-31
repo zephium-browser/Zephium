@@ -27,9 +27,9 @@ mod weather;
 pub(super) use gallery::Spread;
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
-pub(super) use kept::{pack, Back, Found};
+pub(super) use kept::{pack, seen, unpacked, Back, Found, Seen};
 pub(super) use pair::{Compare, Lent, Paired, Toward, Unlike};
-pub(super) use rows::Row;
+pub(super) use rows::{made_when, Row};
 pub(super) use several::{Marked, Noted, Together, TooMany};
 pub(super) use steps::{Alone, Learn};
 

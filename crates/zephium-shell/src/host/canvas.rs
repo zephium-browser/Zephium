@@ -342,6 +342,7 @@ impl Shell {
             ..card.bounds
         };
         let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.store.grows.insert(id, ticket);
         self.store
             .placing
             .insert((old.workspace.id, id), (ticket, bounds));

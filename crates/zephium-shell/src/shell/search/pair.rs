@@ -40,6 +40,10 @@ impl Lent {
         }
     }
 
+    pub fn seen(row: Row, pictures: Vec<(Url, super::reads::Ready)>) -> Self {
+        Self { row, pictures }
+    }
+
     pub(super) fn parts(self) -> (Row, Vec<(Url, super::reads::Ready)>) {
         (self.row, self.pictures)
     }

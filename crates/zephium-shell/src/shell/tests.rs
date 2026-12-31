@@ -288,7 +288,7 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
             }
             b.update(|s, w, cx| {
                 assert_eq!(s.search.read(cx).unseen(), !read);
-                left = Some((s.canvas.read(cx).camera(), s.search.read(cx).bounds()));
+                left = Some(s.search.read(cx).bounds());
                 s.disconnect_workspace(w, cx);
                 assert!(!s.search.read(cx).is_shown());
             })?;
@@ -298,9 +298,13 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
                     kept(s);
                 }
                 s.restore_map(cx);
+                s.settle_rows(cx);
+                s.frame_cards(cx);
                 s.left = s.workspace();
                 s.come_in(cx);
             })?;
+            // What was seen of its pages comes first.
+            b.settle(|_| true, |s| s.connected.map.current == Some(id))?;
             for _ in 0..3 {
                 draw(b)?;
             }
@@ -311,7 +315,8 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
                 let (camera, open) = (s.canvas.read(cx).camera(), layer.bounds());
                 assert!(open.is_some_and(|r| camera::shows(camera, r, s.area())));
                 if read {
-                    assert_eq!(Some((camera, open)), left);
+                    // It stands where it stood, as large as it was.
+                    assert_eq!(Some(open), left);
                 }
             })
         })?;

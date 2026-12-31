@@ -13,7 +13,7 @@ use super::board::{FOLLOWED, READABLE};
 use super::rest::Asked;
 use super::{camera, canvas_id, join, Place, Shell};
 use crate::media;
-use crate::model::{self as m, CanvasBounds as _, CardId};
+use crate::model::{CanvasBounds as _, CardId};
 
 /// The nearest the view goes along with a run.
 const CALM: f32 = 0.8;
@@ -503,74 +503,23 @@ impl Shell {
         self.canvas.update(cx, |canvas, _| canvas.untouch());
     }
 
-    /// Shows every card, or the start of an empty canvas.
-    pub(super) fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
-        // Where the person has not been yet, a run may lead.
-        self.lead_view(cx);
-        let c = self.store.state.canvas.workspace.camera;
-        let covered =
-            self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
-        let saved = (covered || c != m::Camera::default()).then(|| {
-            Camera::new(
-                Point::new(c.x as f32, c.y as f32),
-                c.zoom_milli as f32 / 1000.,
-            )
-        });
-        // The day is shown from its first line, wherever the last one was left.
-        let day = self
-            .day_view()
-            .filter(|_| self.cards().is_empty() && !covered);
-        let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
-        self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
-        self.unsure = true;
-    }
-
     /// Where everything lies that the canvas shows.
-    fn lies(&self) -> Vec<Rect> {
+    pub(super) fn lies(&self) -> Vec<Rect> {
         let rows = self.rows.laid.rows.iter().map(|row| row.rect);
         rows.chain(self.day_rect()).collect()
     }
 
     /// All of it.
-    fn all_of_it(&self) -> Option<Rect> {
+    pub(super) fn all_of_it(&self) -> Option<Rect> {
         self.rows.laid.all().or_else(|| self.day_rect())
-    }
-
-    /// Goes to what is nearest once where the view was left turns out to be
-    /// empty. Answers come after the cards, so it waits for them. One that goes
-    /// on from another is put elsewhere after a restart, and is what they saw.
-    pub(super) fn find_sight(&mut self, cx: &mut Context<Self>) {
-        if !self.unsure || self.place != Place::Canvas {
-            return;
-        }
-        if self.canvas.read(cx).touched() {
-            self.unsure = false;
-            return;
-        }
-        if self.looks_for_answer() {
-            return;
-        }
-        self.unsure = false;
-        let all = self.lies();
-        let now = self.canvas.read(cx).camera();
-        let Some(to) = camera::found(now, &all, self.area()) else {
-            return;
-        };
-        if self.answer_bounds(cx).is_some() {
-            return self.come_to(Asked::Answer, Some(Duration::ZERO), cx);
-        }
-        self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
     }
 
     /// A workspace comes in from where it stands in the list, seen from the
     /// one before: a lower one from below.
     pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
-        let map = self
-            .search
-            .read(cx)
-            .unseen()
-            .then(|| self.stands(Asked::Search, cx))
-            .flatten();
+        let chosen = std::mem::take(&mut self.coming.chosen);
+        let comes = !chosen && self.search.read(cx).unseen();
+        let map = comes.then(|| self.stands(Asked::Search, cx)).flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
             if let Some(to) = map {
                 self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
@@ -616,25 +565,6 @@ impl Shell {
             Some((_, near)) => camera::fit(near, area, min, 1.),
             None => whole,
         }
-    }
-
-    /// Cmd+0: the whole canvas.
-    pub(super) fn show_all(&mut self, cx: &mut Context<Self>) {
-        self.canvas.update(cx, |canvas, _| canvas.touch());
-        if self.place != Place::Canvas {
-            return;
-        }
-        if self.only_day(cx)
-            && let Some(to) = self.day_view()
-        {
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-            return;
-        }
-        let to = match self.all_of_it() {
-            Some(all) => camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.),
-            None => self.overview(0.05),
-        };
-        self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
     }
 
     pub(super) fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {

@@ -70,6 +70,10 @@ impl Ready {
         &self.image
     }
 
+    pub(super) fn shared(&self) -> Arc<RenderImage> {
+        self.image.clone()
+    }
+
     /// How wide it is over how high.
     pub(super) fn shape(&self) -> f32 {
         crate::media::aspect(&self.image)

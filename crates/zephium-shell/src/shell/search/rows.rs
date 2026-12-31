@@ -29,6 +29,11 @@ fn made(card: CardId) -> i64 {
         .fold(0, |time, b| time << 8 | i64::from(*b))
 }
 
+/// When this card came, as it stands beside a name.
+pub(in crate::shell) fn made_when(card: CardId) -> SharedString {
+    when(made(card), jiff::Zoned::now().date())
+}
+
 /// The time of day today, and the day before that.
 fn when(ms: i64, today: jiff::civil::Date) -> SharedString {
     let Ok(at) = jiff::Timestamp::from_millisecond(ms) else {

@@ -17,6 +17,7 @@ const QUALITY: u8 = 84;
 const LARGE: u32 = 1280;
 
 type Packed = Vec<(Url, Vec<u8>)>;
+pub(in crate::shell) type Seen = Vec<(Url, Ready)>;
 
 enum Pictures {
     /// As they were drawn, until they are packed.
@@ -31,6 +32,40 @@ struct Kept {
 
 #[derive(Default)]
 pub(in crate::shell) struct Found(indexmap::IndexMap<CardId, Kept>);
+
+/// What was seen of the pages of an older search, as much as is kept of them.
+pub(in crate::shell) fn seen(
+    subject: &Subject,
+    pictures: Vec<(Url, image::RgbaImage)>,
+) -> Option<(Arc<Subject>, Seen)> {
+    let pictures = pictures.into_iter();
+    let pictures = pictures.filter(|(_, picture)| !crate::media::blank(picture));
+    let pictures: HashMap<Url, (Url, [u32; 2], Ready)> = pictures
+        .map(|(page, picture)| {
+            // The picture goes by the page, as nothing else has its address.
+            let mut own = page.clone();
+            own.set_fragment(Some("seen"));
+            let size = [picture.width(), picture.height()];
+            let picture = Ready::new(Arc::new(crate::media::render(picture)));
+            (page, (own, size, picture))
+        })
+        .collect();
+    if pictures.is_empty() {
+        return None;
+    }
+    let mut subject = subject.clone();
+    subject.show_seen(|page| {
+        let (url, [width, height], _) = pictures.get(page)?;
+        Some(zephium_search::Picture {
+            url: url.clone(),
+            width: Some(*width),
+            height: Some(*height),
+            shape: None,
+        })
+    });
+    let pictures = pictures.into_values().map(|(url, _, ready)| (url, ready));
+    Some((Arc::new(subject), pictures.collect()))
+}
 
 /// A search as it is shown again.
 pub(in crate::shell) struct Back {
@@ -85,8 +120,40 @@ impl Found {
         Some(self.0.get(&card)?.row.lent())
     }
 
+    /// The pictures it showed first.
+    pub fn first(&self, card: CardId, count: usize) -> First {
+        let Some(kept) = self.0.get(&card) else {
+            return First::Drawn(Vec::new());
+        };
+        match &kept.pictures {
+            Pictures::Drawn(all) => {
+                let first = all.iter().take(count).map(|(_, ready)| ready.shared());
+                First::Drawn(first.collect())
+            }
+            Pictures::Packed(all) => First::Packed(all.clone(), count),
+        }
+    }
+
     pub fn forget(&mut self, card: CardId) {
         self.0.shift_remove(&card);
+    }
+}
+
+/// The first pictures of a search, for a cover.
+pub(in crate::shell) enum First {
+    Drawn(Vec<Arc<RenderImage>>),
+    Packed(Arc<Packed>, usize),
+}
+
+/// Not for the interface either.
+pub(in crate::shell) fn unpacked(first: First, side: u32) -> Vec<Arc<RenderImage>> {
+    match first {
+        First::Drawn(all) => all,
+        First::Packed(all, count) => {
+            let drawn = all.iter().take(count);
+            let drawn = drawn.filter_map(|(_, bytes)| crate::media::decode(bytes, side));
+            drawn.map(Arc::new).collect()
+        }
     }
 }
 
@@ -148,6 +215,16 @@ impl SearchLayer {
                 }));
             }
         }
+    }
+
+    /// What it is called, once it is there.
+    pub(in crate::shell) fn called(&self) -> Option<SharedString> {
+        Some(self.now.as_ref()?.row.name())
+    }
+
+    /// It is there with nothing but names.
+    pub(in crate::shell) fn is_bare(&self) -> bool {
+        !self.reading() && self.lend().is_some_and(|lent| lent.parts().1.is_empty())
     }
 
     fn take_back(&mut self, pictures: Vec<(Url, Ready)>, cx: &mut Context<Self>) {

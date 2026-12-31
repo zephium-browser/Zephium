@@ -21,6 +21,8 @@ pub(super) struct Stander {
     /// The row it goes into, until the workspace has it there. Without one it
     /// begins its own.
     pub row: Option<GroupId>,
+    /// The person waits for it, and the view goes there once it is found.
+    pub leads: bool,
     /// The workspace was asked to put it there.
     pub joins: bool,
     /// Looks for it.
@@ -43,6 +45,8 @@ pub(super) struct Offers {
 /// So many windows away from the view a search is made ready, and let go of.
 const COMES: f32 = 0.6;
 const GOES: f32 = 1.6;
+/// So many results of an older search are looked for among the pages seen.
+const PAGES: usize = 12;
 /// How far the view goes before it is looked at again, in its own size.
 const STEP: f32 = 0.1;
 
@@ -62,6 +66,7 @@ impl Shell {
         self.searches.push(Stander {
             layer: layer.clone(),
             row: None,
+            leads: false,
             joins: false,
             looks: None,
             spreads: None,
@@ -220,7 +225,8 @@ impl Shell {
             return;
         }
         let layer = of.read(cx);
-        if layer.unseen()
+        if self.stander(of).is_some_and(|stander| stander.leads)
+            && layer.unseen()
             && layer.subject().is_some()
             && matches!(self.place, Place::Canvas | Place::Closing(_))
             && !self.canvas.read(cx).touched()
@@ -317,6 +323,7 @@ impl Shell {
         row: Option<GroupId>,
         cx: &mut Context<Self>,
     ) {
+        self.coming.let_go();
         let rate = self.field.rate.as_ref();
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
@@ -337,7 +344,7 @@ impl Shell {
             None => self.new_search(cx),
         };
         if let Some(stander) = self.stander_mut(&layer) {
-            (stander.row, stander.joins) = (row, false);
+            (stander.row, stander.joins, stander.leads) = (row, false, true);
         }
         self.let_empty_go(&layer, cx);
         self.search_in_front(&layer, cx);
@@ -395,7 +402,7 @@ impl Shell {
             self.connected.map.current = None;
             if let Some(stander) = self.stander_mut(layer) {
                 (stander.looks, stander.spreads) = (None, None);
-                (stander.row, stander.coming) = (None, None);
+                (stander.row, stander.coming, stander.leads) = (None, None, false);
             }
         } else {
             self.searches.retain(|s| s.layer != *layer);
@@ -474,6 +481,68 @@ impl Shell {
         Some(layer)
     }
 
+    /// Looks for what was seen of the pages of an older search: the workspace
+    /// has only their names. True once nothing more comes.
+    fn look_for_seen(&mut self, id: CardId, cx: &mut Context<Self>) -> bool {
+        if let Some(reads) = self.rows.seen.get(&id) {
+            return reads.is_ready();
+        }
+        let subject = self
+            .found
+            .back(id)
+            .is_none()
+            .then(|| self.store.subject(id));
+        let Some(subject) = subject.flatten().cloned() else {
+            return true;
+        };
+        let pages = subject.hits().iter().map(|hit| hit.first.item.url.clone());
+        let link = &self.store.link;
+        let reads = pages.take(PAGES).map(|page| {
+            let read = link.page_picture(page.to_string());
+            async move { Some((page, read.await?)) }
+        });
+        let reads = futures_util::future::join_all(reads);
+        let task = cx.spawn(async move |this, cx| {
+            let pictures = reads.await.into_iter().flatten().collect();
+            let draws = tokio::task::spawn_blocking(move || search::seen(&subject, pictures));
+            let drawn = draws.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                this.rows.seen.insert(id, Task::ready(()));
+                if let Some((subject, pictures)) = drawn {
+                    this.show_seen(id, subject, pictures, cx);
+                }
+                this.near_searches_anew(cx);
+            });
+        });
+        self.rows.seen.insert(id, task);
+        false
+    }
+
+    fn show_seen(
+        &mut self,
+        id: CardId,
+        subject: Arc<zephium_search::Subject>,
+        pictures: search::Seen,
+        cx: &mut Context<Self>,
+    ) {
+        // Asked again meanwhile, it has more than that.
+        if self.card(id).is_none() || self.found.back(id).is_some() {
+            return;
+        }
+        let row = Row::stored(id, maps::asked(&subject), subject);
+        self.found.keep(id, search::Lent::seen(row, pictures));
+        let Some(layer) = self.search_of(id, cx).cloned() else {
+            return;
+        };
+        if layer.read(cx).is_bare()
+            && let Some(back) = self.found.back(id)
+        {
+            let (of_run, room) = (self.run_cards().contains_key(&id), self.room());
+            layer.update(cx, |l, cx| l.show_again(back, of_run, room, cx));
+            self.settle_rows(cx);
+        }
+    }
+
     /// A search as it was found, or else as the workspace has it.
     fn stored_search(&self, id: CardId) -> Option<Row> {
         if let Some(row) = self.found.row(id) {
@@ -547,7 +616,10 @@ impl Shell {
             .map(|card| card.id)
             .collect();
         for id in near {
-            self.ready_search(id, cx);
+            // It comes with its pictures, and a moment later than without.
+            if self.look_for_seen(id, cx) {
+                self.ready_search(id, cx);
+            }
         }
         self.front_by_sight(seen, cx);
     }
@@ -602,6 +674,7 @@ impl Shell {
         for layer in gone {
             if let Some(card) = layer.read(cx).card() {
                 self.found.forget(card);
+                self.rows.seen.remove(&card);
             }
             self.drop_search(&layer, cx);
         }

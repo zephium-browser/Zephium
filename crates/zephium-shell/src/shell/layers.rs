@@ -9,6 +9,8 @@ use gpui::{Context, Window};
 pub(super) enum Layer {
     /// The keyboard is among the rows at the left.
     Rows,
+    /// All of the canvas, every subject as a cover.
+    Whole,
     /// The keyboard is in the agent's card at the right.
     Aside,
     /// A tool in the card that writes, or the card out over the page.
@@ -59,6 +61,7 @@ impl Shell {
         let when = |open: bool, layer| open.then_some(layer);
         [
             when(self.side.focus.is_focused(window), Layer::Rows),
+            when(is_free && self.whole.read(cx).is_open(), Layer::Whole),
             when(self.writes_aside(window, cx), Layer::Aside),
             when(writes || self.card_over(), Layer::Card),
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
@@ -146,6 +149,7 @@ impl Shell {
     fn close_layer(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match layer {
             Layer::Rows => self.return_focus(window, cx),
+            Layer::Whole => self.leave_covers(None, cx),
             Layer::Aside => self.toggle_talk(window, cx),
             Layer::Card if self.card_escape(window, cx) => {}
             Layer::Card if self.card_over() => self.leave_tool(window, cx),

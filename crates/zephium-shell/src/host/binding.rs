@@ -756,7 +756,7 @@ impl Shell {
             self.details.clear();
             self.visible.clear();
             self.ask_visible(cx);
-            self.frame_cards(window, cx);
+            self.frame_cards(cx);
             self.restore_open(window, cx);
             if old.scope.space != self.store.state.canvas.scope.space {
                 self.restore_scroll();
@@ -780,7 +780,7 @@ impl Shell {
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
-            self.frame_cards(window, cx);
+            self.frame_cards(cx);
             self.focus_canvas(window, cx);
         }
     }

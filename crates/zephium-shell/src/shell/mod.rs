@@ -14,6 +14,7 @@ mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
+mod coming;
 mod connect;
 mod conversation;
 pub mod creature;
@@ -209,6 +210,7 @@ pub mod check;
 #[cfg(feature = "measure")]
 pub mod measure;
 mod voice;
+mod whole;
 mod work;
 
 /// The window's keys. Pages on macOS hand these to the shell first.
@@ -475,6 +477,7 @@ pub struct Shell {
     /// The view is where it was left, and whether anything lies there is not
     /// known yet.
     unsure: bool,
+    coming: coming::Coming,
     /// Where the view went to make room for the agent, and from where.
     gave_way: Option<(Camera, Camera)>,
     /// Where the view came to rest at what was asked last.
@@ -529,6 +532,7 @@ pub struct Shell {
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
+    whole: Entity<whole::WholeLayer>,
     work: work::Work,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -703,6 +707,10 @@ impl Shell {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
         };
+        let whole = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
+        };
         let field = FieldState::new(window, cx, &mut subs);
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
@@ -781,6 +789,7 @@ impl Shell {
             side_aside: false,
             followed: None,
             unsure: false,
+            coming: Default::default(),
             gave_way: None,
             rests: None,
             looks_again: None,
@@ -832,6 +841,7 @@ impl Shell {
             session_layer,
             working: Default::default(),
             day_layer,
+            whole,
             work: Default::default(),
             sight: None,
             running: None,
@@ -844,7 +854,7 @@ impl Shell {
         shell.observe_voice_window(window, cx);
         shell.first_search(cx);
         shell.sync(None, window, cx);
-        shell.frame_cards(window, cx);
+        shell.frame_cards(cx);
         // From here on somebody in the window always has the keyboard: the
         // canvas, until a page that comes back takes it.
         shell.focus_canvas(window, cx);
@@ -1122,6 +1132,7 @@ impl Shell {
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.left = self.workspace();
+        self.leaves_canvas(cx);
     }
 
     fn switch_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {

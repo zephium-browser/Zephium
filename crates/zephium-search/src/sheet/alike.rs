@@ -350,22 +350,25 @@ pub(super) fn pictured(query: &str) -> bool {
         })
 }
 
+/// What a search is about, the same for every way to ask it. Empty where the
+/// words do not say.
+pub fn about(query: &str) -> String {
+    let mut words = thing(query);
+    for word in &mut words {
+        // "kettles" and "kettle".
+        if word.chars().count() > 4 && word.ends_with('s') && !word.ends_with("ss") {
+            word.pop();
+        }
+    }
+    words.sort();
+    words.dedup();
+    words.join(" ")
+}
+
 /// Whether two searches are about one thing.
 pub fn alike(a: &str, b: &str) -> bool {
-    let whole = |query: &str| {
-        let mut words = thing(query);
-        for word in &mut words {
-            // "kettles" and "kettle".
-            if word.chars().count() > 4 && word.ends_with('s') && !word.ends_with("ss") {
-                word.pop();
-            }
-        }
-        words.sort();
-        words.dedup();
-        words
-    };
-    let a = whole(a);
-    !a.is_empty() && a == whole(b)
+    let a = about(a);
+    !a.is_empty() && a == about(b)
 }
 
 /// What a search asks beyond what another one about the same thing did:

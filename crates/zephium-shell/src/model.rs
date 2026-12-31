@@ -102,6 +102,8 @@ pub struct Product {
     pub link: contract::Window,
     pub(crate) state: Arc<Frame>,
     pub(crate) placing: std::collections::HashMap<(WorkspaceId, CardId), (Ticket, Bounds)>,
+    /// Those of them that only became higher, where they stand.
+    pub(crate) grows: std::collections::HashMap<CardId, Ticket>,
     /// Where pages lie because of the search they were opened from. The store
     /// keeps the place they have without it.
     pub(crate) seats: std::collections::HashMap<CardId, Bounds>,
@@ -128,6 +130,7 @@ impl Product {
                 state: link.current().clone(),
                 link,
                 placing: Default::default(),
+                grows: Default::default(),
                 seats: Default::default(),
                 camera: Cell::new(None),
                 requested: Cell::new(None),
@@ -168,6 +171,7 @@ impl Product {
         let same = stored.scope == view.scope;
         let place = |c: &Card| {
             let moved = self.placing.get(&(view.workspace.id, c.id));
+            let moved = moved.filter(|(ticket, _)| Some(ticket) != self.grows.get(&c.id));
             let seat = || self.seats.get(&c.id).copied();
             let kept = || stored.card(c.id).filter(|_| same).map(|c| c.bounds);
             moved.map(|(_, b)| *b).or_else(seat).or_else(kept)
