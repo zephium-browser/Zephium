@@ -689,6 +689,15 @@ impl Asks {
     }
 }
 
+/// What they say to a run that waits or is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub words: String,
+    /// The question they saw, where it waited with one. Nothing else hears
+    /// these words.
+    pub to: Option<Asks>,
+}
+
 /// What was said between them and it so far.
 pub struct Talk {
     pub words: String,

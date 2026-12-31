@@ -1428,7 +1428,13 @@ impl Hands {
                 (Do::Stop, true) => RunAsk::Stop(agent),
                 (Do::Stop, false) => return Err("It is done already".into()),
                 (_, true) => RunAsk::Steer(agent, step.text.clone()),
-                (_, false) => RunAsk::Reply(agent, step.text.clone()),
+                (_, false) => {
+                    let reply = Reply {
+                        words: step.text.clone(),
+                        to: live.and_then(|run| run.waits_for().cloned()),
+                    };
+                    RunAsk::Reply(agent, reply)
+                }
             };
             let told = book.clone().apply(agent.scope(), None, ask).await;
             told.map_err(|_| "It can’t hear that just now")?;

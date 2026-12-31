@@ -961,12 +961,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
 
     /// Goes on with what it asked before it began, or with a finished answer
     /// that they changed something about. That one changes where it stands.
-    pub async fn reply(&self, key: Key, words: String) -> Result<Run<H>> {
-        require(safe(&words, 2048) && !words.trim().is_empty())?;
-        self.wake(key, Some(words)).await
+    pub async fn reply(&self, key: Key, reply: Reply) -> Result<Run<H>> {
+        require(safe(&reply.words, 2048) && !reply.words.trim().is_empty())?;
+        self.wake(key, Some(reply)).await
     }
 
-    async fn wake(&self, key: Key, reply: Option<String>) -> Result<Run<H>> {
+    async fn wake(&self, key: Key, reply: Option<Reply>) -> Result<Run<H>> {
         let scope = key.scope();
         // Recovery can have paused the task after the last checkpoint. Take
         // the base before validation so concurrent changes still conflict.
@@ -1010,7 +1010,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         if !run.state.plan.is_empty() {
             run.events.push(Event::Plan(run.state.plan.clone()));
         }
-        let waits = run.state.asks.as_ref().is_some_and(Asks::waits);
+        let waits = run.state.asks.clone().filter(Asks::waits);
+        // It may have asked something else since they looked.
+        if reply.as_ref().is_some_and(|reply| reply.to != waits) {
+            return Err(Error::Stale);
+        }
+        let waits = waits.is_some();
+        let reply = reply.map(|reply| reply.words);
         if let Some(words) = reply.as_ref().filter(|_| waits) {
             // Their answer to what it asked before it began.
             require(!task.state.closed() && !run.state.status.closed())?;

@@ -59,7 +59,10 @@ pub(in crate::shell) enum Act {
     Watch(WatchAsk),
     Got(SharedString),
     /// Their answer to what a run asked, wherever that is.
-    Reply(zephium_host::cards::runs::Key, SharedString),
+    Reply(
+        zephium_host::cards::runs::Key,
+        zephium_host::cards::runs::Reply,
+    ),
     Notification(u64, crate::shell::page_notices::Response),
 }
 
@@ -582,8 +585,15 @@ impl Shell {
     ) -> Need {
         // The first of them stands first.
         let answers = asked.answers.iter().rev().map(|answer| {
-            let reply = Act::Reply(key, answer.clone().into());
-            (answer.clone().into(), ButtonKind::Usual, reply)
+            let reply = zephium_host::cards::runs::Reply {
+                words: answer.clone(),
+                to: Some(asked.clone()),
+            };
+            (
+                answer.clone().into(),
+                ButtonKind::Usual,
+                Act::Reply(key, reply),
+            )
         });
         Need {
             place: Some(key.workspace),
@@ -611,14 +621,14 @@ impl Shell {
     fn answer_run(
         &mut self,
         key: zephium_host::cards::runs::Key,
-        words: String,
+        reply: zephium_host::cards::runs::Reply,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         if self.connected.agent.key == Some(key) {
-            return self.reply_to(key, words, window, cx);
+            return self.reply_to(key, reply, window, cx);
         }
-        let ask = zephium_host::cards::runs::RunAsk::Reply(key, words);
+        let ask = zephium_host::cards::runs::RunAsk::Reply(key, reply);
         let asked = self.store.link.ask(Ask::Run(ask));
         self.places.replying.insert(key.run);
         let heard = move |s: &mut Self, done: Option<_>, _: &mut _, cx: &mut Context<Self>| {
@@ -682,7 +692,7 @@ impl Shell {
                 self.respond_notice(*serial, *response, window, cx)
             }
             Act::Got(id) => self.got_seen(id, cx),
-            Act::Reply(key, words) => self.answer_run(*key, words.to_string(), window, cx),
+            Act::Reply(key, reply) => self.answer_run(*key, reply.clone(), window, cx),
         }
     }
 }

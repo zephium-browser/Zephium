@@ -17,7 +17,7 @@ pub enum RunAsk {
     Inspect(Key),
     Steer(Key, String),
     /// They answer what it asked, or change something about a finished answer.
-    Reply(Key, String),
+    Reply(Key, Reply),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
@@ -414,7 +414,10 @@ impl Book {
         let asked = ask.key().and_then(|k| self.waits_for(k));
         let ask = match (ask, asked) {
             // Whatever they say to a question is their answer to it.
-            (Steer(k, words), Some(_)) => Reply(k, words),
+            (Steer(k, words), Some(row)) => {
+                let to = row.waits_for().cloned();
+                Reply(k, super::Reply { words, to })
+            }
             (Stop(k) | Pause(k), Some(row)) => {
                 runs.drop_question(k).await.map_err(refusal)?;
                 let mut row = Arc::unwrap_or_clone(row);
@@ -585,8 +588,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            let open = match ask {
-                Reply(..) => old.state == TaskState::Done || old.waits_for().is_some(),
+            let open = match &ask {
+                Reply(_, reply) => {
+                    let asks = old.waits_for();
+                    reply.to.as_ref() == asks && (asks.is_some() || old.state == TaskState::Done)
+                }
                 _ => !old.state.closed() && old.waits_for().is_none(),
             };
             if !open {
@@ -616,7 +622,7 @@ impl Book {
                     .await,
             ),
             Continue(k) => (String::new(), runs.continue_run(k, None).await),
-            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
+            Reply(k, reply) => (String::new(), runs.continue_run(k, Some(reply)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),

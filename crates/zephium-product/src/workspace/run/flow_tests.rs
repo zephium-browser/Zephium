@@ -1229,7 +1229,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
     drop(run);
 
     // Until there is another, the one they had stands.
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     assert!(!run.state.status.closed() && *run.answer().blocks() == *first);
     run.command(Command::Pause).await.unwrap();
     run.save().await.unwrap();
@@ -1239,7 +1242,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
 
     let second = said("Your short talk", "Good morning.", "");
     script.0.lock().unwrap().push(second);
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     through(&mut run, &lead).await;
     assert!(run.state.card == card && *run.answer().blocks() != *first);
     let told = {
@@ -1299,7 +1305,10 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
         panic!("missing note")
     };
     drop(run);
-    let mut revision = service.reply(key, "Make it shorter".into()).await.unwrap();
+    let mut revision = service
+        .reply(key, reply("Make it shorter", None))
+        .await
+        .unwrap();
     revision
         .show("# Talk\n\n```note Kettle talk\nHi.\n```")
         .await
@@ -1320,6 +1329,13 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
     };
     assert!(document.plain_text().contains("Good morning."));
     service.product.close().await.unwrap();
+}
+
+fn reply(words: &str, to: Option<Asks>) -> crate::workspace::Reply {
+    crate::workspace::Reply {
+        words: words.into(),
+        to,
+    }
 }
 
 #[tokio::test]
@@ -1352,7 +1368,17 @@ async fn what_only_they_know_is_asked_first_and_nothing_runs_until_they_say_it()
     // It is still asked after a restart, and goes on with what they say.
     let talk = service.talk(key).await.unwrap();
     assert_eq!(talk.asks.unwrap().question, asked.question);
-    let mut run = service.reply(key, "The sea".into()).await.unwrap();
+    // An answer to another question, or to none, is not taken for this one's.
+    let other = Asks {
+        question: "Where do you live?".into(),
+        ..asked.clone()
+    };
+    for to in [Some(other), None] {
+        let told = service.reply(key, reply("The sea", to)).await;
+        assert!(matches!(told, Err(Error::Stale)));
+    }
+    let answer = reply("The sea", Some(asked.clone()));
+    let mut run = service.reply(key, answer).await.unwrap();
     assert!(!run.waits() && !run.may_ask());
     through(&mut run, &lead).await;
     assert_eq!(run.state.status, TaskState::Done);

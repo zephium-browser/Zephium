@@ -137,8 +137,9 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
             c.bindings.pages.contains(card) && page_reader::public_target(url)
         }
         // What a run asked them can be answered from wherever they are.
-        Ask::Run(RunAsk::Reply(k, _))
-            if (frame.attention.asked.get(&k.run)).is_some_and(|(key, _)| key == k) =>
+        Ask::Run(RunAsk::Reply(k, reply))
+            if (frame.attention.asked.get(&k.run))
+                .is_some_and(|(key, asks)| key == k && reply.to.as_ref() == Some(asks)) =>
         {
             true
         }

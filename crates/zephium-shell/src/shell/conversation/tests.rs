@@ -355,7 +355,8 @@ fn the_chat_leaves_the_canvas_as_it_was() -> anyhow::Result<()> {
             assert_eq!(at_hand(s), (false, Some(drawn)));
 
             // Their answer goes to it, and not to what stands on the canvas.
-            s.reply_to(said, "The sea".into(), w, cx);
+            let answer = s.reply_now(said, "The sea".into());
+            s.reply_to(said, answer, w, cx);
             assert_eq!(at_hand(s), (true, Some(said)));
             assert!(s.connected.agent.start.is_some());
         })

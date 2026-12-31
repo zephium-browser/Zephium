@@ -877,7 +877,10 @@ impl Dialogue {
         let answers = asks.answers.iter().enumerate().map(|(i, answer)| {
             let reply = match came.decide {
                 true => TalkIntent::Decide(run, i == 0),
-                false => TalkIntent::Reply(run, answer.clone()),
+                false => {
+                    let (words, to) = (answer.clone(), Some(asks.clone()));
+                    TalkIntent::Reply(run, zephium_host::cards::runs::Reply { words, to })
+                }
             };
             Button::new(("talk-reply", i), answer.clone())
                 .kind(ButtonKind::Usual)

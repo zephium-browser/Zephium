@@ -45,7 +45,7 @@ pub enum TalkIntent {
     /// The pointer left what it pointed at.
     Leave,
     /// What they press as their answer to what it asked.
-    Reply(ResourceId, String),
+    Reply(ResourceId, zephium_host::cards::runs::Reply),
     /// Goes to where the answer lies.
     Show(ResourceId),
     Copy(ResourceId),

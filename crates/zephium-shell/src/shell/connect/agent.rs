@@ -400,7 +400,7 @@ impl Shell {
     /// That stays where it is, and as it is until the new one is whole.
     pub(in crate::shell) fn go_through_again(
         &mut self,
-        words: String,
+        reply: runs::Reply,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -411,7 +411,8 @@ impl Shell {
             return self.notice("Finish the current run first", cx);
         }
         self.stop_before(None, cx);
-        let ask = RunAsk::Reply(key, words.clone());
+        let words = reply.words.clone();
+        let ask = RunAsk::Reply(key, reply);
         let pending = Some((self.store.state.canvas.scope, ask.clone()));
         let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), true, None);
         self.question_serial += 1;
@@ -484,7 +485,8 @@ impl Shell {
                 && agent.stop_after_start.is_none()
                 && self.store.link.persistent();
             let ok = matches!(result, Outcome::Done(_));
-            if let Some((_, RunAsk::Reply(_, words))) = pending.as_ref().filter(|_| !ok) {
+            if let Some((_, RunAsk::Reply(_, reply))) = pending.as_ref().filter(|_| !ok) {
+                let words = &reply.words;
                 // The answer stands as it did.
                 if let Some(key) = agent.key {
                     self.dialogue.update(cx, |d, _| d.unsay(key.run, words));
@@ -1735,7 +1737,7 @@ impl Shell {
                 if self.come_back(cx)
                     && let Some(key) = self.connected.agent.key
                 {
-                    self.reply_to(key, text.clone(), w, cx);
+                    self.reply_to(key, self.reply_now(key, text.clone()), w, cx);
                 }
                 return;
             }
@@ -1744,7 +1746,8 @@ impl Shell {
                     return;
                 }
                 if *typed && self.waits_for_reply(*card, cx) {
-                    return self.go_through_again(words.clone(), w, cx);
+                    let words = words.clone();
+                    return self.go_through_again(runs::Reply { words, to: None }, w, cx);
                 }
                 return {
                     let whose = match typed {

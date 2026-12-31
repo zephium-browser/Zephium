@@ -236,8 +236,16 @@ impl Shell {
         let Some(row) = row.filter(|row| row.waits_for().is_some()) else {
             return false;
         };
-        self.reply_to(row.key, words.to_owned(), w, cx);
+        let reply = self.reply_now(row.key, words.to_owned());
+        self.reply_to(row.key, reply, w, cx);
         true
+    }
+
+    /// Their words to it as it stands now, with what it asks.
+    pub(in crate::shell) fn reply_now(&self, key: runs::Key, words: String) -> runs::Reply {
+        let row = self.store.state.runs.entries.get(&key.run);
+        let to = row.and_then(|row| row.waits_for().cloned());
+        runs::Reply { words, to }
     }
 
     /// Their reply to what this one asked or answered. It is given where they
@@ -245,7 +253,7 @@ impl Shell {
     pub(in crate::shell) fn reply_to(
         &mut self,
         key: runs::Key,
-        words: String,
+        reply: runs::Reply,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -264,9 +272,9 @@ impl Shell {
         } else if self.connected.agent.key != Some(key) {
             self.select_agent(key.run, w, cx);
         }
-        let said = words.clone().into();
+        let said = reply.words.clone().into();
         self.dialogue.update(cx, |d, _| d.say_more(key.run, said));
-        self.go_through_again(words, w, cx);
+        self.go_through_again(reply, w, cx);
     }
 
     /// Opens the chat where this was said.

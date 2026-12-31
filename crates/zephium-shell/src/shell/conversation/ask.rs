@@ -481,9 +481,9 @@ impl Shell {
                 let origin = origin.map_or(m::Origin::Field, m::Origin::Card);
                 self.open_page(url.clone(), origin);
             }
-            T::Reply(run, words) => {
+            T::Reply(run, reply) => {
                 if let Some(key) = self.run_key(*run) {
-                    self.reply_to(key, words.clone(), w, cx);
+                    self.reply_to(key, reply.clone(), w, cx);
                 }
             }
             T::Show(run) => {
