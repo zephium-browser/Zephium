@@ -156,9 +156,10 @@ impl Live {
             .await
     }
 
-    /// The encyclopedia's languages are one host: it counts them together.
+    /// The encyclopedia's languages and its pictures are one host: they are
+    /// counted together.
     fn host(&self, name: &str) -> Arc<Host> {
-        let name = if name.ends_with(".wikipedia.org") {
+        let name = if name.ends_with(".wikipedia.org") || name == "commons.wikimedia.org" {
             "wikipedia.org"
         } else {
             name

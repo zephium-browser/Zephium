@@ -56,6 +56,10 @@ pub struct Thing {
     pub words: String,
     /// Addresses of pictures, the one that shows it best first.
     pub pictures: Vec<String>,
+    /// Whose each picture is and where that can be read, in the order of
+    /// `pictures`. A licence may ask that it is shown with the picture.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown_by: Vec<Credit>,
     /// Its own place on the web.
     pub home: String,
     pub price: String,
@@ -96,8 +100,14 @@ impl Thing {
         if self.at.is_none() && other.at.is_some() {
             (self.at, learned) = (other.at, true);
         }
-        for picture in other.pictures {
+        for (at, picture) in other.pictures.into_iter().enumerate() {
             if !self.pictures.contains(&picture) {
+                // Whose it is stands at the same place as the picture.
+                let whose = other.shown_by.get(at).cloned();
+                if whose.is_some() || !self.shown_by.is_empty() {
+                    self.shown_by.resize(self.pictures.len(), Credit::default());
+                    self.shown_by.push(whose.unwrap_or_default());
+                }
                 self.pictures.push(picture);
                 learned = true;
             }
@@ -181,4 +191,20 @@ fn what_is_known_stays_and_who_added_something_is_named() {
     });
     assert!(thing.at.is_some());
     assert_eq!(thing.from.len(), 2);
+}
+
+#[test]
+fn whose_a_picture_is_stays_with_it() {
+    let picture = |url: &str, by: &str| Thing {
+        pictures: vec![url.into()],
+        shown_by: Vec::from_iter((!by.is_empty()).then(|| Credit::new(by, ""))),
+        ..Thing::default()
+    };
+    let mut thing = picture("one", "");
+    thing.learn(picture("two", "Jane"));
+    thing.learn(picture("three", ""));
+    thing.learn(picture("two", "another"));
+    let by: Vec<&str> = thing.shown_by.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(thing.pictures, ["one", "two", "three"]);
+    assert_eq!(by, ["", "Jane", ""]);
 }

@@ -10,7 +10,7 @@ use zephium_core::thing::{Credit, Kind, Thing};
 
 use crate::{
     net::{self, Failed, Net},
-    wiki::clip,
+    wiki::{clip, plain},
     words,
 };
 
@@ -300,23 +300,4 @@ pub(crate) async fn series(
         )],
         ..Thing::default()
     }))
-}
-
-/// A summary without its markup.
-fn plain(html: &str) -> String {
-    let mut out = String::new();
-    let mut tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => tag = true,
-            '>' => tag = false,
-            c if !tag => out.push(c),
-            _ => {}
-        }
-    }
-    out.replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
 }

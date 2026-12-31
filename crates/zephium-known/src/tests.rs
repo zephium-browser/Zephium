@@ -7,7 +7,7 @@ use std::sync::{
 
 use jiff::civil::{date, Date};
 use url::Url;
-use zephium_core::thing::{Kind, Sky, Thing, Weather};
+use zephium_core::thing::{Credit, Kind, Sky, Thing, Weather};
 
 use crate::{
     kept::Kept,
@@ -110,18 +110,55 @@ async fn the_right_thing_is_told_once_and_kept() {
             recorded!("curie.json"),
         ),
         (&["wikidata", "wd:Q7186"], recorded!("curie-facts.json")),
+        (
+            &["commons.wikimedia", "File:Marie_Curie"],
+            recorded!("curie-whose.json"),
+        ),
     ]);
     let ask = || known.thing("Marie Curie", Kind::Person, "", "en");
     let (first, second) = tokio::join!(ask(), ask());
     let thing = first.unwrap();
     assert_eq!(second.as_ref(), Some(&thing));
     assert_eq!(ask().await.as_ref(), Some(&thing));
-    assert_eq!(asked(&known).len(), 2);
+    assert_eq!(asked(&known).len(), 3);
     assert_eq!(thing.name, "Marie Curie");
     assert!(thing.pictures[0].starts_with("https://upload.wikimedia.org/"));
     assert!(!thing.pictures[0].contains('?'));
     assert_eq!(facts(&thing)[0], ("Born", "7 November 1867"));
-    assert_eq!(sources(&thing), ["Wikipedia", "Wikidata"]);
+    assert_eq!(sources(&thing), ["Wikipedia, CC BY-SA 4.0", "Wikidata"]);
+    let page = "https://commons.wikimedia.org/wiki/File:Marie_Curie_c._1920s.jpg";
+    assert_eq!(
+        thing.shown_by,
+        [Credit::new("Henri Manuel, Public domain", page)]
+    );
+}
+
+#[tokio::test]
+async fn a_picture_whose_file_cannot_be_asked_leads_to_its_page() {
+    let known = known(vec![
+        (&["titles=Marie Curie"], recorded!("curie.json")),
+        (&["wikidata"], recorded!("curie-facts.json")),
+    ]);
+    let thing = known
+        .thing("Marie Curie", Kind::Person, "", "en")
+        .await
+        .unwrap();
+    let page = "https://commons.wikimedia.org/wiki/File:Marie_Curie_c._1920s.jpg";
+    assert_eq!(thing.shown_by, [Credit::new("Wikimedia Commons", page)]);
+}
+
+#[test]
+fn a_makers_name_is_read_out_of_its_markup() {
+    use crate::wiki::plain;
+    let link = r#"<bdi><a href="x" title="y"><span title="z">Diego Delso</span></a></bdi>"#;
+    assert_eq!(plain(link), "Diego Delso");
+    let hidden = r#"<span lang="en">Unknown author</span><span style="display: none;"><b>Unknown</b> author</span>"#;
+    assert_eq!(plain(hidden), "Unknown author");
+    assert_eq!(
+        plain("A &amp; B &#233;&#x41; &unknown; <br/>C <"),
+        "A & B éA &unknown;  C "
+    );
+    assert_eq!(plain(&"é".repeat(5000)).chars().count(), 2000);
 }
 
 #[tokio::test]
@@ -214,7 +251,7 @@ async fn a_series_has_the_guides_facts_and_no_poster() {
         .unwrap();
     assert!(thing.pictures.is_empty());
     assert!(facts(&thing).contains(&("On", "Apple TV")));
-    assert_eq!(sources(&thing), ["Wikipedia", "TVmaze"]);
+    assert_eq!(sources(&thing), ["Wikipedia, CC BY-SA 4.0", "TVmaze"]);
 }
 
 #[tokio::test]
@@ -283,6 +320,7 @@ async fn several_things_cost_one_request_and_one_for_their_facts() {
     let known = known(vec![
         (&["titles=Church"], recorded!("porto-titles.json")),
         (&["wikidata"], recorded!("porto-facts.json")),
+        (&["commons.wikimedia"], recorded!("porto-whose.json")),
     ]);
     let things = known.things(&in_porto(&IN_PORTO), "en").await;
     let told: Vec<&Thing> = things.iter().flatten().collect();
@@ -291,13 +329,23 @@ async fn several_things_cost_one_request_and_one_for_their_facts() {
     assert!(facts(told[2]).contains(&("Opened", "1886")));
     // The town stands where the list of towns says.
     assert_eq!(told[3].at, Some((41.15, -8.61)));
+    for thing in &told {
+        assert_eq!(thing.shown_by.len(), thing.pictures.len());
+    }
+    assert_eq!(told[1].shown_by[0].name, "Bene Riobó, CC BY-SA 4.0");
+    // One request for the pages, one for the facts, one for whose the
+    // pictures are.
     let requests = asked(&known);
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(requests[0].contains("Church of São Francisco, Porto"));
-    assert!(requests[1].contains("VALUES ?item {"));
+    assert!(requests.iter().any(|r| r.contains("VALUES ?item {")));
+    assert!(requests
+        .iter()
+        .any(|r| r.contains("File:Livraria_Lello,_Porto.jpg|")
+            || r.contains("|File:Livraria_Lello,_Porto.jpg")));
     // Each is kept on its own.
     assert!(known.things(&in_porto(&["Livraria Lello"]), "en").await[0].is_some());
-    assert_eq!(asked(&known).len(), 2);
+    assert_eq!(asked(&known).len(), 3);
 }
 
 #[tokio::test]

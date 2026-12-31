@@ -9,6 +9,7 @@ mod net;
 mod others;
 mod places;
 mod weather;
+mod whose;
 mod wiki;
 mod words;
 
@@ -103,7 +104,7 @@ impl Known {
             .iter()
             .map(|(name, near, kind)| {
                 let (name, near) = (words::fold(name), words::fold(near));
-                kept::key(&("thing/2", name, kind, near, language))
+                kept::key(&("thing/3", name, kind, near, language))
             })
             .collect();
         let mut things = vec![None; asks.len()];

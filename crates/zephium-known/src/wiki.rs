@@ -10,6 +10,7 @@ use zephium_core::thing::{Credit, Kind, Thing};
 use crate::{
     net::{self, Failed, Net},
     places,
+    whose::File,
     words::{self, Match},
 };
 
@@ -44,6 +45,8 @@ pub(crate) struct Candidate {
     pub item: Option<String>,
     /// Only its class can tell whether it is of the kind asked for.
     pub doubtful: bool,
+    /// The file of its picture, to be asked whose it is.
+    pub file: Option<File>,
 }
 
 /// What may be meant by one name, the likeliest first.
@@ -274,10 +277,16 @@ fn judge(
         }
         doubtful = true;
     }
+    let thing = thing(kind, page);
+    let file = thing
+        .pictures
+        .first()
+        .and_then(|picture| File::of(picture, &page.pageimage));
     Some(Candidate {
-        thing: thing(kind, page),
+        thing,
         item,
         doubtful,
+        file,
     })
 }
 
@@ -413,6 +422,7 @@ fn broader(wanted: &Wanted, page: &Page) -> Candidate {
         },
         item: None,
         doubtful: false,
+        file: None,
     }
 }
 
@@ -422,7 +432,7 @@ fn credit(page: &Page) -> Credit {
         .filter(|url| url.scheme() == "https")
         .map(String::from)
         .unwrap_or_default();
-    Credit::new("Wikipedia", url)
+    Credit::new("Wikipedia, CC BY-SA 4.0", url)
 }
 
 /// The page's picture where it shows the thing: not a flag, a map or a mark.
@@ -453,6 +463,85 @@ fn picture(page: &Page) -> Option<String> {
     url.set_host(Some("upload.wikimedia.org")).ok()?;
     url.set_query(None);
     Some(url.into())
+}
+
+/// A piece of a page without its markup, and without what the page hides.
+pub(crate) fn plain(html: &str) -> String {
+    // Enough for any line that is shown.
+    const MOST: usize = 4000;
+    const EMPTY: [&str; 6] = ["br", "img", "hr", "wbr", "meta", "link"];
+    let end = html.floor_char_boundary(MOST);
+    let mut rest = &html[..end];
+    let mut out = String::new();
+    // How deep inside what is not to be seen.
+    let mut unseen = 0usize;
+    while let Some(open) = rest.find('<') {
+        if unseen == 0 {
+            out.push_str(&rest[..open]);
+        }
+        let Some(length) = rest[open..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = &rest[open + 1..open + length];
+        rest = &rest[open + length + 1..];
+        let name = tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find(|part| !part.is_empty())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let whole = tag.ends_with('/') || EMPTY.contains(&name.as_str());
+        if tag.starts_with('/') {
+            unseen = unseen.saturating_sub(1);
+        } else if !whole {
+            let hides = matches!(name.as_str(), "style" | "script")
+                || tag.replace(' ', "").contains("display:none");
+            if unseen > 0 || hides {
+                unseen += 1;
+            }
+        }
+        if matches!(name.as_str(), "br" | "div" | "p" | "li" | "td" | "tr") {
+            out.push(' ');
+        }
+    }
+    if unseen == 0 {
+        out.push_str(rest);
+    }
+    entities(&out)
+}
+
+/// The signs a page writes by name or number.
+fn entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let sign = rest.find(';').filter(|end| *end <= 8).and_then(|end| {
+            let name = &rest[1..end];
+            let sign = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "nbsp" => ' ',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse().ok()?,
+                    };
+                    char::from_u32(code).filter(|c| !c.is_control())?
+                }
+            };
+            Some((sign, end + 1))
+        });
+        let (sign, length) = sign.unwrap_or(('&', 1));
+        out.push(sign);
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// One line of another's words, no longer than asked.

@@ -10,7 +10,7 @@ use zephium_core::thing::{Kind, Thing};
 use crate::{
     facts::{self, MOST},
     net::{Failed, Net},
-    others, places,
+    others, places, whose,
     wiki::{self, Candidate, Look, Wanted},
     words, DAY,
 };
@@ -109,7 +109,8 @@ pub(crate) async fn all(
 }
 
 /// Takes from what the encyclopedia showed the first that can be meant, with
-/// one request for the facts of all of them.
+/// one request for the facts of all of them and one, beside it, for whose
+/// their pictures are.
 async fn settle(
     net: &Net,
     wanted: &[Wanted],
@@ -138,9 +139,16 @@ async fn settle(
                 .filter_map(|c| Some((c.item.as_deref()?, wanted[*i].kind)))
         })
         .collect();
-    let facts = timeout_at(deadline - MARGIN, facts::of(net, &items))
-        .await
-        .unwrap_or(Err(Failed));
+    let files: Vec<whose::File> = found
+        .iter()
+        .flat_map(|(_, candidates)| candidates.iter().filter_map(|c| c.file.clone()))
+        .collect();
+    let (facts, makers) = tokio::join!(
+        timeout_at(deadline - MARGIN, facts::of(net, &items)),
+        timeout_at(deadline - MARGIN, whose::of(net, &files)),
+    );
+    let facts = facts.unwrap_or(Err(Failed));
+    let makers = makers.unwrap_or_default();
     for (i, candidates) in found {
         let state = &mut states[i];
         for candidate in candidates {
@@ -156,6 +164,11 @@ async fn settle(
                 }
             }
             let mut thing = candidate.thing;
+            if let Some(file) = candidate.file {
+                let maker = makers.get(&file).cloned();
+                state.partial |= maker.is_none();
+                thing.shown_by = vec![maker.unwrap_or_else(|| file.unnamed())];
+            }
             if let Some(item) = item {
                 match told {
                     Some(facts) => facts.tell(item, &mut thing),
