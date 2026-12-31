@@ -34,7 +34,7 @@ impl AnswerLayer {
                 RunState::Stopped,
                 "Stopped before the answer was ready".into(),
             ),
-            Some(Now::Failed { .. }) => (RunState::Failed, "No answer came of it".into()),
+            Some(Now::Failed { .. }) => (RunState::Failed, crate::shell::work::FAILED.into()),
             _ => return None,
         };
         Some(State {

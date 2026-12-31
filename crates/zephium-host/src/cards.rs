@@ -13,6 +13,7 @@ macro_rules! policy_step {
     };
 }
 
+mod leaving;
 pub mod outside;
 mod pages;
 mod pressure;
@@ -592,6 +593,7 @@ impl Profile {
                                         gone,
                                         crate::settings::provider::Edit::Remove,
                                     )
+                                    .and_then(|_| crate::settings::services::forget(gone))
                                     .is_ok())
                         })
                     })?;

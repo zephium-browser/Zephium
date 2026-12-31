@@ -84,8 +84,13 @@ impl Hung {
 
     fn image(self) -> Retained<NSImage> {
         let draw = block2::RcBlock::new(move |_: NSRect| {
-            NSColor::blackColor().setFill();
-            self.path().fill();
+            NSColor::blackColor().set();
+            let path = self.path();
+            path.fill();
+            // The opening of the canvas has the exact edge. This goes a hair
+            // further, so that no page shines through where the two meet.
+            path.setLineWidth(1.);
+            path.stroke();
             Bool::YES
         });
         NSImage::imageWithSize_flipped_drawingHandler(self.size(), true, &draw)
@@ -111,6 +116,8 @@ impl Veil {
         let plain: &NSView = &view;
         // SAFETY: a live view of this thread that is in no other view.
         let native = unsafe { NativeView::new(NonNull::from(plain).cast(), window, cx) }.ok()?;
+        // The canvas is opened in its shape, and what stands beside that stays.
+        native.leave_ground();
         Some(Self {
             native,
             view,

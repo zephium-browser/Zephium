@@ -223,11 +223,16 @@ impl Shell {
         if waits {
             around += size::dot() + space::s6();
         }
-        let (short, across) = forms.into_iter().find_map(|words| {
+        let said = SharedString::from(forms[0].clone());
+        let fits = forms.into_iter().find_map(|words| {
             let words = SharedString::from(words);
             let across = Name::seen(&words, text::small(), Pixels::MAX, cx).1 + around;
-            (across <= share(room, name)).then_some((words, across))
-        })?;
+            (across <= share(room, name)).then_some((Some(words), across))
+        });
+        // Where even the shortest has no room, the dot says that somebody
+        // waits, and how they do is read on it.
+        let alone = || waits.then(|| (None, around - space::s6()));
+        let (short, across) = fits.or_else(alone)?;
         let look = cx.look();
         let (high, body) = self.standing_body(&standing, &look, cx);
         let shell = cx.weak_entity();
@@ -235,7 +240,7 @@ impl Shell {
             div()
                 .id("standing")
                 .role(gpui::Role::Button)
-                .aria_label(short.clone())
+                .aria_label(said.clone())
                 .aria_expanded(open)
                 .tab_index(0)
                 .focus_visible(|el| el.shadow(look.focus_shadow()))
@@ -253,7 +258,12 @@ impl Shell {
                 .when(waits, |el| el.child(dot(&look)))
                 .step(text::small())
                 .text_color(look.ink.secondary)
-                .child(div().flex_none().whitespace_nowrap().child(short))
+                .map(|el| match short.clone() {
+                    Some(short) => el.child(div().flex_none().whitespace_nowrap().child(short)),
+                    None => el.justify_center().tooltip(move |_, cx| {
+                        zephium_ui::parts::Tooltip::new(said.clone()).view(cx)
+                    }),
+                })
                 .on_click(move |_, w, cx| {
                     // It leads to the question. Once that is seen, the rest
                     // of how things stand comes out of it.

@@ -494,14 +494,17 @@ impl Shell {
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
-                        if !self.answer_layer.read(cx).is_empty() {
-                            layers = layers.child(self.answer_layer.clone().cached(fill()));
+                        for answer in self.answer_layers().filter(|l| !l.read(cx).is_empty()) {
+                            layers = layers.child(answer.clone().cached(fill()));
                         }
                         if !self.session_layer.read(cx).is_empty() {
                             layers = layers.child(self.session_layer.clone().cached(fill()));
                         }
                         if !self.around.read(cx).is_empty() {
                             layers = layers.child(self.around.clone().cached(fill()));
+                        }
+                        if self.place == Place::Canvas {
+                            layers = layers.child(self.edge.clone().cached(fill()));
                         }
                         if self.whole.read(cx).is_seen() {
                             layers = layers.child(self.whole.clone().cached(fill()));

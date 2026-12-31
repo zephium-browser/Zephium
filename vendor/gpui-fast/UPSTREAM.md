@@ -66,6 +66,9 @@ paint order decides what covers a page on both platforms.
   surface where its anchor is the topmost blocking hitbox, as over a
   `NativeView`. Anchors are carried through retained-view replay like hitbox
   owners. Windows without anchors route exactly as before.
+- `NativeView::leave_ground` places a view without erasing its rectangle. The
+  material over a live page is no rectangle, so it is seen where the canvas was
+  opened in its outline, and what stands beside that stays.
 - `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
 - `Window::paint_opening` (`src/fast/rounded_clip.rs`) inserts the same
   primitive without a view, inside a rounded clip of its own, so the window's

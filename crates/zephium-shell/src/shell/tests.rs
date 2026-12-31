@@ -3263,6 +3263,32 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     })
 }
 
+/// Escape ends writing in a note and leaves its card chosen. Only the next one
+/// lets go of the card.
+#[test]
+fn escape_ends_writing_in_a_note() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| {
+            let (id, note) = s
+                .notes
+                .iter()
+                .next()
+                .map(|(id, n)| (*id, n.0.clone()))
+                .unwrap();
+            s.select(id, cx);
+            note.update(cx, |n, cx| n.write("Tides".into(), w, cx));
+            assert!(note.read(cx).is_written(w, cx));
+            s.escape(w, cx);
+            assert!(!note.read(cx).is_written(w, cx));
+            assert!(!s.canvas.read(cx).selection.ids.is_empty());
+            s.escape(w, cx);
+            assert!(s.canvas.read(cx).selection.ids.is_empty());
+        })
+    })
+}
+
 /// Somebody who opens a workspace to ask something types before it is there.
 #[test]
 fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {

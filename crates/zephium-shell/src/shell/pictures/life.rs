@@ -69,6 +69,9 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
         ("Lamp", "06-one"),
     ] {
         workspace(shots, name, step)?;
+        if name == "Pottery" {
+            far_right(shots)?;
+        }
         if name == "Dad" {
             asked_from_anywhere(shots)?;
         }
@@ -93,7 +96,36 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
         seen_pages(shots)?;
         shots.take(&format!("08-opened-{}", n + 1))?;
     }
+    // They slide away under the top of the canvas.
+    for (n, by) in [-60., -40., -90., -160.].into_iter().enumerate() {
+        shots.bench.update(|s, _, cx| {
+            s.canvas.update(cx, |canvas, cx| {
+                let mut to = canvas.heading();
+                let left = if n == 0 { 120. } else { 0. };
+                to.pan(zephium_canvas::model::Point::new(left, by));
+                canvas.set_camera(to, cx);
+            });
+        })?;
+        shots.rest()?;
+        shots.take(&format!("09-under-{}", n + 1))?;
+    }
     Ok(())
+}
+
+/// At the right end of the longest row.
+fn far_right(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| {
+        s.leave_covers(None, cx);
+        let rows = s.rows.order.iter();
+        let row = rows.max_by_key(|row| row.things.len());
+        let last = row.and_then(|row| row.things.last()).map(|thing| thing.id);
+        if let Some(to) = last.and_then(|id| s.view_at(id)) {
+            s.canvas.update(cx, |canvas, cx| canvas.set_camera(to, cx));
+        }
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("03-film-right")
 }
 
 /// From all of it and from an open page a press leads to the question, and

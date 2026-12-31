@@ -123,12 +123,22 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
+        } else if self.writes_note(window, cx) {
+            // Its card stays chosen: the next one lets go of that.
+            self.focus_canvas(window, cx);
+            cx.notify();
         } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();
             });
         }
+    }
+
+    /// Somebody writes in a note on the canvas.
+    fn writes_note(&self, window: &Window, cx: &gpui::App) -> bool {
+        let mut notes = self.notes.values();
+        notes.any(|(note, _)| note.read(cx).is_written(window, cx))
     }
 
     /// Out of a page that is used where it stands. One that was just opened

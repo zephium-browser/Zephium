@@ -87,11 +87,16 @@ impl Shell {
         let told = here.filter_map(|t| {
             Some(match t.state {
                 TaskState::Waiting => (Matters::Waits, said(t)),
-                TaskState::Failed if t.run => {
-                    (Matters::Failed, format!("{}: failed", t.title).into())
-                }
+                TaskState::Failed if t.run => (
+                    Matters::Failed,
+                    format!("Couldn’t finish: {}", t.title).into(),
+                ),
                 TaskState::Running if t.run => (Matters::Works, said(t)),
-                _ if !t.run && t.due == Some(today) && t.state != TaskState::Done => {
+                _ if !t.run
+                    && t.due == Some(today)
+                    && t.state != TaskState::Done
+                    && self.uses(crate::shell::tools::Tool::Tasks) =>
+                {
                     match &t.time {
                         Some(time) => (Matters::Timed, format!("{time} {}", t.title).into()),
                         None => (Matters::Due, format!("Today: {}", t.title).into()),

@@ -68,6 +68,23 @@ pub enum RunIntent {
     Dismiss(u64),
 }
 
+impl RunIntent {
+    /// The same, said to the run with this number.
+    pub(in crate::shell) fn of(self, run: u64) -> Self {
+        match self {
+            Self::Say { text, .. } => Self::Say { run, text },
+            Self::Stop(_) => Self::Stop(run),
+            Self::Cancel(_) => Self::Cancel(run),
+            Self::Continue(_) => Self::Continue(run),
+            Self::TryAgain(_) => Self::TryAgain(run),
+            Self::Dismiss(_) => Self::Dismiss(run),
+            Self::Open(card) => Self::Open(card),
+            Self::Result => Self::Result,
+            Self::SetUp => Self::SetUp,
+        }
+    }
+}
+
 pub struct Running {
     pub(in crate::shell) view: RunView,
     pub(in crate::shell) say: Entity<InputState>,

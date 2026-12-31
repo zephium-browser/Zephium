@@ -18,8 +18,8 @@ use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::place::{Empty, PlaceHead};
 use zephium_ui::parts::{
     Avatar, Badge, Body, Button, ButtonKind, ButtonSize, Chip, KeyPlate, ListRow, Menu, MenuButton,
-    MenuItem, Opens, PictureTile, Scene, SceneCard, SearchField, SettingRow, Switch, TextField,
-    Tone, Turning, Typed as _,
+    MenuItem, Opens, PictureTile, Scene, SceneCard, SearchField, SettingRow, Switch, TextBlock,
+    TextField, Tone, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look};
@@ -39,6 +39,7 @@ mod languages;
 mod launcher;
 mod making;
 mod permissions;
+mod services;
 mod shortcuts;
 mod sites;
 pub(in crate::shell) mod themes;
@@ -308,6 +309,7 @@ pub(in crate::shell) struct Place {
     proxying: Option<&'static str>,
     controls: controls::Controls,
     account: account::State,
+    services: services::State,
     auth: Option<auth::Form>,
     agent: agent::State,
     clearing_memory: bool,
@@ -419,7 +421,7 @@ impl Shell {
         }
         let name = self.word(P::CharacterName, "");
         if crate::shell::creature::choose(&self.word(P::Character, ""), name) {
-            self.answer_layer.update(cx, |_, cx| cx.notify());
+            self.draw_answers_anew(cx);
         }
         self.wear_theme(cx);
         self.follow_keys(cx);
@@ -442,6 +444,7 @@ impl Shell {
     pub(super) fn leave_account(&mut self) {
         self.everyday.settings.gives = None;
         self.everyday.settings.account.leave();
+        self.everyday.settings.services.leave();
     }
 
     pub(super) fn leave_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1190,7 +1193,10 @@ impl Shell {
                 self.read_passwords(cx);
                 self.read_passkeys();
             }
-            Group::Connections => self.read_provider(cx),
+            Group::Connections => {
+                self.read_provider(cx);
+                self.read_services(cx);
+            }
             Group::Keys => crate::launcher::look_after(cx),
             _ => {}
         }

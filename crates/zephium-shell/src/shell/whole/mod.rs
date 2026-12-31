@@ -433,16 +433,54 @@ impl Shell {
             return self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
         };
         let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
-        let rows = &self.rows.order;
-        let put = rows.iter().filter(|row| row.put.is_some()).count();
-        let least = match put * 2 > rows.len() {
-            true => ARRANGED,
-            false => READS,
-        };
-        if to.zoom() < least {
+        if to.zoom() < self.least_read() {
             return self.show_covers(to, cx);
         }
         self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+    }
+
+    /// From further away than this nothing of the canvas can be read.
+    pub(super) fn least_read(&self) -> f32 {
+        let rows = &self.rows.order;
+        let put = rows.iter().filter(|row| row.put.is_some()).count();
+        match put * 2 > rows.len() {
+            true => ARRANGED,
+            false => READS,
+        }
+    }
+
+    /// Whoever goes away from the canvas by hand comes to the covers, as soon
+    /// as nothing of it can be read. Escape leads back to where they began.
+    pub(super) fn follow_zoom(&mut self, cx: &mut Context<Self>) {
+        let canvas = self.canvas.read(cx);
+        let now = canvas.camera();
+        let was = std::mem::replace(&mut self.rows.zoom, now.zoom());
+        if now.zoom() >= was || self.rows.began.is_none() {
+            self.rows.began = Some(now);
+        }
+        let by_hand = canvas.touched() && !canvas.travelling() && now.zoom() < was;
+        if by_hand && now.zoom() < self.least_read() {
+            self.show_far(cx);
+        }
+    }
+
+    /// The covers, where there is more than one subject.
+    pub(super) fn show_far(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_open = self.whole.read(cx).is_open();
+        let few = self.rows.order.len() < 2;
+        if self.place != Place::Canvas || is_open || few {
+            return false;
+        }
+        let Some(all) = self.all_of_it() else {
+            return false;
+        };
+        let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
+        let back = self.rows.began.take();
+        self.show_covers(to, cx);
+        if let Some(back) = back {
+            self.whole.update(cx, |layer, _| layer.back = back);
+        }
+        true
     }
 
     pub(super) fn show_covers(&mut self, far: Camera, cx: &mut Context<Self>) {
@@ -515,5 +553,45 @@ impl Shell {
             layer.lay(area);
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::bench::run;
+    use crate::shell::rows::tests::{asks, draw};
+
+    #[test]
+    fn whoever_goes_away_by_hand_comes_to_the_covers_and_back() -> anyhow::Result<()> {
+        run(|b| {
+            for words in ["obsidian", "inception", "tesla"] {
+                asks(b, words)?;
+            }
+            let began = Camera::new(Point::new(400., 300.), 0.9);
+            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.move_camera(began, cx)))?;
+            // The hand rests there.
+            b.cx.advance_clock(std::time::Duration::from_secs(1));
+            draw(b)?;
+            let away = |b: &mut crate::shell::bench::Bench, by: f32| -> anyhow::Result<bool> {
+                b.update(|s, _, cx| {
+                    let at = s.area().free.center();
+                    s.canvas.update(cx, |c, cx| c.zoom_at(at, by, false, cx));
+                })?;
+                draw(b)?;
+                b.update(|s, _, cx| s.whole.read(cx).is_open())
+            };
+            assert!(!away(b, 0.7)?);
+            assert!(!away(b, 0.7)?);
+            assert!(away(b, 0.7)?);
+            b.update(|s, _, cx| s.leave_covers(None, cx))?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                let now = s.canvas.read(cx).heading();
+                assert!((now.zoom() - began.zoom()).abs() < 0.001);
+                assert_eq!(now.center, began.center);
+            })?;
+            Ok(())
+        })
     }
 }

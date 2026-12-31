@@ -186,6 +186,7 @@ catalog! {
         ProxyAddress "network.proxy-address" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::proxy::parse_address(v).is_some() => "Enter the proxy host and port.";
         Protection "privacy.smartscreen" Switch, PreferenceValue::Switch(true), available=cfg!(windows) => "Check risky pages and downloads on Windows.";
         PageWords "history.page-words" Switch, PreferenceValue::Switch(true) => "Find pages in history and bookmarks by the words on them.";
+        ClearOnQuit "privacy.clear-on-quit" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=4 && v.lines().all(|l|super::CLEARED.contains(&l)) => "Choose what is cleared when Zephium quits.";
         KeepPasswords "passwords.offer" Switch, PreferenceValue::Switch(true) => "Offer to save a password after you sign in to a site.";
         Updates "updates.auto-check" Switch, PreferenceValue::Switch(true) => "Check for new versions automatically.";
     }

@@ -6,7 +6,7 @@ use gpui::{
     div, px, Bounds, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, Stateful, Styled, WindowControlArea,
 };
-use zephium_ui::parts::{Button, Name, Private, Typed as _};
+use zephium_ui::parts::{ground, Button, Name, Private, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
@@ -187,9 +187,7 @@ impl Shell {
                     field => ((field.left() - ends) / space::s8()).clamp(0., 1.),
                 }
             });
-            if name.is_some() {
-                head = head.bg(cx.look().tone.well.opacity(beside));
-            }
+            head = head.child(ground::top(&cx.look()).opacity(beside));
             // What stands beside the name takes of its room, not of the field's.
             let mut names = div().flex().items_center().min_w_0().max_w(room);
             names = names.children(name.map(|name| {

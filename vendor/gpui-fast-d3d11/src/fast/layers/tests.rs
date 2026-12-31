@@ -100,6 +100,7 @@ fn caption_cutout_erases_the_ground_but_keeps_later_ink() {
         bounds: sp(30., 0., 34., 18.),
         content_mask: no_mask(),
         background: gpui::transparent_black(),
+        erases: true,
     });
     scene.insert_primitive(quad(sp(42., 7., 8., 2.), gpui::white()));
     scene.finish();

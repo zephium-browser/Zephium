@@ -106,7 +106,7 @@ impl Choice {
     }
 }
 
-fn maker(of: WorkModelProvider) -> Maker {
+pub(in crate::shell) fn maker(of: WorkModelProvider) -> Maker {
     use WorkModelProvider as W;
     match of {
         W::OpenAi => Maker::OpenAi,

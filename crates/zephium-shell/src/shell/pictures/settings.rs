@@ -27,6 +27,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     }
     sites(shots)?;
     account(shots)?;
+    skills(shots)?;
     for (name, words) in [
         ("find-sleep", "sleep"),
         ("find-many", "history"),
@@ -220,9 +221,47 @@ fn sites(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Somebody signed in, what could not be read, and a model of one's own.
+/// The skills: read, and written in.
+fn skills(shots: &mut Shots) -> anyhow::Result<()> {
+    shots
+        .bench
+        .update(|s, _, cx| s.show_settings(Group::Agent, cx))?;
+    shots.rest()?;
+    shots
+        .bench
+        .update(|s, w, cx| s.find_setting("skills", w, cx))?;
+    for (name, writes) in [("skill-read", false), ("skill-written", true)] {
+        shots
+            .bench
+            .update(|s, w, cx| s.show_skill("Compare and choose", writes, w, cx))?;
+        shots.rest()?;
+        shots.take(name)?;
+    }
+    shots.bench.update(|s, w, cx| s.find_setting("", w, cx))
+}
+
+/// A picture of somebody, as the service sends one.
+fn face() -> Option<std::sync::Arc<Vec<u8>>> {
+    let picture = image::RgbImage::from_fn(256, 256, |x, y| {
+        let (dx, dy) = (x as i32 - 128, y as i32 - 104);
+        match (
+            dx * dx + dy * dy < 46 * 46,
+            dx * dx + (dy - 150) * (dy - 150) < 96 * 96,
+        ) {
+            (true, _) => image::Rgb([236, 201, 176]),
+            (_, true) => image::Rgb([64, 92, 120]),
+            _ => image::Rgb([196, (170 + y / 5) as u8, 140]),
+        }
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let written = picture.write_to(&mut bytes, image::ImageFormat::Png);
+    written.ok()?;
+    Some(std::sync::Arc::new(bytes.into_inner()))
+}
+
 fn account(shots: &mut Shots) -> anyhow::Result<()> {
     use zephium_host::settings::{
-        account::{Device, Summary},
+        account::{Device, Summary, Used},
         provider::Here,
     };
     let device = |id: &str, name: &str, current| Device {
@@ -235,7 +274,17 @@ fn account(shots: &mut Shots) -> anyhow::Result<()> {
         person: name.into(),
         email: "jona.lindqvist@example.com".into(),
         plan: Some("Zephium Pro".into()),
-        usage: Some("12.40 of 40.00 credits used from your current allowance.".into()),
+        usage: Some(Used {
+            used: "12.40".into(),
+            total: Some("40".into()),
+            part: Some(0.31),
+            until: "2027-01-16T00:00:00Z".parse().ok(),
+            extra: Some("6.50".into()),
+            today: Some("1.20".into()),
+            limit: Some(5),
+            ..Used::default()
+        }),
+        picture: face(),
         devices,
         billing: true,
         paid: true,
@@ -289,6 +338,52 @@ fn account(shots: &mut Shots) -> anyhow::Result<()> {
         s.connect_a_model(w, cx)
     })?;
     shots.take("connections-form")?;
+    use zephium_core::work::model::WorkModelProvider as Service;
+    use zephium_host::settings::services::Offer;
+    let offers = |names: &[&str]| {
+        let offer = |name: &&str| Offer {
+            id: format!(":own/anthropic/{}", name.to_lowercase().replace(' ', "-")),
+            name: (*name).into(),
+            recommended: false,
+        };
+        names.iter().map(offer).collect::<Vec<_>>()
+    };
+    let names = [
+        "Claude Opus 5",
+        "Claude Sonnet 5",
+        "Claude Haiku 5",
+        "Claude Opus 4.8",
+        "Claude Sonnet 4.6",
+        "Claude Haiku 4.5",
+        "Claude Opus 4.6",
+        "Claude Opus 4.5",
+        "Claude Sonnet 4.5",
+        "Claude Opus 4.1",
+    ];
+    for (name, unfold) in [("connections-keys", false), ("connections-models", true)] {
+        shots.bench.update(|s, w, cx| {
+            s.show_settings(Group::Connections, cx);
+            s.pretend_account(None, None, None, vec![], cx);
+            let held = vec![
+                (Service::Anthropic, Some(Ok(offers(&names)))),
+                (Service::OpenAi, None),
+                (
+                    Service::Google,
+                    Some(Err("This key was refused. Copy it once more.")),
+                ),
+            ];
+            s.pretend_services(held, unfold, w, cx);
+        })?;
+        shots.take(name)?;
+    }
+    shots.bench.update(|s, w, cx| {
+        s.pretend_services(vec![(Service::Anthropic, None)], false, w, cx);
+        s.write_key(Service::OpenAi, w, cx);
+    })?;
+    shots.take("connections-key")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.pretend_services(vec![], false, w, cx))?;
     shots.bench.update(|s, _, cx| {
         s.pretend_account(None, None, None, vec![], cx);
         s.show_settings(Group::Agent, cx)

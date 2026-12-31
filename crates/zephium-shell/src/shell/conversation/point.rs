@@ -148,6 +148,7 @@ impl Shell {
     pub(in crate::shell) fn hear_canvas(&mut self, cx: &mut Context<Self>) {
         self.follow_cards(cx);
         self.near_searches(cx);
+        self.follow_zoom(cx);
         let over = self.canvas.read(cx).over().filter(|_| self.aside_out());
         if self.companion.over == over {
             return;

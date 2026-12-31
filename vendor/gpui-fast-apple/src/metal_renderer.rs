@@ -5,8 +5,8 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintNativeView, PaintSurface,
+    PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "headless-renderer"))]
 use image::RgbaImage;
@@ -124,6 +124,17 @@ impl InstanceBufferPool {
     }
 }
 
+/// Whether the window has to place a native view anew for a scene: one that is
+/// shown, hidden, or put elsewhere since the scene drawn before it.
+fn moves_native_views(before: &[PaintNativeView], now: &[PaintNativeView]) -> bool {
+    before.len() != now.len()
+        || before.iter().zip(now).any(|(before, now)| {
+            before.id != now.id
+                || before.bounds != now.bounds
+                || before.content_mask.bounds != now.content_mask.bounds
+        })
+}
+
 pub struct MetalRenderer {
     pub(crate) device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub(crate) layer: Option<Retained<CAMetalLayer>>,
@@ -134,6 +145,10 @@ pub struct MetalRenderer {
     opaque: bool,
     /// Whether the last scene drawn to the layer let native views show through it.
     shows_native_views: bool,
+    /// The native views of the last scene drawn to the layer.
+    drawn_native_views: Vec<PaintNativeView>,
+    /// Whether the last frame was presented in the transaction that moved them.
+    presented_with_native_views: bool,
     pub(crate) fast_layers: crate::fast::layers::TileCache,
     pub(crate) fast_missed_present: crate::fast::missed_present::MissedPresent,
     pub(crate) command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -400,6 +415,8 @@ impl MetalRenderer {
             is_unified_memory,
             opaque,
             shows_native_views: false,
+            drawn_native_views: Vec::new(),
+            presented_with_native_views: false,
             fast_layers: Default::default(),
             fast_missed_present: crate::fast::missed_present::MissedPresent::default(),
             command_queue,
@@ -484,10 +501,24 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
+        // The window moves the scene's native views once it is drawn, in the
+        // Core Animation transaction of this turn. A drawable presented on its
+        // own reaches the screen a refresh later, so what is drawn around a
+        // view would trail it. Such a frame is presented in that transaction.
+        let moves_native_views = !self.presents_with_transaction
+            && moves_native_views(&self.drawn_native_views, &scene.native_views);
+        let begins_to_move = moves_native_views && !self.presented_with_native_views;
+        if moves_native_views != self.presented_with_native_views {
+            self.presented_with_native_views = moves_native_views;
+            layer.setPresentsWithTransaction(self.presents_with_transaction || moves_native_views);
+        }
+        self.drawn_native_views.clear();
+        self.drawn_native_views
+            .extend_from_slice(&scene.native_views);
         // A frame presented with the window's resize transaction first waits for
         // the frames already committed, so none drawn at an older size is
-        // presented after it.
-        if self.presents_with_transaction
+        // presented after it. So does the first that moves native views.
+        if (self.presents_with_transaction || begins_to_move)
             && let Some(flush) = self.command_queue.commandBuffer()
         {
             flush.commit();
@@ -518,7 +549,7 @@ impl MetalRenderer {
             }
         };
 
-        if self.presents_with_transaction {
+        if self.presents_with_transaction || moves_native_views {
             command_buffer.commit();
             command_buffer.waitUntilScheduled();
             drawable.present();
@@ -1482,7 +1513,11 @@ pub(crate) fn write_instances(
         native_views: writer.write_iter(scene.native_views.iter().map(|native_view| {
             SurfaceBounds {
                 bounds: native_view.bounds,
-                content_mask: native_view.content_mask,
+                // One that leaves the ground is only placed.
+                content_mask: match native_view.erases {
+                    true => native_view.content_mask,
+                    false => Default::default(),
+                },
             }
         }))?,
     })

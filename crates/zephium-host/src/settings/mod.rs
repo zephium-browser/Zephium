@@ -1,6 +1,7 @@
 pub mod account;
 pub mod provider;
 pub mod rules;
+pub mod services;
 use crate::{
     keymap::*,
     owner::{Owner, Result},
@@ -52,7 +53,7 @@ impl Settings {
                 }
                 OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
                 | StartupPages | Home | NewPage | Archive | Models | SidebarRows | Tools
-                | Retention | Minutes | Goal => {}
+                | Retention | Minutes | Goal | ClearOnQuit => {}
             }
         }
         Self {
