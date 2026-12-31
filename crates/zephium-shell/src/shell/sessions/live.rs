@@ -293,6 +293,7 @@ impl Shell {
     /// Lays each piece of work where it stands in its row.
     pub(in crate::shell) fn place_sessions(&mut self, cx: &mut Context<Self>) {
         self.settle_rows(cx);
+        self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.tell_beside(cx);
     }
 
@@ -1166,7 +1167,7 @@ impl Shell {
                 let row = over.map(|card| card.group).or(self.row_given(&given));
                 work.row = row.or_else(|| self.row_in(&folder));
                 self.session_layer.update(cx, |l, cx| l.add(work, cx));
-                self.settle_rows(cx);
+                self.place_sessions(cx);
                 self.working.chosen = Some(here);
                 self.show_beside(here, &given, cx);
                 here

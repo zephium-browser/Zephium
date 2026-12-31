@@ -188,6 +188,7 @@ impl Shell {
         let empty = empty
             && self.place == crate::shell::Place::Canvas
             && !self.has_answers()
+            && self.session_layer.read(cx).is_empty()
             && self.answer_layer.read(cx).whole().is_none();
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
     }

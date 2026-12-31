@@ -422,6 +422,7 @@ impl Shell {
                 cx.notify();
             });
             self.settle_rows(cx);
+            self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         }
     }
 
