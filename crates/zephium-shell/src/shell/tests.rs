@@ -157,6 +157,7 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
 fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
+        b.cx.update(bind_keys);
         b.update(|s, w, cx| {
             s.new_field(w, cx);
             s.type_in_field("Coastal walk", w, cx);
@@ -176,9 +177,9 @@ fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
         assert_eq!(press(b, "down")?, 0);
         // Tab turns to the agent and back, and writes nothing.
         press(b, "tab")?;
-        assert!(b.read(|s| s.agent_first()));
+        assert!(b.read(|s| s.field.agent == Some(true)));
         press(b, "tab")?;
-        assert!(b.read(|s| !s.agent_first()));
+        assert!(b.read(|s| s.field.agent != Some(true)));
         b.update(|s, _, cx| assert_eq!(s.field.text(cx), "Coastal walk"))?;
         // In several lines for the agent they belong to the words.
         b.update(|s, w, cx| {
