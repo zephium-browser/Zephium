@@ -8,9 +8,11 @@ use crate::words::fold;
 
 mod code;
 mod days_off;
+mod food;
 mod private;
 mod word;
 
+pub(crate) use food::barcode;
 pub(crate) use private::sendable;
 
 /// A question with a living answer.
@@ -142,16 +144,22 @@ type Rule = fn(&str, &str, &str) -> Option<About>;
 /// where the search is not plainly one of these questions, or holds what is
 /// not to be sent anywhere.
 pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
-    if words.chars().count() > private::MAX_ASKED || !sendable(words) {
+    // A bar code is the one long number that may be sent.
+    let number = words.split_whitespace().any(barcode);
+    if words.chars().count() > private::MAX_ASKED || !sendable(words) && !number {
         return None;
     }
+    if number {
+        return food::food(words);
+    }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 5] = [
+    let rules: [Rule; 6] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
+        |words, _, _| food::food(words),
     ];
     rules
         .iter()

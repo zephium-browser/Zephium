@@ -228,6 +228,50 @@ async fn a_word_is_told_by_the_wiktionary_of_the_language_it_was_asked_in() {
     }
 }
 
+#[tokio::test]
+async fn a_food_is_told_by_its_code_or_name() {
+    let known = known(vec![
+        (
+            &["search.openfoodfacts.org", "q=ptasie mleczko"],
+            recorded!("food-search.json"),
+        ),
+        (&["/api/v2/product/"], recorded!("food-product.json")),
+    ]);
+    let question = about("3017620422003", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(fact.is, "539 kcal w 100 g");
+    assert_eq!(rows(&fact)[1], ("Tłuszcz", "30,9 g"));
+    assert_eq!(rows(&fact)[7], ("Alergeny", "mleko, orzechy, soja"));
+    assert_eq!(
+        fact.url,
+        "https://world.openfoodfacts.org/product/3017620422003"
+    );
+    assert_eq!(fact.from[0].name, "Open Food Facts, ODbL");
+    assert!(fact
+        .picture
+        .starts_with("https://images.openfoodfacts.org/"));
+    assert_eq!(asked(&known).len(), 1);
+
+    let question = about("ile kalorii ma ptasie mleczko", "PL", "pl").unwrap();
+    assert!(known.fact(&question, "pl").await.is_some());
+    let requests = asked(&known);
+    assert!(requests[1].contains("search.openfoodfacts.org"));
+    assert!(requests[2].contains("/api/v2/product/5901588058665.json"));
+}
+
+#[tokio::test]
+async fn a_long_number_that_is_no_bar_code_stays_here() {
+    let known = known(Vec::new());
+    for words in ["3017620422004", "kalorie 600100200", "48600100200"] {
+        assert_eq!(about(words, "PL", "pl"), None, "{words}");
+        let question = About::Food {
+            name_or_code: words.into(),
+        };
+        assert_eq!(known.fact(&question, "pl").await, None);
+    }
+    assert!(asked(&known).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -263,4 +307,7 @@ const LIVE: &[(&str, &str)] = &[
     ("what does serendipity mean", "en"),
     ("co znaczy dzień", "pl"),
     ("was bedeutet Feierabend", "de"),
+    ("3017620422003", "pl"),
+    ("ile kalorii ma ptasie mleczko", "pl"),
+    ("nutella nutrition", "en"),
 ];

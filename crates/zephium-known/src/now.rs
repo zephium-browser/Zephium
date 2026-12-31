@@ -2,6 +2,7 @@
 //! once however many ask, and given up after three seconds.
 
 mod code;
+mod food;
 mod holidays;
 mod shops;
 mod word;
@@ -57,7 +58,8 @@ fn said(about: &About) -> Vec<&str> {
         } => vec![country, region],
         About::Shops { country } => vec![country],
         About::Word { word, language } => vec![word, language],
-        About::Food { .. } => Vec::new(),
+        About::Food { name_or_code } if about::barcode(name_or_code) => Vec::new(),
+        About::Food { name_or_code } => vec![name_or_code],
         About::Air { place } | About::ThingsToDo { place } => vec![place],
         About::Match { team } => vec![team],
         About::Support { product } => vec![product],
@@ -124,6 +126,7 @@ impl Known {
             } => holidays::school(&self.net, country, region, which, tongue, today).await,
             About::Shops { country } => Ok(shops::sundays(country, tongue, today)),
             About::Word { word, language } => word::meaning(&self.net, word, language).await,
+            About::Food { name_or_code } => food::of(&self.net, name_or_code, tongue).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }
