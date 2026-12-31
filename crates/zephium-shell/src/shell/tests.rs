@@ -961,11 +961,8 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
         let text = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let (note, _) = s.notes.values().next().expect("a note");
-                let state = note.read(cx).state.read(cx);
-                (
-                    state.focus_handle(cx).is_focused(w),
-                    state.text().to_string(),
-                )
+                let note = note.read(cx);
+                (note.is_written(w, cx), note.text().to_string())
             })
         };
         assert_eq!(text(b)?, (true, "Coastal walk".into()));
@@ -3306,11 +3303,10 @@ fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
     run(|b| {
         let id = notes(b, 1)?[0].0;
         b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
-        let text =
-            |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text(cx).to_string());
+        let text = |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text().to_string());
         b.update(|s, w, cx| {
             let note = s.notes[&id].0.clone();
-            note.update(cx, |n, cx| n.write_words("- [ ] milk", w, cx));
+            note.update(cx, |n, cx| n.write("\n- [ ] milk".into(), w, cx));
         })?;
         let enter = gpui::Keystroke::parse("enter")?;
         b.cx.update_window(b.window, |_, w, cx| {
@@ -3324,9 +3320,10 @@ fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
             .lines()
             .filter(|l| !l.starts_with("# ") && !l.is_empty());
         let row = row.take_while(|l| !l.contains("milk")).count();
-        b.update(|s, w, cx| {
+        b.update(|s, _, cx| {
             let note = s.notes[&id].0.clone();
-            note.update(cx, |n, cx| n.tick(row, true, w, cx));
+            use crate::shell::places::books::Draws as _;
+            note.update(cx, |n, cx| n.press_box(row, cx));
         })?;
         let now = text(b)?;
         assert!(now.contains("- [x] milk"), "{now}");
@@ -3384,8 +3381,8 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
                 draw(b)?;
             }
             let start = b.update(|s, w, cx| {
-                let state = &s.notes[&ids[0].0].0.read(cx).state;
-                assert_eq!(state.read(cx).focus_handle(cx).is_focused(w), editing);
+                let note = s.notes[&ids[0].0].0.read(cx);
+                assert_eq!(note.is_written(w, cx), editing);
                 s.canvas.read(cx).camera()
             })?;
             let before = counts();

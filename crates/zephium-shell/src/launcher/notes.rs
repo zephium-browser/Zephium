@@ -861,7 +861,7 @@ impl Desk for Launcher {
     fn picture(&self, _: CardId) -> Option<Arc<RenderImage>> {
         None
     }
-    fn task(&self, id: ResourceId) -> Option<TaskState> {
+    fn task(&self, id: ResourceId, _: &gpui::App) -> Option<TaskState> {
         Some(self.state_of(id))
     }
     fn tick(&mut self, id: ResourceId, done: bool, cx: &mut Context<Self>) {
@@ -906,7 +906,7 @@ impl Desk for Launcher {
             self.deed(Deed::Go(what), window, cx);
         }
     }
-    fn pieces(&self) -> Vec<Offer> {
+    fn pieces(&self, _: &gpui::App) -> Vec<Offer> {
         let mind = self.around.mind();
         let named = |kind: &'static str, id: fn(&What) -> Option<String>| {
             let things = mind.named.0.iter();

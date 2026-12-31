@@ -1472,7 +1472,7 @@ impl Shell {
         }
         let note = note.map(|id| {
             let view = self.notes.get(&id);
-            let words = view.map(|(view, _)| view.read(cx).state.read(cx).text().to_string());
+            let words = view.map(|(view, _)| view.read(cx).text().to_string());
             (id, words.map(SharedString::from))
         });
         self.answer_layer.update(cx, |l, cx| l.set_note(note, cx));

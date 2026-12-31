@@ -33,7 +33,7 @@ impl Launcher {
                 asks.map(|asks| format!("{asks} {words}").into())
             }
             At::Row(i) if let Some(head) = self.head(i) => match head {
-                super::first::Head::Begins => Some("Import from another browser".into()),
+                super::first::Head::Begins(begin) => Some(begin.name().into()),
                 super::first::Head::Asks(i) => {
                     self.waits.get(i).map(|question| question.asks.clone())
                 }
@@ -56,16 +56,9 @@ impl Launcher {
         match &self.copied.level {
             _ if self.with.is_some() => Some("Nothing fits these words."),
             Some(_) if !self.keeps_copies(cx) => None,
-            Some(level) if !words && level.sort.is_none() => {
-                Some("Nothing yet. What you copy from now on is here.")
-            }
+            Some(level) if !words && level.sort.is_none() => None,
             Some(_) => Some("Nothing you copied fits."),
-            None if self.notes.is_open() => Some("No notes yet. Type how the first one begins."),
-            None if self.tasks.is_open() => Some("No open tasks. Type one to add it."),
-            None => match self.shelf.kind().filter(|_| !words) {
-                Some(kind) => Some(super::shelf::none(kind)),
-                None => words.then_some("Nothing fits these words."),
-            },
+            None => words.then_some("Nothing fits these words."),
         }
     }
 }

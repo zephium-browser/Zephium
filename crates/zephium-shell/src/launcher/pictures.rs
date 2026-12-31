@@ -275,7 +275,12 @@ fn form() -> anyhow::Result<()> {
         shots.take("asked")?;
         shots.press("right")?;
         shots.take("asked-yes")?;
-        stage(false, true)?.take("first")?;
+        let mut shots = stage(false, true)?;
+        shots.take("first")?;
+        for name in ["tasks", "notes", "copied", "downloads", "history", "agents"] {
+            shots.press("tab")?;
+            shots.take(&format!("first-{name}"))?;
+        }
     }
     Ok(())
 }

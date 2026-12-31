@@ -11,9 +11,9 @@ use gpui::{
 
 use super::row::deeds;
 use super::{glass, Do};
-use crate::parts::{Handler, Held, Pointer, Tooltip, Touch, Typed};
+use crate::parts::{Handler, Held, Pointer, Touch, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{size, space, text};
+use crate::tokens::{radius, size, space, text};
 
 /// What it begins with: a sign, or the one who works there.
 pub enum TabLead {
@@ -27,9 +27,8 @@ pub struct Tab {
     pub id: &'static str,
     pub name: SharedString,
     pub lead: TabLead,
-    /// Which one it is, and its keys in words.
+    /// Which one it is.
     pub nth: usize,
-    pub keys: SharedString,
     /// It is open.
     pub on: bool,
     /// Its key is held, so it shows its number.
@@ -47,7 +46,6 @@ impl RenderOnce for Tab {
             (_, true) => look.ink.name,
             _ => look.ink.tertiary,
         };
-        let help = Tooltip::new(self.name.clone()).keys(self.keys);
         let lead = div()
             .flex()
             .flex_none()
@@ -59,7 +57,6 @@ impl RenderOnce for Tab {
             .role(Role::Tab)
             .aria_label(self.name.clone())
             .aria_selected(self.on)
-            .tooltip(move |_, cx| help.clone().view(cx))
             .flex()
             .flex_none()
             .items_center()
@@ -90,6 +87,8 @@ impl RenderOnce for Tab {
 #[derive(IntoElement)]
 pub struct Dock {
     pub tabs: Vec<Tab>,
+    /// Tab leads through them.
+    pub turns: bool,
     /// What Return does.
     pub does: Option<Do>,
     pub held: bool,
@@ -102,7 +101,8 @@ impl Dock {
 }
 
 impl RenderOnce for Dock {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let turns = self.turns && !self.tabs.is_empty();
         div()
             .absolute()
             .left_0()
@@ -119,7 +119,24 @@ impl RenderOnce for Dock {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .children(self.tabs),
+                    .items_center()
+                    .children(self.tabs)
+                    .when(turns, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .h(size::icon_l())
+                                .ml(space::s8())
+                                .px(space::s6())
+                                .rounded(radius::badge())
+                                .bg(glass(cx).fill.quiet)
+                                .step(text::caption())
+                                .text_color(glass(cx).ink.tertiary)
+                                .child("Tab"),
+                        )
+                    }),
             )
             .child(deeds(self.does.into_iter().collect(), self.held))
     }

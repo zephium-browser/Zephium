@@ -6,7 +6,6 @@ use zephium_ui::parts::launcher::{Do, Dock, Tab, TabLead};
 use zephium_ui::parts::{Lead, RunState};
 use zephium_ui::sign::Sign;
 
-use super::draw::keys;
 use super::shelf::Kind;
 use super::{At, Launcher};
 use crate::shell::creature;
@@ -58,7 +57,7 @@ impl Launcher {
     }
 
     /// The list belongs to this place.
-    fn place(&self) -> Option<Place> {
+    pub(super) fn place(&self) -> Option<Place> {
         if self.tasks.is_open() {
             Some(Place::Tasks)
         } else if self.notes.is_open() {
@@ -94,6 +93,51 @@ impl Launcher {
         cx.notify();
     }
 
+    /// Tab leads through them, as nothing is typed that it could be for.
+    pub(super) fn turns(&self) -> bool {
+        self.typed.is_empty() && self.with.is_none() && self.has_dock() && !self.around.private()
+    }
+
+    /// To the next of them or the one before. Behind the last one is where it
+    /// began.
+    pub(super) fn turn_on(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let all = Place::ALL.len();
+        let now = self.place();
+        let now = now.and_then(|now| Place::ALL.iter().position(|place| *place == now));
+        let next = match (now, on) {
+            (None, true) => Some(0),
+            (None, false) => Some(all - 1),
+            (Some(at), true) => Some(at + 1).filter(|at| *at < all),
+            (Some(at), false) => at.checked_sub(1),
+        };
+        match (next, now) {
+            (Some(next), _) => self.turn_to(Place::ALL[next], window, cx),
+            (None, Some(now)) => self.turn_to(Place::ALL[now], window, cx),
+            (None, None) => {}
+        }
+    }
+
+    /// Whether a number with the key that is held comes here. The system keeps
+    /// some of them, to change desktops for one.
+    pub(super) fn is_ours(&self, n: usize) -> bool {
+        self.numbers
+            .get(n.wrapping_sub(1))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Asks the system which numbers it leaves.
+    pub(super) fn ask_numbers(&mut self) {
+        let held = [
+            cfg!(target_os = "macos"),
+            false,
+            false,
+            !cfg!(target_os = "macos"),
+        ];
+        self.numbers =
+            std::array::from_fn(|i| !zephium_system::keyboard::is_kept(&(i + 1).to_string(), held));
+    }
+
     /// The one with this number, while nothing is typed.
     pub(super) fn numbered(&self, n: usize) -> Option<Place> {
         let free = self.typed.is_empty() && self.with.is_none() && !self.around.private();
@@ -125,9 +169,8 @@ impl Launcher {
                     _ => TabLead::Sign(sign),
                 },
                 nth: i + 1,
-                keys: format!("{}{}", keys("⌘", "Ctrl "), i + 1).into(),
                 on: open == Some(place),
-                held: self.held && self.numbered(i + 1).is_some(),
+                held: self.held && self.is_ours(i + 1) && self.numbered(i + 1).is_some(),
                 press: self.press(cx, move |this, window, cx| this.turn_to(place, window, cx)),
             }
         });
@@ -137,6 +180,7 @@ impl Launcher {
                 true => Vec::new(),
                 false => tabs.collect(),
             },
+            turns: self.turns(),
             does: self.does_now(cx),
             held: self.held,
         }

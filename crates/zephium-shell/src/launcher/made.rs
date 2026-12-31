@@ -332,6 +332,8 @@ pub struct Made {
     /// No window is open, and what is asked needs one.
     pub alone: std::cell::Cell<bool>,
     told: RefCell<HashMap<ResourceId, Told>>,
+    /// Nothing was ever done with it.
+    bare: bool,
     here: RefCell<Here>,
     reader: Rc<Reader>,
     rooms: Vec<(WorkspaceId, String)>,
@@ -460,6 +462,7 @@ impl Made {
         Self {
             #[cfg(windows)]
             programs,
+            bare,
             works: if bare { Vec::new() } else { works() },
             told: RefCell::default(),
             alone: Default::default(),
@@ -878,6 +881,7 @@ impl Around for Made {
             Shelf::Agents => self.works(cx).iter().map(run).filter(has).collect(),
             Shelf::Downloads => DOWNLOADS
                 .iter()
+                .filter(|_| !self.bare)
                 .map(|(name, detail)| {
                     let what = What::Download((*name).into());
                     Found::from(&Thing::new(what, *name, 0.).detail(*detail))

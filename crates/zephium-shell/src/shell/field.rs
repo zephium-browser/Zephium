@@ -686,8 +686,9 @@ impl Shell {
             .filter(|_| self.field.begins.is_none())
             .and_then(|id| self.notes.get(&id))
             .map(|v| v.0.clone())
+            && let Some(lands) = note.update(cx, |note, cx| note.writing(window, cx))
         {
-            return note.update(cx, |note, cx| note.writing(window, cx));
+            return lands;
         }
         // Typing on the canvas starts afresh; a draft there is replaced.
         self.new_field(window, cx);
