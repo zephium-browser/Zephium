@@ -8,7 +8,7 @@ use gpui::{
     Window,
 };
 use zephium_ui::parts::companion::{Offer, Says};
-use zephium_ui::parts::{Lead, Typed as _};
+use zephium_ui::parts::{Lead, TellRow, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text, ActiveLook as _};
 
@@ -26,6 +26,9 @@ const NAMED: usize = 36;
 /// More sentences than these are a list.
 const SENTENCES: usize = 2;
 const OFFERS: usize = 3;
+/// So many of what waits stand here. The rest is one press away.
+const ASKED: usize = 5;
+const FEW: usize = 1;
 
 /// Where a sentence leads.
 #[derive(Clone)]
@@ -43,20 +46,23 @@ struct Sentence {
     to: Option<To>,
 }
 
+/// So many, in words where one would say it.
+fn many(n: usize) -> String {
+    const SAID: [&str; 10] = [
+        "nothing", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    SAID.get(n)
+        .map_or_else(|| n.to_string(), |said| (*said).to_owned())
+}
+
 /// The first by its name, with how many more there are.
 fn of(mut each: impl Iterator<Item = (SharedString, To)>, all: To) -> Option<(SharedString, To)> {
-    const MORE: [&str; 9] = [
-        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    ];
     let (name, to) = each.next()?;
     let name = answer::short(name.trim(), NAMED);
-    let more = match each.count() {
-        0 => return Some((name.into(), to)),
-        n => MORE
-            .get(n - 1)
-            .map_or_else(|| n.to_string(), |said| (*said).to_owned()),
-    };
-    Some((format!("{name} and {more} more").into(), all))
+    match each.count() {
+        0 => Some((name.into(), to)),
+        n => Some((format!("{name} and {} more", many(n)).into(), all)),
+    }
 }
 
 impl Shell {
@@ -67,8 +73,6 @@ impl Shell {
         let mut say = |one: Option<(SharedString, To)>, is, are| {
             if let Some((of, to)) = one.filter(|_| said.len() < SENTENCES) {
                 let is = match to {
-                    // A question stands for itself.
-                    _ if of.ends_with('?') => "",
                     To::Bell | To::Tasks => are,
                     _ => is,
                 };
@@ -79,11 +83,6 @@ impl Shell {
                 });
             }
         };
-        let needs = self.waits().into_iter().map(|need| {
-            let to = need.opens.or(need.run.map(Act::Open));
-            (need.asks, to.map_or(To::Bell, To::Act))
-        });
-        say(of(needs, To::Bell), "waits for you.", "wait for you.");
         let jobs = self.jobs();
         let at = |which: At| {
             let jobs = jobs.iter().filter(move |job| job.at == which);
@@ -218,37 +217,99 @@ impl Shell {
         }
     }
 
-    fn how_it_stands(&self, cx: &mut Context<Self>) -> AnyElement {
-        let said = self
-            .how_things_stand()
-            .into_iter()
-            .enumerate()
-            .map(|(n, one)| {
-                let says = Says::new(("talk-stands", n), one.of, one.is);
-                match one.to {
-                    Some(to) => {
-                        says.on_press(self.on_shell(cx, move |s, w, cx| s.go_where(&to, w, cx)))
-                    }
-                    None => says,
-                }
-            });
-        let said: Vec<_> = said.collect();
-        let offers = match self.place == Place::Canvas && self.places.open.is_none() {
-            true => self.offers_here(),
-            false => vec![],
+    /// What waits for them, the one they are at with its answers. Answering
+    /// it brings the next.
+    fn what_waits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut needs = self.waits();
+        let all = needs.len();
+        let asked = self.companion.asked.as_ref();
+        let at = needs.iter().position(|need| asked == Some(&need.key));
+        let at = at.filter(|at| *at < ASKED).unwrap_or(0);
+        needs.truncate(ASKED);
+        let mut said = many(all);
+        said.get_mut(..1)?.make_ascii_uppercase();
+        let (things, wait) = match all {
+            0 => return None,
+            1 => ("thing", "waits"),
+            _ => ("things", "wait"),
         };
-        let offers = offers.into_iter().enumerate().map(|(n, (sign, words))| {
+        let says = Says::new(
+            "talk-stands",
+            format!("{said} {things}"),
+            format!("{wait} for you."),
+        )
+        .on_press(self.on_shell(cx, |s, _, cx| s.show_bell(cx)));
+        let rows = needs.into_iter().enumerate().map(|(n, need)| {
+            if n == at {
+                return self.told(need, false, cx);
+            }
+            let key = need.key.clone();
+            // The same line, so opening it only adds what is below.
+            TellRow::new(need.key.clone(), need.asks.clone())
+                .lead(self.need_lead(&need, cx))
+                .on_press(self.on_shell(cx, move |s, _, cx| {
+                    s.companion.asked = Some(key.clone());
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .child(says)
+                // Their own edge stands where the words do.
+                .child(div().flex().flex_col().mx(-space::s12()).children(rows))
+                .into_any_element(),
+        )
+    }
+
+    /// What could be begun here, below how things stand.
+    fn offered(&self, cx: &mut Context<Self>) -> Vec<Offer> {
+        if self.place != Place::Canvas || self.places.open.is_some() {
+            return vec![];
+        }
+        let offers = self.offers_here().into_iter().enumerate();
+        let offers = offers.map(|(n, (sign, words))| {
             let asks = words.clone();
             Offer::new(("talk-offer", n), Lead::Sign(sign), words)
                 .on_press(self.on_shell(cx, move |s, w, cx| s.ask_so(&asks, w, cx)))
         });
-        let offers: Vec<_> = offers.collect();
+        offers.collect()
+    }
+
+    fn how_it_stands(&self, cx: &mut Context<Self>) -> AnyElement {
+        let waits = self.what_waits(cx);
+        let said = match waits.is_some() {
+            true => vec![],
+            false => self.how_things_stand(),
+        };
+        let said = said.into_iter().enumerate().map(|(n, one)| {
+            let says = Says::new(("talk-stands", n), one.of, one.is);
+            match one.to {
+                Some(to) => {
+                    says.on_press(self.on_shell(cx, move |s, w, cx| s.go_where(&to, w, cx)))
+                }
+                None => says,
+            }
+        });
+        let said: Vec<_> = said.collect();
+        // Whoever has a few answers to give begins nothing new first.
+        let offers = match self.waits().len() > FEW {
+            true => vec![],
+            false => self.offered(cx),
+        };
         div()
             .flex()
             .flex_col()
             .gap(space::s16())
             .children(self.creature_waits(cx))
-            .child(div().flex().flex_col().gap(space::s4()).children(said))
+            .children(waits)
+            .when(!said.is_empty(), |el| {
+                el.child(div().flex().flex_col().gap(space::s4()).children(said))
+            })
             .child(div().flex().flex_col().children(offers))
             .into_any_element()
     }

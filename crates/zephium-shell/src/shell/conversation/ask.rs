@@ -87,6 +87,8 @@ pub(in crate::shell) struct Speech {
     says: SharedString,
     /// What the next words are for.
     pub(in crate::shell) how: Option<How>,
+    /// Which of what waits stands open, where it is told first.
+    pub(super) asked: Option<SharedString>,
     /// The page waits for them to press what they mean.
     pub(super) points: Option<gpui::Task<()>>,
     /// What waits for a yes hangs from the field.
@@ -120,6 +122,7 @@ impl Default for Speech {
             instead: None,
             says: SharedString::default(),
             how: None,
+            asked: None,
             points: None,
             hangs: Opening::fold(),
             need: None,
