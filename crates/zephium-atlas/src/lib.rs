@@ -54,6 +54,9 @@ pub struct Name {
     /// The middle of the name, in points from the top left corner.
     pub at: (f32, f32),
     pub kind: NameKind,
+    /// For a street: how far the line of the text is turned from level, in
+    /// degrees clockwise, between -90 and 90. Else 0.
+    pub angle: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,8 @@ pub enum NameKind {
     Town,
     Quarter,
     Water,
+    Street,
+    Park,
 }
 
 pub struct Atlas {
@@ -77,12 +82,26 @@ impl Atlas {
     }
 
     /// The picture of a view at `scale` pixels to a point, or None where its
-    /// tiles cannot be had within a few seconds.
-    pub async fn draw(&self, frame: &Frame, inks: &Inks, scale: f32) -> Option<Drawn> {
+    /// tiles cannot be had within a few seconds. Names come in `language`, a
+    /// code like "pl", where the map has them in it, and else in Latin
+    /// letters where it has those.
+    pub async fn draw(
+        &self,
+        frame: &Frame,
+        inks: &Inks,
+        scale: f32,
+        language: &str,
+    ) -> Option<Drawn> {
         let (frame, inks) = (*frame, *inks);
+        let language: String = language
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .take(3)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         tokio::time::timeout(DEADLINE, async {
             let tiles = self.tiles.all(&frame.tiles()).await?;
-            tokio::task::spawn_blocking(move || render(&frame, &inks, scale, &tiles))
+            tokio::task::spawn_blocking(move || render(&frame, &inks, scale, &language, &tiles))
                 .await
                 .ok()
                 .flatten()
@@ -93,10 +112,16 @@ impl Atlas {
     }
 }
 
-fn render(frame: &Frame, inks: &Inks, scale: f32, tiles: &[tiles::Fetched]) -> Option<Drawn> {
+fn render(
+    frame: &Frame,
+    inks: &Inks,
+    scale: f32,
+    language: &str,
+    tiles: &[tiles::Fetched],
+) -> Option<Drawn> {
     let mut read = Vec::with_capacity(tiles.len());
     for tile in tiles {
-        read.push((tile.at, mvt::read(&tile.bytes)?));
+        read.push((tile.at, mvt::read(&tile.bytes, language)?));
     }
     let (wide, high, rgba) = paint::paint(frame, inks, scale, &read)?;
     Some(Drawn {

@@ -50,6 +50,12 @@ impl Frame {
     /// The closest view that has all of these places, each as latitude and
     /// longitude, with `edge` points to spare on every side.
     pub fn around(points: &[(f64, f64)], wide: f32, high: f32, edge: f32) -> Self {
+        Self::with_edges(points, wide, high, [edge; 4])
+    }
+
+    /// The same with room kept on each side for what will lie over the map:
+    /// points to spare at the top, right, bottom and left.
+    pub fn with_edges(points: &[(f64, f64)], wide: f32, high: f32, edges: [f32; 4]) -> Self {
         let size = |v: f32| {
             if v.is_finite() {
                 v.clamp(16.0, 4096.0)
@@ -58,8 +64,17 @@ impl Frame {
             }
         };
         let (wide, high) = (size(wide), size(high));
-        let edge = f64::from(edge.max(0.0));
-        let inner = |side: f32| (f64::from(side) - 2.0 * edge).max(f64::from(side) * 0.2);
+        let [top, right, bottom, left] = edges.map(|edge| f64::from(edge.max(0.0)).min(8192.0));
+        // At least a fifth of each side is left for the places; edges that ask
+        // for more give way in their own proportion.
+        let room = |side: f32, before: f64, after: f64| {
+            let side = f64::from(side);
+            let give = (side * 0.8 / (before + after)).min(1.0);
+            let (before, after) = (before * give, after * give);
+            (side - before - after, (before - after) / 2.0)
+        };
+        let (inner_wide, off_x) = room(wide, left, right);
+        let (inner_high, off_y) = room(high, top, bottom);
 
         let mut first = None;
         let (mut west, mut east, mut north, mut south) = (0.0f64, 0.0f64, 1.0f64, 0.0f64);
@@ -79,7 +94,7 @@ impl Frame {
             None => (0.5, 0.5),
         };
         let fits = if first.is_some() {
-            ((east - west) / inner(wide)).max((south - north) / inner(high))
+            ((east - west) / inner_wide).max((south - north) / inner_high)
         } else {
             1.0
         };
@@ -89,8 +104,9 @@ impl Frame {
         let per = fits.min(farthest).max(closest);
         let half = (f64::from(high) * per / 2.0).min(0.5);
         Self {
-            x: x.rem_euclid(1.0),
-            y: y.clamp(half, 1.0 - half),
+            // The places stand in the middle of the room left to them.
+            x: (x - off_x * per).rem_euclid(1.0),
+            y: (y - off_y * per).clamp(half, 1.0 - half),
             per,
             wide,
             high,
@@ -133,6 +149,11 @@ impl Frame {
             ((x - self.x) / self.per + f64::from(self.wide) / 2.0) as f32,
             ((y - self.y) / self.per + f64::from(self.high) / 2.0) as f32,
         )
+    }
+
+    /// How much ground one point covers in the middle of the view.
+    pub(crate) fn metres_per_point(&self) -> f32 {
+        (self.per * EQUATOR_METRES * latitude(self.y).to_radians().cos()) as f32
     }
 
     /// The zoom as web maps count it, in tiles of 256 points.

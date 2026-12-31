@@ -22,6 +22,9 @@ pub(crate) enum Layer {
     Boundary,
     Place,
     WaterName,
+    TransportationName,
+    /// Of the points of interest only parks and gardens are read.
+    Poi,
 }
 
 impl Layer {
@@ -37,6 +40,8 @@ impl Layer {
             b"boundary" => Self::Boundary,
             b"place" => Self::Place,
             b"water_name" => Self::WaterName,
+            b"transportation_name" => Self::TransportationName,
+            b"poi" => Self::Poi,
             _ => return None,
         })
     }
@@ -57,6 +62,8 @@ pub(crate) struct Feature {
     pub shape: Shape,
     pub parts: Vec<Vec<(f32, f32)>>,
     pub class: String,
+    pub subclass: String,
+    /// In the asked language, else in Latin letters, else as written there.
     pub name: String,
     pub brunnel: String,
     pub rank: i64,
@@ -158,16 +165,21 @@ enum Said<'a> {
     Number(i64),
 }
 
-struct Budget {
+struct Budget<'a> {
     features: usize,
     points: usize,
+    /// The key of the name in the asked language: "name:pl".
+    asked: &'a [u8],
 }
 
-pub(crate) fn read(data: &[u8]) -> Option<Tile> {
+/// `language` is a code of two or three letters.
+pub(crate) fn read(data: &[u8], language: &str) -> Option<Tile> {
     let mut tile = Tile::default();
+    let asked = format!("name:{language}");
     let mut budget = Budget {
         features: MAX_FEATURES,
         points: MAX_POINTS,
+        asked: asked.as_bytes(),
     };
     let mut layers = 0;
     let mut reader = Reader(data);
@@ -185,7 +197,7 @@ pub(crate) fn read(data: &[u8]) -> Option<Tile> {
     Some(tile)
 }
 
-fn read_layer(data: &[u8], budget: &mut Budget, tile: &mut Tile) -> Option<()> {
+fn read_layer(data: &[u8], budget: &mut Budget<'_>, tile: &mut Tile) -> Option<()> {
     let mut layer = None;
     let mut extent = 4096;
     let mut features = Vec::new();
@@ -215,7 +227,7 @@ fn read_layer(data: &[u8], budget: &mut Budget, tile: &mut Tile) -> Option<()> {
     let values = values.into_iter().map(said).collect::<Option<Vec<_>>>()?;
     for data in features {
         budget.features = budget.features.checked_sub(1)?;
-        let feature = read_feature(data, &keys, &values, extent as i64, budget)?;
+        let feature = read_feature(data, layer, &keys, &values, extent as i64, budget)?;
         if !feature.parts.is_empty() {
             tile.features.push((layer, feature));
         }
@@ -249,10 +261,11 @@ fn zigzag(number: u64) -> i64 {
 
 fn read_feature(
     data: &[u8],
+    layer: Layer,
     keys: &[&[u8]],
     values: &[Said<'_>],
     extent: i64,
-    budget: &mut Budget,
+    budget: &mut Budget<'_>,
 ) -> Option<Feature> {
     let mut feature = Feature::default();
     let mut tags: &[u8] = &[];
@@ -275,12 +288,27 @@ fn read_feature(
         _ => return Some(feature),
     };
     let mut tags = Reader(tags);
+    // How good the name read so far is.
+    let mut named = 0;
     while !tags.0.is_empty() {
         let key = keys.get(usize::try_from(tags.varint()?).ok()?)?;
         let value = *values.get(usize::try_from(tags.varint()?).ok()?)?;
         match (*key, value) {
             (b"class", Said::Text(text)) => feature.class = text.to_owned(),
-            (b"name", Said::Text(text)) => feature.name = text.to_owned(),
+            (b"subclass", Said::Text(text)) => feature.subclass = text.to_owned(),
+            (key, Said::Text(text)) if !text.is_empty() => {
+                let good = match key {
+                    key if key == budget.asked => 5,
+                    b"name:latin" => 4,
+                    b"name_int" => 3,
+                    b"name:en" => 2,
+                    b"name" => 1,
+                    _ => 0,
+                };
+                if good > named {
+                    (feature.name, named) = (text.to_owned(), good);
+                }
+            }
             (b"brunnel", Said::Text(text)) => feature.brunnel = text.to_owned(),
             (b"service", Said::Text(text)) => feature.service = !text.is_empty(),
             (b"rank", Said::Number(number)) => feature.rank = number,
@@ -289,6 +317,9 @@ fn read_feature(
             (b"intermittent", Said::Number(number)) => feature.intermittent = number != 0,
             _ => {}
         }
+    }
+    if layer == Layer::Poi && !matches!(feature.class.as_str(), "park" | "garden") {
+        return Some(feature);
     }
     feature.parts = read_geometry(geometry, extent, budget)?;
     Some(feature)

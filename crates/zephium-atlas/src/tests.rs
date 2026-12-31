@@ -127,6 +127,108 @@ fn texts(drawn: &Drawn, kind: NameKind) -> Vec<&str> {
         .collect()
 }
 
+async fn named(tile: (&str, Vec<u8>), frame: Frame, language: &str) -> Drawn {
+    atlas(vec![("/planet", SOURCE.into()), tile], None)
+        .draw(&frame, &DARK, 1.0, language)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streets_and_parks_are_named_where_they_are() {
+    let frame = Frame::around(&[PORTO], 520.0, 400.0, 0.0);
+    let drawn = named(("/6134.pbf", porto_tile()), frame, "en").await;
+    let streets: Vec<_> = drawn
+        .names
+        .iter()
+        .filter(|name| name.kind == NameKind::Street)
+        .collect();
+    assert!((1..=4).contains(&streets.len()), "{:?}", drawn.names);
+    for street in streets {
+        assert!(street.angle > -90.0 && street.angle <= 90.0);
+    }
+    assert!((1..=3).contains(&texts(&drawn, NameKind::Park).len()));
+    assert!(texts(&drawn, NameKind::Quarter).len() <= 4);
+    assert!(drawn
+        .names
+        .iter()
+        .all(|name| name.kind == NameKind::Street || name.angle == 0.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_come_in_the_asked_language() {
+    let places = [
+        (54.35, 18.65),
+        (50.06, 19.94),
+        (52.41, 16.93),
+        (52.23, 21.01),
+    ];
+    let frame = Frame::around(&places, 520.0, 400.0, 44.0);
+    for (language, warsaw) in [("en", "Warsaw"), ("PL", "Warszawa"), ("", "Warszawa")] {
+        let drawn = named(("/10.pbf", poland_tile()), frame, language).await;
+        let towns = texts(&drawn, NameKind::Town);
+        assert!(towns.contains(&warsaw), "{language}: {towns:?}");
+    }
+}
+
+#[test]
+fn room_is_kept_on_the_side_that_asks_for_it() {
+    let places = [(41.1496, -8.6110), (41.1400, -8.6000)];
+    let even = Frame::around(&places, 520.0, 400.0, 30.0);
+    let same = Frame::with_edges(&places, 520.0, 400.0, [30.0; 4]);
+    assert_eq!(even.place(places[0]), same.place(places[0]));
+    let aside = Frame::with_edges(&places, 520.0, 400.0, [20.0, 220.0, 60.0, 20.0]);
+    for place in places {
+        let (x, y) = aside.place(place);
+        assert!((19.9..=300.1).contains(&x), "{x}");
+        assert!((19.9..=340.1).contains(&y), "{y}");
+    }
+    // Edges that leave nothing still leave the places on the picture.
+    let none = Frame::with_edges(&places, 520.0, 400.0, [900.0, 0.0, 0.0, 900.0]);
+    for place in places {
+        let (x, y) = none.place(place);
+        assert!((0.0..=520.0).contains(&x) && (0.0..=400.0).contains(&y));
+    }
+}
+
+#[test]
+fn tracks_side_by_side_are_one_line() {
+    let line = |from: (f32, f32), to| vec![from, to];
+    let yard = [
+        line((0.0, 100.0), (200.0, 100.0)),
+        line((0.0, 105.0), (200.0, 105.0)),
+        line((200.0, 110.0), (0.0, 110.0)),
+    ];
+    let bounds = |lines: &[Vec<(f32, f32)>]| {
+        let path = crate::paint::single(lines, 14.0, 2.0, (400.0, 400.0)).unwrap();
+        (path.bounds().width(), path.bounds().height())
+    };
+    assert_eq!(bounds(&yard), (200.0, 0.0));
+    // Another line further off, or one that crosses, stays.
+    let apart = [yard[0].clone(), line((0.0, 160.0), (200.0, 160.0))];
+    assert_eq!(bounds(&apart), (200.0, 60.0));
+    let across = [yard[0].clone(), line((100.0, 0.0), (100.0, 200.0))];
+    assert_eq!(bounds(&across), (200.0, 200.0));
+}
+
+#[test]
+fn a_name_goes_along_the_longest_straight_stretch() {
+    use crate::names::{joined, straight};
+    let lines = joined(vec![
+        vec![(100.0, 0.0), (100.0, 40.0)],
+        vec![(60.0, 0.0), (0.0, 0.0)],
+        vec![(60.0, 0.0), (100.0, 0.0)],
+    ]);
+    // The two level pieces meet and go on; the corner does not.
+    assert_eq!(lines.len(), 2);
+    assert!(lines
+        .iter()
+        .filter_map(|line| straight(line))
+        .any(|(a, b)| ((b.0 - a.0).abs(), b.1 - a.1) == (100.0, 0.0)));
+    let corner = [(0.0, 0.0), (80.0, 1.0), (80.0, 50.0)];
+    assert_eq!(straight(&corner), Some(((0.0, 0.0), (80.0, 1.0))));
+}
+
 #[test]
 fn a_view_holds_its_places_and_stays_between_a_square_and_a_country() {
     let places = [(41.1466, -8.6149), (41.1396, -8.6094)];
@@ -171,7 +273,7 @@ async fn a_river_city_is_painted_and_named_from_kept_tiles() {
     let folder = Folder::new("porto");
     let atlas = atlas(recorded(), Some(folder.0.clone()));
     let frame = Frame::around(&[PORTO], 400.0, 320.0, 0.0);
-    let drawn = atlas.draw(&frame, &DARK, 2.0).await.unwrap();
+    let drawn = atlas.draw(&frame, &DARK, 2.0, "en").await.unwrap();
     assert_eq!((drawn.wide, drawn.high), (800, 640));
     assert_eq!(drawn.rgba.len(), 800 * 640 * 4);
     // The middle of the Douro below the bridge.
@@ -198,10 +300,10 @@ async fn a_river_city_is_painted_and_named_from_kept_tiles() {
     }
 
     // The tile is kept: the source and it were asked for once.
-    assert!(atlas.draw(&frame, &LIGHT, 1.0).await.is_some());
+    assert!(atlas.draw(&frame, &LIGHT, 1.0, "en").await.is_some());
     assert_eq!(asked(&atlas), 2);
     let offline = self::atlas(Vec::new(), Some(folder.0.clone()));
-    assert!(offline.draw(&frame, &DARK, 1.0).await.is_some());
+    assert!(offline.draw(&frame, &DARK, 1.0, "en").await.is_some());
     assert_eq!(asked(&offline), 0);
 }
 
@@ -209,7 +311,7 @@ async fn a_river_city_is_painted_and_named_from_kept_tiles() {
 async fn a_country_has_its_borders_and_cities() {
     let atlas = atlas(recorded(), None);
     let frame = Frame::around(&[(50.0, 13.0), (54.6, 21.5)], 360.0, 320.0, 0.0);
-    let drawn = atlas.draw(&frame, &LIGHT, 2.0).await.unwrap();
+    let drawn = atlas.draw(&frame, &LIGHT, 2.0, "en").await.unwrap();
     let towns = texts(&drawn, NameKind::Town);
     assert!(towns.contains(&"Łódź"), "{towns:?}");
     assert!(drawn.names.len() <= 10);
@@ -217,7 +319,12 @@ async fn a_country_has_its_borders_and_cities() {
     assert_eq!(colour(&drawn, frame.place((54.9, 15.5)), 2.0), LIGHT.water);
     assert!(pixels(&drawn).iter().filter(|p| **p == LIGHT.land).count() > 100_000);
     assert!(atlas
-        .draw(&Frame::around(&[POLAND], 100.0, 100.0, 0.0), &LIGHT, 0.0)
+        .draw(
+            &Frame::around(&[POLAND], 100.0, 100.0, 0.0),
+            &LIGHT,
+            0.0,
+            "en"
+        )
         .await
         .is_none());
 }
@@ -241,7 +348,7 @@ async fn what_cannot_be_had_or_read_draws_nothing() {
         ],
     ] {
         assert!(atlas(answers, None)
-            .draw(&frame, &DARK, 1.0)
+            .draw(&frame, &DARK, 1.0, "en")
             .await
             .is_none());
     }
@@ -249,8 +356,8 @@ async fn what_cannot_be_had_or_read_draws_nothing() {
     for at in (0..plain.len()).step_by(211) {
         let mut damaged = plain.clone();
         damaged[at] ^= 0xa5;
-        let _ = crate::mvt::read(&damaged);
-        let _ = crate::mvt::read(&plain[..at]);
+        let _ = crate::mvt::read(&damaged, "en");
+        let _ = crate::mvt::read(&plain[..at], "en");
     }
     // A ring that claims more points than there are bytes.
     let feature = [0x18, 3, 0x22, 5, 0xfa, 0xff, 0xff, 0xff, 0x0f];
@@ -258,7 +365,7 @@ async fn what_cannot_be_had_or_read_draws_nothing() {
     layer.extend(feature);
     let mut tile = vec![0x1a, layer.len() as u8];
     tile.extend(layer);
-    assert!(crate::mvt::read(&tile).is_none());
+    assert!(crate::mvt::read(&tile, "en").is_none());
 }
 
 #[test]
@@ -296,7 +403,7 @@ async fn pictures() {
     let routes = RouteSource::new(&tokio::runtime::Handle::current());
     routes.set_app_proxy(None);
     let atlas = Atlas::new(routes, Some(out.join("tiles")));
-    let views: [(&str, &[(f64, f64)]); 4] = [
+    let views: [(&str, &[(f64, f64)]); 6] = [
         (
             "porto",
             &[
@@ -317,6 +424,8 @@ async fn pictures() {
                 (50.0647, 19.9450),
             ],
         ),
+        ("porto-near", &[(41.1458, -8.6139)]),
+        ("kyoto", &[(35.0036, 135.7785), (34.9948, 135.7850)]),
         ("warsaw-porto", &[(52.2297, 21.0122), (41.1496, -8.6110)]),
         (
             "poland",
@@ -331,7 +440,7 @@ async fn pictures() {
     for (name, places) in views {
         let frame = Frame::around(places, 520.0, 400.0, 44.0);
         let started = std::time::Instant::now();
-        let first = atlas.draw(&frame, &DARK, 2.0).await;
+        let first = atlas.draw(&frame, &DARK, 2.0, "en").await;
         let fetched = started.elapsed();
         assert!(first.is_some(), "{name}");
         for (look, inks, dot) in [
@@ -339,7 +448,7 @@ async fn pictures() {
             ("light", LIGHT, [36, 36, 36]),
         ] {
             let started = std::time::Instant::now();
-            let drawn = atlas.draw(&frame, &inks, 2.0).await.unwrap();
+            let drawn = atlas.draw(&frame, &inks, 2.0, "en").await.unwrap();
             println!(
                 "{name} {look}: zoom {:.1}, {} tiles, first {fetched:?}, kept {:?}",
                 frame.zoom(),
@@ -348,8 +457,8 @@ async fn pictures() {
             );
             for name in &drawn.names {
                 println!(
-                    "    {:?} {:.0},{:.0} {}",
-                    name.kind, name.at.0, name.at.1, name.text
+                    "    {:?} {:.0},{:.0} {:.0} {}",
+                    name.kind, name.at.0, name.at.1, name.angle, name.text
                 );
             }
             let size = tiny_skia::IntSize::from_wh(drawn.wide, drawn.high).unwrap();
@@ -363,6 +472,32 @@ async fn pictures() {
                     &dot,
                     &paint,
                     tiny_skia::FillRule::Winding,
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
+            // Where a name would be written: its line, or its spot.
+            let mut pen = tiny_skia::Paint::default();
+            pen.set_color_rgba8(235, 120, 40, 255);
+            for name in &drawn.names {
+                let long = if name.kind == NameKind::Street {
+                    name.text.chars().count() as f32 * 6.5
+                } else {
+                    6.0
+                };
+                let (sin, cos) = name.angle.to_radians().sin_cos();
+                let (dx, dy) = (cos * long / 2.0, sin * long / 2.0);
+                let mut line = tiny_skia::PathBuilder::new();
+                line.move_to((name.at.0 - dx) * 2.0, (name.at.1 - dy) * 2.0);
+                line.line_to((name.at.0 + dx) * 2.0, (name.at.1 + dy) * 2.0);
+                let stroke = tiny_skia::Stroke {
+                    width: 3.0,
+                    ..tiny_skia::Stroke::default()
+                };
+                picture.stroke_path(
+                    &line.finish().unwrap(),
+                    &pen,
+                    &stroke,
                     tiny_skia::Transform::identity(),
                     None,
                 );
