@@ -7,6 +7,7 @@ mod browser;
 pub mod desk;
 mod guest;
 pub(crate) mod hands;
+pub(super) mod known;
 mod pages;
 mod real;
 mod reply;

@@ -767,6 +767,13 @@ impl w::Host for Host {
     fn uses_memory(&self) -> bool {
         self.runs.rules().memory()
     }
+    async fn know(&self, key: Key, wants: Vec<w::blocks::Want>) -> Vec<w::blocks::Got> {
+        let known = self.runs.search.known.as_ref();
+        match known.filter(|_| self.runs.check(key).is_ok()) {
+            Some(known) => super::known::ask(known, &wants).await,
+            None => vec![],
+        }
+    }
     fn uses_skill(&self, name: &str) -> bool {
         self.runs.rules().skill(name)
     }

@@ -732,7 +732,10 @@ impl Book {
                     .report(row.key.scope(), p::Drive::Report(row.key.run, state, line))
                     .await;
             }
-            let refresh = matches!(update, Update::Agent(Event::Part(..)) | Update::End(_));
+            let refresh = matches!(
+                update,
+                Update::Agent(Event::Part(..) | Event::Made) | Update::End(_)
+            );
             match update {
                 Update::Workflow(workflows::Progress::Waiting(q)) => {
                     let (target, preview) = match &q.step {
@@ -790,7 +793,7 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
-                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
+                    Ok(d) if d.answer.is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
                     Err(e) if !row.live => row.error = Some(e),
                     _ => {}

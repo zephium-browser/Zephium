@@ -961,6 +961,10 @@ impl MainThread {
         }
         self.core.runs(self.search.clone())
     }
+    /// Who draws maps for what stands on the canvas.
+    pub fn atlas(&self) -> Option<Arc<crate::maps::Atlas>> {
+        (!self.covered).then(|| self.search.atlas())?
+    }
     pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.core.search_pictures()
     }

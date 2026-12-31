@@ -675,6 +675,9 @@ pub struct Search {
     settings: crate::owner::Feed<crate::settings::Settings>,
     /// The profile's way to the network, its proxy included.
     pub(super) routes: RouteSource,
+    /// Open sources that know of a thing by its name, for no private window.
+    pub(super) known: Option<Arc<zephium_known::Known>>,
+    atlas: Option<Arc<zephium_atlas::Atlas>>,
 }
 
 impl Search {
@@ -704,8 +707,15 @@ impl Search {
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
+            known: runs::known::of(&profile.dir.path, routes.clone(), profile.private),
+            atlas: runs::known::atlas(&profile.dir.path, routes.clone(), profile.private),
             routes,
         }
+    }
+    /// Who draws maps. In a private window nobody is told which part of the
+    /// world is looked at.
+    pub fn atlas(&self) -> Option<Arc<zephium_atlas::Atlas>> {
+        self.atlas.clone()
     }
     /// Whose session its pages are read in.
     pub(super) fn partition(&self) -> Partition {
@@ -1345,13 +1355,24 @@ impl WorkspaceSearch {
 /// Reads public pages and pictures with no profile behind it, for a map that
 /// is shown without its window.
 pub async fn public_pictures() -> zephium_search::Pictures {
-    use zephium_public_fetch::PublicReader;
+    zephium_search::Pictures::new(&zephium_public_fetch::PublicReader::new(
+        Default::default(),
+        public_routes().await,
+    ))
+}
+
+/// Draws maps in the same way, and keeps their tiles in `folder`.
+pub async fn public_atlas(folder: PathBuf) -> zephium_atlas::Atlas {
+    zephium_atlas::Atlas::new(public_routes().await, Some(folder))
+}
+
+async fn public_routes() -> RouteSource {
     let routes = RouteSource::new(&tokio::runtime::Handle::current());
     routes.set_app_proxy(None);
     let mut ready = routes.changed();
     // Without a route yet, the first reads say so themselves.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
-    zephium_search::Pictures::new(&PublicReader::new(Default::default(), routes))
+    routes
 }
 
 #[cfg(test)]
