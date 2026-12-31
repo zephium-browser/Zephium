@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
-use zephium_core::work::model::WorkModelProvider;
+use zephium_core::work::model::{WorkModelProvider, WorkModelReasoning};
 use zephium_host::cards::outside::protocol::Provider;
 use zephium_host::settings::account::{self, Model, Reply, Request};
 use zephium_host::settings::provider::{Edit, OWN};
@@ -133,6 +133,19 @@ pub(in crate::shell) fn level(id: &str) -> (&'static str, &'static str) {
         "max" => ("As thorough as it can", "However long that takes"),
         _ => ("Balanced", "As long as the question needs"),
     }
+}
+
+/// How thorough one with these levels can be told to be, the quickest first.
+/// Without any it is chosen for each question.
+pub(in crate::shell) fn steps(levels: Option<&[WorkModelReasoning]>) -> Vec<&'static str> {
+    let Some(levels) = levels else {
+        return vec!["low", "auto", "high"];
+    };
+    let levels = levels.iter().map(|l| match account::level(*l) {
+        OWN_PACE => "auto",
+        level => level,
+    });
+    levels.collect()
 }
 
 /// So many models are listed before one asks for all of them.
@@ -526,17 +539,10 @@ impl Shell {
         self.give_over(Handed { to, words, this }, window, cx);
     }
 
-    /// How thorough the chosen one can be told to be, the quickest first.
     fn thinking_steps(&self) -> Vec<&'static str> {
-        if self.preference(P::AnswerModel).is_empty() {
-            return vec!["low", "auto", "high"];
-        }
+        let automatic = self.preference(P::AnswerModel).is_empty();
         let levels = self.chosen_model().map_or(&[][..], |m| &m.levels);
-        let levels = levels.iter().map(|l| match account::level(*l) {
-            OWN_PACE => "auto",
-            level => level,
-        });
-        levels.collect()
+        steps((!automatic).then_some(levels))
     }
 
     fn think(&mut self, step: usize, cx: &mut Context<Self>) {

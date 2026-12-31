@@ -136,16 +136,12 @@ impl Runs {
                 entry: row.entry.clone(),
                 client: Arc::new(provider::Thinking(
                     client,
-                    if role == WorkModelRole::Lead && !chosen.is_empty() {
-                        // As hard as it was asked to, or as it can.
-                        effort.and_then(|asked| {
-                            lead::models::efforts(row.upstream, &row.entry.model.model)
-                                .into_iter()
-                                .rfind(|can| *can as u8 <= asked as u8)
-                        })
-                    } else {
-                        None
-                    },
+                    // As hard as it was asked to, or as it can.
+                    effort.and_then(|asked| {
+                        lead::models::efforts(row.upstream, &row.entry.model.model)
+                            .into_iter()
+                            .rfind(|can| *can as u8 <= asked as u8)
+                    }),
                 )),
                 page: None,
             })
