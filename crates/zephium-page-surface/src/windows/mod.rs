@@ -38,6 +38,28 @@ pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
 pub(super) use pdf::PdfWatch;
 
+#[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+thread_local! {
+    static BOUNDS: Cell<u64> = const { Cell::new(0) };
+    static HIDDEN_BOUNDS: Cell<u64> = const { Cell::new(0) };
+    static SCALES: Cell<u64> = const { Cell::new(0) };
+    static CLIPS: Cell<u64> = const { Cell::new(0) };
+    static TRANSFORMS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+impl Surface {
+    pub fn take_placement_counts() -> [(&'static str, u64); 5] {
+        [
+            ("bounds", BOUNDS.take()),
+            ("hidden_bounds", HIDDEN_BOUNDS.take()),
+            ("scales", SCALES.take()),
+            ("clips", CLIPS.take()),
+            ("transforms", TRANSFORMS.take()),
+        ]
+    }
+}
+
 pub(super) struct Host {
     hwnd: HWND,
     focus: FocusHandle,
@@ -94,6 +116,7 @@ struct Target {
     device: IDCompositionDevice,
     child: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
+    applied_clip: Option<([f32; 4], [f32; 4])>,
     mask: Option<material::Mask>,
 }
 
@@ -124,12 +147,13 @@ impl Target {
                 device,
                 child,
                 clip,
+                applied_clip: None,
                 mask: None,
             })
         }
     }
 
-    fn place(&self, p: Placement, dpi: f64, old: Option<(Placement, f64)>) -> Result<()> {
+    fn place(&mut self, p: Placement, dpi: f64, old: Option<(Placement, f64)>) -> Result<()> {
         let Some(c) = p.visible() else {
             return Ok(());
         };
@@ -178,19 +202,14 @@ impl Target {
                     M32: ((p.bounds.y - c.y) * dpi) as f32,
                     ..Default::default()
                 })?;
+                #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+                TRANSFORMS.set(TRANSFORMS.get() + 1);
             }
-            if old.is_some_and(|(q, scale)| {
-                q.visible().is_some()
-                    && scale == dpi
-                    && q.stretch() == stretch
-                    && q.bounds == p.bounds
-                    && q.visible() == p.visible()
-                    && q.cut() == p.cut()
-                    && q.radius == p.radius
-                    && q.round == p.round
-            }) {
+            // Moving the portal often leaves its local clip unchanged.
+            if self.applied_clip == Some((sides, round)) {
                 return Ok(());
             }
+            self.applied_clip = None;
             self.clip.SetLeft2(sides[0])?;
             self.clip.SetTop2(sides[1])?;
             self.clip.SetRight2(sides[2])?;
@@ -203,6 +222,9 @@ impl Target {
             self.clip.SetBottomRightRadiusY2(round[2])?;
             self.clip.SetBottomLeftRadiusX2(round[3])?;
             self.clip.SetBottomLeftRadiusY2(round[3])?;
+            self.applied_clip = Some((sides, round));
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+            CLIPS.set(CLIPS.get() + 1);
         }
         Ok(())
     }
@@ -542,10 +564,22 @@ impl Page {
             unsafe {
                 if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
                     binding.controller.SetRasterizationScale(dpi * p.scale)?;
+                    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+                    SCALES.set(SCALES.get() + 1);
                 }
                 if old.is_none_or(|(q, scale)| bounds(q, scale) != rect) {
                     binding.controller.SetBounds(rect)?;
-                    binding.controller.NotifyParentWindowPositionChanged()?;
+                    // After attachment the window hook reports parent moves.
+                    if old.is_none() {
+                        binding.controller.NotifyParentWindowPositionChanged()?;
+                    }
+                    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+                    {
+                        BOUNDS.set(BOUNDS.get() + 1);
+                        if !self.showing() {
+                            HIDDEN_BOUNDS.set(HIDDEN_BOUNDS.get() + 1);
+                        }
+                    }
                 }
             }
             if old.is_none_or(|(q, scale)| q.visible() != p.visible() || scale != dpi) {
