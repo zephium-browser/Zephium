@@ -572,6 +572,10 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
+        let to = self.canvas.read(cx).heading().zoom() * factor;
+        if factor < 1. && to < self.least_read() && self.show_far(cx) {
+            return;
+        }
         self.canvas.update(cx, |c, cx| {
             // Pressed again on its way, it goes on from where that leads.
             let now = c.heading();

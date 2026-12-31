@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Task, Window};
 use zephium_canvas::model::rows::{lay, Distance, Laid, Row, Thing, Wants};
-use zephium_canvas::model::{Id, Point, Rect};
+use zephium_canvas::model::{Camera, Id, Point, Rect};
 
 use super::board::{PAGE, READ_WIDE};
 use super::{canvas_id, Shell};
@@ -29,6 +29,10 @@ pub(super) struct Rows {
     /// What was seen of the pages of older searches is on its way, or was
     /// looked for.
     pub seen: HashMap<CardId, Task<()>>,
+    /// How large the canvas was seen last, and from where one began to go
+    /// away from it.
+    pub zoom: f32,
+    pub began: Option<Camera>,
     returns: Returns,
 }
 
@@ -431,7 +435,6 @@ pub(super) mod tests {
     use crate::model::{Ask, Intent, Open, Origin};
     use crate::shell::bench::{run, Bench};
     use crate::shell::search::tests::{found, KETTLES};
-    use zephium_canvas::model::Camera;
 
     pub(in crate::shell) fn draw(b: &mut Bench) -> anyhow::Result<()> {
         b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
