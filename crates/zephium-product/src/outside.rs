@@ -1309,9 +1309,11 @@ impl Sessions {
                 .unwrap_or_default()
         });
         let provider = spec.provider.clone();
-        let goes_on = match &spec.launch {
-            agent::Launch::Continue(native) => Some(native.clone()),
-            _ => None,
+        // The talk goes on from one that was here before, or from a point of it.
+        let (goes_on, until) = match &spec.launch {
+            agent::Launch::Continue(native) => (Some(native.clone()), None),
+            agent::Launch::ForkAt { native, point } => (Some(native.clone()), Some(point.clone())),
+            _ => (None, None),
         };
         let folder = spec.folder.clone();
         let (
@@ -1363,7 +1365,11 @@ impl Sessions {
                             new.1.input.about.insert_str(0, &told);
                         }
                         let record = w.records.sessions.get_mut(&from.run);
-                        let points = record.map(|r| r.conversation.points.clone());
+                        let mut points = record.map(|r| r.conversation.points.clone());
+                        if let (Some(points), Some(until)) = (&mut points, &until) {
+                            let last = points.iter().position(|(_, point)| point == until);
+                            points.truncate(last.map_or(0, |last| last + 1));
+                        }
                         if let Some(record) = w.records.sessions.get_mut(&new.0.run) {
                             record.conversation.back = back;
                             record.conversation.points = points.unwrap_or_default();
@@ -1386,7 +1392,8 @@ impl Sessions {
                         std::mem::replace(&mut prior.copy_id, aside).ok_or(Error::Missing)?,
                         prior.copy.take().ok_or(Error::Missing)?,
                         prior.folder.clone(),
-                        prior.native.clone(),
+                        // From a point of it on it is another talk.
+                        prior.native.clone().filter(|_| until.is_none()),
                     ))
                 } else {
                     None

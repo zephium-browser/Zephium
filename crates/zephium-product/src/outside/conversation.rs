@@ -609,27 +609,33 @@ impl Sessions {
 
     /// How a new session begins from the talk of this one: from all of it, or
     /// as it was before the message that began `before`. The files are not
-    /// touched by it.
+    /// touched by it. One that goes on so in a copy of its own takes the copy
+    /// over, once this one has ended.
     pub async fn branch(
         &self,
         key: Session,
         before: Option<agent::TurnId>,
     ) -> Result<agent::Launch, Error> {
-        let id = self.id(key)?;
-        let can = self.live.get(&id).is_some_and(|live| {
-            matches!(&live.start, Some(SessionEvent::Started { capabilities, .. })
-                if if before.is_some() { capabilities.rewind } else { capabilities.fork })
-        });
-        if !can {
-            return Err(Error::Invalid);
-        }
+        let live = self.id(key).ok().and_then(|id| self.live.get(&id));
+        let can = match live.and_then(|live| live.start.as_ref()) {
+            Some(SessionEvent::Started { capabilities, .. }) => Some(match before {
+                Some(_) => capabilities.rewind,
+                None => capabilities.fork,
+            }),
+            _ => None,
+        };
         self.product
             .on_worker(move |w| {
                 w.session(key)?;
                 let record = w.records.sessions.get(&key.run).ok_or(Error::Missing)?;
+                // One that no longer runs was one of those that always can.
+                let known = !matches!(record.provider, agent::Provider::Acp { .. });
+                if !can.unwrap_or(known) {
+                    return Err(Error::Invalid);
+                }
                 let talk = &record.conversation;
-                // In a copy of its own the talk can't be taken elsewhere.
-                if talk.place == agent::Place::OwnCopy {
+                // Two would work over each other in one copy.
+                if talk.place == agent::Place::OwnCopy && before.is_none() {
                     return Err(Error::Invalid);
                 }
                 let native = talk.native.clone().ok_or(Error::Missing)?;
