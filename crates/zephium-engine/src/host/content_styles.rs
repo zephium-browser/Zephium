@@ -392,10 +392,13 @@ impl EngineHost {
         }
     }
 
-    /// Replaces the Ask panel style of one registrable site; empty removes it.
-    /// The CSS was validated and re-serialized by the page-assist core.
+    /// Replaces the look of one registrable site; empty removes it. The CSS is
+    /// ours or has passed the page-style validator.
     pub(crate) fn set_page_style(&mut self, profile: ProfileId, site: String, css: Arc<str>) {
-        if self.erasure_tombstones.contains(&profile) || site.is_empty() || css.len() > 16 * 1024 {
+        if self.erasure_tombstones.contains(&profile)
+            || site.is_empty()
+            || css.len() > zephium_core::ports::engine::MAX_PAGE_STYLE_BYTES
+        {
             return;
         }
         let styles = self.page_styles.entry(profile).or_default();

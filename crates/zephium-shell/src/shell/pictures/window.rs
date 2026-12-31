@@ -149,7 +149,8 @@ pub(super) fn tell(
     shots.bench.update(|s, w, cx| {
         step(s, w, cx);
         // What the store holds has come in between.
-        if s.workspace_names().count() > 1 {
+        let life = std::env::var("ZEPHIUM_LIFE").is_ok_and(|size| !size.is_empty());
+        if !life && s.workspace_names().count() > 1 {
             let here = s.workspace().map(|w| (w, "Headphones".into()));
             s.set_tasks(works(here), cx);
         }

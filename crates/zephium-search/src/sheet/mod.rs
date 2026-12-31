@@ -482,7 +482,15 @@ impl Sheet {
             Answer::Panel(panel) => panel.spot.as_ref(),
             _ => None,
         });
-        if !homeless || spot.is_some() {
+        // What an encyclopedia tells of has no home, unless somebody gave it
+        // one: a shop that took the name of a drink is not the drink.
+        let told = |answer: &Answer| matches!(answer, Answer::Panel(p) if p.text.is_some());
+        let is_common = sheet.panel == Some(PanelKind::Other)
+            && subject.answers().iter().any(told)
+            && sheet.home.is_none()
+            && spot.is_none()
+            && crate::catalog::exact(query).is_empty();
+        if (!homeless || spot.is_some()) && !is_common {
             sheet.lead_with_official(query, official, spot.is_some());
         }
         sheet.jumps.truncate(MOST_JUMPS);

@@ -44,7 +44,7 @@ fn says(item: &p::WorkItem) -> &'static str {
         At::Ready => "Ready to look at",
         At::Done => "Done",
         At::Stopped => "Stopped",
-        At::Failed => "Couldn’t finish it",
+        At::Failed => crate::shell::work::FAILED,
     }
 }
 

@@ -4,6 +4,8 @@
 //!
 //! `ASKED_OUT` is where that goes. `ASKED_WEB` keeps results and pages, so
 //! that a later round reads what an earlier one did, and as slowly.
+//! `ASKED_WORDS` is a file with questions of one's own, for work that comes to
+//! stand on the canvas: `[{"name", "words", "says", "then": [..]}]`.
 //! `ASKED_CASES` picks some by their number, `ASKED_LIMIT` is the most all of
 //! it may cost, in millionths of a dollar.
 use super::*;
@@ -67,15 +69,12 @@ struct Web {
     routes: zephium_public_fetch::RouteSource,
     plain: reqwest::Client,
     kept: PathBuf,
+    /// What open sources know, kept between rounds as in the app.
+    known: zephium_known::Known,
     #[cfg(target_os = "macos")]
     pages: Option<Arc<browser::Pages>>,
     #[cfg(target_os = "macos")]
     sites: real::Sites,
-}
-fn told(found: Found) -> Value {
-    let passages = found.passages.iter().map(|p| json!([p.heading, p.text]));
-    json!({"title": found.title, "dated": found.dated, "picture": found.picture,
-        "passages": passages.collect::<Vec<_>>()})
 }
 fn found(page: &Value) -> Result<Found> {
     let text = |v: &Value| v.as_str().map(str::to_owned);
@@ -98,8 +97,9 @@ impl Web {
         routes.set_app_proxy(None);
         Self {
             reader: zephium_public_fetch::PublicReader::new(Default::default(), routes.clone()),
-            routes,
+            routes: routes.clone(),
             plain: reqwest::Client::new(),
+            known: zephium_known::Known::new(routes.clone(), Some(kept.join("known"))),
             kept,
             #[cfg(target_os = "macos")]
             pages,
@@ -136,7 +136,7 @@ impl Web {
             };
             let address = url::Url::parse(url).unwrap();
             match real.read(key, &address, &admits).await {
-                Ok(found) => told(found),
+                Ok(found) => saved::told(&found),
                 Err(why) => {
                     println!("{url}: opened, {why:?}");
                     Value::Null
@@ -150,10 +150,7 @@ impl Web {
         Value::Null
     }
     fn file(&self, kind: &str, of: &str) -> PathBuf {
-        use sha2::Digest;
-        let name = sha2::Sha256::digest(of.as_bytes());
-        let name: String = name.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        self.kept.join(format!("{kind}-{name}.json"))
+        saved::file(&self.kept, kind, of)
     }
     async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
         let file = self.file(kind, of);
@@ -165,8 +162,7 @@ impl Web {
         }
         let began = Instant::now();
         let is = get.await;
-        let kept = json!({"of": of, "ms": began.elapsed().as_millis() as u64, "is": is});
-        std::fs::write(file, serde_json::to_vec_pretty(&kept).unwrap()).unwrap();
+        saved::keep(&self.kept, kind, of, began, is.clone());
         is
     }
     /// With `ASKED_KEPT` nothing is searched: what was found for the words most
@@ -185,10 +181,13 @@ impl Web {
             // What was found counts too: one asks for it in many words.
             let of = words(kept["of"].as_str()?);
             let is = words(&kept["is"].to_string());
-            let both = 2 * of.intersection(&asked).count() + is.intersection(&asked).count();
-            Some((both, kept))
+            let (of, is) = (
+                of.intersection(&asked).count(),
+                is.intersection(&asked).count(),
+            );
+            // Of something else altogether nothing was found.
+            (2 * of.max(is) >= asked.len()).then_some((2 * of + is, kept))
         });
-        // Of something else altogether nothing was found.
         let best = kept.max_by_key(|(like, _)| *like);
         let Some((3.., best)) = best else {
             println!("{query}: nothing like it");
@@ -247,7 +246,7 @@ impl Web {
                 return Value::Null;
             }
             let found = super::super::pages::found(page);
-            let mut page = told(found);
+            let mut page = saved::told(&found);
             page["opens"] = true.into();
             page
         })
@@ -328,6 +327,9 @@ impl w::Host for Asked {
     async fn perform(&self, _: Key, _: w::Job, _: watch::Receiver<bool>) -> Result<String> {
         Err(Error::Invalid)
     }
+    async fn know(&self, _: Key, wants: Vec<w::blocks::Want>) -> Vec<w::blocks::Got> {
+        super::super::known::ask(&self.1.known, None, &wants).await
+    }
     fn reads_results(&self) -> bool {
         true
     }
@@ -370,7 +372,21 @@ impl WorkModelClient for Meter {
                 return Err(WorkModelError::OverBudget);
             }
             let at = self.began.elapsed().as_millis() as u64;
-            let reply = of.client.call(request, events).await;
+            let heard = Mutex::new(vec![]);
+            let hear = |event: WorkModelEvent| {
+                let at = self.began.elapsed().as_millis() as u64;
+                let is = match &event {
+                    WorkModelEvent::ToolCall(call) => call.name.clone(),
+                    _ => "words".into(),
+                };
+                let mut heard = heard.lock().unwrap();
+                if heard.len() < 24 {
+                    heard.push(json!([is, at]));
+                }
+                drop(heard);
+                events(event)
+            };
+            let reply = of.client.call(request, &hear).await;
             let price = of.entry.price.as_ref().unwrap();
             let (cost, said) = match &reply {
                 Ok(r) => {
@@ -400,6 +416,7 @@ impl WorkModelClient for Meter {
             self.calls.lock().unwrap().push(json!({
                 "from": at, "to": self.began.elapsed().as_millis() as u64,
                 "stronger": page.is_some(), "cost": cost, "is": said,
+                "heard": heard.into_inner().unwrap(), "wire": format!("{:?}", of.entry.model.wire),
             }));
             reply
         })
@@ -430,7 +447,9 @@ async fn live() -> LeadModel {
     };
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
     let page = resolve(WorkModelRole::Page, defaults.page);
-    if page.entry.id != lead.entry.id {
+    // The quick one for everything, to see what the other is worth.
+    let quick = std::env::var_os("ASKED_QUICK").is_some();
+    if page.entry.id != lead.entry.id && !quick {
         lead.page = Some(Arc::new(page));
     }
     lead
@@ -635,6 +654,7 @@ fn keep(out: &std::path::Path, words: &str, says: &str, asks: Option<&w::Asks>, 
     let blocks = serde_json::to_string(doc.answer.blocks()).unwrap();
     write("answer.json", blocks);
     write("pages.json", serde_json::to_string(&doc.sources).unwrap());
+    write("made.json", saved::drawn(doc).to_string());
 }
 
 /// Somebody at their canvas, and what they ask there.
@@ -669,8 +689,16 @@ impl Person {
     {
         let profile = Profile::prepare(dir).await.unwrap();
         let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        // A workspace of its own that has no name yet, as in a window where
+        // somebody just asks.
+        let mut scope = link.advance().canvas.scope;
+        let product = profile.product();
+        let base = product.snapshot(scope).await.unwrap().revision;
+        let made = p::Intent::CreateWorkspace(String::new());
+        let made = product.submit(scope, base, made).await.unwrap();
+        scope.workspace = made.workspace;
         Self {
-            scope: link.advance().canvas.scope,
+            scope,
             host: Arc::new(Asked(profile.product(), web, Arc::default())),
             lead: lead.clone(),
             profile,
@@ -680,6 +708,16 @@ impl Person {
     }
 
     async fn asks(&self, ask: Ask, out: PathBuf) {
+        self.asks_after(ask, None, out).await;
+    }
+
+    /// Asks it about what stands there already, and says what came of it.
+    async fn asks_after(
+        &self,
+        ask: Ask,
+        before_it: Option<Selection>,
+        out: PathBuf,
+    ) -> Option<Selection> {
         let Ask { words, says, .. } = ask;
         let scope = self.scope;
         let began = Instant::now();
@@ -700,9 +738,12 @@ impl Person {
         };
         let service = self.profile.product().runs(self.host.clone());
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.into(),
             typed: false,
-            selected: vec![],
+            selected: before_it.into_iter().collect(),
             beside: false,
             workspace: false,
             workflows: vec![],
@@ -757,6 +798,7 @@ impl Person {
                 *before = now;
                 changes
             };
+        let mut stages = vec![];
         let ended = loop {
             let state = run.status_now();
             let ms = began.elapsed().as_millis() as u64;
@@ -764,7 +806,12 @@ impl Person {
                 asked = Some(ms);
                 story.push(format!("{ms} THEY SAY: {says}"));
                 drop(run);
-                run = service.reply(key, says.into()).await.unwrap();
+                let to = service.talk(key).await.unwrap().asks;
+                let says = says.into();
+                run = service
+                    .reply(key, w::Reply { words: says, to })
+                    .await
+                    .unwrap();
                 self.host.2.begins(key, words, run.control());
                 before.remove("9 asks");
                 continue;
@@ -785,7 +832,16 @@ impl Person {
                     "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>()}));
                 story.push(format!("{ms} THEY CHANGE: {change}"));
                 drop(run);
-                run = service.reply(key, change).await.unwrap();
+                run = service
+                    .reply(
+                        key,
+                        w::Reply {
+                            words: change,
+                            to: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
                 self.host.2.begins(key, words, run.control());
                 continue;
             }
@@ -802,11 +858,24 @@ impl Person {
                         story.push(format!("{ms} ({})", step.words()));
                     }
                 }
-                let part = matches!(event, Event::Part(..));
+                let part = matches!(event, Event::Part(..) | Event::Made);
+                let made = matches!(event, Event::Made);
                 row.fold(Update::Agent(event));
                 if let Some(id) = row.answer.filter(|_| part) {
                     let doc = service.document(scope, id).await.unwrap();
-                    row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+                    if made {
+                        let ms = began.elapsed().as_millis();
+                        let ids: Vec<_> = doc.answer.made().iter().map(|m| &*m.id).collect();
+                        let (known, all) = (doc.answer.got().len(), ids.join(" "));
+                        let planned: Vec<_> = doc.answer.planned().iter().map(|p| &*p.id).collect();
+                        let still = planned.join(" ");
+                        story.push(format!(
+                            "{ms} BLOCKS {all}, {known} known of, to come: {still}"
+                        ));
+                        stages.push(json!({"ms": ms as u64, "made": doc.answer.made(),
+                            "got": doc.answer.got(), "planned": doc.answer.planned()}));
+                    }
+                    row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
                 }
                 look(&row, &mut story, &mut before);
             }
@@ -820,7 +889,9 @@ impl Person {
         if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
             let doc = service.document(scope, id).await.unwrap();
             keep(&out, words, says, row.asks.as_ref(), &doc);
-            row.document = (!doc.answer.blocks().is_empty()).then(|| Arc::new(doc));
+            let stages = serde_json::to_vec(&stages).unwrap();
+            std::fs::write(out.join("stages.json"), stages).unwrap();
+            row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
         }
         look(&row, &mut story, &mut before);
         let searches = |a: &&Activity| matches!(a, Activity::Search(_));
@@ -836,6 +907,14 @@ impl Person {
         });
         let file = out.with_extension("json");
         std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+        let (said, _) = run.answer_card()?;
+        let there = self.profile.product().snapshot(scope).await.ok()?.canvas?;
+        let said = there.cards.iter().find(|c| c.id == said)?;
+        Some(Selection {
+            card: said.id,
+            changed: said.changed,
+            quote: None,
+        })
     }
 
     async fn leaves(self) {
@@ -850,6 +929,46 @@ fn twelve_everyday_questions() {
     browser::alone("questions");
     #[cfg(not(target_os = "macos"))]
     questions();
+}
+
+/// Work of one's own from the file `ASKED_WORDS`, and what they say to it once
+/// it stands there. Pages are read without a browser.
+#[test]
+#[ignore = "asks the live model of a local service, and the open web"]
+fn work_on_the_canvas() {
+    let of = |v: &Value| -> &'static str { v.as_str().unwrap_or_default().to_owned().leak() };
+    let words = std::fs::read(std::env::var("ASKED_WORDS").unwrap()).unwrap();
+    let words: Vec<Value> = serde_json::from_slice(&words).unwrap();
+    without_a_browser(|web, out, cases| async move {
+        let lead = live().await;
+        let work = words.iter().enumerate().map(|(i, one)| {
+            let (lead, web, out, cases) = (&lead, web.clone(), &out, &cases);
+            async move {
+                if !cases.is_empty() && !cases.contains(&(i + 1)) {
+                    return;
+                }
+                let person = Person::new(lead, web).await;
+                let name = of(&one["name"]);
+                let mut said = None;
+                let first = std::iter::once(&one["words"]);
+                let then = one["then"].as_array().into_iter().flatten();
+                for (n, words) in first.chain(then).enumerate() {
+                    let ask = Ask {
+                        words: of(words),
+                        says: of(&one["says"]),
+                        ..Ask::default()
+                    };
+                    let out = match n {
+                        0 => out.join(name),
+                        n => out.join(format!("{name}-then-{n}")),
+                    };
+                    said = person.asks_after(ask, said, out).await;
+                }
+                person.leaves().await;
+            }
+        });
+        futures_util::future::join_all(work).await;
+    });
 }
 
 /// A trip is drawn on the canvas. Meanwhile they ask something else in the
@@ -908,6 +1027,32 @@ fn with<F>(it: impl FnOnce(Arc<Web>, PathBuf, Vec<usize>) -> F + Send + 'static)
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let (runtime, out, kept, cases) = home();
+    #[cfg(target_os = "macos")]
+    browser::with(&runtime, |pages| async move {
+        it(Arc::new(Web::new(kept, Some(pages))), out, cases).await
+    });
+    #[cfg(not(target_os = "macos"))]
+    runtime.block_on(async { it(Arc::new(Web::new(kept)), out, cases).await });
+    eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
+}
+
+fn without_a_browser<F>(it: impl FnOnce(Arc<Web>, PathBuf, Vec<usize>) -> F)
+where
+    F: Future<Output = ()>,
+{
+    let (runtime, out, kept, cases) = home();
+    runtime.block_on(async {
+        #[cfg(target_os = "macos")]
+        let web = Web::new(kept, None);
+        #[cfg(not(target_os = "macos"))]
+        let web = Web::new(kept);
+        it(Arc::new(web), out, cases).await
+    });
+    eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
+}
+
+fn home() -> (tokio::runtime::Runtime, PathBuf, PathBuf, Vec<usize>) {
     at_home();
     let folder = |name: &str| {
         let folder = PathBuf::from(std::env::var(name).unwrap());
@@ -916,18 +1061,12 @@ where
     };
     let (out, kept) = (folder("ASKED_OUT"), folder("ASKED_WEB"));
     let cases = std::env::var("ASKED_CASES").unwrap_or_default();
-    let cases: Vec<usize> = cases.split(',').filter_map(|n| n.parse().ok()).collect();
+    let cases = cases.split(',').filter_map(|n| n.parse().ok()).collect();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
-    #[cfg(target_os = "macos")]
-    browser::with(&runtime, |pages| async move {
-        it(Arc::new(Web::new(kept, Some(pages))), out, cases).await
-    });
-    #[cfg(not(target_os = "macos"))]
-    runtime.block_on(async { it(Arc::new(Web::new(kept)), out, cases).await });
-    eprintln!("Spent {} millionths", SPENT.load(Ordering::Relaxed));
+    (runtime, out, kept, cases)
 }
 
 /// Somebody in Poland whose computer speaks English.

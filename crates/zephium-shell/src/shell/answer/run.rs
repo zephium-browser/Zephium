@@ -68,6 +68,23 @@ pub enum RunIntent {
     Dismiss(u64),
 }
 
+impl RunIntent {
+    /// The same, said to the run with this number.
+    pub(in crate::shell) fn of(self, run: u64) -> Self {
+        match self {
+            Self::Say { text, .. } => Self::Say { run, text },
+            Self::Stop(_) => Self::Stop(run),
+            Self::Cancel(_) => Self::Cancel(run),
+            Self::Continue(_) => Self::Continue(run),
+            Self::TryAgain(_) => Self::TryAgain(run),
+            Self::Dismiss(_) => Self::Dismiss(run),
+            Self::Open(card) => Self::Open(card),
+            Self::Result => Self::Result,
+            Self::SetUp => Self::SetUp,
+        }
+    }
+}
+
 pub struct Running {
     pub(in crate::shell) view: RunView,
     pub(in crate::shell) say: Entity<InputState>,
@@ -83,6 +100,9 @@ impl EventEmitter<AnswerIntent> for Shell {}
 /// So much of what is left over stands above, and over what is long.
 const ABOVE: f32 = 0.4;
 const OPEN: f32 = 40.;
+/// An answer stands no smaller than this, or it could not be read.
+pub(in crate::shell) const READS: f32 = 0.68;
+
 impl Shell {
     pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
         let mut r = self.answer_layer.read(cx).paper()?;
@@ -112,7 +132,7 @@ impl Shell {
         self.hear_run(run.as_ref(), cx);
         self.running = match (self.running.take(), run) {
             (_, None) => {
-                self.island.open = false;
+                self.capsule.open = false;
                 None
             }
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
@@ -162,7 +182,7 @@ impl Shell {
             .map(|c| (c.id, c.bounds.rect()))
             .collect();
         let held = self.answer_layer.read(cx).place();
-        self.island.result = view.as_ref().map(AnswerView::name);
+        self.capsule.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
             // It stands at the end of the way that leads to it.
             let at = self.answer_layer.read(cx).at_its_end(&v);
@@ -185,6 +205,7 @@ impl Shell {
         let empty = empty
             && self.place == crate::shell::Place::Canvas
             && !self.has_answers()
+            && self.session_layer.read(cx).is_empty()
             && self.answer_layer.read(cx).whole().is_none();
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
     }
@@ -255,8 +276,6 @@ impl Shell {
     pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        /// No smaller than this, or it could not be read.
-        const READS: f32 = 0.68;
         let (area, layer) = (self.area(), self.answer_layer.read(cx));
         let seen = area.free.size.x / READS;
         let whole = match layer.before_it() {

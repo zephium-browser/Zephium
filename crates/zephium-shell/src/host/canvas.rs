@@ -351,7 +351,19 @@ impl Shell {
             height,
             ..card.bounds
         };
-        let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.grow_card(id, bounds, window, cx);
+    }
+
+    /// It has this size from now on, wherever it stands.
+    pub(crate) fn grow_card(
+        &mut self,
+        id: CardId,
+        bounds: m::Bounds,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = self.store.state.canvas.clone();
+        let ticket = self.enqueue(m::Ask::Grow(id, (bounds.width, bounds.height)));
         self.store.grows.insert(id, ticket);
         self.store
             .placing

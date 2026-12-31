@@ -12,7 +12,7 @@ use cssparser::{serialize_identifier, serialize_string, ParseError, Parser, Pars
 /// Largest proposal accepted, in bytes.
 pub const MAX_INPUT_BYTES: usize = 24 * 1024;
 /// Largest stylesheet produced, in bytes.
-pub const MAX_OUTPUT_BYTES: usize = 20 * 1024;
+pub const MAX_OUTPUT_BYTES: usize = zephium_core::ports::engine::MAX_PAGE_STYLE_BYTES;
 /// Most style rules one style may hold.
 pub const MAX_RULES: usize = 200;
 /// Deepest nesting of blocks and functions.

@@ -122,6 +122,7 @@ impl Shell {
         self.answer_layer
             .update(cx, |l, cx| l.set_question(None, cx));
         self.set_run(None, window, cx);
+        self.leave_stands();
         self.leave_searches(cx);
         self.rows = Default::default();
         self.show_panel(None, cx);

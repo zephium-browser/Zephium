@@ -137,12 +137,13 @@ impl Sessions {
         spec: &mut agent::StartSpec,
         (guarded, chosen): (bool, bool),
     ) -> Result<(Session, Option<ResourceId>), Error> {
-        let agent::Launch::Continue(native) = &spec.launch else {
+        let (agent::Launch::Continue(native) | agent::Launch::ForkAt { native, .. }) = &spec.launch
+        else {
             return Err(Error::Invalid);
         };
         let (native, folder, provider) =
             (native.clone(), spec.folder.clone(), spec.provider.clone());
-        let (previous, id, original) = self
+        let (previous, id, original, asks) = self
             .product
             .on_worker(move |w| {
                 let record = w
@@ -173,12 +174,15 @@ impl Sessions {
                         .is_some()
                         .then(|| c.folder.clone().ok_or(Error::Missing))
                         .transpose()?,
+                    c.asks.is_some(),
                 ))
             })
             .await?;
         if self.id(previous).is_ok() {
             return Err(Error::Conflict);
         }
+        // It was told to ask, and nobody has said otherwise since.
+        let chosen = chosen || asks;
         // Nothing had been changed in it, so it was put away with the agent.
         // One in the same place takes its room: what was said belongs there.
         let Some(original) = original else {

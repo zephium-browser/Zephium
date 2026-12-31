@@ -61,6 +61,7 @@ fn done(action: Action) -> Option<&'static str> {
         Action::Search => "Searched for it.",
         Action::Open | Action::Result => "Opened.",
         Action::Close => "Closed.",
+        Action::Hide => "Out of your sight.",
         Action::Note => "Added as a note.",
         Action::Task => "Added to your tasks.",
         Action::Arrange => "Moved.",

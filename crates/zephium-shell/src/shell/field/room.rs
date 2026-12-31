@@ -116,16 +116,10 @@ fn domain(host: &str) -> Option<SharedString> {
     (own != host).then(|| own.to_owned().into())
 }
 
-/// The room at each side of who answers on a piece this wide, and whether
-/// their names have any.
-pub(super) fn beside_who(wide: Pixels, who: &[&'static str], cx: &gpui::App) -> (Pixels, bool) {
-    let across = who.iter().map(|&name| {
-        let words = Name::seen(&name.into(), text::label(), Pixels::MAX, cx).1;
-        words + size::segment_pad().1 * 2.
-    });
-    let across = across.fold(px(0.), |all, own| all + own);
-    let around = (size::field_piece().1 - size::control_m()) / 2.;
-    let left = wide - around * 2. - across;
+/// The room at each side of who answers on a piece this wide, where the two
+/// take `who`, and whether their names have any.
+pub(super) fn beside_who(wide: Pixels, who: Pixels) -> (Pixels, bool) {
+    let left = wide - who;
     ((left / 2. - space::s4()).max(px(0.)), left >= px(0.))
 }
 

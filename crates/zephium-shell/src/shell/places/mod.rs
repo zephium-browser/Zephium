@@ -106,7 +106,7 @@ pub(crate) fn week_start() -> u8 {
 pub mod words;
 
 pub use needs::Suggestion;
-pub(super) use needs::{Act, DayNeed, Need};
+pub(super) use needs::{named, Act, DayNeed, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
@@ -245,6 +245,8 @@ pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
+    /// Runs that were just answered, until they heard it.
+    replying: std::collections::HashSet<ResourceId>,
     trail: Vec<Panel>,
     /// Where each place in the middle was left, on the way back to it.
     left: HashMap<Panel, Hand>,
@@ -343,6 +345,11 @@ impl gpui::EventEmitter<PlaceIntent> for Shell {}
 
 impl Shell {
     pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
+        // One that was begun again may fail again, which is news.
+        let again = tasks.tasks.iter().filter(|t| t.state == TaskState::Running);
+        for task in again {
+            self.places.passed.remove(&task.id);
+        }
         self.places.tasks = tasks;
         self.refresh_calendar_cards();
         cx.notify();
@@ -682,9 +689,9 @@ impl Shell {
 
     /// What is said now is written down.
     fn hears(&self) -> bool {
-        use super::island::Voice;
+        use super::capsule::Voice;
         matches!(
-            self.island.voice,
+            self.capsule.voice,
             Some(Voice::Listening(_) | Voice::Finishing)
         )
     }

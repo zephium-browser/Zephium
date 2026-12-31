@@ -55,6 +55,9 @@ pub struct Request {
     /// A one-time choice. Never accepted from storage or sent over the wire.
     #[serde(skip)]
     pub depth: Depth,
+    /// How many of the first pages it goes on after. Only an engine is asked so.
+    #[serde(skip)]
+    pub after: u16,
     pub query: String,
     pub mode: Mode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

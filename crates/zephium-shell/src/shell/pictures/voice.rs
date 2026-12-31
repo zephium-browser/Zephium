@@ -20,6 +20,20 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// As a sentence sounds: words, and a breath between them.
+pub(super) fn sounds(own: bool) -> impl Iterator<Item = Event> {
+    (0..90).map(move |n: i32| {
+        let word = (n % 11) as f32 / 11.;
+        let breath = n % 31 > 24;
+        let loud = (word * 3.1).sin() * (0.55 + 0.45 * ((n * 7) as f32).sin().abs());
+        let loud = [if breath { 0. } else { loud }; 5];
+        match own {
+            true => Event::Listening(loud),
+            false => Event::Sounding(loud),
+        }
+    })
+}
+
 /// The same in the chat: how it sounds in the field, what is heard under it.
 pub(super) fn heard(shots: &mut Shots) -> anyhow::Result<()> {
     use super::chat::{ago, looks, said, say, FLIGHTS};
@@ -34,19 +48,6 @@ pub(super) fn heard(shots: &mut Shots) -> anyhow::Result<()> {
         let asked = "Which of these three is best for long flights?";
         say(s, ago(0, 1), asked, said(FLIGHTS), cx)
     })?;
-    // As a sentence sounds: words, and a breath between them.
-    let sounds = |own: bool| {
-        (0..90).map(move |n: i32| {
-            let word = (n % 11) as f32 / 11.;
-            let breath = n % 31 > 24;
-            let loud = (word * 3.1).sin() * (0.55 + 0.45 * ((n * 7) as f32).sin().abs());
-            let loud = [if breath { 0. } else { loud }; 5];
-            match own {
-                true => Event::Listening(loud),
-                false => Event::Sounding(loud),
-            }
-        })
-    };
     let _events = unanswered(shots.bench)?;
     for (name, events) in moments() {
         let ended = name > "11-z";

@@ -278,6 +278,7 @@ impl Run {
         AnswerView {
             said: None,
             stands: None,
+            made: None,
             road: None,
             card: 2.into(),
             asked: self.asked.clone().into(),

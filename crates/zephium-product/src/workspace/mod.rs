@@ -1,6 +1,7 @@
 //! The Work lead on a product canvas. One owner drives each Run on Tokio and
 //! delivers its ordered updates. Only a trusted, scope-checked host calls here.
 mod answer;
+pub mod blocks;
 mod call;
 mod comparison;
 mod evidence;
@@ -10,6 +11,7 @@ mod model;
 mod money;
 mod road;
 mod run;
+pub(crate) use run::guest;
 #[cfg(test)]
 mod shared;
 mod skills;
@@ -21,7 +23,7 @@ pub(crate) use money::prices;
 pub use money::{currency, regional, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
-    asks, Command, Commands, Control, Document, Listing, Run, RunService, Said, ATTACHED_PAGE,
+    asked, Command, Commands, Control, Document, Listing, Run, RunService, Said, ATTACHED_PAGE,
     MOST_WORDS,
 };
 use serde::{Deserialize, Serialize};
@@ -56,6 +58,64 @@ pub enum Error {
     Unknown,
     Model(WorkModelError),
 }
+/// Why a run stopped by itself, kept so that it says the same after a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Broke {
+    Network,
+    SignIn,
+    Busy,
+    Limits,
+    Unusable,
+    TooLong,
+    Full,
+    Gone,
+}
+
+impl Broke {
+    fn of(error: &Error) -> Self {
+        use WorkModelError as M;
+        match error {
+            Error::Model(M::Network) => Self::Network,
+            Error::Model(M::Unauthorized | M::MissingKey) => Self::SignIn,
+            Error::Model(M::RateLimited { .. } | M::Overloaded) => Self::Busy,
+            Error::Model(M::OverBudget | M::PlanLimit | M::Hosted { .. }) => Self::Limits,
+            Error::Model(M::ContextTooLong) => Self::TooLong,
+            Error::Model(_) => Self::Unusable,
+            Error::Capacity => Self::Full,
+            _ => Self::Gone,
+        }
+    }
+
+    pub fn error(self) -> Error {
+        use WorkModelError as M;
+        match self {
+            Self::Network => Error::Model(M::Network),
+            Self::SignIn => Error::Model(M::Unauthorized),
+            Self::Busy => Error::Model(M::Overloaded),
+            Self::Limits => Error::Model(M::OverBudget),
+            Self::Unusable => Error::Model(M::Protocol),
+            Self::TooLong => Error::Model(M::ContextTooLong),
+            Self::Full => Error::Capacity,
+            Self::Gone => Error::Unavailable,
+        }
+    }
+
+    /// One line on it, for a list of what is at work.
+    pub fn told(self) -> &'static str {
+        match self {
+            Self::Network => "The connection was lost",
+            Self::SignIn => "Sign in to continue",
+            Self::Busy => "The service was busy",
+            Self::Limits => "The limit of the account was reached",
+            Self::Unusable => "The service gave no usable answer",
+            Self::TooLong => "Too long to read at once",
+            Self::Full => "It reached its limit",
+            Self::Gone => "It stopped before it was finished",
+        }
+    }
+}
+
 impl From<crate::Error> for Error {
     fn from(e: crate::Error) -> Self {
         use crate::Error as E;
@@ -128,6 +188,16 @@ pub struct Selection {
     pub quote: Option<String>,
 }
 
+/// A piece of a page, as the page itself gave it. Both are page data: neither
+/// is ever read as something the person said.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picked {
+    pub selector: String,
+    /// Its visible words.
+    pub words: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -136,6 +206,15 @@ pub struct Request {
     /// spoken, offered by an answer, scheduled or sent by a program was not.
     #[serde(default)]
     pub typed: bool,
+    /// The person said these words aloud themselves, for this request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken: bool,
+    /// The person said in the interface that this is to be done on the page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub does: bool,
+    /// The piece of the page in front that they pointed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<Picked>,
     pub selected: Vec<Selection>,
     /// The first card is the live page. Read it and the cards named with it before answering.
     #[serde(default)]
@@ -324,6 +403,36 @@ pub trait Host: Send + Sync {
     fn enters(&self, _site: &str) -> bool {
         false
     }
+    /// How the page in front of them is laid out: its pieces by selector,
+    /// with their colours and sizes.
+    fn page_design(&self, _key: Key, _card: CardId) -> impl Future<Output = Result<String>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Puts a look on the site in front. A look that is refused comes back as
+    /// a receipt that says why in words.
+    fn restyle(
+        &self,
+        _key: Key,
+        _card: CardId,
+        _name: String,
+        _css: String,
+    ) -> impl Future<Output = Result<hands::Receipt>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Marks quotes of the page in front; answers those found, from 1.
+    fn mark_quotes(
+        &self,
+        _key: Key,
+        _card: CardId,
+        _quotes: Vec<String>,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Puts their own words into an action that types or chooses. The effect
+    /// and what they are asked may change with it.
+    fn bind_theirs(&self, _action: &mut Action, _value: String) -> Result<()> {
+        Err(Error::Invalid)
+    }
     /// Profile rules can only strengthen the product's decision.
     fn restrict(
         &self,
@@ -344,6 +453,16 @@ pub trait Host: Send + Sync {
         job: Job,
         cancel: watch::Receiver<bool>,
     ) -> impl Future<Output = Result<String>> + Send;
+    /// What is openly known of these, in their order: a thing by its name, the
+    /// weather of a place. Nothing but the names leaves the browser, and none
+    /// does from a private window.
+    fn know(
+        &self,
+        _key: Key,
+        _wants: Vec<blocks::Want>,
+    ) -> impl Future<Output = Vec<blocks::Got>> + Send {
+        async { vec![] }
+    }
     /// Whether results of the run's own searches can be read without
     /// opening them.
     fn reads_results(&self) -> bool {
@@ -463,6 +582,11 @@ impl Source {
     /// Whether the page names a picture of its own.
     fn pictured(&self) -> bool {
         self.picture.is_some()
+    }
+
+    /// The picture the page names for itself.
+    pub fn picture(&self) -> Option<&str> {
+        self.picture.as_deref()
     }
 
     pub fn summary(&self) -> String {
@@ -640,6 +764,15 @@ impl Asks {
     }
 }
 
+/// What they say to a run that waits or is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub words: String,
+    /// The question they saw, where it waited with one. Nothing else hears
+    /// these words.
+    pub to: Option<Asks>,
+}
+
 /// What was said between them and it so far.
 pub struct Talk {
     pub words: String,
@@ -652,6 +785,8 @@ pub struct Talk {
     pub did: Vec<hands::Receipt>,
     /// The answer as it was written.
     pub page: String,
+    /// Why it stopped by itself, if it did.
+    pub broke: Option<Broke>,
 }
 
 pub enum Event {
@@ -673,6 +808,8 @@ pub enum Event {
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
     Part(Block, Output),
+    /// Something of what stands on the canvas is new or was found out.
+    Made,
     Learned(Learned),
     Permission(Permission),
     Step(Activity),
@@ -687,6 +824,9 @@ impl LeadModel {
             words.clone(),
         )])];
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words,
             selected: vec![],
             beside: false,
@@ -704,10 +844,13 @@ impl LeadModel {
             results: false,
             unnamed: false,
             memories: false,
+            own_skills: false,
             others: false,
             acts: false,
             last: true,
             stronger: false,
+            from_itself: false,
+            says: false,
         };
         let (lead, request) = model::turn(self, messages, &offered, &request);
         let mut turn = model::start(&lead, request, || {});

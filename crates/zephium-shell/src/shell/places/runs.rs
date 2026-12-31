@@ -118,7 +118,7 @@ impl Shell {
                 let wide = (wide - gap * (most - 1.)) / most;
                 let cards: Vec<_> = tasks
                     .iter()
-                    .map(|task| self.run_card(task, wide, window, cx))
+                    .map(|task| self.work_card(task, wide, window, cx))
                     .collect();
                 let row = div().flex().gap(gap).pb(space::s12());
                 row.children(cards).into_any_element()
@@ -134,7 +134,7 @@ impl Shell {
     }
 
     /// What goes on: who does it, what it is, and what is asked or done now.
-    fn run_card(
+    fn work_card(
         &mut self,
         task: &TaskRow,
         wide: Pixels,

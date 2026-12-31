@@ -85,6 +85,9 @@ impl At {
     }
 }
 
+/// What is said of work that failed, wherever it is told.
+pub(super) const FAILED: &str = "Couldn’t finish it";
+
 /// One piece of work, as it stands now.
 #[derive(Clone, Debug)]
 pub(super) struct Job {
@@ -270,39 +273,6 @@ impl Shell {
         self.work.spans.iter().find(of).and_then(|s| self.job(s))
     }
 
-    /// Work that broke off is not over and not paused, whatever an answer
-    /// before it left behind: every place says that it failed, and why.
-    pub(super) fn tell_failed(&mut self) {
-        use super::places::TaskState as T;
-        let mut failed = Vec::new();
-        for task in &self.places.tasks.tasks {
-            if task.state == T::Running {
-                self.places.passed.remove(&task.id);
-            }
-            if !task.run || !matches!(task.state, T::Done | T::Paused) {
-                continue;
-            }
-            let run = self.store.state.runs.entries.get(&task.id);
-            let said = match run {
-                Some(run) if run.live => None,
-                Some(run) if run.error.is_some() => Some(super::connect::agent::said_of(run)),
-                _ => self
-                    .job_of(task.id)
-                    .filter(|job| job.at == At::Failed)
-                    .map(|job| job.line),
-            };
-            failed.extend(said.map(|said| (task.id, said)));
-        }
-        for (id, said) in failed {
-            let mut tasks = self.places.tasks.tasks.iter_mut();
-            if let Some(task) = tasks.find(|task| task.id == id) {
-                task.state = T::Failed;
-                task.detail = said;
-                task.fresh = false;
-            }
-        }
-    }
-
     /// Whether it goes on in a program of its own, where it is answered too.
     pub(super) fn runs_elsewhere(&self, run: ResourceId) -> bool {
         let mut spans = self.work.spans.iter();
@@ -345,11 +315,29 @@ impl Shell {
             id,
             title: span.title.clone().into(),
             doer: self.doer(&span.doer, id),
-            at: At::of(span.state),
+            at: match self.coder_asks(id) {
+                true => At::Asks,
+                false => At::of(span.state),
+            },
             line: span.line.clone().into(),
             from: Some(span.start_ms),
             to: span.end_ms,
             place,
+        })
+    }
+
+    /// Whether a coding agent waits for an answer. The window hears that from
+    /// it before the list of work does.
+    fn coder_asks(&self, run: ResourceId) -> bool {
+        let asks = Some(RunState::Waiting);
+        let mut rows = self
+            .working
+            .rows
+            .iter()
+            .filter(|(_, told)| told.run == asks);
+        rows.any(|(card, _)| {
+            let card = self.run_cards().get(card);
+            card.is_some_and(|c| c.kind == p::CardKind::AgentSession(run))
         })
     }
 
@@ -472,7 +460,6 @@ impl Shell {
                     p::WorkView::Time(page) => Some((day, page.rows)),
                     _ => None,
                 });
-                s.tell_failed();
                 cx.notify();
                 s.day_layer.update(cx, |_, cx| cx.notify());
             });

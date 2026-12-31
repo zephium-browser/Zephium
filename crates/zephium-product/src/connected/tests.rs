@@ -1,4 +1,4 @@
-use super::visit::{overlap, WORDS};
+use super::visit::overlap;
 use super::*;
 use crate::tests::setup;
 use catalog::Name;
@@ -34,6 +34,8 @@ struct Screen {
     /// Pages it said it reads as the person.
     as_them: AtomicUsize,
     ended: Mutex<Vec<TaskState>>,
+    /// How often it was asked what is known of something.
+    known: AtomicUsize,
 }
 impl Screen {
     fn say(&self, command: Command) {
@@ -106,6 +108,14 @@ impl Web for Screen {
                 passage(false, TRAP),
             ],
         })
+    }
+    async fn know(
+        &self,
+        _: Key,
+        wants: Vec<workspace::blocks::Want>,
+    ) -> Vec<workspace::blocks::Got> {
+        self.known.fetch_add(1, Ordering::Relaxed);
+        vec![workspace::blocks::Got::Nothing; wants.len()]
     }
     fn show(&self, _: Key, _: CardId) {}
     async fn read(&self, _: Key, _: &Card, mode: ReadMode) -> workspace::Result<Reading> {
@@ -586,6 +596,7 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
                 vec![],
                 zephium_agents::Provider::Codex,
                 None,
+                None,
             )
         })
         .await
@@ -654,50 +665,80 @@ async fn hostile_words_are_never_commands_or_rows() {
 }
 
 #[tokio::test]
-async fn answer_uses_only_pages_this_program_read_and_survives_the_visit() {
-    use workspace::Checkpoints;
+async fn parts_rest_on_pages_this_program_read_and_change_by_their_ids() {
+    use workspace::{blocks::What, Checkpoints};
     let f = Fixture::new().await;
     let c = f.program("Writer", f.grant(true), None).await;
     call(&c, Name::Open, json!({"what":"shop1.example/lamp"})).await;
-    let cards = call(&c, Name::Look, json!({})).await;
-    let page = named(&cards, "page");
+    let page = named(&call(&c, Name::Look, json!({})).await, "page");
     let key = f.control.visits.live()[0].key();
-    let put = json!({"text":"# Lamp\n\n![Desk lamp](1)\n\n| Lamp | Price |\n|---|---|\n| Desk lamp [1] | $40 [1] |","pages":[page]});
+    let compare = |b: &str| {
+        json!({"part":"compare","id":"lamps","title":"The two lamps","take":"least Price",
+            "items":[{"name":"Desk lamp","page":1,"price":"$40","facts":{"Drawn":"8 W"}},
+                {"name":"Wall lamp","page":1,"price":b,"facts":{"Drawn":"11 W"}}],
+            "by":[{"name":"Price","better":"less"},{"name":"Drawn","better":"less"}]})
+    };
+    let show = json!({"parts":[compare("$55")],"words":"# The desk lamp costs $40 [1]\n\nIt draws 99 W.",
+        "own":"desk lamp: 8 W","pages":[page]});
+    // Only a page this program read itself.
     let other = f.program("Writer", f.grant(true), None).await;
-    assert!(other.call(Name::Put, put.clone()).await.is_err());
-    call(&c, Name::Put, put).await;
-    let bytes = f.product.load(key).await.unwrap();
-    let saved: Value = serde_json::from_slice(&bytes).unwrap();
-    use workspace::{Answer, Part, Section};
-    let answer: Answer = serde_json::from_value(saved["answer"].clone()).unwrap();
-    assert!(answer.blocks().iter().any(|b| matches!(&b.part,Part::Written{section:Section::Pictures{items}} if items.len()==1 && items[0].source==1)));
-    assert!(answer
-        .blocks()
-        .iter()
-        .any(|b| matches!(&b.part,Part::Written{section:Section::Grid{rows,..}} if rows.len()==1)));
-    let View::RunResult(result) = f
-        .product
-        .read(key.scope(), Query::RunResult(key.run))
-        .await
-        .unwrap()
-    else {
+    assert!(other.call(Name::Show, show.clone()).await.is_err());
+    let keep = async |answers: usize| {
+        let saved: Value = serde_json::from_slice(&f.product.load(key).await.unwrap()).unwrap();
+        let cards = call(&c, Name::Look, json!({})).await.items;
+        assert_eq!(cards.iter().filter(|i| i.kind == "answer").count(), answers);
+        let answer: workspace::Answer = serde_json::from_value(saved["answer"].clone()).unwrap();
+        (answer, saved["sources"].clone())
+    };
+    let told = call(&c, Name::Show, show).await.said.join("\n");
+    let (answer, sources) = keep(1).await;
+    let What::Compare(lamps) = &answer.made()[0].what else {
         panic!()
     };
-    assert_eq!(result.summary, "Read one page, left an answer");
-    assert_eq!(
-        saved["sources"][0]["picture"],
-        "https://shop1.example/lamp.jpg"
+    // The page says $40 and nobody $55. The check it ran says 8 W, not 11.
+    assert!(!lamps.items[0].price.is_empty() && lamps.items[1].price.is_empty());
+    assert!(told.contains("says $55, so it is left out"), "{told}");
+    assert!(
+        told.contains("says 11 W, so it is shown as a guess"),
+        "{told}"
     );
     assert!(
-        saved["answer"].to_string().contains("$40"),
-        "{}",
-        saved["answer"]
+        !told.contains("8 W,") && told.contains("99 is in your words"),
+        "{told}"
     );
-    assert!(call(&c, Name::Look, json!({}))
-        .await
-        .items
-        .iter()
-        .any(|item| item.kind == "answer"));
+    assert_eq!(sources[0]["picture"], "https://shop1.example/lamp.jpg");
+    assert!(sources[1]["page"].is_null());
+    assert_eq!(f.screen.known.load(Ordering::Relaxed), 1);
+
+    let parts = call(&c, Name::Look, json!({"at":"parts"})).await;
+    let read = parts.render(24 * 1024);
+    let asked = read.lines().any(|l| l.starts_with("letter: "));
+    assert!(
+        asked && !read.contains('…') && read.ends_with("}\n"),
+        "{read}"
+    );
+
+    // The same id changes the part, and the sentence stays.
+    let steps = json!({"part":"steps","id":"hang","of":"lamps","title":"Hanging it",
+        "steps":[{"does":"Drill two holes"},{"does":"Screw it on"}]});
+    call(&c, Name::Show, json!({"parts":[compare(""),steps]})).await;
+    let (answer, _) = keep(1).await;
+    assert_eq!(answer.made().len(), 2);
+    assert_eq!(answer.made()[1].of, "lamps");
+    let said = serde_json::to_string(answer.blocks()).unwrap();
+    assert!(said.contains("The desk lamp costs"), "{said}");
+    call(&c, Name::Show, json!({"away":["lamps"]})).await;
+    let (answer, _) = keep(1).await;
+    assert_eq!((answer.made().len(), &*answer.made()[0].of), (1, ""));
+    for wrong in [
+        json!({"away":["hang"]}),
+        json!({"parts":[{"part":"poster","id":"a"}]}),
+        json!({"parts":[{"part":"thing","id":"a","item":{"name":"Lamp","page":3}}],"pages":[page]}),
+        json!({"parts":[{"part":"thing","id":"a","item":{"name":"AKIAIOSFODNN7EXAMPLE"}}]}),
+    ] {
+        assert!(c.call(Name::Show, wrong).await.is_err());
+    }
+    assert_eq!(keep(1).await.0.made().len(), 1);
 }
 
 #[tokio::test]
@@ -1051,9 +1092,15 @@ async fn granted_workspace_replay() {
     }
 }
 
+/// Starts every coding agent that is installed here, on the person's own plan,
+/// and so only where `ZEPHIUM_REAL_AGENTS=1` asks for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "uses the person's installed agents and plan"]
 async fn installed_workspace_turns() {
+    if std::env::var_os("ZEPHIUM_REAL_AGENTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: ZEPHIUM_REAL_AGENTS=1 is not set");
+        return;
+    }
     use zephium_agents as a;
     let agents = a::installed(&a::NativeConfig::default());
     assert!(!agents.is_empty(), "No installed agents");
@@ -1226,7 +1273,14 @@ async fn workspace_turn(
     let peer = f
         .product
         .on_worker(move |w| {
-            w.open_session(s, "Review partner".into(), vec![], a::Provider::Codex, None)
+            w.open_session(
+                s,
+                "Review partner".into(),
+                vec![],
+                a::Provider::Codex,
+                None,
+                None,
+            )
         })
         .await
         .unwrap();
@@ -1262,6 +1316,7 @@ async fn workspace_turn(
                     change: true,
                     pages: false,
                     workflows: vec![],
+                    needed: true,
                 }),
             )
             .await
@@ -1587,8 +1642,8 @@ async fn what_a_program_says_it_does_is_one_piece_of_work() {
     let work = canvas.cards.iter().find(works).unwrap();
     assert_eq!(work.title, "Comparing the lamps");
     let page = canvas.cards.iter().find(|c| c.title.contains("shop1"));
-    assert!(page.unwrap().bounds.x >= work.bounds.x + WORDS);
-    let others = canvas.cards.iter().filter(|c| c.id != work.id);
+    assert!(!overlap(&page.unwrap().bounds, &work.bounds));
+    let others = canvas.cards.iter();
     for (a, b) in others
         .clone()
         .flat_map(|a| others.clone().map(move |b| (a, b)))

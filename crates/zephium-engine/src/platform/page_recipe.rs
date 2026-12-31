@@ -5,7 +5,9 @@
 //! serialised itself (a quote, the observed facts of marked passages, a pick
 //! number). Every answer is hostile and decoded under a fixed ceiling.
 
-use crate::page_reader::{PageOutline, PageOutlineKind, PageOutlineNode, PagePick, Rgb};
+use crate::page_reader::{
+    PageOutline, PageOutlineKind, PageOutlineNode, PagePick, PagePointed, PagePointedKind, Rgb,
+};
 
 /// Longest quote a mark looks for, in characters.
 pub(crate) const MAX_MARK_QUOTE_CHARS: usize = 2_048;
@@ -36,6 +38,14 @@ const PICKED: &str = "Q1:picked";
 const PICK_CANCEL: &str = "Q1:pickcancel";
 const PICK_READ_PREFIX: &str = "Q1:pickread:";
 const PICK_CLEAR_PREFIX: &str = "Q1:pickclear:";
+const QUOTES_PREFIX: &str = "Q1:quotes:";
+const UNDER_PREFIX: &str = "Q1:under:";
+const RING_PREFIX: &str = "Q1:ring:";
+const UNRING_PREFIX: &str = "Q1:unring:";
+/// Most quotes marked together.
+pub(crate) const MAX_QUOTES: usize = 3;
+const MAX_UNDER_TEXT_CHARS: usize = 600;
+const MAX_UNDER_WIRE_BYTES: usize = 8 * 1_024;
 #[cfg(feature = "page-reader-probe")]
 const OVERLAY: &str = "Q1:overlay";
 
@@ -76,6 +86,10 @@ enum Kind {
     Short,
     /// A pick's state, or a picked element read again.
     Pick,
+    /// What is under the pointer.
+    Under,
+    /// A ring drawn around one thing.
+    Ring,
     #[cfg(feature = "page-reader-probe")]
     Overlay,
 }
@@ -225,6 +239,54 @@ impl PageRecipe {
         Some(recipe)
     }
 
+    /// Up to three quotes marked at once.
+    pub(crate) fn quotes(quotes: &[String]) -> Option<Self> {
+        let quotes: Vec<&str> = quotes.iter().map(|quote| quote.trim()).collect();
+        let fine = !quotes.is_empty()
+            && quotes.len() <= MAX_QUOTES
+            && quotes.iter().all(|quote| Self::mark(quote).is_some());
+        if !fine {
+            return None;
+        }
+        Some(Self {
+            kind: Kind::Marks { placing: true },
+            encoded: format!("{QUOTES_PREFIX}{}", serde_json::to_string(&quotes).ok()?),
+        })
+    }
+
+    /// What is at `at`, as fractions of the view's width and height, or where
+    /// the pointer last was in the page.
+    pub(crate) fn under(at: Option<[f32; 2]>) -> Option<Self> {
+        if at.is_some_and(|at| !at.iter().all(|n| (0.0..=1.0).contains(n))) {
+            return None;
+        }
+        Some(Self {
+            kind: Kind::Under,
+            encoded: format!("{UNDER_PREFIX}{}", serde_json::to_string(&at).ok()?),
+        })
+    }
+
+    /// Our ring, numbered 1 or 2, around what `selector` finds first.
+    pub(crate) fn ring(selector: &str, n: u8, reduce_motion: bool) -> Option<Self> {
+        if selector.is_empty() || selector.len() > MAX_PICK_SELECTOR_BYTES || !(1..=2).contains(&n)
+        {
+            return None;
+        }
+        let json = serde_json::json!({ "s": selector, "n": n, "r": reduce_motion });
+        Some(Self {
+            kind: Kind::Ring,
+            encoded: format!("{RING_PREFIX}{json}"),
+        })
+    }
+
+    /// Ring `n` taken away; none takes both.
+    pub(crate) fn unring(n: Option<u8>) -> Self {
+        Self {
+            kind: Kind::Short,
+            encoded: format!("{UNRING_PREFIX}{}", n.unwrap_or(0)),
+        }
+    }
+
     pub(crate) fn preview(quote: &str) -> Option<Self> {
         let mut recipe = Self::mark(quote)?;
         recipe.encoded = format!(
@@ -359,7 +421,8 @@ impl PageRecipe {
 
     /// Whether this recipe draws over the page.
     pub(crate) fn draws(&self) -> bool {
-        self.kind == Kind::Marks { placing: true } || self.encoded.starts_with(PICK_PREFIX)
+        matches!(self.kind, Kind::Marks { placing: true } | Kind::Ring)
+            || self.encoded.starts_with(PICK_PREFIX)
     }
 
     /// The answer this recipe would give on a page we have drawn nothing
@@ -392,6 +455,8 @@ impl PageRecipe {
             Kind::MarkPlace => 64,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
             Kind::Pick => MAX_PICK_WIRE_BYTES,
+            Kind::Under => MAX_UNDER_WIRE_BYTES,
+            Kind::Ring => 1,
             #[cfg(feature = "page-reader-probe")]
             Kind::Overlay => MAX_OVERLAY_WIRE_BYTES,
         };
@@ -426,6 +491,9 @@ impl PageRecipe {
             Kind::Marks { .. } => text.starts_with("M:").then(|| text.to_owned()),
             Kind::Pick => (matches!(text, "W" | "C" | "N") || text.starts_with("P:{"))
                 .then(|| text.to_owned()),
+            Kind::Under if text == "N" => Some(String::new()),
+            Kind::Under => text.starts_with("U:{").then(|| text.to_owned()),
+            Kind::Ring => matches!(text, "0" | "1").then(|| text.to_owned()),
             #[cfg(feature = "page-reader-probe")]
             Kind::Overlay => text.starts_with('{').then(|| text.to_owned()),
         }
@@ -447,6 +515,70 @@ pub(crate) fn placed_marks(answer: &str, asked: &[MarkTarget]) -> Vec<u8> {
         }
     }
     placed
+}
+
+/// Which of the quotes asked for were found, counted from 1.
+pub(crate) fn placed_quotes(answer: &str, asked: usize) -> Vec<u8> {
+    let list = answer.strip_prefix("M:").unwrap_or_default();
+    let mut placed: Vec<u8> = list
+        .split(',')
+        .filter_map(|n| n.parse().ok())
+        .filter(|n| (1..=asked).contains(&usize::from(*n)))
+        .collect();
+    placed.sort_unstable();
+    placed.dedup();
+    placed
+}
+
+/// The thing under the pointer. A protected field gives no words, whatever
+/// the answer says.
+pub(crate) fn pointed(answer: &str) -> Option<PagePointed> {
+    let value: serde_json::Value = serde_json::from_str(answer.strip_prefix("U:")?).ok()?;
+    let object = value.as_object()?;
+    let words = |key: &str, most: usize| -> Option<String> {
+        let word = object.get(key)?.as_str()?.chars();
+        let fine = word.filter(|c| *c == '\n' || !c.is_control());
+        Some(fine.take(most).collect())
+    };
+    let kind = match object.get("k")?.as_str()? {
+        "link" => PagePointedKind::Link,
+        "button" => PagePointedKind::Button,
+        "field" => PagePointedKind::Field,
+        "picture" => PagePointedKind::Picture,
+        "text" => PagePointedKind::Text,
+        _ => return None,
+    };
+    let protected = object.get("p")?.as_bool()?;
+    let numbers = |key: &str| -> Option<Vec<i32>> {
+        let list = object.get(key)?.as_array()?;
+        list.iter()
+            .map(|n| n.as_i64().and_then(|n| i32::try_from(n).ok()))
+            .collect()
+    };
+    let rect: [i32; 4] = numbers("r")?.try_into().ok()?;
+    let view: [i32; 2] = numbers("v")?.try_into().ok()?;
+    let selector = object
+        .get("s")?
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= MAX_PICK_SELECTOR_BYTES)
+        .map(str::to_owned);
+    Some(PagePointed {
+        label: if protected {
+            "Protected field".into()
+        } else {
+            words("l", MAX_PICK_LABEL_CHARS)?
+        },
+        text: if protected {
+            String::new()
+        } else {
+            words("t", MAX_UNDER_TEXT_CHARS)?
+        },
+        selector,
+        rect,
+        view,
+        kind,
+        protected,
+    })
 }
 
 /// A pick answer: the state of the running pick, or a picked element.
@@ -697,6 +829,16 @@ pub(crate) fn parse_outline(wire: &str) -> Option<PageOutline> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_protected_field_gives_no_text() {
+        let answer = r#"U:{"l":"hunter2","t":"hunter2","s":"body > input:nth-of-type(1)","k":"field","p":true,"r":[1,2,3,4],"v":[800,600]}"#;
+        let found = pointed(answer).unwrap();
+        assert!(found.protected && found.text.is_empty());
+        assert_eq!(found.label, "Protected field");
+        assert!(!format!("{found:?}").contains("hunter2"));
+        assert!(pointed("U:{}").is_none());
+    }
 
     #[test]
     fn invocations_are_closed_and_marks_carry_only_a_json_string() {

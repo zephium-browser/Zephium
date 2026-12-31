@@ -416,6 +416,13 @@ pub(crate) struct Pending {
     pub answering: bool,
     pub params: V,
 }
+/// Asked for and not needed: a refusal means only that it can't.
+#[derive(Clone, Copy)]
+pub(crate) enum Optional {
+    Limits,
+    Skills,
+    Compact,
+}
 enum Outstanding {
     Method(String),
     Steer {
@@ -432,6 +439,7 @@ impl From<&str> for Outstanding {
 pub(crate) struct Driver {
     pub(crate) embedded_context: bool,
     pub provider: Provider,
+    pub folder: std::path::PathBuf,
     pub native: NativeId,
     pub parent: Option<NativeId>,
     pub caps: Capabilities,
@@ -458,12 +466,28 @@ pub(crate) struct Driver {
     /// What it said it comes with, for the log, and whether that is known.
     pub brings: Option<String>,
     pub known: bool,
+    /// Whether the commands it offers have been told.
+    pub offered: bool,
+    /// Facts to tell with the next events.
+    pub facts: Vec<Known>,
+    /// Answers to write without anybody deciding anything.
+    pub replies: Vec<V>,
+    optional: HashMap<u64, Optional>,
+    /// Requests whose refusal ends the session, as going on would mean working
+    /// with more leave than the person chose.
+    pub strict: std::collections::HashSet<String>,
+    /// Threads of sub-agents, and the item each stands under.
+    pub children: HashMap<String, ItemId>,
+    pub limits: Vec<Limit>,
+    /// The last thing Claude said, as it names it.
+    pub point: Option<String>,
 }
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
         Self {
             embedded_context: false,
             provider: spec.provider.clone(),
+            folder: spec.folder.clone(),
             native: NativeId(String::new()),
             parent: None,
             caps: Capabilities::default(),
@@ -489,6 +513,14 @@ impl Driver {
             scoped_edits: Default::default(),
             brings: None,
             known: false,
+            offered: false,
+            facts: vec![],
+            replies: vec![],
+            optional: HashMap::new(),
+            strict: Default::default(),
+            children: HashMap::new(),
+            limits: vec![],
+            point: None,
         }
     }
     pub fn awaiting_reply(&self) -> bool {
@@ -520,6 +552,7 @@ impl Driver {
             rev: 0,
             body,
             status,
+            parent: None,
         })
     }
     pub fn end(&mut self, outcome: TurnOutcome) -> Vec<SessionEvent> {
@@ -661,7 +694,35 @@ impl Driver {
         self.outstanding.insert(id, method.into());
         Ok(())
     }
+    pub async fn optional(
+        &mut self,
+        link: &mut Link,
+        method: &str,
+        params: V,
+        what: Optional,
+    ) -> Result<(), Failure> {
+        if self.optional.len() < 16 {
+            let id = link.rpc(method, params).await?;
+            self.optional.insert(id, what);
+        }
+        Ok(())
+    }
     pub async fn receive(&mut self, link: &mut Link, v: V) -> Result<Vec<SessionEvent>, Failure> {
+        let mut events = self.answered(link, v).await?;
+        for reply in std::mem::take(&mut self.replies) {
+            link.write(&reply).await?;
+        }
+        events.extend(self.facts.drain(..).map(SessionEvent::Known));
+        Ok(events)
+    }
+    async fn answered(&mut self, link: &mut Link, v: V) -> Result<Vec<SessionEvent>, Failure> {
+        if let Some(what) = v["id"]
+            .as_u64()
+            .filter(|_| v.get("method").is_none())
+            .and_then(|id| self.optional.remove(&id))
+        {
+            return Ok(codex::optional(self, what, &v));
+        }
         if let Some(method) = v["id"]
             .as_u64()
             .filter(|_| v.get("method").is_none())
@@ -722,7 +783,7 @@ impl Driver {
         self.interrupted = true;
         match self.provider{
             Provider::Codex=>self.tracked(link,"turn/interrupt",json!({"threadId":self.native,"turnId":self.turn})).await,
-            Provider::Claude=>claude::control(link,json!({"subtype":"interrupt"})).await,
+            Provider::Claude=>claude::control(link,json!({"subtype":"interrupt"})).await.map(drop),
             Provider::Acp{..}=>link.write(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.native}})).await,
         }
     }
@@ -851,6 +912,7 @@ impl TurnInput {
             seq: 0,
             rev: 0,
             status,
+            parent: None,
             body: ItemBody::User {
                 text: self.text.clone(),
                 attachments: self.attachments.clone(),

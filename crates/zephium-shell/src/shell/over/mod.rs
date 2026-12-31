@@ -263,7 +263,7 @@ impl Shell {
                     lead: need.by.map_or(Lead::Sign(need.sign), Lead::Run),
                     asks: need.asks.clone(),
                     means: told.into(),
-                    about: need.about.clone(),
+                    about: super::places::named(Some(need.about.clone()), Some(need.over.clone())),
                     answers: answers
                         .map(|(words, kind, _)| (words.clone(), *kind))
                         .collect(),
@@ -286,7 +286,7 @@ impl Shell {
             going: job.at == Stands::Working,
             line: match (&job.at, job.line.is_empty()) {
                 (Stands::Ready, true) => "Ready to read".into(),
-                (Stands::Failed, true) => "It couldn’t go on".into(),
+                (Stands::Failed, true) => super::work::FAILED.into(),
                 _ => job.line,
             },
             lead: match (&job.doer, job.at) {
@@ -310,6 +310,9 @@ impl Shell {
             return Task::ready(None);
         }
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.to_owned(),
             typed: true,
             selected: vec![],

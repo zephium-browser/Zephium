@@ -173,6 +173,7 @@ fn along(
                             },
                             tones: [look.fill.slab_off; 2],
                             lean: 0.,
+                            part: 1.,
                         },
                         &look,
                         window,

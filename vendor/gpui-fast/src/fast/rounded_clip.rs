@@ -269,6 +269,7 @@ impl Window {
             bounds,
             content_mask,
             background: crate::Hsla::transparent_black(),
+            erases: true,
         });
         if shape.is_some() {
             record(scene, ClipOperation::End);
@@ -373,6 +374,7 @@ mod tests {
             bounds,
             content_mask: crate::ContentMask { bounds },
             background: Default::default(),
+            erases: true,
         };
         let first = crate::HitboxId::placeholder();
         let second = first.next();

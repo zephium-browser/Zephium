@@ -8,7 +8,7 @@ use super::*;
 use gpui::{AnyElement, App, IntoElement as _};
 use url::Url;
 use zephium_canvas::model::search::form::{
-    self as model, wall, wall_row, ColumnPlan, FormPlan, Frame, Limb as Rows, ShelfPlan,
+    self as model, wall, wall_row, ColumnPlan, FormPlan, Frame, Limb as Rows,
 };
 use zephium_canvas::model::search::{SheetPlace, BESIDE, PAD};
 use zephium_host::cards::runs::regional;
@@ -48,7 +48,11 @@ pub(super) enum View {
     Limb,
     Quote(SharedString),
     Line,
+    /// The same with a few of its words.
+    Page,
     Story,
+    /// One of those that were asked for.
+    Choice,
     Tile,
     /// The same, with its picture large.
     Goods,
@@ -96,8 +100,6 @@ pub(super) struct Formed {
     /// So many of the spots and of the words are the thing itself. The others
     /// went out from it.
     pub own: (usize, usize),
-    /// How wide what was asked is told.
-    asked: f32,
 }
 
 /// A part of the form with its content, from its own corner.
@@ -133,8 +135,6 @@ struct Limbed {
     least: usize,
     /// Its rows hang on a stem of their own.
     stem: bool,
-    /// They need no name over them.
-    bare: bool,
 }
 
 /// Something on a form, and how it is told there.
@@ -158,6 +158,7 @@ fn grounded(x: f32, wide: f32, high: f32) -> Rect {
 fn passage(part: &zephium_search::Passage) -> Passage {
     use zephium_search::Passage as Of;
     match part {
+        Of::Head(words) => Passage::Head(words.clone().into()),
         Of::Words(words) => Passage::Words(words.clone().into()),
         Of::Points(all) => Passage::Points(all.iter().map(|one| one.clone().into()).collect()),
         Of::Code(code) => {
@@ -401,11 +402,11 @@ impl SearchLayer {
         self.shape_shots(&sheet);
         let form = Form::of(&sheet, Computer::here());
         let wide = self.form_room();
-        let frame = Frame::of(wide, form.sort.is_seen());
-        let mut formed = match form.sort.is_one() {
-            true => self.form_thing(form, frame, &sheet, cx),
-            false => self.form_question(form, frame, &sheet, cx),
-        };
+        let mut frame = Frame::of(wide, form.sort.is_seen());
+        if !form.sort.is_one() {
+            frame = frame.read();
+        }
+        let mut formed = self.form_thing(form, frame, &sheet, cx);
         let mut place = SheetPlace::default();
         if beside {
             self.laid.slim = frame.slim().left;
@@ -425,51 +426,27 @@ impl SearchLayer {
     /// in the same column what went out to the right.
     fn form_slim(&self, was: Formed, high: f32, sheet: &Sheet, cx: &App) -> Formed {
         let (form, frame, top) = (was.form, was.frame.slim(), was.top);
-        let mut limbs = Vec::new();
         let mut cut = was.cut;
-        let blocks = if form.sort.is_one() {
-            loop {
-                let blocks = self.form_blocks(&form, frame, sheet, self.form_height(), cut, cx);
-                let all: f32 = blocks.iter().map(|b| b.air + b.high).sum();
-                if all <= high || cut == 3 {
-                    break blocks;
-                }
-                cut += 1;
+        let blocks = loop {
+            let blocks = self.form_blocks(&form, frame, sheet, self.form_height(), cut, cx);
+            let all: f32 = blocks.iter().map(|b| b.air + b.high).sum();
+            if all <= high || cut == 3 {
+                break blocks;
             }
-        } else {
-            let row = |i: &usize| {
-                let spot = Spot::Page(*i);
-                let (wide, still) = (frame.right, Shelf::default());
-                let line = self.line(sheet, spot, &View::Story, wide, still, Scale(1.))?;
-                let high = line.height(cx);
-                let at = grounded(0., wide, high);
-                Some(Block::row(high, vec![(spot, at, View::Story)]))
-            };
-            limbs.push(Limbed {
-                rows: form.reads.iter().filter_map(row).collect(),
-                gap: 4.,
-                least: form.reads.len(),
-                stem: false,
-                bare: true,
-            });
-            let has_aside = was.frame.wide > was.asked + 1.;
-            let wide = if has_aside { was.asked } else { frame.left };
-            vec![self.question_head(&form, sheet, was.frame, wide, cx)]
+            cut += 1;
         };
         // All of the one that has grown is there.
         let branches = form.branches.iter().enumerate();
         let branches = branches.filter(|(_, branch)| !self.has_grown(branch.grows));
-        let first = limbs.len();
         let branches: Vec<_> = branches.collect();
-        for (_, branch) in &branches {
-            limbs.push(self.form_limb(&form, branch, frame, sheet, cx));
-        }
+        let limb = |(_, branch): &(usize, &_)| self.form_limb(&form, branch, frame, sheet, cx);
+        let limbs: Vec<Limbed> = branches.iter().map(limb).collect();
         let branches: Vec<usize> = branches.iter().map(|(i, _)| *i).collect();
         let rows = |limb: &Limbed| Rows {
             rows: limb.rows.iter().map(|row| row.high).collect(),
             gap: limb.gap,
             least: limb.least,
-            bare: limb.bare,
+            bare: false,
         };
         let (places, limb_places, end) = model::column(&ColumnPlan {
             wide: frame.left,
@@ -489,7 +466,6 @@ impl SearchLayer {
             top,
             cut,
             own: (0, 0),
-            asked: was.asked,
         };
         for (block, at) in blocks.into_iter().zip(&places) {
             out.put(block, at.origin);
@@ -499,9 +475,7 @@ impl SearchLayer {
             if at.rows.is_empty() {
                 continue;
             }
-            if let Some(i) = i.checked_sub(first) {
-                self.name_limb(&mut out, branches[i], at.name, cx);
-            }
+            self.name_limb(&mut out, branches[i], at.name, cx);
             for (row, at) in limb.rows.into_iter().zip(&at.rows) {
                 out.put(row, at.origin);
             }
@@ -600,22 +574,23 @@ impl SearchLayer {
             .map(|branch| self.form_limb(&form, branch, frame, sheet, cx))
             .collect();
         // The lines leave what it is called, or what the answer is.
-        let is_name = |b: &Block| matches!(b.told[..], [(Told::Name | Told::Answer, _)]);
+        let is_name = |b: &Block| matches!(b.told[..], [(Told::Name | Told::Answer, _), ..]);
         let leaf = blocks.iter().position(is_name).unwrap_or(0);
         let answer = self.form_words(Told::Answer, &form, sheet, frame, 0, one);
-        let has_answer = matches!(blocks[leaf].told[..], [(Told::Answer, _)]);
+        let has_answer = matches!(blocks[leaf].told[..], [(Told::Answer, _), ..]);
         let (end, middle) = match answer.filter(|_| has_answer) {
             Some(answer) => {
                 let end = width(&answer.words, answer.step, cx).min(frame.left);
                 (end, f32::from(answer.step.line) / 2.)
             }
+            None if !form.sort.is_one() => self.asked_words(sheet, frame, one).end(cx),
             None => self.named(&form, sheet, frame, one).end(cx),
         };
         let rows = |limb: &Limbed| Rows {
             rows: limb.rows.iter().map(|row| row.high).collect(),
             gap: limb.gap,
             least: limb.least,
-            bare: limb.bare,
+            bare: false,
         };
         let plan = FormPlan {
             frame,
@@ -636,7 +611,6 @@ impl SearchLayer {
             top: place.blocks.first().map_or(0., |at| at.origin.y),
             cut,
             own: (0, 0),
-            asked: frame.left,
         };
         for (block, at) in blocks.into_iter().zip(&place.blocks) {
             out.put(block, at.origin);
@@ -696,6 +670,9 @@ impl SearchLayer {
     ) -> Vec<Block> {
         let one = Scale(1.);
         let left = frame.left;
+        if !form.sort.is_one() {
+            return self.form_asked(form, frame, sheet, high, cx);
+        }
         let mut out: Vec<Block> = Vec::new();
         let most = high * [0.46, 0.4, 0.34, 0.26][cut.min(3)];
         if let Some((spot, shape)) = self.form_large(form, sheet) {
@@ -1066,12 +1043,15 @@ impl SearchLayer {
     ) -> Limbed {
         let right = frame.right;
         let half = frame.half;
+        let is_read = !form.sort.is_one();
+        let read = self.read_here(form, sheet).filter(|_| !frame.slim);
+        let seen = self.seen_here(form, sheet).filter(|_| !frame.slim);
+        let read = read.filter(|_| seen.is_none());
         let mut out = Limbed {
             rows: Vec::new(),
             gap: 0.,
             least: 1,
             stem: false,
-            bare: false,
         };
         let spot = |at: &At| self.spot_of(*at);
         let cells = |across: usize, high: f32| {
@@ -1096,13 +1076,13 @@ impl SearchLayer {
                     .collect();
                 let shapes: Vec<f32> = shots.iter().map(|i| self.shape_of(sheet, *i)).collect();
                 let high = match (form.sort, frame.tight) {
-                    _ if frame.slim => SHOT.1,
+                    _ if frame.slim || is_read => SHOT.1,
                     (Sort::Film | Sort::Place, false) => SHOT.0 * 1.2,
                     (_, false) => SHOT.0,
                     (_, true) => SHOT.1,
                 };
                 let mut shots = shots.into_iter();
-                let most = if frame.slim { 1 } else { 3 };
+                let most = if frame.slim || is_read { 1 } else { 3 };
                 for row in wall(&shapes, right, high, NEAR).into_iter().take(most) {
                     let (high, places) = wall_row(&row, right, high * 1.6, NEAR);
                     let place = |(x, wide): (f32, f32)| {
@@ -1114,18 +1094,22 @@ impl SearchLayer {
                 }
                 out.gap = NEAR;
             }
-            Kind::Watch if frame.slim => {
-                let across = branch.items.len().clamp(2, 3);
+            Kind::Watch if frame.slim || is_read => {
+                let is_free = |at: &&At| seen.is_none_or(|i| **at != At::Clip(i));
+                let clips = branch.items.iter().filter(is_free);
+                let across = clips.clone().count().clamp(2, 3);
                 let wide = (right - NEAR * (across as f32 - 1.)) / across as f32;
                 let wide = wide.floor();
                 let high = (wide * 9. / 16.).round() + model::CLIP_WORDS;
-                let clips = branch.items.iter().take(across).filter_map(spot);
+                let clips = clips.take(across).filter_map(spot);
                 let place = |(i, spot): (usize, Spot)| {
                     let at = Rect::new((wide + NEAR) * i as f32, 0., wide, high);
                     (spot, at, View::Seen)
                 };
-                let row = clips.enumerate().map(place).collect();
-                out.rows.push(Block::row(high, row));
+                let row: Vec<_> = clips.enumerate().map(place).collect();
+                if !row.is_empty() {
+                    out.rows.push(Block::row(high, row));
+                }
             }
             Kind::Parts | Kind::Turns if frame.slim => {
                 for row in branch.items.chunks(2).take(3) {
@@ -1233,7 +1217,13 @@ impl SearchLayer {
                 out.gap = 8.;
             }
             // Without their pictures things are told in rows, like all else.
-            Kind::Say | Kind::Read | Kind::News | Kind::Near | Kind::Asks | Kind::Wares => {
+            Kind::Say
+            | Kind::Read
+            | Kind::News
+            | Kind::Near
+            | Kind::Asks
+            | Kind::Choice
+            | Kind::Wares => {
                 let quote = branch.quote.as_ref();
                 if let Some((at, words)) = quote
                     && let Some(own) = spot(at)
@@ -1245,9 +1235,14 @@ impl SearchLayer {
                     let view = View::Quote(words.clone().into());
                     out.rows.push(Block::row(high, vec![(own, place, view)]));
                 }
-                let is_quoted = |at: &&At| quote.is_none_or(|(of, _)| of != *at);
+                let is_quoted = |at: &&At| {
+                    let is_open = |i: usize| **at == At::Page(i);
+                    quote.is_none_or(|(of, _)| of != *at) && !read.is_some_and(is_open)
+                };
                 let view = match branch.kind {
                     Kind::News => View::Story,
+                    Kind::Choice => View::Choice,
+                    Kind::Read | Kind::Say if is_read => View::Page,
                     _ => View::Line,
                 };
                 let line = |at: &At| {
@@ -1258,10 +1253,19 @@ impl SearchLayer {
                     Some(Block::row(high, vec![(own, place, view.clone())]))
                 };
                 let rest = branch.items.iter().filter(is_quoted).filter_map(line);
-                let most = if frame.slim { 3 } else { MOST_ROWS };
+                let most = match branch.kind {
+                    Kind::Read | Kind::Choice if is_read => 2 * MOST_ROWS,
+                    _ if frame.slim => 3,
+                    _ => MOST_ROWS,
+                };
                 out.rows.extend(rest.take(most));
                 out.gap = 2.;
-                out.least = if frame.slim { 1 } else { 2 };
+                out.least = match branch.kind {
+                    Kind::Choice => 4,
+                    Kind::Read if is_read => 3,
+                    _ if frame.slim => 1,
+                    _ => 2,
+                };
             }
             Kind::Table => {
                 for at in &branch.items {
@@ -1288,115 +1292,51 @@ impl SearchLayer {
         out
     }
 
-    fn form_question(&self, form: Form, frame: Frame, sheet: &Sheet, cx: &App) -> Formed {
-        let one = Scale(1.);
-        let still = Shelf::default();
-        let clips: Vec<At> = form
-            .branches
-            .iter()
-            .filter(|branch| branch.kind == Kind::Watch)
-            .flat_map(|branch| branch.items.iter().copied())
-            .take(2)
-            .collect();
-        let rest: Vec<Spot> = form
-            .branches
-            .iter()
-            .filter(|branch| !matches!(branch.kind, Kind::Watch | Kind::Wares))
-            .flat_map(|branch| branch.items.iter())
-            .filter_map(|at| self.spot_of(*at))
-            .collect();
-        // What is sold is shown as it looks, or not at all.
-        let sold = form.branches.iter().enumerate();
-        let sold = sold.filter(|(_, branch)| branch.kind == Kind::Wares);
-        let mut sold = sold.map(|(i, branch)| (i, self.seen_wares(branch, sheet)));
-        let sold = sold.find(|(_, seen)| seen.len() >= 2);
-        let aside = !frame.one && (!clips.is_empty() || !rest.is_empty());
-        let column = ((frame.wide - frame.gap * 2.) / 3.).floor();
-        let across = match form.reads.len() {
-            _ if frame.one => 1,
-            n => n.clamp(1, 3),
-        };
-        let page = (frame.wide - frame.gap * (across as f32 - 1.)) / across as f32;
-        let page = page.floor();
-        let asked = if aside {
-            column - model::LEAD
-        } else {
-            frame.wide
-        };
-        let head = self.question_head(&form, sheet, frame, asked, cx);
-        let named = Frame {
-            left: asked,
-            ..frame
-        };
-        let end = self.asked_words(sheet, named, one).end(cx);
-        let rows_wide = frame.wide - (column + frame.gap) * if clips.is_empty() { 1. } else { 2. };
-        let line = |spot: &Spot| {
-            let line = self.line(sheet, *spot, &View::Line, rows_wide, still, one)?;
-            Some((*spot, line.height(cx)))
-        };
-        let rows: Vec<(Spot, f32)> = rest.iter().filter_map(line).take(MOST_ROWS).collect();
-        let sets: Vec<(usize, f32)> = form
-            .reads
-            .iter()
-            .filter_map(|i| {
-                let set =
-                    self.set_page(sheet, *i, Point::new(page, 0.), frame.tight, still, one)?;
-                Some((*i, set.height(cx)))
-            })
-            .collect();
-        let plan = ShelfPlan {
-            frame,
-            high: self.form_height(),
-            title: Point::new(end.0, end.1),
-            head: head.high,
-            clips: clips.len(),
-            rows: rows.iter().map(|(_, high)| *high).collect(),
-            pages: sets.iter().map(|(_, high)| *high).collect(),
-            least: 240.,
-            goods: sold.as_ref().map(|(_, seen)| model::Goods {
-                count: seen.len(),
-                shape: Goods::shape(),
-            }),
-        };
-        let place = model::shelf(&plan);
-        let mut out = Formed {
-            form,
-            frame,
-            spots: Vec::new(),
-            told: Vec::new(),
-            cables: place.cables,
-            stems: Vec::new(),
-            size: place.size,
-            top: 0.,
-            cut: 0,
-            own: (0, 0),
-            asked,
-        };
-        out.put(head, Point::default());
-        out.own = (out.spots.len(), out.told.len());
-        for (at, r) in clips.iter().zip(&place.clips) {
-            if let Some(spot) = self.spot_of(*at) {
-                out.spots.push((spot, *r, View::Seen));
-            }
+    /// What was asked, and under it the page that answers it.
+    fn form_asked(
+        &self,
+        form: &Form,
+        frame: Frame,
+        sheet: &Sheet,
+        high: f32,
+        cx: &App,
+    ) -> Vec<Block> {
+        const AIR: f32 = 22.;
+        let head = self.question_head(form, sheet, frame, frame.left, cx);
+        let room = high - head.high - AIR;
+        let mut out = vec![head];
+        // Beside a page that was opened every page is only a row.
+        let read = self.read_here(form, sheet).filter(|_| !frame.slim);
+        let room = if frame.one { room * 0.5 } else { room };
+        if let Some(i) = self.seen_here(form, sheet).filter(|_| !frame.slim)
+            && let Some(clip) = sheet.clips.get(i)
+            && let Some(spot) = self.spot_of(At::Clip(i))
+        {
+            let still = (Still::Coming, Shelf::default(), Scale(1.));
+            let card = self.clip_card(clip, still.0, still.1, still.2);
+            let tall = card.height(frame.left, cx).min(room);
+            let at = grounded(0., frame.left, tall);
+            let mut film = Block::row(tall, vec![(spot, at, View::Clip)]);
+            film.air = AIR - 8.;
+            out.push(film);
+            return out;
         }
-        for ((spot, _), r) in rows.iter().zip(&place.rows) {
-            let at = r.translated(Point::default());
-            let at = Rect::new(
-                at.origin.x - PAD,
-                at.origin.y,
-                at.size.x + 2. * PAD,
-                at.size.y,
-            );
-            out.spots.push((*spot, at, View::Line));
-        }
-        for ((i, _), r) in sets.iter().zip(&place.pages) {
-            out.spots.push((Spot::Page(*i), *r, View::Set));
-        }
-        if let Some(((i, seen), (name, row))) = sold.zip(place.goods) {
-            out.told.push((Told::Limb(i), name));
-            let row = seen.iter().zip(row);
-            let row = row.filter_map(|(at, r)| Some((self.spot_of(*at)?, r, View::Goods)));
-            out.spots.extend(row);
+        let one = (Shelf::default(), Scale(1.));
+        if let Some(i) = read
+            && let Some(set) = self.set_page(
+                sheet,
+                i,
+                Point::new(frame.left, 0.),
+                frame.tight,
+                one.0,
+                one.1,
+            )
+        {
+            let tall = set.height(cx).min(room.max(240.));
+            let at = Rect::new(0., 0., frame.left, tall);
+            let mut set = Block::row(tall, vec![(Spot::Page(i), at, View::Set)]);
+            set.air = AIR;
+            out.push(set);
         }
         out
     }
@@ -1616,6 +1556,8 @@ impl SearchLayer {
         let mut line = Line {
             title: SharedString::default(),
             by: Vec::new(),
+            said: SharedString::default(),
+            says: 1,
             icon: None,
             site: SharedString::default(),
             sign: None,
@@ -1679,6 +1621,12 @@ impl SearchLayer {
         }
         line.site = page.site.clone().into();
         line.end = regional(page.price.as_deref().unwrap_or_default()).into();
+        if *view == View::Page {
+            line.said = page.text.clone().unwrap_or_default().into();
+        }
+        if *view == View::Choice {
+            self.choice(sheet, page, &mut line);
+        }
         if *view == View::Story {
             let own = page.picture.as_ref();
             let own = own.filter(|picture| self.reads.awaits(&picture.url));
@@ -1702,6 +1650,31 @@ impl SearchLayer {
             };
         }
         Some(line)
+    }
+
+    /// What one of those that were asked for is chosen by: how good it is, what
+    /// it costs, and whether one can go there now.
+    fn choice(&self, sheet: &Sheet, page: &Page, line: &mut Line) {
+        let text = page.text.as_deref().unwrap_or_default();
+        let mut parts = text.split(" · ").filter(|part| !part.is_empty());
+        let told: Vec<SharedString> = match sheet.days.is_some() {
+            true => parts.map(|part| regional(part).into()).collect(),
+            false => {
+                let price = page.price.as_deref().map(regional);
+                let kind = parts.next().map(regional);
+                let all = [kind, price, page.open.clone()];
+                all.into_iter().flatten().map(Into::into).collect()
+            }
+        };
+        line.by = told;
+        if let Some(rated) = page.rated().filter(|_| sheet.days.is_none()) {
+            line.end = regional(&rated).into();
+        }
+        let own = page.picture.as_ref();
+        let own = own.filter(|picture| self.reads.awaits(&picture.url));
+        if let Some(picture) = own {
+            line.picture = self.picture(Some(picture));
+        }
     }
 
     fn quote(
@@ -1806,7 +1779,11 @@ impl SearchLayer {
                     if let Some(of) = page.picture.as_ref().filter(|p| self.reads.awaits(&p.url)) {
                         picture = self.picture(Some(of));
                     }
-                    of_page(page, &page.title)
+                    // What stands among the shops is told by its shop.
+                    let is_shop = kind == Beside::Wares
+                        && !page.site.is_empty()
+                        && zephium_search::form::is_same(&sheet.name, &page.title);
+                    of_page(page, if is_shop { &page.site } else { &page.title })
                 }
             },
             _ => return None,
@@ -1946,7 +1923,7 @@ impl SearchLayer {
                 quote.icon = quote.icon.map(tuned);
                 (quote.into_any_element(), said.clone())
             }
-            View::Line | View::Story => {
+            View::Line | View::Page | View::Story | View::Choice => {
                 let mut line = self.line(sheet, spot, view, words, shelf, scale)?;
                 line.icon = line.icon.map(tuned);
                 let name = line.title.clone();
@@ -2052,13 +2029,7 @@ impl SearchLayer {
                 });
                 named.into_any_element()
             }
-            Told::Name => {
-                let frame = Frame {
-                    left: room.x,
-                    ..frame
-                };
-                self.asked_words(sheet, frame, scale).into_any_element()
-            }
+            Told::Name => self.asked_words(sheet, frame, scale).into_any_element(),
             Told::Facts => {
                 let facts = self.form_facts(form, sheet, frame, scale)?;
                 facts.fitted(room.x, cx).into_any_element()
@@ -2104,13 +2075,6 @@ impl SearchLayer {
             }
             .into_any_element(),
             words => {
-                let frame = match form.sort.is_one() {
-                    true => frame,
-                    false => Frame {
-                        left: room.x,
-                        ..frame
-                    },
-                };
                 // It said as much as had room when it was laid out.
                 let mut words = self.form_words(words, form, sheet, frame, 0, scale)?;
                 words.most = said_in(&words, room.y);

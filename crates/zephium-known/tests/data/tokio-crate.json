@@ -1,0 +1,1 @@
+{"crate":{"name":"tokio","default_version":"1.55.1","description":"An event-driven, non-blocking I/O platform for writing asynchronous I/O\nbacked applications.\n","homepage":"https://tokio.rs","repository":"https://github.com/tokio-rs/tokio"},"versions":[{"num":"1.55.1","license":"MIT","created_at":"2026-12-27T19:19:34.642942Z"}]}

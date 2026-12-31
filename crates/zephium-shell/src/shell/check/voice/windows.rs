@@ -60,7 +60,7 @@ impl<H: Capture> Check<'_, H> {
                 .as_ref()
                 .is_some_and(|(_, at)| at.elapsed() >= zephium_host::voice::HOLD)
                 && s.pages.borrow().native_keyboard(page)
-                && matches!(s.island.voice, Some(Voice::Listening(_)))
+                && matches!(s.capsule.voice, Some(Voice::Listening(_)))
         })
         .await?;
         Ok(script)
@@ -91,7 +91,7 @@ impl<H: Capture> Check<'_, H> {
         before: usize,
     ) -> Result<()> {
         self.voice_step(label, |s| {
-            s.island.voice.is_none()
+            s.capsule.voice.is_none()
                 && s.voice.held.is_none()
                 && s.voice.windows.armed()
                 && s.voice.windows.finishes == before
@@ -128,7 +128,7 @@ impl<H: Capture> Check<'_, H> {
             self.key(key!("shift-space"))?;
             self.voice_release()?;
             self.voice_step(label, |s| {
-                matches!(s.island.voice, Some(Voice::Issue(issue)) if issue == fault && island::voice::help(issue) == (words, target))
+                matches!(s.capsule.voice, Some(Voice::Issue(issue)) if issue == fault && capsule::voice::help(issue) == (words, target))
             }).await?;
             self.picture(
                 &format!(
@@ -161,7 +161,7 @@ impl<H: Capture> Check<'_, H> {
             finishes += 1;
             self.voice_step("voice first release", |s| {
                 s.voice.held.is_none()
-                    && s.island.voice.is_none()
+                    && s.capsule.voice.is_none()
                     && !s.voice.windows.watching()
                     && !s.voice.windows.armed()
                     && s.voice.windows.finishes == finishes
@@ -173,7 +173,7 @@ impl<H: Capture> Check<'_, H> {
             .await?;
             keys.set([first, second, last]);
             self.key(key!("shift-space"))?;
-            ensure!(self.update(|s, _, _| s.voice.held.is_none() && s.island.voice.is_none())?);
+            ensure!(self.update(|s, _, _| s.voice.held.is_none() && s.capsule.voice.is_none())?);
             keys.set([0, second, last]);
             self.pause(35).await;
             keys.set([0, 0, last]);
@@ -185,7 +185,7 @@ impl<H: Capture> Check<'_, H> {
                 .await?;
             self.repeat_voice()?;
             ensure!(self.update(|s, _, _| s.voice.windows.finishes == finishes
-                && s.island.voice.is_none()
+                && s.capsule.voice.is_none()
                 && s.voice.held.is_none())?);
         }
         record("voice page releases", true);
@@ -234,7 +234,7 @@ impl<H: Capture> Check<'_, H> {
         self.voice_step("voice back on canvas", |s| {
             s.place == Place::Canvas
                 && s.card(page).is_none()
-                && s.island.voice.is_none()
+                && s.capsule.voice.is_none()
                 && s.voice.held.is_none()
                 && s.voice.windows.finishes == finishes
         })

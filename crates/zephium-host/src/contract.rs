@@ -28,7 +28,8 @@ pub use zephium_webext_macos::SystemNotice;
 mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{
-    AtLine, Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+    AtLine, Child, MainThread, PageEvent, PageHandle, PagePointed, PagePointedKind, PageState,
+    PagesView, PictureBytes, Pointed,
 };
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]
@@ -58,6 +59,7 @@ pub struct Feeds {
     pub levels: Feed<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Feed<Option<crate::sites::Lists>>,
     pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub looks: Feed<owner::State<crate::looks::LookState>>,
     pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
     pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
     pub credentials: Feed<crate::credentials::Credentials>,
@@ -166,6 +168,12 @@ pub struct Attention {
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
     /// The same of those that were looked at, as far back as is shown.
     pub past: IndexMap<ResourceId, RunOutcome>,
+    /// What runs anywhere in this profile wait for the person to say.
+    pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
+    /// What coding agents wait for, in a line. It is allowed where they work.
+    pub wants: IndexMap<ResourceId, String>,
+    /// Runs that stopped by themselves, and why.
+    pub failed: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -254,6 +262,8 @@ pub enum Ask {
     Set(SettingChange),
     ResetSiteZoom(zephium_core::zoom::SavedLevel),
     Site(crate::sites::SiteAsk),
+    /// How a site looks to them.
+    Look(crate::looks::LookAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
     CheckUpdates,
@@ -300,8 +310,9 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
-    /// A note takes the room its words need, which is no step to undo.
-    Grow(CardId, u16),
+    /// A note takes the room its words need, and a coding agent the one it
+    /// was given. Neither is a place somebody chose, or a step to undo.
+    Grow(CardId, (u16, u16)),
     /// Pages of other workspaces move into the open one, which takes this
     /// name if it has none.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),
@@ -449,6 +460,7 @@ pub struct Frame {
     pub levels: Arc<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Arc<Option<crate::sites::Lists>>,
     pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub looks: Arc<owner::State<crate::looks::LookState>>,
     pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
     pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
     pub credentials: Arc<crate::credentials::Credentials>,
@@ -484,6 +496,10 @@ pub struct Window {
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,
+    looks: (
+        owner::Line<crate::looks::LookAsk>,
+        owner::Feed<crate::looks::LookState>,
+    ),
     system: crate::passwords::System,
     runs: Arc<runs::Book>,
     searches: std::sync::Weak<crate::cards::Searches>,
@@ -759,6 +775,7 @@ impl Window {
                     | Ask::Position(..)
                     | Ask::Draft(..)
                     | Ask::Download(_)
+                    | Ask::Look(_)
                     | Ask::Note { .. }
                     | Ask::DropText(..)
                     | Ask::ReorderRows(..)

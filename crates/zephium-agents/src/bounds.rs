@@ -12,6 +12,7 @@ pub const TOOL_RESULT: usize = 4096;
 pub const STDERR: usize = 16 << 10;
 pub const PROBE: usize = 64 << 10;
 pub const PAGE: usize = 50;
+pub const OFFERS: usize = 256;
 pub const PREVIEW: usize = 200;
 pub const ATTACHMENTS: usize = 8;
 pub const IMAGE: usize = 5 << 20;

@@ -178,6 +178,7 @@ fn view(words: &str) -> Rc<AnswerView> {
         next: None,
         said: None,
         stands: answer::stands_as(runs::Layout::of(&told, &read, "")),
+        made: None,
         road: None,
     })
 }

@@ -35,6 +35,8 @@ pub(super) struct Kept {
     /// What they asked, and what they said on the way.
     theirs: String,
     asks: Option<Asks>,
+    /// The pictures and maps of its blocks.
+    stock: Option<super::blocks::Stock>,
 }
 
 /// How many of its blocks there are while it is written.
@@ -147,6 +149,21 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             .ok()
             .and_then(|line| String::from_utf8(line).ok())
     };
+    let told: serde_json::Value = match read("made.json") {
+        Ok(made) => serde_json::from_slice(&made)?,
+        Err(_) => serde_json::Value::Null,
+    };
+    let made = super::blocks::made_of("a run", &told)?;
+    let got = serde_json::from_value(told["got"].clone()).unwrap_or_default();
+    let made = answer::Blocks {
+        made,
+        got,
+        planned: vec![],
+    };
+    let made = (!made.made.is_empty()).then(|| Arc::new(made));
+    let stock = made
+        .as_ref()
+        .map(|made| super::blocks::Stock::of("a run", &made.got, &told));
     let mut layout = Layout::of(&blocks, &pages, &theirs);
     let asks = line("asks.txt").and_then(|asks| {
         let mut lines = asks.lines().map(ToOwned::to_owned);
@@ -160,6 +177,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     layout.told = told.zip(line("said.txt").map(|said| said.trim().to_owned()));
     Ok(Kept {
         asks,
+        stock,
         name: dir
             .file_name()
             .unwrap_or_default()
@@ -173,6 +191,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             said: None,
             next: None,
             stands: answer::stands_as(layout),
+            made,
             road,
         },
         threads,
@@ -182,6 +201,26 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         pages,
         theirs,
     })
+}
+
+/// What was announced and what of it stood there at first, or halfway.
+fn stage(dir: &Path, state: &str) -> anyhow::Result<Option<answer::Blocks>> {
+    if !matches!(state, "early" | "half" | "broke") {
+        return Ok(None);
+    }
+    let all: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(dir.join("stages.json"))?)?;
+    let some = |v: &serde_json::Value| v["made"].as_array().is_some_and(|m| !m.is_empty());
+    let at = match state {
+        "early" => all.first(),
+        _ => all.iter().find(|v| some(v)),
+    };
+    let Some(at) = at else { return Ok(None) };
+    Ok(Some(answer::Blocks {
+        made: serde_json::from_value(at["made"].clone())?,
+        got: serde_json::from_value(at["got"].clone())?,
+        planned: serde_json::from_value(at["planned"].clone())?,
+    }))
 }
 
 /// What the pages look like and the marks of their sites, read once as the
@@ -429,14 +468,24 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         }),
         cx,
     );
-    let said = matches!(at, At::Done | At::Works | At::Writing | At::Cut);
+    // It broke off with some of it standing there.
+    let broke = at == At::Failed && view.made.is_some() && kept.blocks.is_empty();
+    if broke {
+        view.stands = None;
+    }
+    let said = broke || matches!(at, At::Done | At::Works | At::Writing | At::Cut);
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
         s.face_question(Point::new(0., 0.), cx);
     }
     let looks = kept.looks.clone();
-    s.answer_layer.update(cx, |l, _| l.show_looks(looks));
+    s.answer_layer.update(cx, |l, cx| {
+        l.show_looks(looks);
+        if let Some((view, stock)) = l.made_view().zip(kept.stock.as_ref()) {
+            view.update(cx, |view, cx| stock.give(view, cx));
+        }
+    });
     s.quiet(cx);
 }
 
@@ -616,13 +665,21 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
     dirs.sort();
     for dir in dirs {
         let mut kept = shots.bench.read(|s| kept(&dir, s))?;
+        if let Some(made) = stage(&dir, state)? {
+            kept.view.made = Some(Arc::new(made));
+            kept.view.blocks.clear();
+            kept.blocks.clear();
+        }
         let states = [
             (At::Begins, "begins"),
             (At::Reading, "reading"),
             (At::Asking, "asking"),
             (At::Asks, "asks"),
             (At::Writing, "writing"),
+            (At::Writing, "early"),
+            (At::Writing, "half"),
             (At::Failed, "failed"),
+            (At::Failed, "broke"),
             (At::Stopped, "stopped"),
             (At::Cut, "cut"),
             (At::Works, "works"),

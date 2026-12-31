@@ -7,13 +7,12 @@ use gpui::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_ui::movement::{self, Opening};
-use zephium_ui::parts::field::models::Models;
 use zephium_ui::parts::field::piece::{note, Piece, Return};
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::field::under::{pad, place, under, Glances, Hit, Hits};
-use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Writing};
+use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Words, Writing};
 use zephium_ui::parts::{
-    coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Segment, Segmented, Typed as _,
+    coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Name, Segment, Segmented, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -22,7 +21,7 @@ use super::room::{beside_who, Line};
 use super::{card_sign, Pick, Row, Target};
 use crate::model::CardKind;
 use crate::shell::actions::TurnField;
-use crate::shell::island::Voice;
+use crate::shell::capsule::Voice;
 use crate::shell::page::Kept;
 use crate::shell::search::Mode;
 use crate::shell::{creature, view, Place, Shell};
@@ -36,6 +35,16 @@ const GOES_ON: &str = "Your search goes on once you answer";
 
 /// The most rows it shows at once.
 const ROWS: usize = 9;
+
+/// The two one can turn to.
+const WHO: [&str; 2] = ["Search", "Agent"];
+
+/// How wide the two are, with the air around them on their piece.
+fn who_wide(cx: &gpui::App) -> Pixels {
+    let words = WHO.map(|name| Name::seen(&name.into(), text::label(), Pixels::MAX, cx).1);
+    let around = size::field_piece().1 - size::control_m();
+    (words[0] + words[1] + size::segment_pad().1 * 4. + around).ceil()
+}
 
 /// What lies under the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,11 +146,23 @@ impl Shell {
         let whole = opens || open > 0.;
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
+        let grown = match opens && self.agent_first() {
+            true => f32::from(self.field.grown.get()),
+            false => 0.,
+        };
+        self.field.tall.aim(grown, motion::lead(), reduce);
+        moving |= self.field.tall.step(now);
+        // The two one can turn to stand under it from the start, but not over
+        // a page, nor over work that is open in full.
+        let covered = over_page || self.whole_talk(well.size.width, cx).is_some();
+        let tab = (!covered && !self.store.link.private).then(|| who_wide(cx));
         let hang = Hang {
             well: self.seen(),
             whole: well,
             open,
             piece: Some(self.piece_wide()),
+            tab,
+            grown: gpui::px(self.field.tall.value()),
             beside,
             corners: self.cut_corners(),
             right_control: self.field_control(),
@@ -152,7 +173,7 @@ impl Shell {
         let closed = Hang { open: 0., ..hang }.bounds();
         let typed = !self.field.text(cx).is_empty();
         let writing = Writing {
-            input: self.field.input.clone(),
+            input: Words::Lines(self.field.input.clone(), self.field.grown.clone()),
             typed,
             hint: self.hint_in(self.hint(), settled.bounds().size.width, cx),
         };
@@ -163,13 +184,14 @@ impl Shell {
         if whole || typed {
             field = field.lead(self.writing_lead(cx));
         }
-        if whole {
+        if whole || tab.is_some() {
             let wide = settled
                 .piece()
                 .map_or(Pixels::ZERO, |piece| piece.size.width);
-            field = field
-                .piece(self.field_piece(wide, cx).draw())
-                .key(self.return_key(cx));
+            field = field.piece(self.field_piece(wide, open, cx).draw());
+        }
+        if whole {
+            field = field.key(self.return_key(cx));
             if let Some((mark, token)) = self.against_token(cx) {
                 field = field.lead(mark).token(token);
             }
@@ -190,7 +212,11 @@ impl Shell {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
-        let covers = if opens { hang.sheet() } else { hang.bounds() };
+        let covers = if opens || tab.is_some() {
+            hang.sheet()
+        } else {
+            hang.bounds()
+        };
         let on = self.lies_on(&hang, window, cx);
         #[cfg(windows)]
         let field = match &on {
@@ -228,17 +254,23 @@ impl Shell {
         }
     }
 
+    /// Whether a live page comes to lie under this part of the field.
+    ///
+    /// On the canvas where a page is in this frame is known only once it is
+    /// painted, and one that moves is there a frame later. So what covers it
+    /// is there with the first live page, wherever that lies.
+    fn pages_reach(&self, at: Bounds<Pixels>) -> bool {
+        let pages = self.pages.borrow();
+        match self.place {
+            Place::Canvas => pages.any_live(),
+            _ => pages.lies_under(at),
+        }
+    }
+
     /// Whether a live page lies under the field, and what covers it.
     #[cfg(target_os = "macos")]
     fn lies_on(&mut self, hang: &Hang, window: &mut Window, cx: &mut Context<Self>) -> Under {
-        let at = hang.sheet();
-        // A card carried along under it is there before the next frame.
-        let near = if self.place == Place::Canvas {
-            space::s24()
-        } else {
-            gpui::px(0.)
-        };
-        if !self.pages.borrow().lies_under(at.dilate(near)) {
+        if !self.pages_reach(hang.sheet()) {
             return Under::Own;
         }
         Under::Page(self.veil(hang, window, cx))
@@ -289,13 +321,7 @@ impl Shell {
                 ),
             )
         });
-        let near = if self.place == Place::Canvas {
-            space::s24()
-        } else {
-            Pixels::ZERO
-        };
-        let under = |bounds: Bounds<Pixels>| self.pages.borrow().lies_under(bounds.dilate(near));
-        let needed = under(hang.sheet()) || caption.is_some_and(under);
+        let needed = self.pages_reach(hang.sheet()) || caption.is_some_and(|c| self.pages_reach(c));
         if !needed || cx.look().sidebar_cover >= 1. {
             if let Some(frame) = &self.field.frame
                 && frame.hide().is_err()
@@ -421,11 +447,7 @@ impl Shell {
     ) -> (AnyElement, Pixels) {
         let around = pad() * 2.;
         if shows == Shows::Models {
-            let high = if self.without_models(cx).is_some() {
-                Models::height_without()
-            } else {
-                Models::height()
-            };
+            let high = self.models_high(cx);
             return (self.models_card(cx), high.min(room));
         }
         if let Some(Row {
@@ -530,7 +552,7 @@ impl Shell {
             }));
         let rest = Rest {
             lead: Lead::Sign(Sign::Search),
-            words: typed.into(),
+            words: typed.replace('\n', " ").into(),
             detail: None,
             aside: false,
             hint: false,
@@ -616,7 +638,7 @@ impl Shell {
 
     /// Where the words go, or who answers, on the left; who is asked in the
     /// middle; what is added on the right.
-    fn field_piece(&self, wide: Pixels, cx: &mut Context<Self>) -> Piece {
+    fn field_piece(&self, wide: Pixels, open: f32, cx: &mut Context<Self>) -> Piece {
         let asks = self.agent_first();
         // In a private window there is no agent to turn to.
         if self.store.link.private {
@@ -626,25 +648,33 @@ impl Shell {
         let shell = cx.weak_entity();
         // Their names give way to their signs, and what has no room beside
         // them whole is left out.
-        let who = [("Search", Sign::Search), ("Agent", Sign::Agent)];
-        let (beside, named) = beside_who(wide, &who.map(|(name, _)| name), cx);
+        let (beside, named) = beside_who(wide, who_wide(cx));
         let button = size::control_m() + space::s4();
         let has_left = beside >= button + space::s24();
         let who = Segmented::new(
             "who-answers",
             "Who answers",
-            who.map(|(name, sign)| match named {
-                true => Segment::new(name),
-                false => Segment::icon(name, sign),
-            })
-            .to_vec(),
+            match named {
+                true => WHO.map(Segment::new).to_vec(),
+                false => vec![
+                    Segment::icon(WHO[0], Sign::Search),
+                    Segment::icon(WHO[1], Sign::Agent),
+                ],
+            },
             usize::from(asks),
         )
         .bare()
+        .stands(open)
         .on_change(move |choice, window, cx| {
-            let _ = shell.update(cx, |this, cx| this.turn_agent(choice == 1, window, cx));
+            let _ = shell.update(cx, |this, cx| {
+                if !this.field.open {
+                    this.press_field(window, cx);
+                }
+                this.turn_agent(choice == 1, window, cx)
+            });
         });
-        let piece = Piece::new().middle(who);
+        let sides = movement::between(open, motion::rows_from(), motion::rows_by());
+        let piece = Piece::new().middle(who).sides(sides);
         if !asks {
             let piece = match has_left {
                 true => piece.left(self.where_choice(short, cx)),
@@ -657,7 +687,7 @@ impl Shell {
             };
         }
         let hears = matches!(
-            self.island.voice,
+            self.capsule.voice,
             Some(Voice::Listening(_) | Voice::Finishing)
         );
         let speak = Button::icon(
@@ -672,19 +702,21 @@ impl Shell {
             this.toggle_voice(window, cx);
         }));
         let mut piece = piece;
-        if has_left {
-            piece = piece.left(self.model_choice(false, short, cx));
-        }
         let mut places = (beside / button).floor() as usize;
-        let add = self.attach_choice(cx).filter(|_| places >= 2);
-        places = places.saturating_sub(1 + usize::from(add.is_some()));
+        if places >= 2 {
+            piece = self.attach_choice(cx).into_iter().fold(piece, Piece::left);
+        }
+        if has_left {
+            piece = piece.left(self.model_choice(short, cx));
+        }
+        places = places.saturating_sub(1);
         let along = self.along(short, cx);
         let along = if short && along.len() > places {
             Vec::new()
         } else {
             along
         };
-        piece = along.into_iter().chain(add).fold(piece, Piece::right);
+        piece = along.into_iter().fold(piece, Piece::right);
         match beside >= size::control_m() {
             true => piece.right(speak),
             false => piece,

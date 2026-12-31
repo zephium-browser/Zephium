@@ -109,12 +109,12 @@ impl<H: Capture> Check<'_, H> {
             .await?;
         self.picture("23-island-working", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = true;
+            s.capsule.open = true;
             cx.notify();
         })?;
         self.picture("23-island-run", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = false;
+            s.capsule.open = false;
             if let Some(run) = s.running.as_mut() {
                 run.view.now = was;
             }
@@ -134,7 +134,7 @@ impl<H: Capture> Check<'_, H> {
             occupied.extend(
                 s.cards()
                     .iter()
-                    .filter(|c| s.store.subject(c.id).is_none())
+                    .filter(|c| s.laid(c) && s.store.subject(c.id).is_none())
                     // A search of a run is words on the sheet, not a card.
                     .filter(|c| {
                         let of_run = s.run_cards().get(&c.id);
@@ -335,7 +335,7 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
+                        .is_some_and(|d| replay::is(d, replay::LEFT))
             })
             .await?
         );
@@ -367,8 +367,9 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 let id = a.answer?;
                 let result = (s.runs()?, a.key?, id);
-                s.answer_layer
-                    .update(cx, |l, cx| l.set_control(2, 1600, cx));
+                s.answer_layer.update(cx, |_, cx| {
+                    cx.emit(AnswerIntent::Hand(id, replay::budget(1600)));
+                });
                 Some(result)
             })?
             .context("missing answer")?;
@@ -379,16 +380,12 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
+                        .is_some_and(|d| replay::is(d, replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
-        record(
-            "budget changed",
-            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
-                && doc.answer.written_for().get(&2) == Some(&2400),
-        );
+        record("budget changed", replay::is(&doc, replay::LEFT_LESS));
         self.picture("14-budget", None).await?;
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
@@ -405,15 +402,16 @@ impl<H: Capture> Check<'_, H> {
             "agent replay",
             script.calls() == 8
                 && log.contains(&Activity::Paused)
-                && log.contains(&Activity::Continued)
-                && log.contains(&Activity::Adjusted(2)),
+                && log.contains(&Activity::Continued),
         );
         self.asked_again(id, &script).await
     }
 
     /// Someone who asked and touched nothing sees the whole width of the
     /// answer without asking for it: at its full size, or a little smaller
-    /// where all of it is seen for that, down to its last row.
+    /// where all of it is seen for that, down to its last row. It is smaller
+    /// still, as far as one can read, only where its columns, or the question
+    /// beside it, are wider than the canvas.
     async fn answer_shown(&mut self, name: &str) -> Result<()> {
         self.pause(1200).await;
         let (shown, how) = self.update(|s, _, cx| {
@@ -424,8 +422,18 @@ impl<H: Capture> Check<'_, H> {
                 at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
             });
             let zoom = camera.zoom();
-            let shown = s.answer_in_sight(cx)
-                && (zoom >= 0.99 || whole && zoom >= crate::shell::rest::LEAST);
+            let layer = s.answer_layer.read(cx);
+            let beside = layer.before_it().map(|r| camera.project(r, area.view));
+            let from = beside.into_iter().chain(at).map(|r| r.origin.x);
+            let from = from.fold(f32::MAX, f32::min);
+            let across = at.is_some_and(|at| {
+                from >= area.free.origin.x - 1. && at.end().x <= area.free.end().x + 1.
+            });
+            let least = match across {
+                true => crate::shell::answer::READS,
+                false => crate::shell::rest::LEAST,
+            };
+            let shown = s.answer_in_sight(cx) && (zoom >= 0.99 || whole && zoom >= least);
             let (free, touched) = (area.free, canvas.touched());
             let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
             (shown, how)
@@ -434,20 +442,18 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    /// Presses "Write them again" on the page a changed budget has outdated:
-    /// it asks anew for that budget, and the new page joins the first.
+    /// Asks on for the changed budget: the new answer joins the first.
     async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
-        self.update(|s, _, cx| {
-            if let Some(answer) = s.answer_bounds(cx) {
-                s.look_near(answer, 0.1, cx)
-            }
-        })?;
-        self.pause(900).await;
-        let at = self
-            .update(|s, _, cx| s.answer_layer.read(cx).anew.get())?
-            .context("nothing asks for the page again")?;
         let calls = script.calls();
-        self.click(at).await?;
+        self.update(|s, _, cx| {
+            s.answer_layer.update(cx, |_, cx| {
+                cx.emit(AnswerIntent::Further {
+                    card: first,
+                    words: "The same for body budget $1,600".into(),
+                    typed: true,
+                });
+            });
+        })?;
         let came = self
             .wait("answer for the new budget", |s| {
                 let a = &s.connected.agent;
@@ -531,10 +537,15 @@ impl<H: Capture> Check<'_, H> {
     /// One real question from beginning to end, looked at all the way: while
     /// it reads, its answer, and the way there once that is started. What
     /// stands behind ">>" is said to it while it works, and what stands behind
-    /// "<<" is the reply to what the answer asks at its end.
+    /// "<<" is the reply to what the answer asks at its end. What stands behind
+    /// "++" they ask once they have the answer.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
         let (words, reply) = match words.split_once(" << ") {
             Some((words, reply)) => (words, Some(reply)),
+            None => (words, None),
+        };
+        let (words, on) = match words.split_once(" ++ ") {
+            Some((words, on)) => (words, Some(on)),
             None => (words, None),
         };
         let (words, said) = match words.split_once(" >> ") {
@@ -549,6 +560,23 @@ impl<H: Capture> Check<'_, H> {
         self.lower(n, "answer").await?;
         self.spent(n).await?;
         self.recorded(n)?;
+        // Something they ask once they have looked at it.
+        if let Some(words) = on {
+            self.update(|s, _, cx| {
+                let card = s.connected.agent.answer.context("no answer")?;
+                s.answer_layer.update(cx, |_, cx| {
+                    let (words, typed) = (words.to_owned(), true);
+                    cx.emit(AnswerIntent::Further { card, words, typed });
+                });
+                Ok::<_, anyhow::Error>(())
+            })??;
+            self.answered(n, "on", None).await?;
+            self.pause(900).await;
+            self.picture(&name("further"), None).await?;
+            self.lower(n, "further").await?;
+            self.spent(n).await?;
+            self.recorded(n + 20)?;
+        }
         if let Some(words) = reply {
             self.update(|s, _, cx| {
                 let card = s.connected.agent.answer.context("no answer")?;
@@ -679,6 +707,10 @@ impl<H: Capture> Check<'_, H> {
                 ),
                 ("pages.json", serde_json::to_string_pretty(&doc.sources)?),
                 ("run.json", serde_json::to_string_pretty(&run)?),
+                (
+                    "made.json",
+                    zephium_host::cards::runs::saved::drawn(&doc).to_string(),
+                ),
             ];
             let look = |(i, s): (usize, &core::Source)| {
                 let (url, _) = s.page.as_ref()?;

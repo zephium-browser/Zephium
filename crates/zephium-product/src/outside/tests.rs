@@ -147,6 +147,13 @@ async fn one_goes_on_where_its_copy_was_put_away() {
         rows.into_iter().find(|r| r.0 == key).unwrap().2
     };
     let (native, copy) = (row().await.native.unwrap(), row().await.copy.unwrap());
+    // It began as one does by itself, and is told to ask from now on.
+    let may = |mode: &str| agent::ConfigChange::Mode(agent::ModeId(mode.into()));
+    assert_eq!(row().await.asks, None);
+    // The made-up one cannot be told so while it runs. It holds for its next
+    // start all the same.
+    assert!(driver.configure(key, may("ask")).await.is_err());
+    assert_eq!(row().await.asks.unwrap().0, "ask");
 
     // What it changed was brought in, so nothing is left in its copy.
     std::fs::write(copy.folder.join("notes"), "after").unwrap();
@@ -163,6 +170,8 @@ async fn one_goes_on_where_its_copy_was_put_away() {
         .await
         .unwrap();
     assert_eq!((old, &again.folder), (key, &copy.folder));
+    // Whoever starts it again need not know what it was told.
+    assert_eq!(again.mode.0, "ask");
     assert_eq!(std::fs::read(copy.folder.join("notes")).unwrap(), b"after");
     let (aside, shelf) = (aside.unwrap().to_string(), p.shelf.clone().unwrap());
     let back = tokio::task::spawn_blocking(move || shelf.take_back(&aside));
@@ -408,4 +417,15 @@ async fn one_begins_freely_only_where_nothing_of_theirs_lies() {
     }
     driver.shutdown().await.unwrap();
     p.close().await.unwrap();
+}
+
+#[test]
+fn a_branch_begins_from_the_turn_before_and_only_from_one_that_is_known() {
+    let turn = |id: &str| agent::TurnId(id.into());
+    let native = agent::NativeId("talk".into());
+    let points = [(turn("a"), "1".to_owned()), (turn("b"), "2".to_owned())];
+    let from = |before| conversation::branch_at(native.clone(), &points, &turn(before));
+    assert!(matches!(from("c"), Err(Error::Missing)));
+    assert!(matches!(from("a"), Ok(agent::Launch::New { prompt: None })));
+    assert!(matches!(from("b"), Ok(agent::Launch::ForkAt { point, .. }) if point == "1"));
 }

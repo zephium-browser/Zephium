@@ -178,6 +178,9 @@ impl History {
                 ) if output_tail.is_empty() => output_tail.clone_from(prev),
                 _ => {}
             }
+            if item.parent.is_none() {
+                item.parent.clone_from(&old.parent);
+            }
             item.rev = old.rev.saturating_add(1);
             item.seq = old.seq;
         } else {
@@ -399,6 +402,7 @@ mod tests {
             body: ItemBody::Agent {
                 markdown: String::new(),
             },
+            parent: None,
         };
         history.upsert(item.clone()).unwrap();
         let now = std::time::Instant::now();
@@ -434,6 +438,7 @@ mod tests {
                 exit_code: None,
                 duration_ms: None,
             },
+            parent: None,
         };
         h.upsert(item.clone()).unwrap();
         h.delta(&item.id, &s).unwrap();
@@ -476,6 +481,7 @@ mod resident_tests {
                         body: ItemBody::Agent {
                             markdown: "a".repeat(TEXT),
                         },
+                        parent: None,
                     })
                     .unwrap();
                 let bytes = *budget.0.lock().unwrap();
@@ -506,6 +512,7 @@ mod resident_tests {
                 body: ItemBody::Agent {
                     markdown: "x".repeat(TEXT),
                 },
+                parent: None,
             });
             if r == Err(Failure::Overloaded) {
                 assert_eq!(h.running().len(), n);

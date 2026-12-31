@@ -10,6 +10,7 @@ mod binding;
 mod blank;
 mod board;
 mod camera;
+pub mod capsule;
 mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
@@ -20,6 +21,7 @@ mod conversation;
 pub mod creature;
 mod day;
 pub mod downloads;
+mod edge;
 mod extension_bar;
 mod extension_pages;
 mod field;
@@ -32,6 +34,7 @@ pub(crate) mod icons;
 pub mod island;
 mod layers;
 mod links;
+pub mod made;
 mod menu;
 mod navigation;
 mod note;
@@ -453,6 +456,7 @@ pub struct Shell {
     field: FieldState,
     blank: blank::Blank,
     island: island::IslandState,
+    capsule: capsule::CapsuleState,
     companion: conversation::ask::Speech,
     dialogue: Entity<conversation::dialogue::Dialogue>,
     around: Entity<conversation::point::Around>,
@@ -485,7 +489,6 @@ pub struct Shell {
     /// Looks again once nothing in it moves any more.
     looks_again: Option<Task<()>>,
     /// How far down the field reached when the view last kept clear of it.
-    cleared: gpui::Pixels,
     /// How large the canvas was drawn last.
     held: gpui::Size<gpui::Pixels>,
     top: Spring,
@@ -493,6 +496,8 @@ pub struct Shell {
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    /// The page in front that was not there before it was opened.
+    came_open: Option<CardId>,
     returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -528,11 +533,15 @@ pub struct Shell {
     heard: heard::Heard,
     typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
+    /// The answer at hand. The others stand in their rows.
     answer_layer: Entity<answer::AnswerLayer>,
+    answer_told: Vec<Subscription>,
+    asked: connect::agent::stands::Stands,
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     whole: Entity<whole::WholeLayer>,
+    edge: Entity<edge::EdgeLayer>,
     work: work::Work,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -582,6 +591,7 @@ impl Shell {
     ) -> Self {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         check::opened(window, cx);
+        creature::signs();
         let settings = &store.state.settings.value;
         zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
@@ -651,33 +661,7 @@ impl Shell {
                 this.flow_intent(e.clone(), cx);
             },
         ));
-        let answer_layer = {
-            let canvas = canvas.clone();
-            cx.new(|cx| answer::AnswerLayer::new(canvas, cx))
-        };
-        // Its last height is known once nothing in it moves any more.
-        subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
-            this.rest_again(false, cx)
-        }));
-        subs.push(cx.subscribe(
-            &answer_layer,
-            |this: &mut Self, _, e: &answer::AnswerIntent, cx| {
-                if let answer::AnswerIntent::OpenSource(card) = e
-                    && let Some(rect) = this.card(*card).map(|c| c.bounds.rect())
-                {
-                    let to = camera::reveal(this.canvas.read(cx).camera(), rect, this.area());
-                    this.canvas.update(cx, |c, cx| c.glide(to, cx));
-                }
-                match e {
-                    answer::AnswerIntent::Look(rect) => {
-                        this.canvas.update(cx, |canvas, _| canvas.touch());
-                        this.look_at(*rect, cx)
-                    }
-                    answer::AnswerIntent::Run(i) => cx.emit(i.clone()),
-                    _ => cx.emit(e.clone()),
-                }
-            },
-        ));
+        let (answer_layer, answer_told) = Self::answers_on(&canvas, cx);
         let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone(), board.clone());
         let dialogue = cx.new(|_| dialogue);
         subs.push(cx.subscribe_in(
@@ -691,17 +675,13 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
         };
+        sessions::SessionLayer::speaks(&session_layer, cx);
         subs.push(cx.subscribe_in(
             &session_layer,
             window,
             |this: &mut Self, _, e: &sessions::SessionIntent, window, cx| {
                 this.session_intent(e, window, cx)
             },
-        ));
-        subs.push(cx.subscribe_in(
-            &answer_layer,
-            window,
-            |this: &mut Self, _, _: &answer::Seats, window, cx| this.stand_again(window, cx),
         ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
@@ -710,6 +690,10 @@ impl Shell {
         let whole = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
+        };
+        let edge = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| edge::EdgeLayer::new(shell, &canvas, cx))
         };
         let field = FieldState::new(window, cx, &mut subs);
         let owner = cx.weak_entity();
@@ -793,9 +777,9 @@ impl Shell {
             gave_way: None,
             rests: None,
             looks_again: None,
-            cleared: gpui::px(0.),
             held: Default::default(),
             island: Default::default(),
+            capsule: Default::default(),
             companion: Default::default(),
             dialogue,
             around,
@@ -806,6 +790,7 @@ impl Shell {
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            came_open: None,
             returning: None,
 
             notes: HashMap::new(),
@@ -838,10 +823,13 @@ impl Shell {
             typing,
             flow_layer,
             answer_layer,
+            answer_told,
+            asked: Default::default(),
             session_layer,
             working: Default::default(),
             day_layer,
             whole,
+            edge,
             work: Default::default(),
             sight: None,
             running: None,
@@ -905,7 +893,7 @@ impl Shell {
             stander.layer.update(cx, |_, cx| cx.notify());
         }
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
-        self.answer_layer.update(cx, |_, cx| cx.notify());
+        self.draw_answers_anew(cx);
         self.session_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -1451,6 +1439,7 @@ impl Shell {
             pages.blur(beside.card, &self.focus, window, cx);
         }
         let elsewhere = self.view_without(id, cx);
+        self.came_open = None;
         if immediately || self.has_no_place(id) {
             self.canvas.update(cx, |c, cx| {
                 c.set_camera(elsewhere.or(c.home()).unwrap_or(c.camera()), cx)

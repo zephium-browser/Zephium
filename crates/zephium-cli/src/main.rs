@@ -216,6 +216,19 @@ mod tests {
         // Enough of a shell for the guide's own examples.
         let line = line.split("  #").next().unwrap_or_default();
         let mut words = Vec::new();
+        // What stands in single quotes is one word, whatever is in it.
+        if let Some((before, rest)) = line.split_once('\'') {
+            let (word, after) = rest.split_once('\'').expect("two of them");
+            words.extend(before.split_whitespace().map(str::to_owned));
+            words.push(word.to_owned());
+            let after = after.split('"').enumerate();
+            words.extend(after.flat_map(|(i, part)| match i % 2 {
+                1 => vec![part.to_owned()],
+                _ => part.split_whitespace().map(str::to_owned).collect(),
+            }));
+            let cli = Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line}: {e}"));
+            return cli.command.call(|| Ok(String::new())).unwrap();
+        }
         for (i, part) in line.split('"').enumerate() {
             if i % 2 == 1 {
                 words.push(part.to_owned());

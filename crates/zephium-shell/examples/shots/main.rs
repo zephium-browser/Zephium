@@ -1160,6 +1160,7 @@ fn render(
                     let view = answer::AnswerView {
                         said: None,
                         stands: None,
+                        made: None,
                         road: None,
                         card: id,
                         asked: "Why does the lower town have such straight streets?".into(),
@@ -1786,7 +1787,7 @@ fn render(
             };
             act(&mut cx, &|s, w, cx| {
                 use answer::{Now, Remedy};
-                use zephium_shell::island::Voice;
+                use zephium_shell::capsule::Voice;
                 let works = Now::Working("Reading 3 pages about espresso machines".into());
                 let now = match ISLANDS[kind as usize] {
                     "works" | "opened" | "asks" => Some(works),
@@ -3057,6 +3058,7 @@ fn espresso_answer(
     answer::AnswerView {
         said: None,
         stands: None,
+        made: None,
         road: None,
         card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),

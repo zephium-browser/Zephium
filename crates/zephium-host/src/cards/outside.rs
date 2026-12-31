@@ -21,9 +21,9 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    asks, handed, made_here, named, place_in, words::Reading, Attachment, Begins, Conversation,
-    Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session, Settlement,
-    TurnChanges, Visited,
+    asks, careful, handed, made_here, named, place_in, words::Reading, Attachment, Begins,
+    Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session,
+    Settlement, TurnChanges, Visited,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 
@@ -187,6 +187,12 @@ enum Command {
     ),
     Act(Session, Action, oneshot::Sender<Result<(), Error>>),
     TakeBack(Session, oneshot::Sender<Result<bool, Error>>),
+    Branch(
+        Session,
+        Option<agent::TurnId>,
+        oneshot::Sender<Result<agent::Launch, Error>>,
+    ),
+    Compact(Session, oneshot::Sender<Result<(), Error>>),
     TookBack(
         Session,
         agent::TurnId,
@@ -472,6 +478,69 @@ impl Outside {
     /// Takes back the last message that still waits. False once all were sent.
     pub async fn take_back(&self, key: Session) -> Result<bool, Error> {
         self.call(|tx| Command::TakeBack(key, tx)).await
+    }
+    /// The launch of a new session that goes on from the talk of this one:
+    /// all of it, or as it was before the message that began `before`.
+    pub async fn branch(
+        &self,
+        key: Session,
+        before: Option<agent::TurnId>,
+    ) -> Result<agent::Launch, Error> {
+        self.call(|tx| Command::Branch(key, before, tx)).await
+    }
+    /// Has the program sum up the talk to make room.
+    pub async fn compact(&self, key: Session) -> Result<(), Error> {
+        self.call(|tx| Command::Compact(key, tx)).await
+    }
+    /// The newest sessions of a folder that were started in a terminal.
+    pub async fn in_terminal(&self, folder: std::path::PathBuf) -> Vec<agent::FoundSession> {
+        self.discovery.newest(folder).await
+    }
+    /// Goes on here with one of them, saying nothing yet.
+    pub async fn take_up(
+        &self,
+        scope: Scope,
+        found: agent::FoundSession,
+    ) -> Result<Session, Error> {
+        // Two writing one talk would ruin it.
+        if found.running_elsewhere {
+            return Err(Error::Conflict);
+        }
+        if !found.folder_exists {
+            return Err(Error::Missing);
+        }
+        let spec = agent::StartSpec {
+            id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
+            provider: found.provider,
+            folder: found.folder,
+            launch: agent::Launch::Continue(found.native),
+            model: None,
+            effort: None,
+            mode: agent::ModeId("ask".into()),
+            mcp: None,
+            own_setup: false,
+            place: agent::Place::Folder,
+            copy_of: None,
+            attachments_dir: Default::default(),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        let key = self
+            .converse(Launch {
+                scope,
+                spec,
+                words: String::new(),
+                selected: vec![],
+                share_library: false,
+                access: None,
+                or_there: false,
+                chosen: false,
+            })
+            .await?;
+        let title: String = found.title.chars().take(80).collect();
+        // It is taken up either way; the name can be given again.
+        let _ = self.rename(key, title).await;
+        Ok(key)
     }
     /// The files of a turn are as they were before it. Kept with the talk.
     pub async fn took_back(
@@ -1160,13 +1229,19 @@ async fn pump(
                 let result = match action {
                     Action::Pause => sessions.pause(key),
                     _ if !visible.active_scope(key.scope) => Err(Error::Invalid),
-                    Action::Configure(change) => sessions.configure(key, change),
+                    Action::Configure(change) => sessions.configure(key, change).await,
                     Action::Finish => sessions.finish(key).await,
                 };
                 let _ = tx.send(result);
             }
             Ok(Err(Input::Command(Command::TakeBack(key, tx)))) => {
                 let _ = tx.send(sessions.take_back(key).await);
+            }
+            Ok(Err(Input::Command(Command::Branch(key, before, tx)))) => {
+                let _ = tx.send(sessions.branch(key, before).await);
+            }
+            Ok(Err(Input::Command(Command::Compact(key, tx)))) => {
+                let _ = tx.send(sessions.compact(key));
             }
             Ok(Err(Input::Command(Command::TookBack(key, turn, files, tx)))) => {
                 let _ = tx.send(sessions.took_back(key, turn, files).await);
@@ -1198,18 +1273,33 @@ async fn pump(
                     let _ = tx.send(Err(Error::Invalid));
                     continue;
                 }
+                // One the person started here is given its workspace, to do
+                // there what any program they connected may.
+                let own = access.is_none() && initial.is_some() && listener.session_tools();
+                let mode = spec.mode.0.as_str();
+                let own = own.then(|| Access {
+                    change: !matches!(mode, "read_only" | "plan"),
+                    pages: false,
+                    workflows: vec![],
+                });
+                let needed = own.is_none();
+                let access = access.or(own);
                 let access = if let Some(a) = access {
-                    let Some(issuer) = listener.issuer() else {
-                        let _ = tx.send(Err(Error::Unavailable));
-                        continue;
-                    };
-                    Some(Connection {
-                        control: control.clone(),
-                        issuer,
-                        change: a.change,
-                        pages: a.pages,
-                        workflows: a.workflows,
-                    })
+                    match listener.issuer() {
+                        Some(issuer) => Some(Connection {
+                            control: control.clone(),
+                            issuer,
+                            change: a.change,
+                            pages: a.pages,
+                            workflows: a.workflows,
+                            needed,
+                        }),
+                        None if needed => {
+                            let _ = tx.send(Err(Error::Unavailable));
+                            continue;
+                        }
+                        None => None,
+                    }
                 } else {
                     None
                 };

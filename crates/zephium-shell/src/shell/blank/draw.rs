@@ -526,15 +526,8 @@ impl Shell {
         let rising = self.rising(window, cx);
         let gone = rising.as_ref().map(|(_, part)| *part);
         let fade = gone.map_or(fade, |part| 1. - part);
-        let (stands, reduce) = (self.stands_at_bottom(), self.reduce());
-        self.blank.sink.turn(stands, reduce);
-        if self.blank.sink.step(cx.background_executor().now()) {
-            window.request_animation_frame();
-        }
-        let sunk = self.blank.sink.part();
-        // The other papers go down while one comes up, and all of them for
-        // what stands at the bottom.
-        let part = (gone.unwrap_or(0.) / super::GONE).min(1.).max(sunk);
+        // The other papers go down while one comes up.
+        let part = (gone.unwrap_or(0.) / super::GONE).min(1.);
         let down = (looks() + space::s32() * 2.) * part;
         let things = self.at_hand(cx);
         let blanks = self.blanks(things.len());
@@ -570,7 +563,6 @@ impl Shell {
         let written = rising.is_some();
         // What is out of sight is not there for anyone, a reader of the screen
         // included.
-        let papers = if sunk < 1. { papers } else { Vec::new() };
         let offers = div()
             .absolute()
             .top_0()
@@ -613,11 +605,11 @@ impl Shell {
                         // do that nobody has laid out yet.
                         let blank = matches!(lies, Lies::Blank(_));
                         let size = if blank && i + 1 < many { loose } else { paper };
-                        let paper = div()
+                        div()
                             .flex_none()
                             .w(wide)
-                            .child(self.paper(i, lies, size, cx));
-                        zephium_ui::movement::pointer_when(!stands, paper)
+                            .child(self.paper(i, lies, size, cx))
+                            .into_any_element()
                     })),
             );
         div()

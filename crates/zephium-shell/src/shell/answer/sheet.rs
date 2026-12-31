@@ -104,6 +104,9 @@ fn fact(view: &AnswerView) -> bool {
 
 /// How wide the sheet is for what it holds.
 pub(super) fn wide(view: &AnswerView) -> f32 {
+    if view.made.is_some() {
+        return crate::shell::made::CROWN;
+    }
     if let Some(layout) = &view.stands {
         return super::stands::wide(layout);
     }
@@ -152,6 +155,9 @@ pub(super) fn room(view: f32, before: Option<f32>) -> f32 {
 
 /// How large an answer will be, before it has been drawn.
 pub(super) fn guess(view: &AnswerView) -> Point {
+    if view.made.is_some() {
+        return Point::new(1200., 900.);
+    }
     let parts: f32 = view.blocks.iter().map(|b| high(&b.part)).sum();
     match &view.stands {
         Some(layout) => Point::new(super::stands::guess(layout), (130. + parts).min(720.)),
@@ -298,6 +304,7 @@ impl AnswerLayer {
         self.cables_in(doc.as_deref(), paper, sight, lines);
         let seen = self.extent.get().or(self.way_extent.get()).is_some();
         if seen && !sight.sees(paper) {
+            self.blocks_away(cx);
             return;
         }
         if let Some(doc) = &doc {
@@ -306,7 +313,8 @@ impl AnswerLayer {
                     .into_any_element(),
             );
         }
-        kids.extend(self.way_to_it(doc.as_deref(), sight, cx));
+        let way = self.way_to_it(doc.as_deref(), sight, cx);
+        kids.extend(way.map(IntoElement::into_any_element));
         self.settle_seats(window, cx);
     }
 
@@ -335,7 +343,7 @@ impl AnswerLayer {
         let drawn = (drawn && live).then_some(bounds);
         let sheet = self.answered(doc, width, drawn, sight, window, cx);
         let at = self.stands_at(bounds.origin, sight);
-        let bare = doc.stands.is_some();
+        let bare = doc.stands.is_some() || doc.made.is_some();
         let sheet = self.laid(at, width, bare, sheet, sight, cx);
         self.holds(sheet, cx)
             .id("answer")
@@ -349,14 +357,13 @@ impl AnswerLayer {
         doc: Option<&AnswerView>,
         sight: &Sight,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<gpui::Stateful<Div>> {
         let q = self.question.take()?;
         let way = self.way_drawn(&q, doc, sight, cx);
         let name = SharedString::from(format!("What was asked: {}", first_line(&q.words)));
         self.question = Some(q);
         let way = self.holds(way, cx).id("the-way");
-        let way = way.role(gpui::Role::Group).aria_label(name);
-        Some(way.into_any_element())
+        Some(way.role(gpui::Role::Group).aria_label(name))
     }
 
     /// An answer in its place on the canvas, which notes how large it is.
@@ -459,7 +466,8 @@ impl AnswerLayer {
                 {
                     let page = turn.sheet_of(&doc, sight, None, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
-                    kids.extend(turn.way_to_it(Some(&doc), sight, cx));
+                    let way = turn.way_to_it(Some(&doc), sight, cx);
+                    kids.extend(way.map(|way| way.id(("earlier-way", i)).into_any_element()));
                 }
                 turn.looks.trim(cx);
             });
@@ -532,6 +540,10 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let room = width - PAD * 2.;
+        if doc.made.is_some() {
+            let blocks = self.drawn_blocks(doc, sight, window, cx);
+            return blocks.unwrap_or_else(|| div().into_any_element());
+        }
         if let Some(layout) = &doc.stands {
             return self.composed(doc, layout, width, sight, window, cx);
         }
@@ -1028,6 +1040,7 @@ mod tests {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         }
     }

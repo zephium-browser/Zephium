@@ -829,6 +829,33 @@ impl CanvasCut {
     }
 }
 
+impl CanvasCut {
+    /// Lays a tone over the piece under the field, with its turns. It goes
+    /// over into another towards the foot.
+    pub fn lay_step(&self, [tone, to]: [Hsla; 2], window: &mut Window) {
+        let grid = Grid::of(window);
+        let Some(h) = self.hung(grid) else { return };
+        let top = grid.to(self.field_bottom);
+        let round = px(h.radius / grid.0);
+        let radii = gpui::Corners {
+            bottom_left: round,
+            bottom_right: round,
+            ..gpui::Corners::default()
+        };
+        let body = grid.bounds(h.left, top, h.right, h.bottom);
+        let t = h.turn;
+        let ground = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(tone, t / (h.bottom - top)),
+            gpui::linear_color_stop(to, 1.),
+        );
+        window.paint_quad(gpui::fill(body, ground).corner_radii(radii));
+        for (x, quarter) in [(h.left - t, 3), (h.right + t, 2)] {
+            hollow(x, top + t, t, quarter, tone, grid, window);
+        }
+    }
+}
+
 /// How the window's frame shows where the canvas would lie.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -1015,6 +1042,11 @@ impl<T: ParentElement + Styled> Lit for T {
             .rounded(radius)
             .child(edge_layer(radius, edge))
     }
+}
+
+/// The edge of a card while it is written in.
+pub fn written(look: &Look) -> Edge {
+    Edge::closed(look.focus.opacity(0.7), line::edge())
 }
 
 /// The closed edge of keyboard focus, just outside a shape, sharing the

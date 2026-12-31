@@ -10,9 +10,9 @@ use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::island::Spoken;
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{space, text, ActiveLook as _};
 
-use crate::shell::island::{self, Voice};
+use crate::shell::capsule::{self, Voice};
 use crate::shell::Shell;
 
 /// From one stroke to the next.
@@ -71,16 +71,22 @@ impl Render for Wave {
     }
 }
 
+/// What stands in the field while someone speaks.
+pub(super) struct Heard {
+    pub shown: AnyElement,
+    pub acts: Vec<AnyElement>,
+}
+
 impl Shell {
     /// Whether what is said now is said in the chat, and seen there.
     pub(in crate::shell) fn voice_here(&self) -> bool {
-        self.island.voice.is_some() && self.aside_out() && !self.voice.away
+        self.capsule.voice.is_some() && self.aside_out() && !self.voice.away
     }
 
     /// The field while someone speaks: how it sounds, and at most two things
     /// to do about it. Over once there is nobody to hear.
-    pub(super) fn spoken_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let voice = self.island.voice.as_ref().filter(|_| self.voice_here())?;
+    pub(super) fn spoken_field(&self, cx: &mut Context<Self>) -> Option<Heard> {
+        let voice = self.capsule.voice.as_ref().filter(|_| self.voice_here())?;
         let button = |id: &'static str, sign, name: &'static str| {
             Button::icon(id, sign, name).kind(ButtonKind::Bare)
         };
@@ -116,33 +122,29 @@ impl Shell {
         let close = button("talk-hush", Sign::Close, close)
             .help_keys("Esc")
             .on_press(self.on_shell(cx, |s, _, cx| s.cancel_voice(cx)));
-        Some(
-            div()
-                .id("talk-voice")
-                .role(gpui::Role::Status)
-                .flex()
-                .items_center()
-                .gap(space::s2())
-                .h(size::control_l())
-                .pl(space::s12())
-                .pr((size::control_l() - size::control_m()) / 2.)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(size::icon_l())
-                        .mr(space::s6())
-                        .child(shown),
-                )
-                .children(act)
-                .child(close)
-                .into_any_element(),
-        )
+        let shown = div()
+            .id("talk-voice")
+            .role(gpui::Role::Status)
+            .size_full()
+            .child(shown);
+        let acts = act.into_iter().chain([close]);
+        Some(Heard {
+            shown: shown.into_any_element(),
+            acts: acts.map(IntoElement::into_any_element).collect(),
+        })
     }
 
     /// What was heard last, and what was said to it.
     pub(super) fn heard_now(&self, cx: &gpui::App) -> Option<(SharedString, SharedString)> {
-        let voice = self.island.voice.as_ref().filter(|_| self.voice_here())?;
+        self.voice_here().then(|| self.said_now(cx)).flatten()
+    }
+
+    /// The same, wherever it is seen.
+    pub(in crate::shell) fn said_now(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(SharedString, SharedString)> {
+        let voice = self.capsule.voice.as_ref()?;
         let (Voice::Listening(line) | Voice::Live(line, _)) = voice else {
             return None;
         };
@@ -175,7 +177,7 @@ impl Shell {
     /// Why nobody hears any more, and what helps. The field can be written in
     /// again meanwhile.
     pub(super) fn unheard(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let voice = self.island.voice.as_ref().filter(|_| self.voice_here())?;
+        let voice = self.capsule.voice.as_ref().filter(|_| self.voice_here())?;
         let press =
             |id: &'static str, name: &'static str| Button::new(id, name).size(ButtonSize::Small);
         let (says, act) = match voice {
@@ -193,7 +195,7 @@ impl Shell {
                 (*why, act)
             }
             Voice::Issue(issue) => {
-                let (issue, (words, setting)) = (*issue, island::voice::help(*issue));
+                let (issue, (words, setting)) = (*issue, capsule::voice::help(*issue));
                 let online = issue == zephium_host::voice::Fault::NeedsConsent;
                 let name = if online { "Allow once" } else { "Try again" };
                 let act = match setting.is_empty() {

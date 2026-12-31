@@ -37,15 +37,17 @@ pub(super) struct Starting {
     pub launch: agent::Launch,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// How much it may do, where that is not as it was set last.
+    /// How much it may do, as it was said or shown. Where it is None it
+    /// begins as one does there by itself.
     pub mode: Option<agent::ModeId>,
-    /// How much that will be where nobody said it, as far as it is known.
+    /// How much that will be, as far as it is known.
     pub begins: Option<agent::ModeId>,
     pub words: String,
     pub given: Vec<Given>,
     /// The one this goes on from, and what was said in it.
     pub instead: Option<(Key, Vec<agent::Item>)>,
-    pub at: Option<Point>,
+    /// The work it looks over.
+    pub over: Option<CardId>,
 }
 
 /// One that is about to be started, while its first words are typed.
@@ -60,6 +62,10 @@ pub(in crate::shell) struct New {
     pub mode: Option<agent::ModeId>,
     /// How it would begin there, once that was looked at.
     pub begins: Option<Begins>,
+    /// The subject it was given something of, whose row it stands in.
+    pub row: Option<crate::model::GroupId>,
+    /// What was begun in that folder in a terminal, the newest first.
+    pub found: Vec<agent::FoundSession>,
 }
 
 impl New {
@@ -71,6 +77,8 @@ impl New {
             fresh,
             mode: None,
             begins: None,
+            row: None,
+            found: vec![],
         }
     }
 
@@ -163,10 +171,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (folder, fresh) = self.folder_for(&provider, &given);
-        self.stop_pointing(window, cx);
-        self.keep_draft(cx);
-        self.working.chosen = None;
-        self.working.new = Some(New::begin(provider, folder, fresh));
+        if self.place != Place::Canvas && !self.come_back(cx) {
+            return;
+        }
+        self.choose_session(None, window, cx);
+        // Its place is kept from now on, and it begins right there.
+        self.working.new = Some(New {
+            row: self.row_given(&given),
+            ..New::begin(provider, folder, fresh)
+        });
+        self.tell_begins(cx);
+        let at = self.session_layer.read(cx).begins.as_ref().map(|b| b.at);
+        if let Some(at) = at {
+            self.view_to(at, self.around(&given), true, cx);
+        }
         self.look_begins(cx);
         self.working.unsent = Some((words, given));
         self.open_words(window, cx);
@@ -246,6 +264,7 @@ impl Shell {
             return;
         };
         new.begins = None;
+        new.found.clear();
         let Some(folder) = new.folder.clone() else {
             // Nothing lies in one that is made for it.
             new.begins = new.fresh.then(|| Begins {
@@ -262,29 +281,72 @@ impl Shell {
             let begins = outside
                 .begins(provider.clone(), folder.clone(), place)
                 .await;
-            let _ = this.update(cx, |s, cx| {
+            let here = |s: &mut Self, cx: &mut Context<Self>, told: &mut dyn FnMut(&mut New)| {
                 let new = s.working.new.as_mut().filter(|n| {
                     n.folder.as_ref() == Some(&folder) && n.place == place && n.provider == provider
                 });
                 if let Some(new) = new {
-                    new.begins = Some(begins);
+                    told(new);
                     cx.notify();
                 }
+            };
+            let mut begins = Some(begins);
+            let _ = this.update(cx, |s, cx| {
+                here(s, cx, &mut |new| new.begins = begins.take())
+            });
+            // Reading what lies in a folder takes longer, and nothing waits
+            // for it.
+            let mut found = outside.in_terminal(folder.clone()).await;
+            found.retain(|f| !f.running_elsewhere && f.folder_exists);
+            let _ = this.update(cx, |s, cx| {
+                here(s, cx, &mut |new| new.found = std::mem::take(&mut found))
             });
         })
         .detach();
     }
 
+    /// What was said it may do: for this one, or for every next one.
+    fn said_it_may(&self, new: &New) -> Option<agent::ModeId> {
+        let kept = || self.working.set(&new.provider).mode;
+        new.mode.clone().or_else(kept)
+    }
+
     /// How much the next one may do from its first word on.
     pub(in crate::shell) fn begins_as(&self, new: &New) -> Option<agent::ModeId> {
-        let begins = new.begins.as_ref()?;
-        let said = new.mode.clone().or(self.working.set(&new.provider).mode);
-        let said = said.filter(|m| new.modes().contains(m));
-        let by_itself = || match begins.freely {
-            true => "edits",
-            false => "ask",
-        };
-        Some(said.unwrap_or_else(|| agent::ModeId(by_itself().into())))
+        let ask = || agent::ModeId("ask".into());
+        match (self.said_it_may(new), &new.begins) {
+            // Nobody edits freely in some folders.
+            (Some(said), Some(there)) if said.0 == "edits" && !there.may => Some(ask()),
+            // What was said is never made more, also where it is not known
+            // yet whether it can be had. Then it does not start.
+            (Some(said), _) => Some(said),
+            (None, Some(there)) if there.freely => Some(agent::ModeId("edits".into())),
+            (None, Some(_)) => Some(ask()),
+            (None, None) => None,
+        }
+    }
+
+    /// The next one, to start in this folder as it was shown.
+    fn as_shown(&self, new: New, folder: PathBuf, words: String, given: Vec<Given>) -> Starting {
+        let begins = self.begins_as(&new);
+        let said = self.said_it_may(&new).is_some();
+        let set = self.working.set(&new.provider);
+        Starting {
+            place: new.place,
+            provider: new.provider,
+            folder,
+            launch: agent::Launch::New { prompt: None },
+            model: set.model,
+            effort: set.effort,
+            // That it asks holds as well as if it had been said. That it need
+            // not, by itself, is looked at once more as it starts.
+            mode: begins.clone().filter(|m| said || careful(m)),
+            begins,
+            words,
+            given,
+            instead: None,
+            over: None,
+        }
     }
 
     /// Sets the next one before it begins, as one that runs.
@@ -298,6 +360,103 @@ impl Shell {
         let provider = new.provider.clone();
         self.working.keep_set(&provider, &change);
         cx.notify();
+    }
+
+    /// As if they had worked in these, and in the first of them in a terminal.
+    #[cfg(test)]
+    pub(in crate::shell) fn knows_folders(&mut self, within: &str, names: &[&str]) {
+        let folders = names.iter().map(|n| PathBuf::from(within).join(n));
+        self.working.folders = folders.collect();
+        let first = self.working.folders.first().cloned();
+        let began = |provider, title: &str, hours: i64| agent::FoundSession {
+            provider,
+            native: agent::NativeId(title.into()),
+            title: title.into(),
+            folder: first.clone().unwrap_or_default(),
+            branch: None,
+            updated_at: (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours))
+                .to_string(),
+            running_elsewhere: false,
+            folder_exists: true,
+        };
+        if let Some(new) = &mut self.working.new {
+            (new.folder, new.fresh) = (first.clone(), false);
+            new.found = vec![
+                began(
+                    agent::Provider::Codex,
+                    "Why the first picture comes late",
+                    3,
+                ),
+                began(agent::Provider::Claude, "Prices in two currencies", 30),
+            ];
+        }
+    }
+
+    /// Goes on here with what was begun in a terminal.
+    pub(super) fn take_up(&mut self, found: agent::FoundSession, cx: &mut Context<Self>) {
+        let Some(outside) = self.connected.outside.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.working.starting, true) {
+            return;
+        }
+        let scope = self.store.scope().0;
+        cx.spawn(async move |this, cx| {
+            let taken = outside.take_up(scope, found).await;
+            let _ = this.update(cx, |s, cx| {
+                s.working.starting = false;
+                match taken {
+                    Ok(key) => {
+                        s.working.new = None;
+                        let come = Come {
+                            card: key.card,
+                            before: key.card,
+                            follows: true,
+                            plain: false,
+                            given: vec![],
+                        };
+                        s.session_started(key, None, come, cx);
+                    }
+                    Err(_) => s.notice(
+                        "It could not go on here. Is it still open in the terminal?",
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lets the layer draw the one that is about to begin.
+    pub(in crate::shell) fn tell_begins(&mut self, cx: &mut Context<Self>) {
+        let at = self.session_layer.read(cx).begins.as_ref().map(|b| b.at);
+        let begins = self.working.new.as_ref().map(|new| {
+            let (maker, who) = known(&new.provider);
+            let about = match &new.folder {
+                _ if new.fresh => "A new folder".into(),
+                Some(folder) => folder.file_name().map_or_else(Default::default, |name| {
+                    SharedString::from(name.to_string_lossy().into_owned())
+                }),
+                None => SharedString::default(),
+            };
+            super::layer::Begins {
+                maker,
+                who,
+                about,
+                row: (new.row).or_else(|| self.row_in(new.folder.as_deref()?)),
+                at: at.unwrap_or_default(),
+            }
+        });
+        if self.session_layer.read(cx).begins != begins {
+            self.session_layer.update(cx, |l, cx| {
+                l.begins = begins;
+                cx.notify();
+            });
+            self.settle_rows(cx);
+            self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
+        }
     }
 
     pub(super) fn end_begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,32 +513,23 @@ impl Shell {
             self.pick_folder(cx);
             return;
         };
-        let begins = self.begins_as(&new);
-        // What was said for another folder may not hold in this one.
-        let modes = new.modes();
-        let mode = new.mode.filter(|m| modes.contains(m));
         self.working.folder = Some(folder.clone());
         self.working.new = None;
         let first = self
             .works_in(&folder, cx)
             .filter(|_| !beside && new.place == Some(agent::Place::Folder));
-        let start = Starting {
-            place: new.place,
-            provider: new.provider,
-            folder,
-            launch: agent::Launch::New { prompt: None },
-            model: None,
-            effort: None,
-            mode,
-            begins,
-            words,
-            given,
-            instead: None,
-            at: None,
-        };
+        let start = self.as_shown(new, folder, words, given);
         match first {
             Some((card, ..)) => self.hold_start(start, card, cx),
             None => self.launch_session(start, cx),
+        }
+    }
+
+    /// The folder that was made for it. How it begins there was shown
+    /// before, and stays so.
+    fn begins_in(&mut self, folder: PathBuf) {
+        if let Some(new) = &mut self.working.new {
+            (new.folder, new.fresh) = (Some(folder), false);
         }
     }
 
@@ -399,7 +549,7 @@ impl Shell {
                 s.working.starting = false;
                 match made {
                     Ok(folder) => {
-                        s.works_for(Some(folder), cx);
+                        s.begins_in(folder);
                         s.start_said(words, given, true, cx);
                     }
                     Err(_) => {
@@ -425,6 +575,7 @@ impl Shell {
             return;
         };
         let apart = place == agent::Place::OwnCopy;
+        let set = self.working.set(&by);
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card) else { return };
         let files = work.files();
@@ -435,23 +586,24 @@ impl Shell {
             work.title,
             names.join("\n")
         );
-        let at = layer.bounds(card);
-        let at = at.map(|r| Point::new(r.origin.x, r.end().y + 96.));
         self.launch_session(
             Starting {
                 place: Some(agent::Place::Folder),
                 provider: by,
                 folder,
                 launch: agent::Launch::New { prompt: None },
-                model: None,
-                effort: None,
+                model: set.model,
+                effort: set.effort,
                 // It looks into the copy of another one, which stays as it is.
-                mode: apart.then(|| agent::ModeId("read_only".into())),
+                mode: match apart {
+                    true => Some(agent::ModeId("read_only".into())),
+                    false => set.mode,
+                },
                 begins: None,
                 words,
                 given: vec![],
                 instead: None,
-                at,
+                over: Some(card),
             },
             cx,
         );
@@ -461,6 +613,129 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent::{ConfigChange, Provider};
+    use zephium_host::cards::outside::careful;
+
+    fn mode(id: &str) -> agent::ModeId {
+        agent::ModeId(id.into())
+    }
+
+    fn started(s: &Shell, new: &New) -> Option<String> {
+        let folder = PathBuf::from("/work");
+        s.as_shown(new.clone(), folder, "Make a page".into(), vec![])
+            .mode
+            .map(|m| m.0)
+    }
+
+    /// Nothing in here starts a program.
+    #[test]
+    fn what_was_said_it_may_do_is_never_made_more() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, w, cx| {
+                for provider in [Provider::Codex, Provider::Claude] {
+                    for said in ["ask", "plan", "edits"] {
+                        s.working.set.clear();
+                        s.working.new = None;
+                        s.begin_with(provider.clone(), vec![], String::new(), w, cx);
+                        // In a folder that is made as it starts.
+                        assert!(s.working.new.as_ref().is_some_and(|n| n.fresh));
+                        s.configure_new(ConfigChange::Mode(mode(said)), cx);
+                        s.begins_in("/made".into());
+                        let Some(new) = s.working.new.clone() else {
+                            unreachable!()
+                        };
+                        assert_eq!(started(s, &new).as_deref(), Some(said));
+                        // In one that nobody has looked at yet.
+                        s.works_for(Some("/other".into()), cx);
+                        let Some(mut new) = s.working.new.clone() else {
+                            unreachable!()
+                        };
+                        new.begins = None;
+                        assert_eq!(started(s, &new).as_deref(), Some(said));
+                        // And where nobody edits freely.
+                        new.begins = Some(Begins {
+                            freely: false,
+                            may: false,
+                        });
+                        let least = if said == "edits" { "ask" } else { said };
+                        assert_eq!(started(s, &new).as_deref(), Some(least));
+                    }
+                }
+            })?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn that_it_asks_is_kept_for_the_next_one_and_that_it_need_not_is_not() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, w, cx| {
+                for provider in [Provider::Codex, Provider::Claude] {
+                    for (said, kept) in [
+                        ("ask", Some("ask")),
+                        ("read_only", Some("read_only")),
+                        ("edits", None),
+                        ("full_access", None),
+                    ] {
+                        s.working.set.clear();
+                        (s.working).keep_set(&provider, &ConfigChange::Mode(mode(said)));
+                        s.working.new = None;
+                        s.begin_with(provider.clone(), vec![], String::new(), w, cx);
+                        s.begins_in("/made".into());
+                        let Some(mut new) = s.working.new.clone() else {
+                            unreachable!()
+                        };
+                        // Whether the folder lets it edit freely or not.
+                        for freely in [true, false] {
+                            new.begins = Some(Begins { freely, may: true });
+                            let by_itself = (!freely).then_some("ask");
+                            assert_eq!(started(s, &new).as_deref(), kept.or(by_itself));
+                        }
+                    }
+                }
+            })?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn one_that_waits_begins_as_it_was_shown() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, w, cx| {
+                for provider in [Provider::Codex, Provider::Claude] {
+                    s.working.held.clear();
+                    s.working.new = None;
+                    s.begin_with(provider.clone(), vec![], String::new(), w, cx);
+                    s.configure_new(ConfigChange::Mode(mode("ask")), cx);
+                    s.begins_in("/made".into());
+                    let Some(new) = s.working.new.clone() else {
+                        unreachable!()
+                    };
+                    let start = s.as_shown(new, "/made".into(), "Make a page".into(), vec![]);
+                    s.hold_start(start, CardId::from(7u128), cx);
+                    // The next one is told something else meanwhile.
+                    (s.working).keep_set(&provider, &ConfigChange::Mode(mode("edits")));
+                    assert_eq!(s.working.held[0].may(), Some(&mode("ask")));
+                }
+            })?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn another_program_asks_no_less_than_the_one_before_was_told() {
+        let said_to = super::super::mind::said_to;
+        for (to, said, then) in [
+            (Provider::Claude, "ask", Some("ask")),
+            (Provider::Codex, "plan", Some("plan")),
+            (Provider::Claude, "read_only", Some("plan")),
+            (Provider::Codex, "edits", None),
+        ] {
+            let told = said_to(&to, mode(said));
+            assert_eq!(told.as_ref().map(|m| m.0.as_str()), then);
+            assert!(told.is_none_or(|m| careful(&m)));
+        }
+    }
 
     #[test]
     fn a_page_leads_to_the_folder_of_its_repository() {

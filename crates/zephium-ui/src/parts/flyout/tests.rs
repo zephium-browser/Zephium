@@ -15,8 +15,8 @@ use gpui_component::input::InputState;
 
 use super::{flyouts, menu_at, Body, Flyout, Opens};
 use crate::maker::Maker;
-use crate::parts::field::models::{Model, Models, Presses, Shelf};
 use crate::parts::field::piece::Choice;
+use crate::parts::minds::{Deep, Group, Mind, Minds, Presses};
 use crate::parts::{Button, ButtonSize, KeyHint, Menu, MenuItem, TabRow, Typed as _};
 use crate::sign::Sign;
 use crate::tokens::{motion, size, space, text};
@@ -862,33 +862,40 @@ impl Render for Choosing {
             })
         };
         let over = self.over.clone();
-        let list = self.open.then(|| Models {
-            shelves: vec![Shelf::Zephium],
-            shelf: Shelf::Zephium,
-            find: self.find.clone(),
+        let list = self.open.then(|| Minds {
+            deep: Deep {
+                name: "".into(),
+                about: "".into(),
+                at: 0,
+                stops: 3,
+            },
+            find: Some(self.find.clone()),
             finding: false,
-            models: (0..3)
-                .map(|i| Model {
-                    maker: Maker::Zephium,
-                    name: format!("Model {i}").into(),
-                    about: None,
-                    plan: None,
-                    kept: true,
-                    chosen: false,
-                })
-                .collect(),
+            groups: vec![Group {
+                name: "Zephium".into(),
+                minds: (0..3)
+                    .map(|i| Mind {
+                        maker: Maker::Zephium,
+                        name: format!("Model {i}").into(),
+                        about: None,
+                        plan: None,
+                        kept: Some(true),
+                        chosen: false,
+                        leads: false,
+                        more: false,
+                    })
+                    .collect(),
+            }],
             at: 0,
             by_keys: false,
             scroll: Default::default(),
-            thinking: None,
             without: None,
             presses: Presses {
-                shelf: Rc::new(|_, _, _| {}),
                 pick: told("pick"),
                 keep: told("keep"),
                 over: Rc::new(move |i, _, _| over.set(i)),
-                think: Rc::new(|_, _, _| {}),
-                settings: Rc::new(|_, _| {}),
+                deep: Rc::new(|_, _, _| {}),
+                settings: Some(Rc::new(|_, _| {})),
             },
         });
         div()
@@ -907,7 +914,7 @@ impl Render for Choosing {
                     .top_0()
                     .left_0()
                     .w(long(420.))
-                    .h(Models::height())
+                    .h(Minds::height(1, 3))
                     .child(list)
             }))
     }
@@ -962,9 +969,10 @@ fn the_model_list_answers_as_a_menu_does(cx: &mut TestAppContext) {
 
     // The star keeps a model and does not choose it.
     let mut kept = false;
-    for x in (250..420).step_by(6) {
+    for x in (250..560).step_by(6) {
         told.picked.borrow_mut().clear();
-        click(cx, point(px(x as f32), one.y));
+        // It is smaller than the line and stands in its middle.
+        click(cx, point(px(x as f32), one.y + long(14.)));
         let did = told.picked();
         assert!(did.len() <= 1, "at {x}: {did:?}");
         kept |= did == ["keep 1"];

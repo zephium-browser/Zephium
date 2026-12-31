@@ -30,7 +30,7 @@ fn described(spot: &Pointed) -> String {
 }
 
 /// What the person sees there, or what it is where it says nothing.
-fn called(spot: &Pointed) -> String {
+pub(in crate::shell) fn called(spot: &Pointed) -> String {
     /// As much as a name has.
     const SHORT: usize = 28;
     let text = spot.text.split_whitespace().collect::<Vec<_>>().join(" ");

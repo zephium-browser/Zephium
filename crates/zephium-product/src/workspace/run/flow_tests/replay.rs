@@ -315,6 +315,9 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     }
     let service = RunService::new(product.clone(), Arc::new(Pages(product, sources)));
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: false,
         selected,

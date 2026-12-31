@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, RenderImage, Task, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::parts::ground::Layout;
+use zephium_ui::parts::island::Island;
 use zephium_ui::tokens::{motion, size, space};
 
 use super::board::{FOLLOWED, READABLE};
@@ -39,11 +40,6 @@ pub(super) struct Pressed {
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
-        self.area_over(self.island.settled())
-    }
-
-    /// The same over a bar that is this high.
-    pub(super) fn area_over(&self, bar: gpui::Pixels) -> camera::Area {
         let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
@@ -51,9 +47,11 @@ impl Shell {
             side(well.size.width).max(1.),
             side(well.size.height).max(1.),
         );
-        // Clear of the field hanging from the top edge and of the island.
-        let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
-        let foot = air.max(side(bar + space::s16() * 2.));
+        // Clear of the field hanging from the top edge, with what is out of
+        // it, and of the island.
+        let field = size::field_bar() + size::field_piece().1;
+        let (air, top) = (side(space::s32()), side(field + space::s16()));
+        let foot = air.max(side(Island::foot() + space::s16() * 2.));
         let free = Rect::new(
             x + air,
             y + top,
@@ -237,22 +235,6 @@ impl Shell {
         const SURE: f32 = 1.1;
         let page = self.board.borrow().doc_width;
         self.follow(card, FOLLOWED * page * SURE / card.size.x.max(1.), cx);
-    }
-
-    /// The island grows over a run, or goes back: what is followed moves
-    /// clear of it, and so does what was asked last.
-    pub(super) fn keep_clear(&mut self, cx: &mut Context<Self>) {
-        let island = self.island.settled();
-        if std::mem::replace(&mut self.cleared, island) == island {
-            return;
-        }
-        let shell = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = shell.update(cx, |this, cx| match this.followed {
-                Some((newest, least)) => this.follow(newest, least, cx),
-                None => this.rest_again(false, cx),
-            });
-        });
     }
 
     /// Lets the page on this card have the pointer and the keyboard where it
@@ -572,6 +554,10 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
+        let to = self.canvas.read(cx).heading().zoom() * factor;
+        if factor < 1. && to < self.least_read() && self.show_far(cx) {
+            return;
+        }
         self.canvas.update(cx, |c, cx| {
             // Pressed again on its way, it goes on from where that leads.
             let now = c.heading();
@@ -630,12 +616,27 @@ impl Shell {
         });
     }
 
-    /// Whoever leaves the open card comes back to what they saw before it.
-    /// Where nothing is there any more, this is the view of the last thing
-    /// that is somewhere.
+    /// Whoever leaves the open card comes back to where it stands: to what
+    /// they saw before it, if that shows it, and otherwise to its row. One
+    /// that goes away leaves what they saw, or where nothing is there any
+    /// more, the last thing that is somewhere.
     pub(super) fn view_without(&self, open: CardId, cx: &gpui::App) -> Option<Camera> {
         let (home, area) = (self.canvas.read(cx).home()?, self.area());
         let gone = self.remove_after.filter(|id| *id == open);
+        let things = &self.rows.laid.things;
+        let stands = things.get(&canvas_id(open));
+        if let Some(stands) = stands.filter(|_| gone.is_none()) {
+            let seen = home.visible(area.view);
+            // One that only came with being opened was not in what they saw,
+            // which may have been empty ground.
+            let mut others = things.iter().filter(|(id, _)| **id != canvas_id(open));
+            let of_something =
+                self.came_open != Some(open) || others.any(|(_, at)| camera::sees(home, *at, area));
+            return match of_something && is_mostly(*stands, seen) {
+                true => None,
+                false => self.view_at(canvas_id(open)),
+            };
+        }
         let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
         let laid = cards().filter(|card| self.laid(card));
         let mut there = laid.map(|card| card.bounds.rect()).chain(self.day_rect());
@@ -652,4 +653,14 @@ impl Shell {
             .or_else(|| self.stands(Asked::Answer, cx))
             .or_else(|| self.day_view())
     }
+}
+
+/// Whether enough of it is seen to know that one is back at it.
+fn is_mostly(thing: Rect, seen: Rect) -> bool {
+    let within = |from: f32, to: f32, a: f32, b: f32| (to.min(b) - from.max(a)).max(0.);
+    let across = within(thing.origin.x, thing.end().x, seen.origin.x, seen.end().x);
+    let down = within(thing.origin.y, thing.end().y, seen.origin.y, seen.end().y);
+    // A large one fills the view and is not whole in it.
+    let most = |part: f32, thing: f32, seen: f32| part >= thing.min(seen) * 0.6;
+    most(across, thing.size.x, seen.size.x) && most(down, thing.size.y, seen.size.y)
 }

@@ -34,7 +34,11 @@ WITH finished AS (
     UNION ALL SELECT * FROM history
     ORDER BY id DESC LIMIT 1000
 ), rows AS (
-    SELECT o.*,0 AS sequence,past.finished,substr(past.result ->> '$.summary',1,240) AS summary,
+    SELECT o.*,0 AS sequence,past.finished,
+        -- A run that stopped by itself says why.
+        CASE WHEN o.run=1 AND o.state='waiting' THEN
+            (SELECT substr(r.result ->> '$.summary',1,240) FROM runs r WHERE r.id=o.id)
+        ELSE substr(past.result ->> '$.summary',1,240) END AS summary,
         coalesce(past.result ->> '$.picture',past.result ->> '$.pieces[0].picture') AS picture
     FROM ordinary o LEFT JOIN past ON o.run=1 AND past.id=o.id
     UNION ALL

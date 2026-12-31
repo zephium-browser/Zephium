@@ -113,6 +113,7 @@ pub struct Profile {
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
+    pub looks: crate::looks::Looks,
     pub memory: crate::memory::Memories,
     pub(crate) zoom: Arc<crate::page_tools::Zoom>,
     pub settings: crate::settings::SettingsOwner,
@@ -584,6 +585,7 @@ impl Profile {
                     crate::profiles::new(store.clone(), partition.profile(), retirement, open, {
                         Box::new(move |gone| {
                             crate::passwords::forget(&root, gone, &*passwords)
+                                && crate::looks::forget(&root, gone)
                                 && (temporary
                                     || cfg!(test)
                                     || zephium_credentials::running_identity().is_none()
@@ -690,6 +692,19 @@ impl Profile {
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
+            looks: {
+                let engine = validator.clone();
+                let id = partition.profile();
+                crate::looks::new(
+                    (!private).then(|| crate::looks::file(&dir.path, id)),
+                    Box::new(move |site, css| {
+                        use zephium_core::ports::engine::Engine as _;
+                        if let Some(engine) = engine.get().and_then(Weak::upgrade) {
+                            engine.set_page_style(id, site.to_owned(), css);
+                        }
+                    }),
+                )
+            },
             memory: crate::memory::new(store.clone(), product.clone(), &own, private),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
@@ -796,7 +811,7 @@ impl Profile {
         progress.check(drained);
         progress.enter(ShutdownStep::Services);
         let drained = tokio::time::timeout_at(deadline.into(), async {
-            let (a, b, c, d, e, f, g) = tokio::join!(
+            let (a, b, c, d, e, f, g, h) = tokio::join!(
                 async {
                     if let Some(d) = Arc::into_inner(self.downloads) {
                         d.drain().await
@@ -809,16 +824,17 @@ impl Profile {
                 self.controls.drain(),
                 self.profiles.drain(),
                 self.extensions.drain(),
-                self.passwords.drain()
+                self.passwords.drain(),
+                self.looks.drain()
             );
-            progress.check(a && b && c && d && e && f && g);
+            progress.check(a && b && c && d && e && f && g && h);
             progress.enter(ShutdownStep::Zoom);
             let z = if let Some(z) = Arc::into_inner(self.zoom) {
                 z.drain().await
             } else {
                 false
             };
-            a && b && c && d && e && f && g && z
+            a && b && c && d && e && f && g && h && z
         })
         .await
         .unwrap_or(false)
@@ -1411,6 +1427,10 @@ impl CardHost {
         );
         drop(registry);
         engine.prepare_profile(profile.partition);
+        for (site, css) in profile.looks.latest().value.sheets() {
+            use zephium_core::ports::engine::Engine as _;
+            engine.set_page_style(id, site, css);
+        }
         template.follow_passwords(&tx);
         let admission = tokio::sync::watch::channel(None).0;
         let search = Search::new(

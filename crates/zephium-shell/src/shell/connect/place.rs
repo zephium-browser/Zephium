@@ -247,7 +247,13 @@ impl Shell {
             })
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
+                let failed = state.attention.failed.get(&id);
+                // One they look at that has no answer to show did not finish.
+                let shown = self.connected.agent.projected.as_ref();
+                let is_lost = shown.is_some_and(|r| r.key.run == id && r.error.is_some());
                 let state_of = match t.state {
+                    T::Waiting if failed.is_some() => TaskState::Failed,
+                    T::Done if is_lost => TaskState::Failed,
                     T::Done => TaskState::Done,
                     T::Cancelled => TaskState::Stopped,
                     T::Running => TaskState::Running,
@@ -256,6 +262,7 @@ impl Shell {
                     T::Ready | T::Inbox => TaskState::Ready,
                 };
                 let detail = match t.state {
+                    T::Waiting if let Some(why) = failed => why,
                     T::Cancelled => "Stopped",
                     T::Waiting => "Paused",
                     T::NeedsYou if !t.run => "Ready to tick off?",
@@ -426,7 +433,6 @@ impl Shell {
         self.set_visits(visits, cx);
         self.set_workflows(list, cx);
         self.set_tasks(TasksView { tasks, outside }, cx);
-        self.tell_failed();
         self.set_known(known, cx);
         let suggestions = self
             .store
@@ -630,7 +636,12 @@ impl Shell {
         });
     }
 
-    pub(super) fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_task(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }

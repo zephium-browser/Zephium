@@ -199,6 +199,7 @@ catalog! {
     "Work" {
         Outside "outside.enabled" Switch, PreferenceValue::Switch(false) => "Let outside agents ask for access.";
         OwnSetup "outside.own-setup" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=3 && v.lines().all(|l|matches!(l,"codex"|"claude"|"gemini")) => "Start these coding agents with your own setup.";
+        SessionTools "agents.workspace-tools" Switch, PreferenceValue::Switch(true) => "Let agents started on a canvas use its workspace.";
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";

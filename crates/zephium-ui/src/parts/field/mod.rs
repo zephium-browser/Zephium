@@ -9,11 +9,11 @@
 //! Its owner keeps how far it is open and says what is in it; this draws it
 //! and the one edge around it and the canvas.
 
-pub mod models;
 pub mod piece;
 pub mod sites;
 pub mod under;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -22,7 +22,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
     Styled, Window,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, TextareaState};
 
 use super::{Handler, Held, KeyHint, Lead, Pointer, Touch, Typed};
 use crate::material::{focus_ring, CanvasCut, Frame, Outline, Reach, Relief, Step};
@@ -33,11 +33,16 @@ fn pad() -> Pixels {
     space::s12()
 }
 
-/// How wide it is closed in a canvas `wide`, with `beside` free on each side:
-/// as wide as it is open wherever there is room for that.
+/// How far the piece is out at rest: what stands on it hangs right under the
+/// line.
+fn tab_high() -> Pixels {
+    size::field_piece().1 - piece::around()
+}
+
+/// How wide it is closed in a canvas `wide`, with `beside` free on each side.
 pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
     let free = wide - beside.max(space::s32()) * 2.;
-    size::field_open().min(free).max(Pixels::ZERO)
+    size::field_rest().min(free).max(Pixels::ZERO)
 }
 
 /// Where the field ends at most in a small window, closed and open: from what
@@ -61,6 +66,10 @@ pub struct Hang {
     /// How wide the piece is that comes out beneath the line, where there is
     /// one.
     pub piece: Option<Pixels>,
+    /// How wide what is out of that piece at rest is, where any of it is.
+    pub tab: Option<Pixels>,
+    /// How much higher than one line the words are.
+    pub grown: Pixels,
     /// What stays free on each side of it while it is closed.
     pub beside: Pixels,
     /// Where it lies closed when that isn't the middle: its left and right
@@ -83,6 +92,8 @@ impl Hang {
             whole,
             open,
             piece,
+            tab,
+            grown,
             beside,
             over,
             corners,
@@ -139,17 +150,19 @@ impl Hang {
             mix(closed.0, left, wide),
             mix(closed.1, left + opened, wide),
         );
-        let field_bottom = well.top() + size::field_bar();
+        let field_bottom = well.top() + size::field_bar() + grown * open;
         let round = radius::window();
-        let step = piece.filter(|_| open > 0.).map(|piece| {
+        let step = piece.filter(|_| open > 0. || tab.is_some());
+        let step = step.map(|piece| {
             // It keeps clear of the line's own corners.
             let most = field_right - field_left - (round + radius::field_turn()) * 2.;
-            let piece = piece.min(most).max(Pixels::ZERO);
+            let rest = tab.map_or((piece, Pixels::ZERO), |tab| (tab, tab_high()));
+            let piece = mix(rest.0, piece, wide).min(most).max(Pixels::ZERO);
             let left = ((field_left + field_right - piece) / 2.).round();
             Step {
                 left,
                 right: left + piece,
-                bottom: field_bottom + size::field_piece().1 * open,
+                bottom: field_bottom + mix(rest.1, size::field_piece().1, open),
                 radius: round,
                 turn: radius::field_turn(),
             }
@@ -238,7 +251,7 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
                     for s in &mut shadow {
                         s.color = s.color.opacity(open);
                     }
-                    let mut whole = hang.piece().unwrap_or(hang.bounds());
+                    let mut whole = hang.sheet();
                     whole.size.height = whole.bottom() - well.top();
                     whole.origin.y = well.top();
                     window.paint_drop_shadows(whole, round, &shadow);
@@ -272,7 +285,9 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx| {
             let look = cx.look();
-            Outline::Cut(hang.cut()).paint(&look.edge(Relief::Field, Reach::Window), window);
+            let cut = hang.cut();
+            cut.lay_step([look.fill.field_foot, look.fill.field_fade], window);
+            Outline::Cut(cut).paint(&look.edge(Relief::Field, Reach::Window), window);
         },
     );
     // It has the outline itself, its shoulders at the window's edge too.
@@ -314,10 +329,65 @@ pub struct Rest {
     pub keys: Option<SharedString>,
 }
 
+/// The input the words are in.
+#[derive(Clone)]
+pub enum Words {
+    Line(Entity<InputState>),
+    /// It grows, and says by how much.
+    Lines(Entity<TextareaState>, Rc<Cell<Pixels>>),
+}
+
+impl Words {
+    fn value(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Line(input) => input.read(cx).value(),
+            Self::Lines(input, _) => input.read(cx).value(),
+        }
+    }
+    fn focused(&self, window: &Window, cx: &App) -> bool {
+        let focus = match self {
+            Self::Line(input) => input.read(cx).focus_handle(cx),
+            Self::Lines(input, _) => input.read(cx).focus_handle(cx),
+        };
+        focus.is_focused(window)
+    }
+    fn draw(&self, name: SharedString) -> AnyElement {
+        let step = text::reading();
+        match self {
+            Self::Line(input) => Input::new(input)
+                .appearance(false)
+                .px_0()
+                .py_0()
+                .h(step.line)
+                .text_size(step.size)
+                .aria_label(name)
+                .into_any_element(),
+            Self::Lines(input, grown) => {
+                let grown = grown.clone();
+                let high = canvas(
+                    move |bounds, window, _| {
+                        let more = (bounds.size.height - step.line).max(Pixels::ZERO);
+                        if grown.replace(more) != more {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| (),
+                );
+                div()
+                    .relative()
+                    .w_full()
+                    .child(crate::parts::inline::lines(input, name, step))
+                    .child(high.absolute().size_full())
+                    .into_any_element()
+            }
+        }
+    }
+}
+
 /// What is written in.
 #[derive(Clone)]
 pub struct Writing {
-    pub input: Entity<InputState>,
+    pub input: Words,
     /// Something is typed.
     pub typed: bool,
     /// What it says while nothing is.
@@ -416,12 +486,23 @@ impl Seen {
     }
 }
 
+/// Something beside the words, in the middle of the first of their lines.
+fn beside(what: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(size::field_bar())
+        .child(what)
+}
+
 fn line_of(ink: Hsla) -> Div {
     div()
         .absolute()
         .top_0()
         .left_0()
-        .size_full()
+        .w_full()
+        .h(size::field_bar())
         .flex()
         .items_center()
         .whitespace_nowrap()
@@ -467,10 +548,10 @@ impl RenderOnce for Field {
         let name = hint.clone();
         // The editor must receive Return on the very first frame, before
         // the opening animation has advanced.
-        let writes = open > 0. || input.read(cx).focus_handle(cx).is_focused(window);
+        let writes = open > 0. || input.focused(window, cx);
         let stays = self.rest.hint && !typed;
         // What is written stays there as it closes, and is not dimmed for it.
-        let same = typed && !self.rest.hint && self.rest.words == input.read(cx).value();
+        let same = typed && !self.rest.hint && self.rest.words == input.value(cx);
         let key_seen = Seen::at(open, stays).typed;
         let seen = match same {
             true if writes => Seen {
@@ -496,17 +577,16 @@ impl RenderOnce for Field {
                 el.child(line_of(look.ink.tertiary).opacity(seen.typed).child(hint))
             })
             .when(writes, |el| {
+                let from = (size::field_bar() - text::reading().line) / 2.;
                 el.child(
-                    line_of(look.ink.primary).opacity(seen.typed).child(
-                        Input::new(&input)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(text::reading().line)
-                            .text_size(text::reading().size)
-                            .line_height(text::reading().line)
-                            .aria_label(name.clone()),
-                    ),
+                    div()
+                        .absolute()
+                        .top(from)
+                        .left_0()
+                        .w_full()
+                        .text_color(look.ink.primary)
+                        .opacity(seen.typed)
+                        .child(input.draw(name.clone())),
                 )
             });
         let closed = 1. - movement::arrival(open, 0.);
@@ -525,17 +605,17 @@ impl RenderOnce for Field {
             })
             .flex()
             .flex_none()
-            .items_center()
             .gap(space::s8())
             .px(pad() + space::s6())
             .pr(pad())
-            .h(size::field_bar())
+            .h_full()
             .step(text::reading())
             .child(
                 div()
                     .relative()
                     .flex_none()
                     .size(size::icon_m())
+                    .mt((size::field_bar() - size::icon_m()) / 2.)
                     .mr(space::s2())
                     .map(|el| match self.lead.filter(|_| writes || same) {
                         // One mark gives way to the other in the same place.
@@ -553,20 +633,19 @@ impl RenderOnce for Field {
                     }),
             )
             .when_some(self.token.filter(|_| writes), |el, token| {
-                el.child(div().flex_none().opacity(seen.typed).child(token))
+                el.child(beside(token).opacity(seen.typed))
             })
             .child(words)
             .when_some(self.rest.keys.filter(|_| closed > 0.), |el, keys| {
-                el.child(div().flex_none().opacity(closed).child(KeyHint(keys)))
+                el.child(beside(KeyHint(keys)).opacity(closed))
             })
-            .children(self.end)
-            .children(self.key.filter(|_| writes && typed).map(|key| {
-                div()
-                    .flex_none()
-                    .mr(-space::s6())
-                    .opacity(key_seen)
-                    .child(key)
-            }))
+            .children(self.end.map(beside))
+            // What Return does stands beside the last line.
+            .children(
+                self.key
+                    .filter(|_| writes && typed)
+                    .map(|key| beside(key).self_end().mr(-space::s6()).opacity(key_seen)),
+            )
             .when(bar.shows_focus(window), |el| {
                 el.child(
                     div()
@@ -606,8 +685,14 @@ impl RenderOnce for Field {
                         el.child(bar.wire(rest, self.open))
                     }),
             )
-            // It slides out from beneath the line with what is on it.
+            // It slides out from beneath the line with what is on it, which
+            // keeps to the middle.
             .when_some(under, |el, (at, piece)| {
+                let whole = self.hang.piece.unwrap_or_default().max(at.size.width);
+                let whole = match open {
+                    1. => at.size.width,
+                    _ => whole,
+                };
                 let sheet = div()
                     .absolute()
                     .left(at.left())
@@ -619,11 +704,11 @@ impl RenderOnce for Field {
                     .child(
                         div()
                             .absolute()
-                            .left_0()
+                            .left((at.size.width - whole) / 2.)
                             .bottom_0()
-                            .w_full()
+                            .w(whole)
                             .h(size::field_piece().1)
-                            .opacity(shown)
+                            .when(self.hang.tab.is_none(), |el| el.opacity(shown))
                             .child(piece),
                     );
                 el.child(movement::pointer_when(!self.closing, sheet))

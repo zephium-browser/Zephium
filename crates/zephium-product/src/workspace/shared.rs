@@ -57,7 +57,7 @@ const ONLY_OURS: &[(&str, &str)] = &[
     ),
     (
         "show_",
-        "a part of an answer, which another program will hand over whole",
+        "a part of a written answer, which another program doesn't write",
     ),
 ];
 const ONLY_THEIRS: &[(Name, &str)] = &[
@@ -118,12 +118,18 @@ fn both_sides_have_each_ability_or_a_reason() {
         results: true,
         unnamed: true,
         memories: true,
+        own_skills: true,
         others: true,
         acts: true,
         last: false,
         stronger: false,
+        from_itself: false,
+        says: false,
     };
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Buy it".into(),
         selected: vec![],
         beside: false,
@@ -143,17 +149,25 @@ fn both_sides_have_each_ability_or_a_reason() {
     let (_, apart) = model::turn(&lead, vec![], &without, &request);
     let all = turn.tools.iter().chain(&apart.tools);
     let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
+    let mut parts = false;
     for tool in &ours {
+        // What stands on a canvas is put up from one list by everybody.
+        if super::blocks::is_block(tool) || *tool == "begin" {
+            parts = true;
+            continue;
+        }
         assert!(
             SAME.iter().any(|(name, _)| name == tool)
                 || ONLY_OURS.iter().any(|(name, _)| tool.starts_with(name)),
             "{tool} is new for our agent. Say which ability it is, or why others don't have it."
         );
     }
+    // Theirs is one tool with the same list.
+    assert!(parts && Name::from_wire("show") == Some(Name::Show));
     for (tool, _) in SAME {
         assert!(ours.contains(tool), "our agent lost {tool}");
     }
-    for name in Name::ALL {
+    for name in Name::ALL.iter().filter(|name| **name != Name::Show) {
         assert_ne!(
             SAME.iter().any(|(_, ability)| ability == name),
             ONLY_THEIRS.iter().any(|(ability, _)| ability == name),

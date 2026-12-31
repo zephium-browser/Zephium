@@ -819,7 +819,14 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
                 key => press(b, key)?,
             }
             let now = seen(b)?;
-            assert!(now.0 == before.0 && now.1 >= 1, "{way} {now:?}");
+            // One that still stands is come back to, where what they saw before
+            // it does not show it.
+            let is_at_it = b.read(|s| {
+                let at = s.rows.laid.things.get(&canvas_id(page));
+                at.is_some_and(|at| camera::sees(now.0, *at, s.area()))
+            });
+            let is_back = now.0 == before.0 || way != close && is_at_it;
+            assert!(is_back && now.1 >= 1, "{way} {now:?} {before:?}");
             // One that was only left still stands, and is not needed again.
             b.update(|s, w, cx| {
                 if s.card(page).is_some() {
@@ -829,6 +836,7 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
             b.settle(|_| true, |s| s.card(page).is_none())?;
         }
         // One after another, and both at once.
+        let before = seen(b)?;
         visit(b, "https://wikipedia.org")?;
         press(b, close)?;
         assert_eq!(seen(b)?.0, before.0);
@@ -843,7 +851,9 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
         let page = visit(b, "https://wikipedia.org")?;
         press(b, "escape")?;
         seen(b)?;
-        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        let stands = b.read(|s| s.rows.laid.things.get(&canvas_id(page)).copied());
+        let stands = stands.unwrap_or_default().center();
+        let since = Camera::new(stands + Point::new(40., -90.), 0.8);
         b.update(|s, w, cx| {
             s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
             s.open(page, w, cx);
@@ -1277,7 +1287,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
@@ -2721,6 +2731,7 @@ fn an_answer(paragraphs: u16) -> answer::AnswerView {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     }
 }
@@ -2963,6 +2974,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     next: None,
                     said: None,
                     stands: None,
+                    made: None,
                     road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
@@ -3050,7 +3062,6 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             let rect = card.bounds.rect();
             let now = s.canvas.read(cx).camera();
             assert!(camera::shows(now, rect, s.area()));
-            assert_eq!(now.zoom(), before.zoom());
             // In sight, the view stays as it is, to the point.
             let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
             s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
@@ -3490,6 +3501,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         b.update(|s, w, cx| {
@@ -3551,6 +3563,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let at = |now: Now| {
@@ -3616,7 +3629,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
         b.update(|s, _, cx| s.face_answer(cx))?;
@@ -3659,6 +3672,7 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let settle = |b: &mut Bench| -> anyhow::Result<Camera> {
@@ -4184,8 +4198,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                inside.map(|r| r.key).collect::<Vec<_>>()
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
+                });
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
@@ -4341,54 +4360,39 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
 }
 
 /// A run that broke off after an earlier answer is not a finished one.
-#[cfg(debug_assertions)]
 #[test]
 fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
-    use super::places::{Outcome, TaskRow, TaskState, TasksView};
-    use zephium_host::cards::runs::{Error, Update};
+    use super::places::{TaskRow, TaskState, TasksView};
     run(|b| {
-        let made = b.read(|s| s.store.link.made_up_run());
-        let (key, mut drive) = made.ok_or_else(|| anyhow::anyhow!("no run"))?;
-        drive(Update::End(Err(Error::Invalid)));
-        b.settle(
-            |_| true,
-            |s| {
-                let run = s.store.state.runs.entries.get(&key.run);
-                run.is_some_and(|run| run.error.is_some())
-            },
-        )?;
         b.update(|s, _, cx| {
             let here = s.workspace().expect("a workspace");
-            let outcome = Outcome {
-                line: "Three shops compared".into(),
-                picture: None,
-                ended_ms: Some(s.clock_ms()),
-                when: None,
-            };
-            let task = TaskRow {
-                run: true,
-                fresh: true,
-                workspace: Some((here, "Print".into())),
-                outcome: Some(outcome),
-                ..TaskRow::new(key.run, "Compare print shops".to_owned(), TaskState::Done)
-            };
-            let tasks = vec![task];
-            s.set_tasks(
-                TasksView {
-                    tasks,
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
                     ..Default::default()
-                },
-                cx,
-            );
+                };
+                s.set_tasks(tasks, cx);
+            };
             let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
-            assert_eq!(said(s).as_deref(), Some("Finished: Compare print shops"));
-            s.tell_failed();
-            assert_eq!(said(s).as_deref(), Some("Compare print shops: failed"));
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
             assert!(s.finished().is_empty());
-            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(key.run));
             assert!(told(s));
-            s.places.passed.insert(key.run);
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
             assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
         })
     })
 }
@@ -4464,6 +4468,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {

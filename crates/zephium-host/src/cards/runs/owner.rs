@@ -17,7 +17,7 @@ pub enum RunAsk {
     Inspect(Key),
     Steer(Key, String),
     /// They answer what it asked, or change something about a finished answer.
-    Reply(Key, String),
+    Reply(Key, Reply),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
@@ -257,6 +257,9 @@ impl AtWork {
 pub(crate) struct Book {
     pub(in crate::cards) playback: Playback,
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
+    /// Reads what a made-up life saved, where nothing can go on with it.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) reads: OnceLock<Product>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
     /// What an agent they talk to may look at and change for them.
@@ -399,6 +402,12 @@ impl Book {
         token: Option<ResourceId>,
     ) -> Admission<Option<Key>> {
         use RunAsk::*;
+        #[cfg(all(debug_assertions, feature = "life-check"))]
+        if let (Inspect(k), Some(product)) = (&ask, self.reads.get()) {
+            let row = crate::life::read_back(product, *k).await;
+            self.insert(row.map_err(refusal)?, true);
+            return Ok(Some(*k));
+        }
         let (template, ready) = self.services.get().ok_or(Refusal::Busy)?;
         if scope.profile != template.partition.profile()
             || ask.key().is_some_and(|k| k.scope() != scope)
@@ -414,7 +423,10 @@ impl Book {
         let asked = ask.key().and_then(|k| self.waits_for(k));
         let ask = match (ask, asked) {
             // Whatever they say to a question is their answer to it.
-            (Steer(k, words), Some(_)) => Reply(k, words),
+            (Steer(k, words), Some(row)) => {
+                let to = row.waits_for().cloned();
+                Reply(k, super::Reply { words, to })
+            }
             (Stop(k) | Pause(k), Some(row)) => {
                 runs.drop_question(k).await.map_err(refusal)?;
                 let mut row = Arc::unwrap_or_clone(row);
@@ -585,8 +597,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            let open = match ask {
-                Reply(..) => old.state == TaskState::Done || old.waits_for().is_some(),
+            let open = match &ask {
+                Reply(_, reply) => {
+                    let asks = old.waits_for();
+                    reply.to.as_ref() == asks && (asks.is_some() || old.state == TaskState::Done)
+                }
                 _ => !old.state.closed() && old.waits_for().is_none(),
             };
             if !open {
@@ -616,7 +631,7 @@ impl Book {
                     .await,
             ),
             Continue(k) => (String::new(), runs.continue_run(k, None).await),
-            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
+            Reply(k, reply) => (String::new(), runs.continue_run(k, Some(reply)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),
@@ -732,7 +747,10 @@ impl Book {
                     .report(row.key.scope(), p::Drive::Report(row.key.run, state, line))
                     .await;
             }
-            let refresh = matches!(update, Update::Agent(Event::Part(..)) | Update::End(_));
+            let refresh = matches!(
+                update,
+                Update::Agent(Event::Part(..) | Event::Made) | Update::End(_)
+            );
             match update {
                 Update::Workflow(workflows::Progress::Waiting(q)) => {
                     let (target, preview) = match &q.step {
@@ -790,9 +808,10 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
-                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
+                    Ok(d) if d.answer.is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
-                    Err(e) if !row.live => row.error = Some(e),
+                    // What stands there stays, whatever became of it since.
+                    Err(e) if !row.live && row.document.is_none() => row.error = Some(e),
                     _ => {}
                 }
             }
@@ -1030,7 +1049,17 @@ impl RunView {
         }
     }
     async fn saved(runs: &Runs, key: Key) -> Result<Self> {
-        let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
+        runs.check(key)?;
+        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
+        Self::read_back(&runs.product, &runs.at_rest(), held, key).await
+    }
+    pub(crate) async fn read_back<H: w::Host + w::Checkpoints + 'static>(
+        product: &Product,
+        rest: &w::RunService<H>,
+        held: bool,
+        key: Key,
+    ) -> Result<Self> {
+        let View::Task(task) = product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
         if matches!(task.context.owner, p::Owner::OutsideAgent(_)) {
@@ -1038,30 +1067,26 @@ impl RunView {
             let mut row = Self::new(key, task.title);
             row.by = row.words.split_once(": ").map(|(by, _)| by.to_owned());
             row.state = task.state;
-            if let Ok(history) = runs.history(key).await {
+            if let Ok(history) = rest.history(key).await {
                 row.answer = history.iter().find_map(|step| match step {
                     Activity::Answer(id) => Some(*id),
                     _ => None,
                 });
                 if let Some(id) = row.answer {
-                    row.document = Some(Arc::new(runs.document(id).await?));
+                    row.document = Some(Arc::new(rest.document(key.scope(), id).await?));
                 }
                 row.activity = history;
             }
-            row.status = match runs
-                .product
-                .read(key.scope(), Query::RunResult(key.run))
-                .await
-            {
+            row.status = match product.read(key.scope(), Query::RunResult(key.run)).await {
                 Ok(View::RunResult(board)) => board.summary,
                 _ => row.guest_summary(),
             };
             return Ok(row);
         }
-        let (plan, history) = runs.progress(key).await?;
+        let (plan, history) = rest.progress(key).await?;
         let mut row = Self::new(key, task.title);
         row.plan = plan;
-        row.serves = runs.serves(key).await?.into_iter().collect();
+        row.serves = rest.serves(key).await?.into_iter().collect();
         row.state = if task.state.closed() {
             task.state
         } else {
@@ -1072,19 +1097,21 @@ impl RunView {
             _ => None,
         });
         if let Some(id) = row.answer {
-            let doc = runs.document(id).await?;
+            let doc = rest.document(key.scope(), id).await?;
             row.document = Some(Arc::new(doc));
         }
-        let talk = runs.talk(key).await?;
+        let talk = rest.talk(key).await?;
         (row.words, row.said, row.did) = (talk.words, talk.said, talk.did);
         // What is not held any more, as after a restart, stays as it is.
-        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
         row.did.iter_mut().for_each(|receipt| receipt.back &= held);
         (row.beside, row.aside) = (talk.beside, talk.aside);
         row.asks = (talk.asks).filter(|asks| !(asks.waits() && task.state.closed()));
         if row.waits_for().is_some() {
             row.state = TaskState::NeedsYou;
         }
+        row.error = (talk.broke)
+            .filter(|_| !row.live && task.state == TaskState::Waiting)
+            .map(w::Broke::error);
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
@@ -1112,7 +1139,7 @@ impl RunView {
             }
             row.activity.push(a);
         }
-        if runs.at_rest().uncertain(key).await? {
+        if rest.uncertain(key).await? {
             row.error = Some(Error::Unknown)
         }
         Ok(row)
@@ -1344,7 +1371,7 @@ pub(in crate::cards) async fn recover(
                         run: task.id,
                     };
                     let kept = w::Checkpoints::load(service, key).await.ok()?;
-                    w::asks(&kept).then_some(())
+                    w::asked(&kept)
                 };
                 let state = match task.context.owner {
                     // What it asked them it still wants to know.

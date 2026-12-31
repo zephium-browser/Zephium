@@ -263,6 +263,21 @@ struct PendingCall {
     id: String,
     name: String,
     arguments: String,
+    /// It was handed on while the rest was still being written.
+    told: bool,
+}
+
+impl PendingCall {
+    fn call(&self, index: usize) -> WorkModelToolCall {
+        WorkModelToolCall {
+            id: match self.id.is_empty() {
+                true => format!("call_{index}"),
+                false => self.id.clone(),
+            },
+            name: self.name.clone(),
+            arguments: arguments(&self.arguments),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -397,6 +412,16 @@ impl Decoder {
                     return Err(WorkModelError::Protocol);
                 }
                 pending.arguments.push_str(piece);
+                // An object that is closed is whole: what it asks for begins
+                // while the others are still being written.
+                let whole = !pending.told
+                    && !pending.name.is_empty()
+                    && piece.trim_end().ends_with('}')
+                    && matches!(arguments(&pending.arguments), Value::Object(_));
+                if whole {
+                    pending.told = true;
+                    out.push(WorkModelEvent::ToolCall(pending.call(index)));
+                }
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
@@ -459,17 +484,10 @@ impl Decoder {
             if pending.name.is_empty() {
                 continue;
             }
-            let id = if pending.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                pending.id
-            };
-            let call = WorkModelToolCall {
-                id,
-                name: pending.name,
-                arguments: arguments(&pending.arguments),
-            };
-            out.push(WorkModelEvent::ToolCall(call.clone()));
+            let call = pending.call(index);
+            if !pending.told {
+                out.push(WorkModelEvent::ToolCall(call.clone()));
+            }
             assistant.push(WorkModelPart::ToolCall(call));
             calls += 1;
         }

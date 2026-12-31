@@ -542,6 +542,7 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::shell::creature::signs();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         let icons = icons::Icons::new(computer.icons.take());
         let (here, this) = (window.window_handle(), cx.weak_entity());

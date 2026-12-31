@@ -65,6 +65,8 @@ pub enum At {
     Knowledge,
     Skills,
     Workflows,
+    /// What show can put up, with its fields
+    Parts,
 }
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Priority {
@@ -176,17 +178,38 @@ pub enum Command {
         #[command(flatten)]
         place: Place,
     },
-    /// Leave a note or cited answer on the canvas
+    /// Put your work up on the canvas as parts that are drawn
+    ///
+    /// look parts lists them with their fields. The same id again changes a part.
+    Show {
+        /// A JSON list of parts. Pass - to read from standard input
+        parts: Option<String>,
+        /// What it comes to, in one sentence after "# ", and why under it
+        #[arg(long)]
+        words: Option<String>,
+        /// Pages you read, separated by commas. page 1 in a part is the first
+        #[arg(long, value_delimiter = ',')]
+        pages: Vec<String>,
+        /// The output or lines of a file your own figures stand in
+        #[arg(long)]
+        own: Option<String>,
+        /// A part to take away. Repeat it for more
+        #[arg(long, value_name = "PART")]
+        away: Vec<String>,
+        #[command(flatten)]
+        place: Place,
+    },
+    /// Leave a note on the canvas
     Put {
         /// Use the first line as the title. Pass - to read from standard input
         #[arg(required = true)]
         text: Vec<String>,
-        /// Write a Markdown answer. Give page ids in citation order, separated by commas
-        #[arg(long, value_delimiter=',', conflicts_with_all=["beside","keep"])]
-        pages: Option<Vec<String>>,
         /// The card it is about
         #[arg(long, value_name = "ID")]
         beside: Option<String>,
+        /// Write a note of yours anew instead of adding one
+        #[arg(long, value_name = "ID", conflicts_with_all=["beside","keep"])]
+        id: Option<String>,
         /// Suggest it as something Zephium should remember. Needs --beside
         #[arg(long, requires = "beside")]
         keep: bool,
@@ -250,6 +273,16 @@ pub enum Arrange {
     New { name: String },
     /// Name the workspace
     Name { name: String },
+    /// Put a card of yours beside another
+    Place {
+        id: String,
+        #[arg(long)]
+        beside: String,
+        #[arg(long)]
+        width: Option<u16>,
+        #[arg(long)]
+        height: Option<u16>,
+    },
     /// Draw a line from the first card to each other one
     Connect {
         #[arg(required = true, num_args = 2..)]
@@ -330,10 +363,27 @@ impl Command {
                 json!({"at": word(at), "from": from}),
                 Some(place),
             ),
+            Self::Show {
+                parts,
+                words,
+                pages,
+                own,
+                away,
+                place,
+            } => {
+                let parts = match parts.as_deref() {
+                    None => json!([]),
+                    Some("-") => serde_json::from_str(&input()?)?,
+                    Some(parts) => serde_json::from_str(parts)?,
+                };
+                let params = json!({"parts": parts, "words": words, "pages": pages,
+                    "own": own, "away": away});
+                (Name::Show, params, Some(place))
+            }
             Self::Put {
                 text,
                 beside,
-                pages,
+                id,
                 keep,
                 place,
             } => {
@@ -342,13 +392,20 @@ impl Command {
                 } else {
                     text.join(" ")
                 };
-                let params = json!({"text": text, "beside": beside, "keep": keep,"pages":pages});
+                let params = json!({"text": text, "beside": beside, "keep": keep, "id": id});
                 (Name::Put, params, Some(place))
             }
             Self::Arrange { what, place } => {
                 let params = match what {
                     Arrange::New { name } => json!({"do": "new", "name": name}),
                     Arrange::Name { name } => json!({"do": "name", "name": name}),
+                    Arrange::Place {
+                        id,
+                        beside,
+                        width,
+                        height,
+                    } => json!({"do": "place", "ids": [id], "beside": beside,
+                        "width": width, "height": height}),
                     Arrange::Connect { ids } => json!({"do": "connect", "ids": ids}),
                     Arrange::Move { ids, to } => json!({"do": "move", "ids": ids, "to": to}),
                     Arrange::Remove { ids } => json!({"do": "remove", "ids": ids}),

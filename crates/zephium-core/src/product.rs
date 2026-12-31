@@ -691,6 +691,8 @@ pub struct WindowTask {
     pub outcome: Option<RunOutcome>,
     /// What came of it, and was looked at. Only of the latest.
     pub past: Option<RunOutcome>,
+    /// Why a run stopped by itself. One that was paused has none.
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

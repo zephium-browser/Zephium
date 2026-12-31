@@ -5,17 +5,18 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, Window,
+    div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, Styled, Window,
 };
 
-use super::{Button, ButtonKind, ButtonSize, Handler, Lead, Typed as _};
-use crate::material::{Lit as _, Reach, Relief};
+use super::{Button, ButtonKind, ButtonSize, Handler, Held, Lead, Touch, Typed as _};
+use crate::material::{written, Lit as _, Reach, Relief};
 use crate::sign::Sign;
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
 #[derive(IntoElement)]
 pub struct Composer {
+    pub id: ElementId,
     /// What waits to be said after this, over everything.
     pub waits: Vec<AnyElement>,
     /// What goes along.
@@ -25,25 +26,40 @@ pub struct Composer {
     pub words: AnyElement,
     pub tools: Vec<AnyElement>,
     pub ends: Vec<AnyElement>,
+    /// The keyboard is in it.
+    pub writes: bool,
     /// It lies on something that is raised itself.
     pub bare: bool,
+    /// A press beside the words goes to them.
+    pub focus: Option<Handler>,
 }
 
 impl RenderOnce for Composer {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        let touch = Touch::new(&self.id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
         // Its corner is that of the round button in it, and the room around.
-        let corner = size::control_m() / 2. + space::s8();
-        let row = || div().flex().flex_wrap().gap(space::s4());
-        div()
+        let corner = size::control_m() / 2. + space::s6();
+        let row = || div().flex().flex_wrap().gap(space::s4()).px(space::s2());
+        let raised = look.edge(Relief::Raised, Reach::Panel);
+        let lit = raised.gain(look.edge.hover_gain);
+        let (tile, over) = (look.raised.tile, look.raised.tile_hover);
+        let (ground, edge) = match self.writes {
+            true => (over, written(&look)),
+            false => (warm.tone(tile, over, over), warm.edge(raised, lit, lit)),
+        };
+        let el = div()
+            .id(self.id)
             .flex()
             .flex_none()
             .flex_col()
-            .gap(space::s8())
-            .p(space::s8())
+            .gap(space::s6())
+            .p(space::s6())
             .when(!self.bare, |el| {
-                el.bg(look.tone.raised)
-                    .lit(corner, look.edge(Relief::Raised, Reach::Panel))
+                el.bg(ground)
+                    .shadow(look.shadow(Depth::Control))
+                    .lit(corner, edge)
             })
             .when(!self.waits.is_empty(), |el| {
                 el.child(div().flex().flex_col().children(self.waits))
@@ -54,16 +70,27 @@ impl RenderOnce for Composer {
             .when(!self.names.is_empty(), |el| {
                 el.child(div().flex().flex_col().children(self.names))
             })
-            .child(div().pt(space::s4()).child(self.words))
+            .child(
+                div()
+                    .px(space::s4())
+                    .pt(space::s4())
+                    .pb(space::s2())
+                    .child(self.words),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::s4())
+                    .gap(space::s2())
                     .children(self.tools)
                     .child(div().flex_1())
                     .children(self.ends),
             )
+            .when_some(self.focus, |el, focus| {
+                el.cursor_text()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus(window, cx))
+            });
+        touch.near(el)
     }
 }
 
