@@ -96,7 +96,12 @@ pub fn page(dice: &mut Dice) -> Vec<u8> {
         fill(&mut on, 32, y, wide - short, 7, faint);
         y += if dice.below(5) == 0 { 30 } else { 16 };
     }
-    jpeg(&on)
+    // No larger than a picture of a page is ever kept: 480 by 360.
+    let (wide, high) = match w * 360 > h * 480 {
+        true => (480, h * 480 / w),
+        false => (w * 360 / h, 360),
+    };
+    jpeg(&image::imageops::thumbnail(&on, wide, high))
 }
 
 /// A photograph somebody put into a note.
