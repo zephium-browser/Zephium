@@ -491,3 +491,43 @@ test('a pending foreground navigation can finish from a later URL update', async
   assert.equal((await result).url, url);
   assert.equal(chrome.tabs.onUpdated.listeners.size, 0);
 });
+
+test('windows.create accepts just a callback', async () => {
+  const {chrome, calls} = fixture();
+  const result = new Promise(resolve => {
+    assert.equal(chrome.windows.create(resolve), undefined);
+  });
+  calls[0].callback({id: 7});
+  assert.equal((await result).id, 7);
+});
+
+test('window creation reads errors from the original runtime after chrome replacement', async () => {
+  const {chrome, context, calls} = fixture();
+  context.chrome = {};
+  const result = chrome.windows.create({});
+  chrome.runtime.lastError = {message: 'Denied'};
+  calls[0].callback({id: 7});
+  delete chrome.runtime.lastError;
+  await assert.rejects(result, /Denied/);
+});
+
+test('getLastFocused reports native failures instead of returning another window', async () => {
+  const {chrome} = fixture();
+  chrome.runtime.lastError = {message: 'No access'};
+  const result = chrome.windows.getLastFocused();
+  delete chrome.runtime.lastError;
+  await assert.rejects(result, /No access/);
+});
+
+test('a native reply retires its blank tab before a concurrent URL update', async () => {
+  const {chrome, calls} = fixture();
+  const url = 'https://wanted.example/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 77, url: 'about:blank'});
+  calls[0].callback({id: 77, url});
+  chrome.tabs.onUpdated.emit(77, {url}, {id: 77, url});
+  calls[1].callback({id: 88, url});
+  assert.equal((await first).id, 77);
+  assert.equal((await second).id, 88);
+});

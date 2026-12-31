@@ -356,6 +356,7 @@
           if (error) { remove(); reject(new Error(error.message)); return; }
           request.nativeDone = true;
           if (Number.isInteger(tab?.id)) {
+            awaitingUrl.delete(tab.id);
             request.tab = tab;
             remember(tab.id);
           }
@@ -372,6 +373,7 @@
 // from the native tab when Chromium's shape is missing. Native ownership and
 // tab creation stay native; this only shapes the result.
 (() => {
+  const runtime = chrome.runtime;
   const windows = chrome.windows;
   const tabs = chrome.tabs;
   if (!windows?.create || !windows.getLastFocused || !tabs?.query || !tabs?.onCreated) return;
@@ -398,14 +400,33 @@
     };
     try {
       const returned = Reflect.apply(fn, thisArg, [...args, value => {
-        const error = chrome.runtime?.lastError;
+        const error = runtime?.lastError;
         done(value, error ? new Error(error.message) : null);
       }]);
       if (returned && typeof returned.then === 'function')
         returned.then(value => done(value), error => done(undefined, error));
     } catch (error) { reject(error); }
   });
+  const deliverWindow = (promise, callback) => {
+    if (typeof callback !== 'function') return promise;
+    promise.then(value => callback(value), error => {
+      const descriptor = runtime && Object.getOwnPropertyDescriptor(runtime, 'lastError');
+      try {
+        if (runtime) Object.defineProperty(runtime, 'lastError', {configurable: true, value: {message: error.message}});
+        callback();
+      } finally {
+        if (!runtime) return;
+        if (descriptor) Object.defineProperty(runtime, 'lastError', descriptor);
+        else delete runtime.lastError;
+      }
+    });
+    return undefined;
+  };
   windows.create = function (properties, callback) {
+    if (typeof properties === 'function') {
+      callback = properties;
+      properties = {};
+    }
     const promise = (async () => {
       const urls = [properties?.url].flat().map(normalizeUrl).filter(Boolean);
       let resolveTab, timer;
@@ -449,20 +470,7 @@
         cleanup();
       }
     })();
-    if (typeof callback !== 'function') return promise;
-    promise.then(value => callback(value), error => {
-      const runtime = chrome.runtime;
-      const descriptor = runtime && Object.getOwnPropertyDescriptor(runtime, 'lastError');
-      try {
-        if (runtime) Object.defineProperty(runtime, 'lastError', {configurable: true, value: {message: error.message}});
-        callback();
-      } finally {
-        if (!runtime) return;
-        if (descriptor) Object.defineProperty(runtime, 'lastError', descriptor);
-        else delete runtime.lastError;
-      }
-    });
-    return undefined;
+    return deliverWindow(promise, callback);
   };
   windows.getLastFocused = function (options, callback) {
     if (typeof options === 'function') {
@@ -470,9 +478,7 @@
       options = {};
     }
     const promise = (async () => {
-      let focused;
-      try { focused = await callNative(nativeLastFocused, this, [options]); }
-      catch { focused = undefined; }
+      const focused = await callNative(nativeLastFocused, this, [options]);
       if (focused && Array.isArray(focused.tabs) && focused.tabs.length && Number.isInteger(focused.id))
         return complete(focused, focused.tabs.find(t => t.active) || focused.tabs[0]);
       // No usable native window: synthesize one from the focused window's tabs.
@@ -480,22 +486,9 @@
       if (!Number.isInteger(windowId)) return null;
       return complete({id: windowId, focused: true, type: 'normal'}, null);
     })();
-    if (typeof callback !== 'function') return promise;
-    promise.then(value => callback(value), error => {
-      const runtime = chrome.runtime;
-      const descriptor = runtime && Object.getOwnPropertyDescriptor(runtime, 'lastError');
-      try {
-        if (runtime) Object.defineProperty(runtime, 'lastError', {configurable: true, value: {message: error.message}});
-        callback();
-      } finally {
-        if (!runtime) return;
-        if (descriptor) Object.defineProperty(runtime, 'lastError', descriptor);
-        else delete runtime.lastError;
-      }
-    });
-    return undefined;
+    return deliverWindow(promise, callback);
   };
-  const urlBase = () => { try { return chrome.runtime?.getURL('/'); } catch { return undefined; } };
+  const urlBase = () => { try { return runtime?.getURL('/'); } catch { return undefined; } };
   function normalizeUrl(value) {
     if (typeof value !== 'string' || !value) return null;
     try { return new URL(value, urlBase()).href; } catch { return null; }
