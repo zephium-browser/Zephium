@@ -305,6 +305,42 @@ async fn how_long_a_release_is_supported_is_told_from_the_list_of_them() {
     assert_eq!(lists.iter().filter(|r| r.ends_with("/products")).count(), 1);
 }
 
+#[tokio::test]
+async fn the_newest_release_of_a_name_is_of_its_best_known_repository() {
+    let known = known(vec![
+        (
+            &["/search/repositories", "q=ripgrep in:name"],
+            recorded!("release-search.json"),
+        ),
+        (
+            &["/repos/BurntSushi/ripgrep/releases/latest"],
+            recorded!("release-latest.json"),
+        ),
+    ]);
+    let question = about("ripgrep latest release", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "ripgrep");
+    assert_eq!(rows(&fact)[0], ("Repository", "BurntSushi/ripgrep"));
+    assert!(fact.rows.len() > 1 && fact.rows.len() <= 8);
+    assert!(fact
+        .url
+        .starts_with("https://github.com/BurntSushi/ripgrep/releases/"));
+    assert!(fact.also.starts_with("released "));
+
+    // Nobody well known goes by this name.
+    let question = about("latest version of ripgrp", "PL", "en").unwrap();
+    assert_eq!(known.fact(&question, "en").await, None);
+}
+
+#[test]
+fn what_changed_is_read_as_whole_plain_lines() {
+    let body = "## Fixes\n* [#12](https://x), [#13](https://y):\n  Reads `a` file\n  whole again.\n- io: stop early ([#14])\n\nThanks.";
+    assert_eq!(
+        super::release::changes(body),
+        ["Reads a file whole again.", "io: stop early"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -347,4 +383,6 @@ const LIVE: &[(&str, &str)] = &[
     ("do kiedy wsparcie windows 10", "pl"),
     ("iphone 12 end of support", "en"),
     ("node 20 eol", "en"),
+    ("ripgrep latest release", "en"),
+    ("tokio-rs/tokio releases", "en"),
 ];

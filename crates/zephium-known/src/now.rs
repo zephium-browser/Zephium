@@ -4,6 +4,7 @@
 mod code;
 mod food;
 mod holidays;
+mod release;
 mod shops;
 mod support;
 mod word;
@@ -129,6 +130,9 @@ impl Known {
             About::Word { word, language } => word::meaning(&self.net, word, language).await,
             About::Food { name_or_code } => food::of(&self.net, name_or_code, tongue).await,
             About::Support { product } => support::until(self, product, tongue, today).await,
+            About::Release { repo_or_name } => {
+                release::newest(&self.net, repo_or_name, tongue).await
+            }
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }
