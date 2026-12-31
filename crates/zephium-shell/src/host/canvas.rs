@@ -6,6 +6,28 @@ use std::sync::Arc;
 use zephium_host::contract::{CanvasView, Content};
 
 impl Shell {
+    #[cfg(all(windows, debug_assertions, feature = "check-app", feature = "measure"))]
+    pub fn measured_canvas_storage(&self, cx: &gpui::App) -> [(&'static str, usize); 9] {
+        let (cards, snapshots) = self.board.borrow().media.picture_bytes();
+        [
+            ("card_image_bytes", cards),
+            ("snapshot_bytes", snapshots),
+            (
+                "answer_image_bytes",
+                self.answer_layer.read(cx).picture_bytes(),
+            ),
+            ("search_image_bytes", self.search.read(cx).picture_bytes()),
+            ("picture_reads", self.reads.len()),
+            ("picture_captures", self.captures.len()),
+            ("picture_decodes", self.decoding.len()),
+            ("waiting_edits", self.waiting_edits.borrow().len()),
+            (
+                "workspace_previews",
+                self.store.previews.values().flatten().count(),
+            ),
+        ]
+    }
+
     pub(super) fn sync(
         &mut self,
         old: Option<&CanvasView>,

@@ -49,6 +49,26 @@ thread_local! {
 
 #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
 impl Surface {
+    pub fn measured_composition(window: &Window) -> Option<(usize, usize, usize)> {
+        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        let pages = pointer::pages(HWND(handle.hwnd.get() as _));
+        let mut devices = 0;
+        let mut bytes = 0;
+        for page in &pages {
+            let binding = page.binding.try_borrow().ok()?;
+            if let Some(binding) = binding.as_ref()
+                && let Some(mask) = &binding.target.try_borrow().ok()?.mask
+            {
+                devices += 1;
+                bytes += mask.surface_bytes();
+            }
+        }
+        Some((pages.len(), devices, bytes))
+    }
+
     pub fn take_placement_counts() -> [(&'static str, u64); 5] {
         [
             ("bounds", BOUNDS.take()),

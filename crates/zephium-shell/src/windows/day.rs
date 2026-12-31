@@ -96,6 +96,44 @@ fn process_heap() -> Option<(usize, usize)> {
     }
 }
 
+#[cfg(windows)]
+fn shared_storage(cx: &gpui::App, state: &mut Value) {
+    use ::windows::core::w;
+    use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    if let Some((allocated, committed)) = process_heap() {
+        state["heap_allocated_bytes"] = json!(allocated);
+        state["heap_committed_bytes"] = json!(committed);
+    }
+    // SAFETY: query loaded modules only. No handle is kept.
+    unsafe {
+        state["loader_loaded"] =
+            json!(u8::from(GetModuleHandleW(w!("WebView2Loader.dll")).is_ok()));
+        state["runtime_loaded"] = json!(u8::from(
+            GetModuleHandleW(w!("EmbeddedBrowserWebView.dll")).is_ok()
+        ));
+    }
+    let (mut cache, mut peak) = (0, 0);
+    // SAFETY: both process counters need no connection. Keep the high-water mark.
+    unsafe {
+        use rusqlite::ffi;
+        state["sqlite_bytes"] = json!(ffi::sqlite3_memory_used());
+        if ffi::sqlite3_status64(
+            ffi::SQLITE_STATUS_PAGECACHE_OVERFLOW,
+            &mut cache,
+            &mut peak,
+            0,
+        ) == ffi::SQLITE_OK
+        {
+            state["sqlite_page_heap_bytes"] = json!(cache);
+        }
+    }
+    let (arena, bounds, wrappers) = cx.shared_draw_storage();
+    state["arena_bytes"] = json!(arena);
+    state["raster_bounds"] = json!(bounds);
+    state["pooled_wrappers"] = json!(wrappers);
+}
+
 impl Day {
     fn link(&self) -> Result<Link> {
         let state = self.owner.0.borrow();
@@ -499,9 +537,21 @@ impl Day {
     fn state(&self, cx: &mut AsyncApp) -> Result<Value> {
         let link = self.link()?;
         let mut state = json!({"pages_opened": self.cards.len()});
-        let here = self.update(cx, |s, _window, _| {
+        let here = self.update(cx, |s, _window, _cx| {
             #[cfg(windows)]
             {
+                shared_storage(_cx, &mut state);
+                for (key, value) in s.measured_canvas_storage(_cx) {
+                    state[key] = json!(value);
+                }
+                _window.measure_draw_storage(|key, value| state[key] = json!(value));
+                if let Some((portals, masks, bytes)) =
+                    zephium_page_surface::Surface::measured_composition(_window)
+                {
+                    state["page_portals"] = json!(portals);
+                    state["mask_devices"] = json!(masks);
+                    state["mask_surface_bytes"] = json!(bytes);
+                }
                 let (images, glyphs) = _window.atlas_texture_bytes();
                 let pictures: usize = self
                     .cards
@@ -512,12 +562,6 @@ impl Day {
                 state["atlas_image_bytes"] = json!(images);
                 state["atlas_glyph_bytes"] = json!(glyphs);
                 state["page_picture_bytes"] = json!(pictures);
-                if let Some((allocated, committed)) = process_heap() {
-                    state["heap_allocated_bytes"] = json!(allocated);
-                    state["heap_committed_bytes"] = json!(committed);
-                }
-                // SAFETY: the process counter needs no connection.
-                state["sqlite_bytes"] = json!(unsafe { rusqlite::ffi::sqlite3_memory_used() });
             }
             self.cards
                 .iter()
@@ -525,6 +569,10 @@ impl Day {
                 .count()
         })?;
         if let Some(feeds) = &self.feeds {
+            #[cfg(windows)]
+            {
+                state["pending_writes"] = json!(feeds.pending.borrow().entries.len());
+            }
             let view = feeds.canvas.borrow();
             let pages = view
                 .cards
@@ -546,10 +594,16 @@ impl Day {
         state["presented"] = json!(live);
         state["renderers"] = json!(renderers);
         #[cfg(windows)]
-        if let Some((views, environments, spare)) = host.engine.measured_resources() {
-            state["views"] = json!(views);
-            state["environments"] = json!(environments);
-            state["spare"] = json!(u8::from(spare));
+        {
+            let (queued, bytes) = host.measured_captures();
+            state["picture_events"] = json!(queued);
+            state["capture_bytes"] = json!(bytes);
+        }
+        #[cfg(windows)]
+        if let Some(resources) = host.engine.measured_resources() {
+            for (key, value) in resources {
+                state[key] = json!(value);
+            }
         }
         Ok(state)
     }
@@ -584,8 +638,9 @@ impl Day {
         let mut sleep = Vec::new();
         for (index, &id) in self.cards.iter().enumerate() {
             if host.has_page(id) {
-                let (state, actual) = host.measured_sleep(id).unwrap_or(("unknown", None));
-                sleep.push((index, state, actual));
+                let (state, actual, pause) =
+                    host.measured_sleep(id).unwrap_or(("unknown", None, None));
+                sleep.push((index, state, actual, pause));
             }
         }
         let live = self.cards.iter().filter(|&&id| pages.presented(id)).count();
@@ -629,7 +684,7 @@ impl Day {
         let mut opaque = false;
         self.switch(1, cx).await?;
         #[cfg(windows)]
-        println!("DAY ready {{\"rest\":true}}");
+        println!("DAY ready {{\"rest\":true,\"storage\":true}}");
         #[cfg(not(windows))]
         println!("DAY ready");
         while let Ok(word) = rx.recv().await {
@@ -654,6 +709,8 @@ impl Day {
                 "leave" => self.leave(cx).await?,
                 "arrange" => self.arrange(cx).await?,
                 "state" => reply = self.state(cx)?,
+                #[cfg(windows)]
+                "storage" => cx.update(|cx| shared_storage(cx, &mut reply)),
                 "normal" | "no-cut" | "opaque" | "restore" => {
                     #[cfg(windows)]
                     {

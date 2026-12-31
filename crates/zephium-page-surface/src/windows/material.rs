@@ -610,6 +610,18 @@ fn filter_device(device: &IDCompositionDevice) -> Result<IDCompositionDevice3> {
 }
 
 impl Mask {
+    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+    pub(super) fn surface_bytes(&self) -> usize {
+        self.parts
+            .iter()
+            .flatten()
+            .map(|part| {
+                let size = part.shape.size;
+                size.width as usize * size.height as usize * 4
+            })
+            .sum()
+    }
+
     fn paint(device: &IDCompositionDevice3, size: Size) -> Result<IDCompositionSurface> {
         unsafe {
             let surface = device.CreateSurface(

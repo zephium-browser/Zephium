@@ -29,19 +29,28 @@ NOTES = (
     "Windows job members. Working sets can share pages. Memory is in bytes.",
     "Rest rows end at elapsed_s. Counts and private bytes are live at the sample. "
     "CPU and switches include exits since the preceding sample. The last row may be shorter.",
-    "Sleep lists [zero-based page, engine decision, native suspended]. Null means unavailable. "
+    "Sleep lists [zero-based page, engine decision, native suspended, scheduled pause in seconds]. "
+    "A null pause means no timer. Other nulls mean unavailable. "
     "Pages 30 and 31 were live on the canvas. Page 38 is the muted video.",
     "Retry means a timer is pending. Refused means no further retry is scheduled. "
     "The -native suffix means a current request reached native suspension and failed.",
     "Rest renderer identities are sampled once before rest. A page may use several renderers.",
-    "Page picture bytes count one selected image per card. Atlas bytes are texture capacity. "
-    "Heap counters cover the default process heap. These measures overlap.",
+    "Page picture bytes count one selected image per card. Snapshot bytes include both sizes. "
+    "Heap counters cover the default process heap. SQLite page heap is part of SQLite memory. "
+    "These measures overlap.",
+    "Scene vectors and frame runs count backing arrays. Engine queue bytes omit task payloads. "
+    "Raster bounds, pooled wrappers, glyphs and lines are counts. Capture bytes include "
+    "queued and decoding native captures.",
+    "Atlas image tile bytes count occupied pixels. Other atlas bytes count texture capacity. "
+    "Swap bytes estimate active colour buffers. Mask bytes count surface pixels.",
+    "GPU bytes are process usage on adapter node zero. They overlap resources and cannot be "
+    "subtracted from private bytes. Loaded flags indicate mapped modules only.",
     "Bounds, scales, transforms and clips count native updates during each movement. "
     "Hidden bounds are the subset sent while the page was not showing.",
     "Frame counts intervals within each movement. Draw counts window draws. "
     "refresh_hz is the display mode at the start of motion, if known.",
     "Scroll and zoom samples count frame callbacks. Missing counts callbacks with either live page absent.",
-    "Windows can retry suspension after 30 s. The tray uses the check launcher.",
+    "Suspension retries wait 30, 60, 120, 240, then 300 s each. The tray uses the check launcher.",
     "no-cut omits the native page mask for the field. The window drawing and input stay intact.",
     "opaque removes the system backdrop. Comparisons check its state before and after motion.",
     "CPU is percent of one core. GPU sums engine percentages and can exceed 100.",

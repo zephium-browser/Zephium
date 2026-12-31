@@ -6,6 +6,8 @@ The crates.io archive `gpui-fast-windows-0.1.24.crate` has SHA-256
 
 ## Patch
 
+- With `test-support`, forward storage checks to the window's renderer
+  between draws.
 - Apply the chosen window appearance before showing a window and on changes.
   Keep it across system colour changes. Set the native menu preference where
   the system provides it.

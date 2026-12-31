@@ -507,6 +507,8 @@ class Day:
 
     def point(self, name, cards, live=None):
         state = self.step("state") if cards is not None else {}
+        if cards is None and self.storage_probe:
+            state = self.step("storage")
         renderers = state.pop("renderers", [])
         if cards is not None:
             require(state.get("cards_here") == cards, "workspace page count" if sys.platform != "win32"
@@ -572,6 +574,7 @@ class Day:
     def run(self, order, rest):
         ready = self.wait(155, word="ready")
         self.rest_probe = ready.get("rest", False)
+        self.storage_probe = ready.get("storage", False)
         self.job.front(True)
         self.stage = "empty"
         self.settled()

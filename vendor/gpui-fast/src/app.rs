@@ -2766,6 +2766,14 @@ impl App {
         &self.text_system
     }
 
+    /// Zephium: draw storage shared by all windows, including time in the tray.
+    #[cfg(all(windows, feature = "profiler"))]
+    pub fn shared_draw_storage(&self) -> (usize, usize, usize) {
+        let (bounds, wrappers) = self.text_system.draw_cache_counts();
+        let arena = self.element_arena.as_ref().borrow().capacity();
+        (arena, bounds, wrappers)
+    }
+
     /// Invokes a callback with grapheme clusters that exhausted font fallback.
     ///
     /// Registering a callback replaces the previous callback and enables missing-glyph
@@ -3604,6 +3612,14 @@ impl App {
                         QuitMode::Default => cfg!(not(target_os = "macos")),
                     };
 
+                    // Zephium: give back draw storage when only the tray remains.
+                    #[cfg(windows)]
+                    if !quit_on_empty && cx.windows.is_empty() {
+                        if let Ok(mut arena) = cx.element_arena.try_borrow_mut() {
+                            arena.trim_unused();
+                        }
+                        cx.text_system.trim_draw_caches();
+                    }
                     if quit_on_empty && cx.windows.is_empty() {
                         cx.quit();
                     }

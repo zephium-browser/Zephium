@@ -595,6 +595,27 @@ impl TextSystem {
         }
     }
 
+    // Zephium: these size caches otherwise live across every window.
+    #[cfg(windows)]
+    pub(crate) fn trim_draw_caches(&self) {
+        if let Some(mut bounds) = self.raster_bounds.try_write() {
+            *bounds = FxHashMap::default();
+        }
+        if let Some(mut pool) = self.wrapper_pool.try_lock() {
+            // A borrowed wrapper returns to its original slot.
+            for widths in pool.values_mut() {
+                *widths = Vec::new();
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "profiler"))]
+    pub(crate) fn draw_cache_counts(&self) -> (usize, usize) {
+        let bounds = self.raster_bounds.read().len();
+        let wrappers = self.wrapper_pool.lock().values().map(Vec::len).sum();
+        (bounds, wrappers)
+    }
+
     /// Get the rasterized size and location of a specific, rendered glyph.
     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         if let Some(bounds) = self.raster_bounds.read().get(params) {
@@ -1624,6 +1645,19 @@ pub(crate) mod font_resolution_tests {
 mod line_wrapper_pool_tests {
     use super::*;
     use crate::NoopTextSystem;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wrapper_can_return_after_the_last_window_closes() {
+        let system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        let borrowed = system.line_wrapper(font("Lilex"), px(16.));
+        drop(system.line_wrapper(font("Lilex"), px(16.)));
+        system.trim_draw_caches();
+        assert!(system.wrapper_pool.lock().values().all(Vec::is_empty));
+        drop(borrowed);
+        let kept: usize = system.wrapper_pool.lock().values().map(Vec::len).sum();
+        assert_eq!(kept, 1);
+    }
 
     #[test]
     fn pooled_line_wrappers_do_not_retain_text_system() {

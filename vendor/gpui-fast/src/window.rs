@@ -6331,6 +6331,33 @@ impl Window {
         );
     }
 
+    /// Zephium: sample retained storage between frames.
+    #[cfg(all(windows, feature = "profiler", feature = "test-support"))]
+    pub fn measure_draw_storage(&self, mut record: impl FnMut(&'static str, usize)) {
+        fn bytes<T>(items: &Vec<T>) -> usize {
+            items.capacity() * size_of::<T>()
+        }
+        let mut scenes = 0;
+        for scene in [&self.rendered_frame.scene, &self.next_frame.scene] {
+            scenes += bytes(&scene.paint_operations)
+                + bytes(&scene.shadows)
+                + bytes(&scene.quads)
+                + bytes(&scene.paths)
+                + bytes(&scene.underlines)
+                + bytes(&scene.monochrome_sprites)
+                + bytes(&scene.subpixel_sprites)
+                + bytes(&scene.polychrome_sprites);
+        }
+        record("scene_vector_bytes", scenes);
+        record("window_glyphs", self.glyph_cache.entries.len());
+        let cache = &self.text_system.line_layout_cache;
+        let (lines, glyphs) = cache.measured_lines();
+        record("frame_lines", lines);
+        record("frame_run_bytes", glyphs);
+        record("recent_lines", cache.shaping.recent_lines());
+        self.platform_window.measure_renderer(&mut record);
+    }
+
     /// Texture bytes referenced by resident images and by cached glyphs.
     /// Counts a shared texture once per class. Excludes render targets.
     #[cfg(feature = "profiler")]
