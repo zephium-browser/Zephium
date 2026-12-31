@@ -20,47 +20,21 @@
     const url = normalize(value);
     return url === 'about:blank' ? null : url;
   };
-  // Extension-internal pages (the windows host itself) are never the tab a
-  // tabs.create asked for, even though WebView2 lists them in tabs.query.
-  const isWebTab = t => {
-    const u = t?.pendingUrl || t?.url || '';
-    return typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://'));
-  };
   // WebView2's tabs.create callback may never fire even though the tab was
   // created (its onCreated event arrives). The old shim waited for BOTH the
   // callback and the event, so every extension tab creation timed out after
   // 15s. Match the event first (a user-created tab with a different known
   // URL is never returned), then confirm it with tabs.get.
-  const seenTabs = new Map();
-  const windowTabs = new Map();
-  // WebView2 has no chrome.tabGroups and its tabs carry no groupId, so an
-  // extension that groups its own tabs (tests, agents) gets nothing back.
-  // Keep a worker-local mirror: a tab created through THIS extension's
-  // tabs.create (recorded in the onCreated handler below) can be grouped;
-  // the user's own tabs are never captured by URL matching.
+  const seenTabs = new Set();
+  const remember = id => {
+    seenTabs.add(id);
+    for (const request of pending) request.beforeIds.add(id);
+    if (seenTabs.size > 64) seenTabs.delete(seenTabs.values().next().value);
+  };
+  // Mirror only the tab IDs explicitly passed to tabs.group.
   const groups = new Map(); // groupId -> {id,title,color,tabIds:Set,windowId}
   const tabGroup = new Map(); // tabId -> groupId
   let nextGroupId = 1;
-  const GROUP_TAB_TTL_MS = 30000;
-  const groupTab = tab => {
-    const seen = seenTabs.get(tab.id);
-    if (!seen || seen.seenVia !== 'create') return;
-    // Join the caller's pending group request when there is one; never
-    // invent a group for a tab nobody asked to group.
-    const gid = pendingGroupFor(tab);
-    if (gid === null) return;
-    const g = groups.get(gid);
-    if (g) g.tabIds.add(tab.id);
-    tabGroup.set(tab.id, gid);
-  };
-  const pendingGroups = [];
-  const pendingGroupFor = tab => {
-    for (const req of pendingGroups) {
-      if (req.windowId !== undefined && tab.windowId !== undefined && req.windowId !== tab.windowId) continue;
-      return req.groupId;
-    }
-    return null;
-  };
   const getOrCreateGroup = (windowId, title) => {
     const name = typeof title === 'string' && title ? title : null;
     if (name) {
@@ -72,7 +46,6 @@
       tabIds: new Set(), windowId: windowId ?? 0});
     return id;
   };
-  const groupOf = id => groups.get(tabGroup.get(id));
   const stampGroup = tab => {
     if (!tab || !Number.isInteger(tab.id)) return tab;
     const gid = tabGroup.get(tab.id);
@@ -80,7 +53,7 @@
     return tab;
   };
   const groupResult = g => ({id: g.id, title: g.title, color: g.color,
-    windowId: g.windowId, collapsed: false});
+    windowId: g.windowId, collapsed: !!g.collapsed});
   const installTabGroups = () => {
     const granted = runtime.getManifest?.().permissions?.includes('tabGroups');
     if (!chrome.tabGroups && granted) chrome.tabGroups = {};
@@ -169,17 +142,6 @@
         if (!Number.isInteger(gid) || !groups.has(gid)) {
           gid = getOrCreateGroup(options?.createProperties?.windowId, options?.title);
         }
-        pendingGroups.push({groupId: gid, windowId: options?.createProperties?.windowId});
-        // A tab created just before this call (the usual agent flow:
-        // create, then group) joins the group even though its onCreated
-        // already fired.
-        for (const id of ids) {
-          const seen = seenTabs.get(id);
-          if (seen && Date.now() - seen.seenAt < GROUP_TAB_TTL_MS) {
-            const g = groups.get(gid);
-            if (g) { g.tabIds.add(id); tabGroup.set(id, gid); }
-          }
-        }
         const g = groups.get(gid);
         for (const id of ids) {
           const prev = tabGroup.get(id);
@@ -200,24 +162,23 @@
   installTabGroups();
   installTabsGroup();
   // Stamp groupId onto tab objects the extension reads back.
-  const origGet = tabs.get;
-  if (typeof origGet === 'function') {
-    tabs.get = function (...args) {
-      const r = Reflect.apply(origGet, this, args);
-      return r?.then ? r.then(t => stampGroup(t)) : stampGroup(r);
-    };
-  }
+  const stampReads = (native, stamp) => function (...args) {
+    const callback = args.at(-1);
+    if (typeof callback === 'function') {
+      args[args.length - 1] = value => callback(stamp(value));
+      return Reflect.apply(native, this, args);
+    }
+    const result = Reflect.apply(native, this, args);
+    return result?.then ? result.then(stamp) : stamp(result);
+  };
+  if (typeof tabs.get === 'function') tabs.get = stampReads(tabs.get, stampGroup);
   const origQuery = tabs.query;
-  if (typeof origQuery === 'function') {
-    tabs.query = function (...args) {
-      const r = Reflect.apply(origQuery, this, args);
-      return r?.then ? r.then(list => Array.isArray(list) ? list.map(stampGroup) : list) : (Array.isArray(r) ? r.map(stampGroup) : r);
-    };
-  }
+  if (typeof origQuery === 'function')
+    tabs.query = stampReads(origQuery, list => Array.isArray(list) ? list.map(stampGroup) : list);
   const origUngroup = tabs.ungroup;
   if (typeof origUngroup === 'function') {
     tabs.ungroup = function (options, callback) {
-      const ids = [options?.tabIds].flat().filter(Number.isInteger);
+      const ids = [options?.tabIds ?? options].flat().filter(Number.isInteger);
       for (const id of ids) {
         const gid = tabGroup.get(id);
         if (gid !== undefined) { groups.get(gid)?.tabIds.delete(id); tabGroup.delete(id); }
@@ -258,7 +219,7 @@
         if (matches.length === 1 && eligible(matches[0])) {
           const tab = matches[0];
           owned.set(tab.id, owner);
-          seenTabs.set(tab.id, {...tab, seenAt: Date.now(), seenVia: 'create'});
+          remember(tab.id);
           return tab;
         }
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -297,35 +258,12 @@
       return Reflect.apply(origRemove, this, args);
     };
   }
-  const recentTab = async url => {
-    const now = Date.now();
-    const wanted = url ? normalize(url) : null;
-    for (const [id, tab] of [...seenTabs].reverse()) {
-      if (now - tab.seenAt > 30000) { seenTabs.delete(id); continue; }
-      const got = knownUrl(tab.pendingUrl || tab.url);
-      // A tab whose URL is not yet known (about:blank at creation) matches
-      // any request; a known different URL never matches.
-      if (wanted && got && got !== wanted) continue;
-      try { return await tabs.get(id); } catch { /* gone; keep looking */ }
-    }
-    return null;
-  };
   tabs.onCreated.addListener(tab => {
     if (!Number.isInteger(tab?.id)) return;
-    seenTabs.set(tab.id, {...tab, seenAt: Date.now()});
-    if (seenTabs.size > 64) seenTabs.delete(seenTabs.keys().next().value);
+    remember(tab.id);
   });
   const onCreated = tab => {
     if (!Number.isInteger(tab?.id)) return;
-    seenTabs.set(tab.id, {...tab, seenAt: Date.now(), seenVia: 'create'});
-    if (seenTabs.size > 64) seenTabs.delete(seenTabs.keys().next().value);
-    groupTab(tab);
-    if (tab.windowId !== undefined) {
-      const key = String(tab.windowId);
-      const byWindow = windowTabs.get(key) || new Map();
-      byWindow.set(tab.id, {...tab, seenAt: Date.now()});
-      windowTabs.set(key, byWindow);
-    }
     const url = knownUrl(tab.pendingUrl || tab.url);
     const candidates = pending.filter(request => !request.tab);
     // A known mismatch may be a user-created tab: never return it merely
@@ -370,9 +308,6 @@
       };
       request.remove = remove; request.reject = reject;
       request.finish = async () => {
-        if (!request.tab) {
-          try { request.tab = await recentTab(request.url); } catch { /* fall through */ }
-        }
         if (!request.tab) return;
         const tab = request.tab;
         remove();
@@ -383,23 +318,17 @@
         catch { resolve(tab); }
       };
       const timer = setTimeout(() => {
-        // The callback never fired and no event settled the request:
-        // fall back to recently seen tabs, then to a live tabs.query
-        // (the tab may exist without any onCreated reaching this worker),
-        // then give up.
+        // Recover a missed event only from a matching live tab.
         (async () => {
           let tab = null;
-          try { tab = await recentTab(request.url); } catch { tab = null; }
-          if (!tab && typeof origQuery === 'function') {
+          if (typeof origQuery === 'function') {
             try {
               const all = await Reflect.apply(origQuery, tabs, [{}]);
-              const wanted = request.url;
+              const wanted = request.url || 'about:blank';
               const fresh = all.filter(t => !request.beforeIds?.has(t.id));
-              const match = (wanted && fresh.find(t => knownUrl(t.pendingUrl || t.url) === wanted))
-                || fresh.filter(t => isWebTab(t) && !knownUrl(t.pendingUrl || t.url)).pop()
-                || fresh.filter(isWebTab).pop();
+              const match = fresh.find(t => normalize(t.pendingUrl || t.url) === wanted);
               if (match && Number.isInteger(match.id)) {
-                seenTabs.set(match.id, {...match, seenAt: Date.now(), seenVia: 'create'});
+                remember(match.id);
                 tab = match;
               }
             } catch { /* fall through to timeout below */ }
@@ -411,7 +340,7 @@
       }, 15000);
       if (!pending.length) tabs.onCreated.addListener(onCreated);
       pending.push(request);
-      request.beforeIds = new Set(seenTabs.keys());
+      request.beforeIds = new Set(seenTabs);
       try {
         Reflect.apply(create, this, [properties, tab => {
           const error = runtime.lastError;
@@ -419,7 +348,7 @@
           request.nativeDone = true;
           if (Number.isInteger(tab?.id)) {
             request.tab = tab;
-            seenTabs.set(tab.id, {...tab, seenAt: Date.now(), seenVia: 'create'});
+            remember(tab.id);
           }
           request.finish();
         }]);
@@ -469,7 +398,6 @@
   });
   windows.create = function (properties, callback) {
     const promise = (async () => {
-      let created;
       // Await a native tab created by windows.create via the shared onCreated queue.
       let pendingTab = null, resolveTab;
       const tabSeen = new Promise(resolve => resolveTab = resolve);
@@ -477,8 +405,7 @@
       tabs.onCreated.addListener(listener);
       const cleanup = () => tabs.onCreated.removeListener(listener);
       try {
-        try { created = await callNative(nativeCreate, this, [properties]); }
-        catch { created = undefined; }
+        const created = await callNative(nativeCreate, this, [properties]);
         if (created && Array.isArray(created.tabs) && created.tabs.length)
           return complete(created, created.tabs[0]);
         const fromEvent = await Promise.race([tabSeen, new Promise(r => setTimeout(() => r(null), 3000))]);
@@ -510,6 +437,10 @@
     return undefined;
   };
   windows.getLastFocused = function (options, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
     const promise = (async () => {
       let focused;
       try { focused = await callNative(nativeLastFocused, this, [options]); }

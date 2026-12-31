@@ -16,12 +16,19 @@ function fixture(sendMessage, withoutGroups = false) {
   const chrome = {
     runtime: {sendMessage, getManifest: () => ({permissions: ['tabs', 'tabGroups']}), id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
     tabs: {onCreated: event(), create: (properties, callback) => calls.push({properties, callback}),
-      get: async id => ({id, windowId: 7, url: 'https://example.com/'}),
+      get: (id, cb) => {
+        const tab = {id, windowId: 7, url: 'https://example.com/'};
+        return cb ? cb(tab) : Promise.resolve(tab);
+      },
       group: async () => 1,
       ungroup: async () => {},
       update: async () => {},
       remove: async () => {},
-      query: (...args) => rescueQuery.value(...args)},
+      query: (options, cb) => {
+        const result = rescueQuery.value(options);
+        if (cb) result.then(cb);
+        else return result;
+      }},
     tabGroups: {
       get: async () => { throw new Error('No tab group with id: 1.'); },
       query: async () => [],
@@ -323,4 +330,69 @@ test('pre-existing ids require confirmed adoption and a stable unique window', a
     await assert.rejects(chrome.tabs.create({active: false}), /missing from native/);
     assert.deepEqual(ops, ['create', 'close']);
   }
+});
+
+test('completed groups only contain explicitly requested tabs', async () => {
+  const {chrome} = fixture();
+  const gid = await chrome.tabs.group({tabIds: 42});
+  const created = chrome.tabs.create({url: 'https://example.com/'});
+  chrome.tabs.onCreated.emit({id: 99, windowId: 7});
+  assert.equal((await created).groupId, undefined);
+  await chrome.tabGroups.update(gid, {collapsed: true});
+  assert.equal((await chrome.tabGroups.get(gid)).collapsed, true);
+});
+
+test('group metadata reaches callbacks and clears for scalar and array ungroup', async () => {
+  const {chrome} = fixture();
+  const gid = await chrome.tabs.group({tabIds: [42, 99]});
+  const tab = await new Promise(resolve => chrome.tabs.get(42, resolve));
+  const list = await new Promise(resolve => chrome.tabs.query({}, resolve));
+  assert.equal(tab.groupId, gid);
+  assert.deepEqual(list.map(t => t.groupId), [gid, gid]);
+  await chrome.tabs.ungroup(42);
+  await chrome.tabs.ungroup([99]);
+  assert.deepEqual((await chrome.tabs.query({})).map(t => t.groupId), [undefined, undefined]);
+});
+
+test('a timed out create cannot reuse a previous result or a different URL', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  calls[0].callback({id: 42, url});
+  await first;
+  rescueQuery.value = async () => [{id: 42, url}, {id: 99, url: 'https://other.example/'}];
+  const second = chrome.tabs.create({url});
+  calls[1].callback();
+  for (const timer of [...timers]) timer();
+  await assert.rejects(second, /timed out/);
+});
+
+test('native window errors reject and detach the listener', async () => {
+  const {chrome, calls} = fixture();
+  const result = chrome.windows.create({});
+  chrome.runtime.lastError = {message: 'Window denied'};
+  calls[0].callback();
+  delete chrome.runtime.lastError;
+  await assert.rejects(result, /Window denied/);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 1);
+});
+
+test('getLastFocused accepts just a callback', async () => {
+  const {chrome} = fixture();
+  const win = await new Promise(resolve => {
+    assert.equal(chrome.windows.getLastFocused(resolve), undefined);
+  });
+  assert.equal(win.id, 7);
+});
+
+test('two pending creates cannot both rescue the same tab', async () => {
+  const {chrome, timers} = fixture();
+  const url = 'https://example.org/shared';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  rescueQuery.value = async () => [{id: 88, windowId: 7, url}];
+  for (const timer of [...timers]) timer();
+  const outcomes = await Promise.allSettled([first, second]);
+  assert.equal(outcomes[0].value.id, 88);
+  assert.match(outcomes[1].reason.message, /timed out/);
 });
