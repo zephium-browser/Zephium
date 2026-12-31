@@ -57,14 +57,8 @@ impl Shell {
     pub(super) fn folded(&self, id: WorkspaceId) -> bool {
         self.side.outline.choice(id).closed
     }
-    fn choose(
-        &mut self,
-        id: WorkspaceId,
-        change: impl FnOnce(&mut Choice),
-        cx: &mut Context<Self>,
-    ) {
+    fn choose(&mut self, key: u128, change: impl FnOnce(&mut Choice), cx: &mut Context<Self>) {
         let rows = &mut self.side.outline.0;
-        let key = u128::from_be_bytes(id.bytes());
         let mut choice = rows.shift_remove(&key).unwrap_or_default();
         change(&mut choice);
         rows.insert(key, choice);
@@ -87,14 +81,59 @@ impl Shell {
     }
 
     pub(super) fn symbol(&mut self, id: WorkspaceId, n: usize, cx: &mut Context<Self>) {
-        self.choose(id, |c| c.symbol = n, cx);
+        self.choose(u128::from_be_bytes(id.bytes()), |c| c.symbol = n, cx);
     }
 
     pub(super) fn fold_row(&mut self, key: RowKey, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace() else { return };
-        if key == workspace_key(id) {
-            self.side.cursor = Some(key);
-            self.choose(id, |c| c.closed = !c.closed, cx);
+        self.side.cursor = Some(key);
+        let Some(open) = self.row_shows(key) else {
+            return;
+        };
+        match key {
+            RowKey::Month(month) => {
+                match open {
+                    true => self.side.months.remove(&month),
+                    false => self.side.months.insert(month),
+                };
+                self.side.revealed.set(None);
+                cx.notify();
+            }
+            _ => {
+                if let Some(of) = self.folds_as(key) {
+                    self.choose(of, |c| c.closed = open, cx);
+                }
+            }
+        }
+    }
+
+    /// Whether what is in a row shows now, where it holds something.
+    pub(super) fn row_shows(&self, key: RowKey) -> Option<bool> {
+        self.side.shown.borrow().get(&key).copied()
+    }
+
+    /// What a choice about a row is kept under.
+    fn folds_as(&self, key: RowKey) -> Option<u128> {
+        match key {
+            RowKey::Workspace(id) | RowKey::Day(id) | RowKey::Subject(id) => Some(id),
+            // The first of a subject that has no name of its own.
+            RowKey::Item(OutlineKey::Record(id)) => {
+                let card = self.store.state.canvas.row(id.into())?;
+                Some(self.subject_key_of(card))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a subject is unfolded: as the person left it, or else while
+    /// they are in it, or while everything is few enough to see at once.
+    pub(super) fn subject_open(&self, id: u128, here: bool, calm: bool) -> bool {
+        let mut been = self.side.been.borrow_mut();
+        if here {
+            been.insert(id);
+        }
+        match self.side.outline.0.get(&id) {
+            Some(choice) => !choice.closed,
+            None => calm || been.contains(&id),
         }
     }
 
@@ -165,6 +204,7 @@ pub(super) fn distinguish(rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) 
 fn workspaces_called_the_same_are_told_apart_by_their_pages_and_never_counted() {
     let day = 86_400_000;
     let workspace = |pages: &[&str], opened_ms: i64| WorkspaceRow {
+        page: None,
         site: Some("example.com".into()),
         pages: pages.iter().map(|&page| page.into()).collect(),
         opened_ms: Some(opened_ms),

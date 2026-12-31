@@ -73,11 +73,7 @@ impl Shell {
                 .action(self.read_again(cx)),
             )
         } else if looked.is_empty() {
-            Some(Empty::new(
-                "No pages yet",
-                "Every page you open shows up here, so you can find it again by a word, a day \
-                 or its site.",
-            ))
+            Some(Empty::new("Pages you open are here", ""))
         } else {
             let how = if looked.days.is_some() {
                 "Try another day, or fewer words."

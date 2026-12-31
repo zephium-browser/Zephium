@@ -37,6 +37,7 @@ pub(super) fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> Tas
                 outcome: Some(Outcome {
                     line: "Three flats fit, two with a balcony".into(),
                     picture: None,
+                    ended_ms: None,
                     when: Some("09:12".into()),
                 }),
                 ..run(3, "Flats near Alfama", TaskState::Done, "")

@@ -8,6 +8,7 @@ use crate::shell::menu::Subject;
 use gpui::Pixels;
 use zephium_ui::parts::beside::Row;
 use zephium_ui::parts::place::Empty;
+use zephium_ui::sign::Sign;
 
 /// Where one stands in the card.
 #[derive(Default)]
@@ -85,11 +86,11 @@ impl Shell {
                 )),
                 _ => Some(
                     Empty::new(
-                        "No passwords yet",
-                        "Sign in to a site, and Zephium offers to save the password.",
+                        "Passwords you save are here",
+                        "Sign in to a site, and Zephium asks whether to save it.",
                     )
                     .action(
-                        Button::new("passwords-bring", "Import from a file")
+                        Button::new("passwords-import", "Import from a file")
                             .on_press(act(cx, |s, _, cx| {
                                 s.show_settings(SettingsGroup::Passwords, cx)
                             })),

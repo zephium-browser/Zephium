@@ -122,6 +122,57 @@ pub fn status(d: &Downloading) -> String {
     }
 }
 
+/// A download as it is shown.
+pub(super) fn row(d: &zephium_core::downloads::DownloadView) -> Downloading {
+    use zephium_core::downloads::DownloadState as D;
+    let got = match d.state {
+        D::Pending => Got::Starting,
+        D::Receiving => Got::Coming,
+        D::Cancelling => Got::Stopping,
+        D::Finalizing => Got::Finishing,
+        D::Paused => Got::Paused,
+        D::PausedRestart if d.can_restart => Got::PausedRestart,
+        D::PausedRestart => Got::NeedsLink,
+        D::Held => Got::Held,
+        D::Completed => Got::Done,
+        D::Cancelled => Got::Stopped,
+        D::Interrupted if cfg!(windows) => Got::Stopped,
+        D::Failed | D::Interrupted => Got::Failed(
+            d.error
+                .map(zephium_host::downloads::message)
+                .unwrap_or("Download interrupted")
+                .into(),
+        ),
+    };
+    Downloading {
+        id: d.id.clone().into(),
+        name: d.filename.clone().into(),
+        site: crate::media::site(&d.source)
+            .unwrap_or_else(|| "this site".into())
+            .into(),
+        received: d.received.parse().unwrap_or_default(),
+        total: d.total.as_ref().and_then(|v| v.parse().ok()),
+        got,
+        insecure: d.insecure,
+        at: d.created_at.parse().unwrap_or_default(),
+    }
+}
+
+/// The same for the launcher.
+pub fn found(d: &zephium_core::downloads::DownloadView) -> zephium_find::Found {
+    use zephium_find::{Thing, What};
+    let row = row(d);
+    let about = match row.got {
+        Got::Done => match row.total {
+            Some(all) => format!("{}, {}", row.site, size(all)),
+            None => row.site.to_string(),
+        },
+        _ => status(&row),
+    };
+    let thing = Thing::new(What::Download(d.id.clone()), row.name.to_string(), 0.);
+    zephium_find::Found::from(&thing.detail(about))
+}
+
 /// How long the line stays once its download has come to an end.
 const LINGERS: Duration = Duration::from_secs(6);
 

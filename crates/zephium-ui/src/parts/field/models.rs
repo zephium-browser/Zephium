@@ -241,6 +241,7 @@ impl Models {
                             .py_0()
                             .h(text::body().line)
                             .text_size(text::body().size)
+                            .line_height(text::body().line)
                             .aria_label("Find a model"),
                     ),
             )

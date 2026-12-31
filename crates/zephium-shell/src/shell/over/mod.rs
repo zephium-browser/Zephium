@@ -393,6 +393,7 @@ impl Shell {
                 | What::Copied(_)
                 | What::File(_)
                 | What::Files
+                | What::Download(_)
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)

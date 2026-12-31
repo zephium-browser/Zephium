@@ -17,6 +17,7 @@ mod dial;
 pub mod field;
 mod find;
 mod flyout;
+pub mod folder;
 pub mod found;
 pub mod ground;
 mod halt;
@@ -28,6 +29,7 @@ pub(crate) mod menu;
 mod month;
 mod name;
 mod notice;
+pub mod offer;
 mod person;
 pub mod place;
 mod release;
@@ -63,7 +65,7 @@ pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 use release::Release;
-pub use row::{Fold, Indicators, ListRow, TabRow};
+pub use row::{Cover, Fold, Indicators, ListRow, TabRow};
 pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
@@ -103,7 +105,7 @@ pub enum Pointer {
 
 /// A control as the pointer leaves it: under the finger, or somewhere between
 /// cold and warm.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Warm {
     pub down: bool,
     /// From 0, with the pointer away, to 1.

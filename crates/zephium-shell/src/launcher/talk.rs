@@ -9,7 +9,7 @@ use zephium_core::product::ResourceId;
 use zephium_find::{Found, What};
 use zephium_ui::parts::launcher::{buttons, Row, Says};
 use zephium_ui::parts::{ButtonKind, Typed as _};
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text};
 
 use super::draw::{keys, Page};
 use super::{Deed, Launcher, Told, Was};
@@ -245,7 +245,7 @@ impl Launcher {
             };
             return self.says(says, Vec::new(), window);
         }
-        let look = cx.look();
+        let look = zephium_ui::parts::launcher::glass(cx);
         let (told, asked) = (talk.told.clone(), talk.asked.clone());
         let line = match (&told.line, told.going) {
             (line, true) if line.is_empty() => "Reading your question".into(),
@@ -308,9 +308,12 @@ impl Launcher {
         let page = div()
             .flex()
             .flex_col()
-            .w_full()
+            .size_full()
+            .pb(edge)
             .child(head)
             .child(self.sheet_of_words(words).flex_none().h(tall))
+            // What it is from and what can be done lie at the foot.
+            .child(div().flex_1())
             .children((!pages.is_empty()).then(|| {
                 div()
                     .flex()
@@ -321,7 +324,8 @@ impl Launcher {
                     .children(pages)
             }))
             .children(foot.map(|foot| foot.mt(space::s12())));
-        (page.into_any_element(), above + tall + below)
+        let high = (above + tall + below).max(size::launcher_list());
+        (page.into_any_element(), high)
     }
 
     /// How high the words are that were drawn last. Before the new ones were

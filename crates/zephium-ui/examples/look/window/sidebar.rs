@@ -130,7 +130,7 @@ impl Workspace {
                         let card = (id - INSIDE) as usize / REVIEWS.len();
                         this.show(card, window, cx);
                     }
-                    RowKey::Item(_) => this.fold("Shops"),
+                    _ => this.fold("Shops"),
                 }
                 cx.notify();
             })

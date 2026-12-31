@@ -114,6 +114,7 @@ impl AnswerLayer {
                         .px_0()
                         .py_0()
                         .text_size(s.step(step).size)
+                        .line_height(s.step(step).line)
                         .aria_label(FURTHER_LABEL),
                 )
         } else {

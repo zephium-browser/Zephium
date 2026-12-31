@@ -201,10 +201,7 @@ impl Shell {
                 })),
             ))
         } else if looked.is_empty() {
-            Some(Empty::new(
-                "No downloads yet",
-                "Files you download show up here. They are saved in your Downloads folder.",
-            ))
+            Some(Empty::new("Files you download are here", ""))
         } else {
             let how = "Try fewer letters, or the site it came from.";
             let none = Empty::new("No download like that", how);

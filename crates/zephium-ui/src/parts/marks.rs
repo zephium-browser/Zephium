@@ -418,6 +418,8 @@ pub enum Lead {
     Sign(Sign),
     Picture(Arc<RenderImage>),
     Letter(SharedString),
+    /// A leaf of the calendar with this day on it.
+    Leaf(u8),
     Run(RunState),
     /// An agent somebody else made.
     Maker(crate::maker::Maker),
@@ -452,9 +454,38 @@ impl Lead {
             Self::Letter(name) => slot
                 .child(letter(&name, size::favicon(), look).text_size(size::favicon() * LETTER))
                 .into_any_element(),
+            Self::Leaf(day) => slot
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(size::favicon())
+                        .rounded(size::favicon() / 4.)
+                        .bg(look.fill.quiet_on)
+                        .step(text::caption())
+                        .figures()
+                        .text_size(size::favicon() * LETTER * 0.85)
+                        .text_color(look.ink.secondary)
+                        .child(day.to_string()),
+                )
+                .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
-            Self::By(_, who) => slot
+            Self::By(run, who) => slot
+                .relative()
                 .child(img(who).flex_none().size(size::icon_l()))
+                .when(run == RunState::Waiting, |el| {
+                    // It asks: the one thing here that has a colour.
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(-space::s2())
+                            .right(-space::s2())
+                            .size(space::s6())
+                            .rounded_full()
+                            .bg(look.status.wait.solid),
+                    )
+                })
                 .into_any_element(),
         }
     }
@@ -660,6 +691,23 @@ impl AppTile {
     }
 }
 
+/// An app's icon by itself, this large.
+pub(super) fn pictured(icon: AppIcon, side: Pixels, look: &Look) -> AnyElement {
+    match icon {
+        AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
+            .size(side)
+            .rounded(side * 0.22)
+            .into_any_element(),
+        AppIcon::Letter(name) => letter(&name, side, look)
+            .text_size(side * LETTER)
+            .into_any_element(),
+        AppIcon::Sign(sign) => Glyph::new(sign)
+            .size(size::icon_l())
+            .color(look.ink.secondary)
+            .into_any_element(),
+    }
+}
+
 impl RenderOnce for AppTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -698,19 +746,7 @@ impl RenderOnce for AppTile {
                 el.shadow(look.shadow(look.slip_depth()))
             })
             .when_some(edge, |el, edge| el.lit(self.corner, edge))
-            .child(match self.icon {
-                AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
-                    .size(self.icon_size)
-                    .rounded(self.icon_size * 0.22)
-                    .into_any_element(),
-                AppIcon::Letter(name) => letter(&name, self.icon_size, &look)
-                    .text_size(self.icon_size * LETTER)
-                    .into_any_element(),
-                AppIcon::Sign(sign) => Glyph::new(sign)
-                    .size(size::icon_l())
-                    .color(look.ink.secondary)
-                    .into_any_element(),
-            })
+            .child(pictured(self.icon, self.icon_size, &look))
             .when(self.running, |el| {
                 el.child(
                     div()

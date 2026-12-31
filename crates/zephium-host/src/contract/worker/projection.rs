@@ -9,6 +9,16 @@ impl Worker {
         };
         Ok(rows.into())
     }
+    async fn days(&self, scope: Scope) -> Result<Arc<[p::PastDay]>> {
+        let scope = Scope {
+            workspace: None,
+            ..scope
+        };
+        let View::Days(days) = self.service.read(scope, Query::Days).await? else {
+            return Err(Error::Unavailable);
+        };
+        Ok(days.into())
+    }
     pub(super) async fn enter(
         &mut self,
         mut scope: p::Scope,
@@ -84,7 +94,9 @@ impl Worker {
         else {
             return Err(Error::Unavailable);
         };
+        let days = self.days(scope).await?;
         let places = Places {
+            days,
             visits: Arc::new(visits.into_iter().collect()),
             revision,
             space: self.sidebar,
@@ -659,7 +671,19 @@ impl Worker {
                 ..state.canvas.scope
             })
             .await?;
+        // Its days stand with a space, and don't change while one is in it.
+        let days = match state.places.space == self.sidebar {
+            true => state.places.days.clone(),
+            false => {
+                self.days(Scope {
+                    space: self.sidebar,
+                    ..state.canvas.scope
+                })
+                .await?
+            }
+        };
         let mut next = Places {
+            days,
             visits: state.places.visits.clone(),
             revision: state.places.revision,
             space: self.sidebar,

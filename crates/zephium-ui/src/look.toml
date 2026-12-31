@@ -13,7 +13,11 @@
 # Only Windows needs a wash over the system material.
 acrylic_cover = 0.61
 sidebar_cover = 0.0
-# The launcher lies over anything, so words on it never depend on what that is.
+# The launcher lies over the blurred desktop, whatever that is. So much of its
+# ground covers it at the top, where the words end and at the foot: in the line,
+# and in the piece below it.
+launcher_line = [0.97, 0.66, 0.24]
+launcher_piece = [0.88, 0.66, 0.28]
 launcher_cover = 0.0
 # How buttons and chips look: "lit" is a raised piece with a lit edge, "quiet"
 # is one soft tone.
@@ -72,6 +76,16 @@ faint = "white 0.16"
 # Words on the main button and on a filled mark.
 on_ink = "grey 14"
 
+# On the launcher, whose ground can be anything.
+[dark.launcher_ink]
+primary = "white 0.98"
+name = "white 0.94"
+secondary = "white 0.86"
+tertiary = "white 0.78"
+hint = "white 0.78"
+faint = "white 0.2"
+on_ink = "grey 14"
+
 [dark.fill]
 # The quiet ground: a button in a bar, a chip, a badge.
 quiet = "white 0.07"
@@ -83,8 +97,8 @@ quiet_on = "white 0.15"
 slip = "white 0.085"
 # The card beside the line of tools, on the window's material.
 card = "white 0.045"
-# The launcher's pieces, on the same material: they lie over anything.
-launcher = "black 0.16"
+# What the launcher's pieces are made of.
+launcher = "grey 0"
 # The plate under the chosen tool of the line.
 plate = "white 0.085"
 # What is lit, at rest. Solid, for it lies over other things.
@@ -165,6 +179,8 @@ alone = [{ y = 1, blur = 3, spread = 0, dark = 0.2 }, { y = 12, blur = 12, sprea
 [light]
 acrylic_cover = 0.50
 sidebar_cover = 0.0
+launcher_line = [0.95, 0.7, 0.34]
+launcher_piece = [0.88, 0.72, 0.4]
 launcher_cover = 0.0
 buttons = "lit"
 sidebar_pieces = "raised"
@@ -200,6 +216,15 @@ hint = "black 0.56"
 faint = "black 0.16"
 on_ink = "grey 255"
 
+[light.launcher_ink]
+primary = "black 0.94"
+name = "black 0.86"
+secondary = "black 0.74"
+tertiary = "black 0.7"
+hint = "black 0.7"
+faint = "black 0.18"
+on_ink = "grey 255"
+
 [light.fill]
 quiet = "black 0.055"
 quiet_hover = "black 0.09"
@@ -207,7 +232,7 @@ quiet_pressed = "black 0.13"
 quiet_on = "black 0.12"
 slip = "black 0.065"
 card = "white 0.4"
-launcher = "white 0.4"
+launcher = "grey 255"
 plate = "black 0.07"
 rest = "grey 253"
 hover = "grey 255"
@@ -501,6 +526,9 @@ launcher = 720
 launcher_line = 60
 launcher_gap = 10
 launcher_piece = 430
+# How high it is with any list: its rows, and the foot with the app's places.
+launcher_list = 312
+launcher_dock = 50
 # The room around them for the shadow they cast: at the sides, above, below.
 launcher_air = [32, 24, 48]
 # What lies at the edge of the piece shares the centres of its corners.
@@ -509,15 +537,10 @@ launcher_in = 10
 launcher_edge = 18
 launcher_words = 54
 # The face of a thing.
-launcher_face = [300, 188]
+launcher_face = [304, 212]
 # A row of what else the words lead to, and what it begins with.
-launcher_row = 40
+launcher_row = 42
 launcher_lead = 24
-# A site's mark on its face, and an app where all of them are.
-launcher_mark = 84
-launcher_app = 48
-# A page they were at, before anything is typed.
-launcher_place = [226, 141]
 # A day of the week a task can be on.
 launcher_day = [40, 52]
 # A key that is being given to something.

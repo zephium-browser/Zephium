@@ -88,6 +88,7 @@ signs! {
     Home => "home",
     BellFull => "bell-full",
     BookmarksFull => "bookmarks-full",
+    CopyFull => "copy-full",
     DownloadsFull => "downloads-full",
     ExtensionsFull => "extensions-full",
     HistoryFull => "history-full",

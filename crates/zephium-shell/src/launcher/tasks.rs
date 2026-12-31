@@ -16,7 +16,7 @@ use zephium_core::tasks::Date;
 use zephium_find::{Found, Named, Sources, Thing, What};
 use zephium_ui::parts::launcher::Row;
 use zephium_ui::parts::StandButton;
-use zephium_ui::tokens::{size, ActiveLook as _};
+use zephium_ui::tokens::size;
 
 use super::draw::Page;
 use super::{today, At, Deed, Launcher, Was};
@@ -502,7 +502,7 @@ impl Launcher {
             _ => vec![found.detail.clone()],
         }
         .join(", ");
-        let look = cx.look();
+        let look = zephium_ui::parts::launcher::glass(cx);
         let end = (!end.is_empty()).then(|| {
             let ink = if late {
                 look.status.bad.text
@@ -518,18 +518,12 @@ impl Launcher {
         });
         let ticked = matches!(found.what, What::Task(id) if self.is_ticked(id));
         let chosen = self.at == At::Row(i);
-        let does = if chosen {
-            self.deeds(&found, false, cx)
-        } else {
-            Vec::new()
-        };
         let row = Row::new(("task", i), found.name.clone())
             .lead(self.mark(&found, cx))
             .end(end)
             .keys(self.nth(i + 1))
             .over(ticked)
             .chosen(chosen)
-            .does(does)
             .on_more(more)
             .on_press(move |click, window, cx| {
                 let twice = click.click_count() > 1;
@@ -572,7 +566,7 @@ impl Launcher {
         .track_scroll(&self.tasks.list)
         .size_full()
         .p(size::launcher_in());
-        self.page(list, self.rows.len(), beside, cx)
+        self.page(list, beside)
     }
 
     /// Opens a note or a task large, in the window.

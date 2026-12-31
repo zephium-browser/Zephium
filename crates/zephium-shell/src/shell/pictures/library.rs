@@ -122,6 +122,12 @@ pub(super) const PAGES: &[(&str, &str, &str)] = &[
         "CSS grid layout",
     ),
     ("obsidian", "https://obsidian.md/", "Obsidian"),
+    ("ikea", "https://www.ikea.com/chairs/", "Chairs"),
+    (
+        "whiplash",
+        "https://en.wikipedia.org/wiki/Whiplash_(2014_film)",
+        "Whiplash",
+    ),
 ];
 
 fn page(name: &str) -> (&'static str, &'static str) {
@@ -200,16 +206,6 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     tools::page(shots)?;
     ready(shots)?;
-    shots.bench.update(|s, _, cx| {
-        for (name, url, _) in PAGES {
-            let icon = std::fs::read(page_dir().join(format!("f-{name}.png")));
-            let icon = icon.ok().and_then(|bytes| media::decode(&bytes, 64));
-            if let (Some(icon), Some(site)) = (icon, media::site(url)) {
-                let mut board = s.board.borrow_mut();
-                board.media.set_site_icon(site, Arc::new(icon), cx);
-            }
-        }
-    })?;
     let collections: &[(&str, &[(&str, &str)])] = &[
         (
             "Cooking",
@@ -236,6 +232,9 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
                 ("rtings", "The only ones who measure"),
             ],
         ),
+        ("Paintings", &[("hopper", ""), ("moma", "")]),
+        ("A chair for the desk", &[("ikea", ""), ("dezeen", "")]),
+        ("Films", &[("whiplash", "")]),
         (
             "Lisbon in spring",
             &[
@@ -258,7 +257,7 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
             keep(shots, page, folder, why)?;
         }
     }
-    for page in ["nyt", "hopper"] {
+    for page in ["nyt", "verge"] {
         let id = keep(shots, page, None, "")?;
         ask(shots, BookmarkAsk::Later { id, later: true })?;
     }
@@ -326,6 +325,21 @@ pub(super) fn life(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, _| s.store.link.seed_visits(seen.to_vec()))?;
+    seen_before(shots)
+}
+
+/// Every page with its icon and its picture, as if each was seen once.
+fn seen_before(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| {
+        for (name, url, _) in PAGES {
+            let icon = std::fs::read(page_dir().join(format!("f-{name}.png")));
+            let icon = icon.ok().and_then(|bytes| media::decode(&bytes, 64));
+            if let (Some(icon), Some(site)) = (icon, media::site(url)) {
+                let mut board = s.board.borrow_mut();
+                board.media.set_site_icon(site, Arc::new(icon), cx);
+            }
+        }
+    })?;
     // As each was seen, for the days that show no picture of their own.
     let tasks = shots.bench.read(|s| {
         let kept = PAGES.iter().map(|(name, url, _)| {
@@ -663,10 +677,56 @@ pub(super) fn passwords(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("4-open")
 }
 
+const BACK: [&str; 3] = ["belem", "sourdough", "gulbenkian"];
+
+/// Bookmarks at the end of the first week, before anything was kept.
+pub(super) fn week(shots: &mut Shots) -> anyhow::Result<()> {
+    ready(shots)?;
+    // They still lie in their day, so their pictures are kept.
+    shots.bench.update(|s, _, _| {
+        for name in BACK {
+            let (url, title) = page(name);
+            s.enqueue(crate::model::Ask::Edit(crate::model::Intent::Open {
+                content: crate::model::Open::Page {
+                    url: url.into(),
+                    title: title.into(),
+                },
+                origin: crate::model::Origin::Field,
+            }));
+        }
+    })?;
+    shots.rest()?;
+    seen_before(shots)?;
+    shots.bench.update(|s, _, _| {
+        let back = BACK.map(|name| {
+            let (url, title) = page(name);
+            zephium_host::history::CameBack {
+                url: url.into(),
+                title: title.into(),
+                days: 3,
+            }
+        });
+        s.everyday.pretends_back = back.into();
+    })?;
+    beside(shots, Tool::Bookmarks)?;
+    shots.take("1-side")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+    shots.take("2-whole")
+}
+
 pub(super) fn bookmarks(shots: &mut Shots) -> anyhow::Result<()> {
     life(shots)?;
     beside(shots, Tool::Bookmarks)?;
     shots.take("1-front")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+    shots.rest()?;
+    shots.take("0-whole")?;
+    beside(shots, Tool::Bookmarks)?;
+    shots.rest()?;
     shots.point(gpui::point(200., 480.).map(gpui::Pixels::from))?;
     shots.take("2-hover")?;
     if !wants("more") {

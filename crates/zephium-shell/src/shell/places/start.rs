@@ -43,14 +43,14 @@ impl Step {
     const ALL: [Self; 3] = [Self::Bring, Self::Apps, Self::Try];
     fn name(self) -> &'static str {
         match self {
-            Self::Bring => "Bring what you have",
+            Self::Bring => "Import from another browser",
             Self::Apps => "Keep the sites you live in",
             Self::Try => "One field for everything",
         }
     }
     fn about(self) -> &'static str {
         match self {
-            Self::Bring => "Choose what to bring now, or come back in Settings.",
+            Self::Bring => "Choose what to import now, or do it later in Settings.",
             Self::Apps => "They stay at the side, one press away.",
             Self::Try => "Write where to go, what to find, or what you want done.",
         }
@@ -58,7 +58,7 @@ impl Step {
 }
 
 /// Sites many people live in, whose marks Zephium carries.
-const KNOWN: [(&str, &str); 13] = [
+pub(super) const KNOWN: [(&str, &str); 13] = [
     ("YouTube", "https://www.youtube.com/"),
     ("Gmail", "https://mail.google.com/"),
     ("Calendar", "https://calendar.google.com/"),
@@ -148,8 +148,6 @@ pub(in crate::shell) struct Start {
     site: Option<(Entity<InputState>, gpui::Subscription)>,
     /// The line for a site that is not among them is open.
     adding: bool,
-    /// The browsers' own icons, or nothing where the system has none.
-    icons: HashMap<Browser, Option<Arc<RenderImage>>>,
     /// What they had in another launcher, once they want it.
     pub(super) exported: Option<super::start_launcher::Exported>,
     pub(super) greeting: super::start_mark::Greeting,
@@ -171,7 +169,6 @@ impl Start {
             offers: Vec::new(),
             site: None,
             adding: false,
-            icons: HashMap::new(),
             exported: None,
             greeting: super::start_mark::Greeting::none(),
             field: Default::default(),
@@ -253,11 +250,8 @@ impl Shell {
     }
 
     /// Reads the icons of the browsers that were found, away from the window.
-    fn read_app_icons(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_app_icons(&mut self, cx: &mut Context<Self>) {
         let Some(view) = &self.everyday.view else {
-            return;
-        };
-        let Some(start) = &mut self.everyday.start else {
             return;
         };
         let wanted: Vec<Browser> = view
@@ -266,7 +260,7 @@ impl Shell {
             .sources
             .iter()
             .map(|s| s.browser)
-            .filter(|b| !start.icons.contains_key(b))
+            .filter(|b| !self.everyday.browsers.contains_key(b))
             .collect();
         let read = cx.background_executor().spawn(async move {
             let side = 96;
@@ -283,10 +277,8 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let icons = read.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(start) = &mut this.everyday.start {
-                    start.icons.extend(icons);
-                    cx.notify();
-                }
+                this.everyday.browsers.extend(icons);
+                cx.notify();
             });
         })
         .detach();
@@ -475,7 +467,7 @@ impl Shell {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Bring".into()),
+            prompt: Some("Import".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else {
@@ -678,7 +670,7 @@ impl Shell {
                     under = Some(details.children(guidance).into_any_element());
                 }
                 if matches!(view.bringing.as_ref(), MigrationState::Review(_)) {
-                    vec![ask("confirm-before", "Bring", MigrationAsk::Bring)]
+                    vec![ask("confirm-before", "Import", MigrationAsk::Bring)]
                 } else {
                     Vec::new()
                 }
@@ -702,7 +694,7 @@ impl Shell {
         Some(match state {
             MigrationState::Absent => return None,
             MigrationState::Available | MigrationState::NotNow => (
-                "Review your profiles before bringing them over.".to_owned(),
+                "Review your profiles before importing them.".to_owned(),
                 ImportStatus::Bring("Review"),
             ),
             MigrationState::Interrupted => (
@@ -850,7 +842,7 @@ impl Shell {
         for (n, source) in sources.iter().enumerate() {
             let browser = source.browser;
             let name = browser.name();
-            let icon = start.icons.get(&browser).cloned().flatten();
+            let icon = self.everyday.browsers.get(&browser).cloned().flatten();
             if source.needs_permission {
                 rows.push(
                     self.source_row(
@@ -958,7 +950,7 @@ impl Shell {
                     let again = other.is_some();
                     let profile = profile.id.clone();
                     end.push(
-                        Button::new(("bring", n), if again { "Try again" } else { "Bring" })
+                        Button::new(("bring", n), if again { "Try again" } else { "Import" })
                             .on_press(act(cx, move |this, _, cx| {
                                 this.bring_from(browser, profile.clone(), cx)
                             }))
@@ -1004,7 +996,7 @@ impl Shell {
 
     // Apps ----------------------------------------------------------------------
 
-    fn add_app(&mut self, title: String, url: String, cx: &mut Context<Self>) {
+    pub(super) fn add_app(&mut self, title: String, url: String, cx: &mut Context<Self>) {
         let apps = &self.store.state.places.apps;
         let order = apps.iter().map(|a| a.order).max().unwrap_or(0) + 1;
         let app = zephium_core::product::App {
@@ -1211,7 +1203,7 @@ impl Shell {
             Step::Try => self.try_step(cx),
         };
         let name = if alone {
-            "Bring what you have"
+            "Import from another browser"
         } else {
             step.name()
         };

@@ -114,6 +114,7 @@ impl RenderOnce for TextField {
                                 .py_0()
                                 .h(text::body().line)
                                 .text_size(text::body().size)
+                                .line_height(text::body().line)
                                 .disabled(self.held.disabled)
                                 .aria_label(self.name),
                         ),

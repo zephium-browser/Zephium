@@ -24,6 +24,14 @@ impl ProductStore {
                 tx.execute("INSERT INTO workspace_hours VALUES(?1,?2,?3) ON CONFLICT(hour,workspace) DO UPDATE SET spent=min(spent+excluded.spent,3600000)",params![h.hour,workspace.to_string(),h.tally.spent_ms.clamp(0,HOUR_MS)]).map_err(error)?;
             }
         }
+        // Who spends time in a workspace was there.
+        if let Some(last) = hours.iter().map(|h| h.hour).max() {
+            tx.execute(
+                "UPDATE workspaces SET opened_ms=max(opened_ms,min(?2,?3)) WHERE id=?1",
+                params![workspace.to_string(), last * HOUR_MS, now],
+            )
+            .map_err(error)?;
+        }
         tx.execute("DELETE FROM workspace_hours WHERE hour<?1", [keep])
             .map_err(error)?;
         tx.commit().map_err(error)

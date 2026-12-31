@@ -504,6 +504,7 @@ impl RenderOnce for Field {
                             .py_0()
                             .h(text::reading().line)
                             .text_size(text::reading().size)
+                            .line_height(text::reading().line)
                             .aria_label(name.clone()),
                     ),
                 )
