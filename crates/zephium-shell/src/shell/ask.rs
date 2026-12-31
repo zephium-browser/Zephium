@@ -149,7 +149,7 @@ impl Shell {
                     let value = value.to_owned();
                     let input = cx.new(|cx| {
                         InputState::new(window, cx)
-                            .placeholder(hint)
+                            .placeholder(zephium_ui::parts::inline::hint(hint))
                             .default_value(value)
                             .masked(masked)
                     });

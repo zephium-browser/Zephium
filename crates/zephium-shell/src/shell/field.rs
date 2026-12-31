@@ -1381,6 +1381,20 @@ impl Shell {
         }
     }
 
+    /// An arrow goes along what is under the line, and moves in the words
+    /// only where that is meant.
+    fn field_walk(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(keystroke) = gpui::Keystroke::parse(key) else {
+            return;
+        };
+        let pressed = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.field_key(&pressed, window, cx);
+    }
+
     pub(super) fn field_key(
         &mut self,
         e: &KeyDownEvent,

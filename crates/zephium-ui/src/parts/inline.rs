@@ -19,6 +19,11 @@ use gpui_component::{
 
 use crate::tokens::text;
 
+/// What an empty field says. The caret has its own room before it.
+pub fn hint(words: impl std::fmt::Display) -> SharedString {
+    format!("\u{2009}{words}").into()
+}
+
 pub fn line(
     state: &Entity<InputState>,
     name: &'static str,

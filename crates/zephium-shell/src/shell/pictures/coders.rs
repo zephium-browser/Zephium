@@ -279,6 +279,21 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         asks.wants(change, &answers);
         tell(shots, asks, Some(made), &[made], name)?;
     }
+    // A whole new page, taller than there is room for.
+    let mut asks = sink(card, 1);
+    asks.asks("Add a page about the coast.", &[]);
+    let lines = PAGE.repeat(4);
+    let change = agent::RequestKind::Edit {
+        files: vec!["/Users/ada/low-tide/coast.html".into()],
+        diff: Some(lines),
+        reason: Some("It is the second page.".into()),
+    };
+    let answers = [
+        ("Allow once", agent::OptionKind::AllowOnce),
+        ("Decline", agent::OptionKind::Deny),
+    ];
+    asks.wants(change, &answers);
+    tell(shots, asks, None, &[], "asks-long")?;
     // The new file as a whole.
     tell(shots, sink(card, 10), Some(made), &[made], "made")?;
     shots

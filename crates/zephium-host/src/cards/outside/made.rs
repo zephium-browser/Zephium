@@ -160,6 +160,11 @@ fn kind(file: &Path) -> Option<&'static str> {
     Some(kind)
 }
 
+/// Which file of its folder a page shown from there is.
+pub fn made_file(url: &str) -> Option<PathBuf> {
+    decoded(zephium_product::outside::made_file(url)?).map(PathBuf::from)
+}
+
 fn decoded(path: &str) -> Option<String> {
     let (mut out, mut rest) = (vec![], path.as_bytes());
     while let Some((&first, after)) = rest.split_first() {
@@ -290,21 +295,108 @@ async fn serve(
     stream.shutdown().await
 }
 
-/// A name for a folder out of the first words about what goes into it, plain
-/// enough for every program.
+/// What a new folder is called, by what goes into it: the name it is given,
+/// else what it is about before what it is, "tea-page".
 pub(super) fn called(words: &str) -> String {
     const LITTLE: &[&str] = &[
-        "a", "an", "the", "of", "for", "and", "with", "to", "in", "on", "that", "is", "it", "my",
-        "me", "please", "make", "build", "create", "write", "called", "new",
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "is",
+        "it",
+        "its",
+        "my",
+        "me",
+        "our",
+        "your",
+        "i",
+        "we",
+        "you",
+        "please",
+        "can",
+        "could",
+        "make",
+        "build",
+        "create",
+        "write",
+        "start",
+        "begin",
+        "do",
+        "want",
+        "need",
+        "new",
+        "small",
+        "little",
+        "simple",
+        "short",
+        "quick",
+        "tiny",
+        "basic",
+        "nice",
+        "beautiful",
+        "one",
+        "some",
+        "just",
+    ];
+    const NAMED: &[&str] = &["called", "named", "titled"];
+    const ABOUT: &[&str] = &["about", "for", "of", "on"];
+    /// More about it than its name needs.
+    const FURTHER: &[&str] = &[
+        "that", "which", "who", "with", "in", "to", "from", "where", "when", "so", "using", "at",
+        "by", "as",
     ];
     let words = words.lines().map(str::trim).find(|l| !l.is_empty());
     let words = words.unwrap_or_default().to_lowercase();
-    let words = words.split(|c: char| !c.is_ascii_alphanumeric());
-    let words = words.filter(|w| !w.is_empty() && w.len() <= 24 && !LITTLE.contains(w));
-    let name = words.take(4).collect::<Vec<_>>().join("-");
+    // One sentence says it.
+    let mut first = words.split(['.', ',', ';', ':', '!', '?', '(']);
+    let says = |part: &&str| part.contains(|c: char| c.is_ascii_alphanumeric());
+    let first = first.find(says);
+    let said = |words: &str| -> Vec<String> {
+        let each = words.split(|c: char| !c.is_ascii_alphanumeric());
+        let each = each.filter(|w| w.len() > 1 && w.len() <= 24);
+        each.map(str::to_owned).collect()
+    };
+    let words = said(first.unwrap_or_default());
+    // Up to where it only says more, without the words that say nothing.
+    let told = |words: &[String], most: usize| -> Vec<String> {
+        let more = |w: &String| [NAMED, ABOUT, FURTHER].iter().any(|of| of.contains(&&**w));
+        let each = words
+            .iter()
+            .skip_while(|w| more(w))
+            .take_while(|w| !more(w));
+        let each = each.filter(|w| !LITTLE.contains(&&***w));
+        each.take(most).cloned().collect()
+    };
+    let named = words.iter().position(|w| NAMED.contains(&&**w));
+    let named = named.map(|n| told(&words[n..], 3));
+    let mut abouts = words.iter().enumerate();
+    let about = abouts.find_map(|(n, w)| {
+        let mut name = told(&words[n..], 2);
+        if !ABOUT.contains(&&**w) || name.is_empty() {
+            return None;
+        }
+        let says = |w: &&String| ![LITTLE, ABOUT].iter().any(|of| of.contains(&&***w));
+        let what = words[..n].iter().rev().find(says);
+        name.extend(what.filter(|what| !name.contains(what)).cloned());
+        Some(name)
+    });
+    let name = named.filter(|name| !name.is_empty()).or(about);
+    let name = name.unwrap_or_else(|| match told(&words, 4) {
+        // One word alone is too little to find it by.
+        one if one.len() == 1 => {
+            let more = words.iter().filter(|w| !LITTLE.contains(&&***w));
+            more.filter(|w| !FURTHER.contains(&&***w))
+                .take(3)
+                .cloned()
+                .collect()
+        }
+        name => name,
+    });
     match name.is_empty() {
         true => "new-work".into(),
-        false => name,
+        false => name.join("-"),
     }
 }
 
@@ -402,11 +494,32 @@ mod tests {
 
     #[test]
     fn a_folder_is_called_by_what_goes_into_it() {
-        assert_eq!(
-            called("A six second opening for a film called Low tide. The sun sinks."),
-            "six-second-opening-film"
-        );
-        assert_eq!(called("\n../../etc"), "etc");
+        for (asked, name) in [
+            ("Make a small web page about tea", "tea-page"),
+            (
+                "Build me a landing page for a bakery in Berlin",
+                "bakery-page",
+            ),
+            (
+                "A website for my sister's wedding",
+                "sister-wedding-website",
+            ),
+            (
+                "A six second opening for a film called Low tide. The sun sinks.",
+                "low-tide",
+            ),
+            ("Todo app with a dark look", "todo-app"),
+            (
+                "Create a script that renames photos",
+                "script-renames-photos",
+            ),
+            ("Make a page for me about cats", "cats-page"),
+            ("Fix the login bug in the shop", "fix-login-bug"),
+            ("\n../../etc", "etc"),
+            ("about", "new-work"),
+        ] {
+            assert_eq!(called(asked), name, "{asked}");
+        }
         assert_eq!(called("Żółć"), "new-work");
     }
 

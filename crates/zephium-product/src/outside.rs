@@ -23,9 +23,15 @@ pub const MADE: &str = "/made-";
 /// Whether an address is that of a page shown from the folder an agent works
 /// in, now or before the last start.
 pub fn made_here(url: &str) -> bool {
-    let rest = url.strip_prefix("http://127.0.0.1:");
-    rest.and_then(|r| r.find('/').map(|at| &r[at..]))
-        .is_some_and(|path| path.starts_with(MADE))
+    made_file(url).is_some()
+}
+
+/// Which file of that folder it shows, as it stands in the address.
+pub fn made_file(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    let path = &rest[rest.find('/')?..];
+    let (_, file) = path.strip_prefix(MADE)?.split_once('/')?;
+    file.split(['?', '#']).next()
 }
 
 #[derive(Clone)]
@@ -1966,7 +1972,7 @@ impl Sessions {
             live.state = state.clone();
         }
         let wants = match event {
-            SessionEvent::RequestOpened(request) => request.summary(),
+            SessionEvent::RequestOpened(request) => asks::line(request),
             _ => String::new(),
         };
         let status = match event {

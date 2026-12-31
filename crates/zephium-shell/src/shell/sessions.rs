@@ -146,6 +146,8 @@ pub(super) struct Told {
     pub maker: zephium_ui::maker::Maker,
     pub run: Option<zephium_ui::parts::RunState>,
     pub end: Option<SharedString>,
+    /// What it asks, where that is read and answered in one line.
+    pub plainly: Option<asks::Plainly>,
 }
 
 impl Working {

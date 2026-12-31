@@ -124,6 +124,22 @@ impl Asks {
     }
 }
 
+/// What it asks in one line, in the words that stand where it is answered: a
+/// command without the shell it is handed to.
+pub fn line(request: &Request) -> String {
+    let RequestKind::Command { command, .. } = &request.kind else {
+        return request.summary();
+    };
+    let Some(plain) = inner(command) else {
+        return request.summary();
+    };
+    let mut request = request.clone();
+    if let RequestKind::Command { command, .. } = &mut request.kind {
+        *command = plain;
+    }
+    request.summary()
+}
+
 pub fn read(request: &Request, project: &Path) -> Asks {
     let mut asks = Asks {
         about: About::Words,

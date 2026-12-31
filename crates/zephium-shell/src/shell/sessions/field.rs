@@ -94,7 +94,7 @@ impl Shell {
             field.given = given;
             field.input.update(cx, |s, cx| {
                 let end = words.len();
-                s.set_placeholder(says, window, cx);
+                s.set_placeholder(zephium_ui::parts::inline::hint(says), window, cx);
                 s.set_value(words, window, cx);
                 s.set_selected_range(end..end, cx);
             });
@@ -433,7 +433,9 @@ impl Shell {
         let look = cx.look();
         let field = self.working.field.as_ref()?;
         let input = field.input.clone();
-        input.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        input.update(cx, |s, cx| {
+            s.set_placeholder(zephium_ui::parts::inline::hint(hint), window, cx)
+        });
         let typed = !input.read(cx).value().trim().is_empty() || !field.given.is_empty();
         let layer = self.session_layer.read(cx);
         let work = self.working.chosen.and_then(|card| layer.work(card));
