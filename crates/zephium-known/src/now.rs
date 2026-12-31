@@ -5,6 +5,7 @@ mod code;
 mod food;
 mod holidays;
 mod shops;
+mod support;
 mod word;
 
 #[cfg(test)]
@@ -127,6 +128,7 @@ impl Known {
             About::Shops { country } => Ok(shops::sundays(country, tongue, today)),
             About::Word { word, language } => word::meaning(&self.net, word, language).await,
             About::Food { name_or_code } => food::of(&self.net, name_or_code, tongue).await,
+            About::Support { product } => support::until(self, product, tongue, today).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }
@@ -181,9 +183,10 @@ fn as_of(about: &About, mut fact: Fact, tongue: Tongue, today: Date) -> Option<F
         fact.days.first()?;
     }
     fact.days.truncate(MAX_DAYS);
+    // Of support the first day is the answer, passed or not.
     let next = fact.days.iter().find_map(|(when, name)| {
         let (from, to) = span(when)?;
-        (to >= today).then_some((from, to, name.clone()))
+        (to >= today || matches!(about, About::Support { .. })).then_some((from, to, name.clone()))
     });
     let first = next.or_else(|| {
         let (when, name) = fact.days.first()?;

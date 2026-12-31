@@ -272,6 +272,39 @@ async fn a_long_number_that_is_no_bar_code_stays_here() {
     assert!(asked(&known).is_empty());
 }
 
+#[tokio::test]
+async fn how_long_a_release_is_supported_is_told_from_the_list_of_them() {
+    let known = known(vec![
+        (&["/products/ubuntu"], recorded!("support-ubuntu.json")),
+        (
+            &["endoflife.date/api/v1/products"],
+            recorded!("support-list.json"),
+        ),
+    ]);
+    let question = about("ubuntu 24.04 end of life", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "Ubuntu 24.04 'Noble Numbat' (LTS)");
+    assert_eq!(fact.is, "support until 31 May 2029");
+    assert_eq!(fact.also, "in 882 days");
+    assert_eq!(fact.days.len(), 1);
+
+    let question = about("do kiedy wsparcie ubuntu 25.04", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(fact.is, "wsparcie skończyło się 15 stycznia 2026");
+    assert!(fact.also.ends_with("dni temu"), "{}", fact.also);
+
+    // The count is to the answer's own day, not to the next one still ahead.
+    assert!(!fact.also.starts_with("za "));
+
+    // Without a version: the ones still looked after.
+    let question = about("ubuntu eol", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert!(fact.rows.len() > 1);
+    assert_eq!(fact.rows[0].1, "until 15 July 2027");
+    let lists = asked(&known);
+    assert_eq!(lists.iter().filter(|r| r.ends_with("/products")).count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -310,4 +343,8 @@ const LIVE: &[(&str, &str)] = &[
     ("3017620422003", "pl"),
     ("ile kalorii ma ptasie mleczko", "pl"),
     ("nutella nutrition", "en"),
+    ("ubuntu 24.04 end of life", "en"),
+    ("do kiedy wsparcie windows 10", "pl"),
+    ("iphone 12 end of support", "en"),
+    ("node 20 eol", "en"),
 ];

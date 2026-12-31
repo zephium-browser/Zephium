@@ -10,6 +10,7 @@ mod code;
 mod days_off;
 mod food;
 mod private;
+mod support;
 mod word;
 
 pub(crate) use food::barcode;
@@ -153,10 +154,11 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return food::food(words);
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 6] = [
+    let rules: [Rule; 7] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
+        |words, _, _| support::support(words),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
         |words, _, _| food::food(words),
