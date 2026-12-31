@@ -104,6 +104,10 @@ pub struct Conversation {
     pub archived: bool,
     pub native: Option<agent::NativeId>,
     pub folder: Option<std::path::PathBuf>,
+    /// The card it began with, where it went on on others since. It stands
+    /// where that one stood.
+    #[serde(default)]
+    pub first: Option<CardId>,
     /// Text only. Reattach context and confirm before resending after a crash.
     #[serde(default)]
     pub unsent: Vec<String>,
@@ -614,7 +618,7 @@ impl Worker<'_> {
         (selected, before): (Vec<Selected>, Vec<String>),
         provider: agent::Provider,
         (offered, token): (Option<Vec<ResourceId>>, Option<ResourceId>),
-        from: Option<Session>,
+        (from, folder): (Option<Session>, &std::path::Path),
     ) -> Result<(Session, Prompt), Error> {
         let mut title = named(&words);
         if title.is_empty() {
@@ -633,13 +637,31 @@ impl Worker<'_> {
             old.retain(|card| here.contains(card) && !cards.contains(card));
             cards.extend(old);
         }
+        let row = from.map(|from| from.card);
+        let row = row.filter(|card| self.card(scope, *card).is_ok());
+        let row = row
+            .or(cards.first().copied())
+            .or_else(|| self.works_in(scope, folder));
         Ok((
-            self.open_session(scope, title, cards, provider, token)?,
+            self.open_session(scope, title, cards, provider, token, row)?,
             input,
         ))
     }
 
-    /// One run and its card for an agent from outside.
+    /// The last piece of work here in the same folder. What is done in one
+    /// folder belongs together, as what is about one subject does.
+    fn works_in(&self, scope: Scope, folder: &std::path::Path) -> Option<CardId> {
+        let all = self.records.sessions.values();
+        let here = all.filter(|r| {
+            r.session.scope == scope
+                && r.conversation.folder.as_deref() == Some(folder)
+                && self.card(scope, r.session.card).is_ok()
+        });
+        let last = here.max_by_key(|r| r.session.run.bytes());
+        last.map(|r| r.session.card)
+    }
+
+    /// One run and its card for an agent from outside, in the row of `row`.
     pub(super) fn open_session(
         &mut self,
         scope: Scope,
@@ -647,12 +669,13 @@ impl Worker<'_> {
         cards: Vec<CardId>,
         provider: agent::Provider,
         token: Option<ResourceId>,
+        row: Option<CardId>,
     ) -> Result<Session, Error> {
         if self.records.sessions.len() >= 512 {
             return Err(Error::Capacity);
         }
         let base = self.snapshot(scope)?.revision;
-        let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
+        let origin = row.map_or(Origin::Field, Origin::Card);
         // The store only admits registered 1.x sessions as outside owners.
         // Project the new run's own ID through Records, without a second task.
         let edit = match token {
@@ -1351,7 +1374,7 @@ impl Sessions {
                         (selected, before),
                         provider,
                         (offered, token),
-                        from,
+                        (from, &folder),
                     )?;
                     if let Some(from) = from {
                         let back = |w: &mut Worker, key: Session| {
@@ -1365,6 +1388,7 @@ impl Sessions {
                             new.1.input.about.insert_str(0, &told);
                         }
                         let record = w.records.sessions.get_mut(&from.run);
+                        let first = record.as_ref().and_then(|r| r.conversation.first);
                         let mut points = record.map(|r| r.conversation.points.clone());
                         if let (Some(points), Some(until)) = (&mut points, &until) {
                             let last = points.iter().position(|(_, point)| point == until);
@@ -1372,6 +1396,7 @@ impl Sessions {
                         }
                         if let Some(record) = w.records.sessions.get_mut(&new.0.run) {
                             record.conversation.back = back;
+                            record.conversation.first = first.or(Some(from.card));
                             record.conversation.points = points.unwrap_or_default();
                         }
                         let base = w.store.current_revision()?;
@@ -1911,6 +1936,10 @@ impl Sessions {
         if let agent::SessionEvent::State(state) = event {
             live.state = state.clone();
         }
+        let wants = match event {
+            SessionEvent::RequestOpened(request) => request.summary(),
+            _ => String::new(),
+        };
         let status = match event {
             SessionEvent::Started { native, .. } => {
                 if !matches!(&live.start,Some(SessionEvent::Started{native:old,..}) if old==native)
@@ -2106,7 +2135,7 @@ impl Sessions {
             }
             SessionEvent::RequestOpened(request) => {
                 live.pending.push(request.id.clone());
-                Some((TaskState::NeedsYou, request.summary()))
+                Some((TaskState::NeedsYou, wants.as_str()))
             }
             SessionEvent::RequestSettled { id, .. } => {
                 let asked = live.pending.contains(id);

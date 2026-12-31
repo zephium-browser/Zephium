@@ -107,6 +107,10 @@ pub(in crate::shell) struct Work {
     /// Where it serves a page, and the card that page is on.
     pub serves: Option<u16>,
     pub page: Option<CardId>,
+    /// The card it began with, where it went on on others since.
+    pub first: Option<CardId>,
+    /// The subject it began in, until the store tells of its card.
+    pub row: Option<crate::model::GroupId>,
     /// That page lies right beside it, and goes where it goes.
     pub beside: bool,
     /// It is no wider than this, where that page lies on a part of it.
@@ -609,6 +613,8 @@ impl Work {
             older: vec![],
             serves: None,
             page: None,
+            first: None,
+            row: None,
             beside: false,
             narrow: None,
             visitor: false,

@@ -12,6 +12,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settle_rows(cx);
         let view = self.store.state.canvas.clone();
         let unlaid = view.cards.iter().filter(|c| !self.laid(c));
         let unlaid: std::collections::HashSet<CardId> = unlaid.map(|c| c.id).collect();
@@ -31,7 +32,6 @@ impl Shell {
         }
         self.prune_notices(cx);
         self.link_search(cx);
-        self.keep_answer_clear(cx);
         let mut removed = Vec::new();
         let mut changed = Vec::new();
         let mut refresh = Vec::new();
@@ -53,6 +53,7 @@ impl Shell {
                     self.captures.remove(&c.id);
                     self.decoding.remove(&c.id);
                     board.reveals.remove(&c.id);
+                    board.in_use.take_if(|id| *id == c.id);
                     self.notes.remove(&c.id);
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
@@ -198,20 +199,23 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn ask_visible(&mut self) {
+    pub(super) fn ask_visible(&mut self, cx: &gpui::App) {
         if self.store.link.sealed() {
             return;
         }
         let v = &self.store.state.canvas;
-        // The current map and its visible history are painted outside the
-        // canvas card list. Run boards have no ordinary placement there.
-        let maps = v
-            .cards
-            .iter()
-            .rev()
-            .filter(|c| matches!(c.kind, CardKind::Search(_)))
-            .take(40)
-            .map(|c| c.id);
+        // The searches the view is at or comes near to. Run boards have no
+        // ordinary placement there.
+        let here = self.canvas.read(cx).camera().center;
+        let off = |c: &m::Card| {
+            let at = c.bounds.rect().center();
+            (at.x - here.x).hypot(at.y - here.y)
+        };
+        let searches = v.cards.iter();
+        let searches = searches.filter(|c| matches!(c.kind, CardKind::Search(_)));
+        let mut searches: Vec<_> = searches.map(|c| (off(c), c.id)).collect();
+        searches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let maps = searches.into_iter().take(40).map(|(_, id)| id);
         let boards = v
             .run_cards
             .values()
@@ -242,7 +246,7 @@ impl Shell {
         let canvas = self.canvas.read(cx);
         if !canvas.manipulating() && !canvas.travelling() {
             self.details_at_rest = None;
-            self.ask_visible();
+            self.ask_visible(cx);
         } else if self.details_at_rest.is_none() {
             self.details_at_rest =
                 Some(cx.observe(&self.canvas, |s, _, cx| s.details_when_still(cx)));
@@ -337,7 +341,20 @@ impl Shell {
             height,
             ..card.bounds
         };
-        let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.grow_card(id, bounds, window, cx);
+    }
+
+    /// It has this size from now on, wherever it stands.
+    pub(crate) fn grow_card(
+        &mut self,
+        id: CardId,
+        bounds: m::Bounds,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = self.store.state.canvas.clone();
+        let ticket = self.enqueue(m::Ask::Grow(id, (bounds.width, bounds.height)));
+        self.store.grows.insert(id, ticket);
         self.store
             .placing
             .insert((old.workspace.id, id), (ticket, bounds));

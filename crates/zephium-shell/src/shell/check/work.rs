@@ -128,13 +128,13 @@ impl<H: Capture> Check<'_, H> {
             let (_, at) = layer.doc.as_ref()?;
             let sheet = layer.measured.as_ref()?.get()?;
             let scale = s.canvas.read(cx).camera().zoom();
-            let map = s.search.read(cx);
-            let mut occupied = map.taken();
-            occupied.extend(map.bounds());
+            let layers = s.searches.iter();
+            let layers = layers.filter_map(|s| s.layer.read(cx).bounds());
+            let mut occupied: Vec<_> = layers.collect();
             occupied.extend(
                 s.cards()
                     .iter()
-                    .filter(|c| s.store.subject(c.id).is_none())
+                    .filter(|c| s.laid(c) && s.store.subject(c.id).is_none())
                     // A search of a run is words on the sheet, not a card.
                     .filter(|c| {
                         let of_run = s.run_cards().get(&c.id);
@@ -413,7 +413,9 @@ impl<H: Capture> Check<'_, H> {
 
     /// Someone who asked and touched nothing sees the whole width of the
     /// answer without asking for it: at its full size, or a little smaller
-    /// where all of it is seen for that, down to its last row.
+    /// where all of it is seen for that, down to its last row. It is smaller
+    /// still, as far as one can read, only where its columns, or the question
+    /// beside it, are wider than the canvas.
     async fn answer_shown(&mut self, name: &str) -> Result<()> {
         self.pause(1200).await;
         let (shown, how) = self.update(|s, _, cx| {
@@ -424,8 +426,18 @@ impl<H: Capture> Check<'_, H> {
                 at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
             });
             let zoom = camera.zoom();
-            let shown = s.answer_in_sight(cx)
-                && (zoom >= 0.99 || whole && zoom >= crate::shell::rest::LEAST);
+            let layer = s.answer_layer.read(cx);
+            let beside = layer.before_it().map(|r| camera.project(r, area.view));
+            let from = beside.into_iter().chain(at).map(|r| r.origin.x);
+            let from = from.fold(f32::MAX, f32::min);
+            let across = at.is_some_and(|at| {
+                from >= area.free.origin.x - 1. && at.end().x <= area.free.end().x + 1.
+            });
+            let least = match across {
+                true => crate::shell::answer::READS,
+                false => crate::shell::rest::LEAST,
+            };
+            let shown = s.answer_in_sight(cx) && (zoom >= 0.99 || whole && zoom >= least);
             let (free, touched) = (area.free, canvas.touched());
             let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
             (shown, how)
@@ -1365,7 +1377,7 @@ impl<H: Capture> Check<'_, H> {
                     && !canvas.travelling()
                     && s.place == crate::shell::Place::Canvas
                     && layer
-                        .open_bounds()
+                        .bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
             .await;
@@ -1379,7 +1391,7 @@ impl<H: Capture> Check<'_, H> {
                     canvas.travelling(),
                     canvas.touched(),
                     layer
-                        .open_bounds()
+                        .bounds()
                         .map(|r| canvas.camera().project(r, s.area().view)),
                     s.area().free
                 )

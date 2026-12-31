@@ -67,7 +67,7 @@ pub enum CanvasEdit {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     RemovePrivate(Vec<CardId>),
-    Grow(CardId, u16),
+    Grow(CardId, (u16, u16)),
     Place(Vec<(CardId, Bounds)>),
     /// Pages of other workspaces of this space move here, in one step. A
     /// workspace without a name takes this one.
@@ -866,13 +866,18 @@ impl Edit<'_> {
                 }
                 self.remember(w, Step::Moved(before))
             }
-            // Only taller, and wherever it is by now: written in, a note takes
-            // the room it needs.
-            CanvasEdit::Grow(card, height) => {
+            // Wherever it is by now.
+            CanvasEdit::Grow(card, (width, height)) => {
                 let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
-                require(matches!(old.kind, CardKind::Note(_)))?;
+                let (width, height) = match old.kind {
+                    // Only taller: written in, it takes the room it needs.
+                    CardKind::Note(_) => (old.bounds.width, height.max(old.bounds.height)),
+                    CardKind::AgentSession(_) => (width, height),
+                    _ => return require(false),
+                };
                 let bounds = Bounds {
-                    height: height.max(old.bounds.height),
+                    width,
+                    height,
                     ..old.bounds
                 };
                 require(bounds.valid())?;

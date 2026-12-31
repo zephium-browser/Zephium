@@ -374,6 +374,17 @@ impl Hub {
             .collect()
     }
 
+    pub(crate) fn came_back(
+        &mut self,
+        profile: ProfileId,
+        since: i64,
+    ) -> Option<Vec<crate::CameBack>> {
+        if !self.registry.contains(&profile) || self.recovery_required.is_some() {
+            return None;
+        }
+        came_back(self.profile_conn(profile).ok()?, since).ok()
+    }
+
     pub(crate) fn visits_by_time(
         &mut self,
         profile: ProfileId,
@@ -993,6 +1004,31 @@ impl Hub {
     }
 }
 
+/// The pages opened on more than one day since then that nobody kept.
+fn came_back(conn: &Connection, since: i64) -> rusqlite::Result<Vec<crate::CameBack>> {
+    const MOST: u32 = 24;
+    let read = "SELECT h.url,
+            (SELECT title FROM history t WHERE t.url = h.url AND t.title <> ''
+                ORDER BY t.visited_at DESC LIMIT 1),
+            count(DISTINCT date(h.visited_at, 'unixepoch', 'localtime')) days
+         FROM history h
+         WHERE h.visited_at >= ?1 AND h.url LIKE 'http%'
+           AND length(CAST(h.url AS BLOB)) <= ?2
+           AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.url = h.url)
+         GROUP BY h.url HAVING days > 1
+         ORDER BY days DESC, max(h.visited_at) DESC LIMIT ?3";
+    let mut read = conn.prepare_cached(read)?;
+    let rows = read.query_map(params![since, MAX_URL_BYTES as i64, MOST], |row| {
+        let title: Option<String> = row.get(1)?;
+        Ok(crate::CameBack {
+            url: row.get(0)?,
+            title: sanitize_page_title(&title.unwrap_or_default()),
+            days: row.get(2)?,
+        })
+    });
+    rows?.collect()
+}
+
 #[cfg(test)]
 mod connection_hardening_tests {
     use super::*;
@@ -1436,6 +1472,31 @@ mod extension_tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn a_page_opened_on_two_days_and_not_kept_came_back() {
+        let day = 24 * 60 * 60;
+        let now = now_secs();
+        let conn = connection(&[
+            ("https://twice.example/", "Twice", now - day),
+            ("https://twice.example/", "", now),
+            ("https://often.example/", "One day", now),
+            ("https://often.example/", "One day", now - 1),
+            ("https://before.example/", "Before", now - 20 * day),
+            ("https://before.example/", "Before", now),
+            ("https://kept.example/", "Kept", now - day),
+            ("https://kept.example/", "Kept", now),
+        ]);
+        conn.execute(
+            "INSERT INTO bookmarks (id, url, title, position, added_at)
+             VALUES (900, 'https://kept.example/', 'Kept', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let back = came_back(&conn, now - 7 * day).unwrap();
+        let back: Vec<_> = back.iter().map(|b| (&*b.url, &*b.title, b.days)).collect();
+        assert_eq!(back, [("https://twice.example/", "Twice", 2)]);
     }
 
     #[test]

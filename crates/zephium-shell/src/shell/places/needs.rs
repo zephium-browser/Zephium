@@ -151,8 +151,19 @@ impl Need {
     }
 }
 
+/// Tells one question of a run from the next.
+fn number(asked: &zephium_host::cards::runs::Asks) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut number = std::hash::DefaultHasher::new();
+    (&asked.question, &asked.answers).hash(&mut number);
+    number.finish()
+}
+
 /// What it belongs to, after the space it is in where that is another one.
-fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedString {
+pub(in crate::shell) fn named(
+    name: Option<SharedString>,
+    space: Option<SharedString>,
+) -> SharedString {
     let parts = [space, name].into_iter().flatten();
     let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(" · ").into()
@@ -451,7 +462,9 @@ impl Shell {
                 continue;
             }
             let job = self.job_of(task.id).filter(|job| job.at == At::Asks);
-            let asked = job.as_ref().map(|job| job.line.clone());
+            let wants = self.store.state.attention.wants.get(&task.id);
+            let wants = wants.map(|wants| SharedString::from(wants.clone()));
+            let asked = wants.or_else(|| job.as_ref().map(|job| job.line.clone()));
             let asked = asked.filter(|line| !line.is_empty()).or_else(|| {
                 let run = self.store.state.runs.entries.get(&task.id)?;
                 agent::asks(run)
@@ -608,8 +621,10 @@ impl Shell {
             answers: answers.collect(),
             waits: self.places.replying.contains(&key.run),
             opens: Some(Act::Open(task.id)),
+            // Another question is another line, so an answer that was meant
+            // for this one finds nothing there.
             ..Need::new(
-                format!("task-{}", task.id),
+                format!("asks-{}-{:x}", task.id, number(asked)),
                 Sign::Agent,
                 asked.question.clone(),
             )

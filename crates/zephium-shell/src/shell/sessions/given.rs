@@ -5,11 +5,8 @@ use zephium_host::cards::outside::{named, Selected};
 use zephium_ui::sign::Sign;
 
 use super::model::{Unread, Work};
-use super::section::SIDE;
 use super::*;
 
-/// The room between what was given and the work that began with it.
-const APART: f32 = 96.;
 /// So much is said where nothing was typed with what was given.
 pub(super) const CARE: &str = "Take care of this.";
 
@@ -199,35 +196,22 @@ impl Shell {
         all
     }
 
-    /// A free place beside what it was given: at the right, below or at the
-    /// left. None where all of that is taken, or it was given nothing.
-    pub(super) fn place_by(&self, given: &[Given], card: CardId, cx: &gpui::App) -> Option<Point> {
-        let (wide, high) = SIDE;
-        let around = self.around(given)?;
-        let layer = self.session_layer.read(cx);
-        let taken: Vec<Rect> = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .chain(layer.places(card))
-            .chain(self.day_room())
-            .collect();
-        let free = |at: &Point| {
-            let here = Rect::new(at.x - 32., at.y - 32., wide + 64., high + 64.);
-            !taken.iter().any(|t| t.overlaps(here))
-        };
-        let right = around.end().x + APART;
-        let below = around.end().y + APART;
-        let ways = [
-            Point::new(right, around.origin.y),
-            Point::new(around.origin.x, below),
-            Point::new(around.origin.x - APART - wide, around.origin.y),
-            Point::new(right, below),
-            // Another one that began here lies there already.
-            Point::new(right, around.origin.y + high + APART),
-            Point::new(right + wide + APART, around.origin.y),
-        ];
-        ways.into_iter().find(free)
+    /// The subject of the first thing it was given, as the store has it too.
+    pub(super) fn row_given(&self, given: &[Given]) -> Option<crate::model::GroupId> {
+        let cards = given.iter().filter_map(|g| match g {
+            Given::Card { card, .. } | Given::Spot { page: card, .. } => self.card(*card),
+            Given::File(_) => None,
+        });
+        cards.map(|card| card.group).next()
+    }
+
+    /// The row of the last piece of work in the same folder.
+    pub(super) fn row_in(&self, folder: &std::path::Path) -> Option<crate::model::GroupId> {
+        let live = self.working.live.values();
+        let here = live.filter(|l| l.home.as_deref() == Some(folder));
+        let here =
+            here.filter_map(|l| Some((l.key.run.bytes(), self.run_cards().get(&l.key.card)?)));
+        here.max_by_key(|(run, _)| *run).map(|(_, card)| card.group)
     }
 
     /// What it was given and the work are seen as one from the beginning.

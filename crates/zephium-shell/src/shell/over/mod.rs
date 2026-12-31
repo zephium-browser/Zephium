@@ -263,7 +263,7 @@ impl Shell {
                     lead: need.by.map_or(Lead::Sign(need.sign), Lead::Run),
                     asks: need.asks.clone(),
                     means: told.into(),
-                    about: need.about.clone(),
+                    about: super::places::named(Some(need.about.clone()), Some(need.over.clone())),
                     answers: answers
                         .map(|(words, kind, _)| (words.clone(), *kind))
                         .collect(),
@@ -396,6 +396,7 @@ impl Shell {
                 | What::Copied(_)
                 | What::File(_)
                 | What::Files
+                | What::Download(_)
                 | What::Answer(_)
                 | What::Turn(..)
                 | What::Do(_)

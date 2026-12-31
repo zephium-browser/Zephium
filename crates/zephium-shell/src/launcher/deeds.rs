@@ -7,7 +7,7 @@ use zephium_find::{Found, What};
 use zephium_ui::parts::launcher::Do;
 use zephium_ui::parts::ButtonKind;
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{size, ActiveLook as _};
+use zephium_ui::tokens::size;
 
 use super::draw::keys;
 use super::Launcher;
@@ -18,7 +18,7 @@ impl Launcher {
     pub(super) fn sign_lead(&self, sign: Sign, cx: &Context<Self>) -> AnyElement {
         Glyph::new(sign)
             .size(size::icon_l())
-            .color(cx.look().ink.secondary)
+            .color(zephium_ui::parts::launcher::glass(cx).ink.secondary)
             .into_any_element()
     }
 
@@ -51,7 +51,7 @@ impl Launcher {
     pub(super) fn main_deed(&self, found: &Found, cx: &Context<Self>) -> Option<Do> {
         let name = match &found.what {
             What::Answer(quick) if quick.copy.is_empty() => return None,
-            What::Copied(_) => match self.taken().len() {
+            What::Copied(_) if !self.is_at_rest() => match self.taken().len() {
                 0 | 1 => "Paste".into(),
                 many => format!("Paste {many}"),
             },
@@ -59,54 +59,24 @@ impl Launcher {
             what => self.verb(what).to_owned(),
         };
         let of = found.clone();
-        (!name.is_empty()).then(|| Do {
-            kind: ButtonKind::Main,
-            ..self.deed_for("do-main", name, "↩", cx, move |this, window, cx| {
+        (!name.is_empty()).then(|| {
+            self.deed_for("do-main", name, "↩", cx, move |this, window, cx| {
                 this.pick(of.clone(), window, cx);
             })
         })
     }
 
     /// What else is done with it often enough to stand on its row.
-    fn other_deeds(&self, found: &Found, cx: &Context<Self>) -> Vec<Do> {
-        let private = self.around.private();
+    pub(super) fn other_deeds(&self, found: &Found, cx: &Context<Self>) -> Vec<Do> {
         let does = match &found.what {
-            What::Search { words, .. } if !private && *words == self.typed.trim() => {
-                let (note, task) = (words.clone(), words.clone());
+            What::Download(id) => {
+                let id = id.clone();
                 vec![
-                    self.deed_for(
-                        "do-note",
-                        "Note",
-                        keys("⌘N", "Ctrl N"),
-                        cx,
-                        move |this, window, cx| this.begin_note(&note, window, cx),
-                    ),
-                    self.deed_for(
-                        "do-task",
-                        "Task",
-                        keys("⌘T", "Ctrl T"),
-                        cx,
-                        move |this, window, cx| this.keep_task(&task, window, cx),
-                    ),
+                    self.deed_for("do-show", "Show", "", cx, move |this, window, cx| {
+                        this.open_file(&id, true, window, cx)
+                    }),
                 ]
             }
-            What::NewTask(words) if !private => {
-                let words = words.clone();
-                vec![self.deed_for(
-                    "do-note",
-                    "Note",
-                    keys("⌘N", "Ctrl N"),
-                    cx,
-                    move |this, window, cx| this.begin_note(&words, window, cx),
-                )]
-            }
-            What::Task(_) => vec![self.deed_for(
-                "do-open",
-                "Open",
-                keys("⌘O", "Ctrl O"),
-                cx,
-                |this, window, cx| this.open_there(window, cx),
-            )],
             What::App(_) => self.app_deeds(found, cx),
             _ => Vec::new(),
         };
@@ -143,17 +113,5 @@ impl Launcher {
             })
         })
         .collect()
-    }
-
-    /// All of it, on the row of the chosen thing. Where the thing is seen
-    /// beside the rows there is only room for what Return does.
-    pub(super) fn deeds(&self, found: &Found, alone: bool, cx: &Context<Self>) -> Vec<Do> {
-        let mut does = if alone {
-            self.other_deeds(found, cx)
-        } else {
-            Vec::new()
-        };
-        does.extend(self.main_deed(found, cx));
-        does
     }
 }

@@ -159,16 +159,51 @@ impl Item {
 }
 
 impl crate::Request {
-    /// Safe to show on the task. The complete request stays in the approval sheet.
-    pub fn summary(&self) -> &'static str {
+    /// What it is about in one line, wherever the person is. Nothing can be
+    /// allowed by it: the whole request stays with the work itself, and what
+    /// may hold a key or an address is only said in general.
+    pub fn summary(&self) -> String {
         use crate::RequestKind::*;
+        let short = |s: &String| {
+            let line = clean(s)?;
+            Some(match line.len() < s.trim().len() {
+                true => format!("{line}…"),
+                false => line,
+            })
+        };
+        let said = |s: &String| {
+            let plain = s.replace(['?', '#', '@'], "");
+            clean(&plain).map(|_| crate::bounds::cap(s.trim(), 240))
+        };
+        let wants = |what: Option<String>, else_: &str| match what {
+            Some(what) => format!("Wants to {what}"),
+            None => else_.to_owned(),
+        };
         match &self.kind {
-            Command { .. } => "Waiting for permission to run a command",
-            Edit { .. } => "Waiting for permission to edit files",
-            Permission { .. } => "Waiting for permission",
-            Tool { .. } => "Waiting for permission to use a tool",
-            Question { .. } | Elicitation { .. } => "Waiting for your answer",
-            Plan { .. } => "Waiting for you to review the plan",
+            Command { command, .. } => wants(
+                short(command).map(|command| format!("run {command}")),
+                "Wants to run a command",
+            ),
+            Edit { files, .. } => match &files[..] {
+                [file] => wants(
+                    basename(file).map(|name| format!("change {name}")),
+                    "Wants to change a file",
+                ),
+                [] => "Wants to change files".to_owned(),
+                files => format!("Wants to change {} files", files.len()),
+            },
+            Permission { .. } => "Wants more than it may do".to_owned(),
+            Tool { name, title, .. } => wants(
+                short(title)
+                    .or_else(|| short(name))
+                    .map(|tool| format!("use {tool}")),
+                "Wants to use a tool",
+            ),
+            Question { questions } => (questions.first())
+                .and_then(|question| said(&question.text))
+                .unwrap_or_else(|| "Has a question".to_owned()),
+            Elicitation { message } => said(message).unwrap_or_else(|| "Has a question".to_owned()),
+            Plan { .. } => "Has a plan for you to look at".to_owned(),
         }
     }
 }

@@ -96,12 +96,12 @@ impl From<&SharedString> for NotePreview {
         let lines = text
             .lines()
             .skip(1)
-            .filter(|l| !l.trim().is_empty())
+            // From afar a note is its words: neither a picture nor the signs
+            // a line begins with are any.
+            .filter(|l| !l.trim().is_empty() && !l.starts_with("!["))
             .take(LINES)
             .map(|line| {
-                if line.starts_with("![") {
-                    return "Picture".into();
-                }
+                let line = &line[zephium_host::product::words::lead(line).mark.len()..];
                 zephium_host::product::paragraph(&line[..line.floor_char_boundary(2048)])
                     .into_iter()
                     .map(|run| run.text)
@@ -212,58 +212,6 @@ impl Plan {
     }
     fn mark(&self) -> Pixels {
         (size::mark() * self.near).clamp(least_text(), size::mark())
-    }
-}
-
-/// A page as its card shows it, for the way there and back.
-#[derive(Clone)]
-pub(in crate::shell) struct Seen {
-    title: SharedString,
-    unseen: Unseen,
-    loads: bool,
-    pub picture: Option<Arc<RenderImage>>,
-}
-
-impl Seen {
-    pub fn of(id: CardId, board: &Board) -> Option<Self> {
-        let face = board.faces.get(&id)?;
-        Some(Self {
-            title: face.title.clone(),
-            unseen: Unseen::of(board, id, face),
-            loads: board.loading.contains(&id),
-            picture: board.media.picture(id),
-        })
-    }
-
-    /// The same as its card, in a place of any size.
-    pub fn paint(self, at: Bounds<Pixels>, near: f32, look: &Look, w: &mut Window, cx: &mut App) {
-        let plan = Plan::at(at, near, 0., 1. / w.scale_factor());
-        if plan.named {
-            let (x, middle, side) = (plan.card.left() + plan.ends(), plan.middle(), plan.mark());
-            let place = Bounds::new(point(x, middle - side / 2.), area(side, side));
-            match self.unseen.icon.clone() {
-                // Its card says that it loads, which is not told on the way.
-                _ if self.loads => {}
-                Some(icon) => site_mark(icon, place, w),
-                None => Sign::Page.paint(x, middle, side, look.ink.secondary, w, cx),
-            }
-            let x = x + side + space::s8() * near.max(0.7);
-            Words {
-                words: self.title,
-                at: (x, middle),
-                size: plan.text(text::small()),
-                weight: FontWeight::NORMAL,
-                ink: look.ink.primary,
-                room: (plan.card.right() - plan.ends() - x).max(px(0.)),
-            }
-            .paint(w, cx);
-        }
-        match self.picture {
-            Some(picture) => {
-                paint::cover(w, plan.pane, Corners::all(plan.pane_corner), picture);
-            }
-            None => (self.unseen).paint(plan.pane, plan.pane_corner, near, look, w, cx),
-        }
     }
 }
 
@@ -691,8 +639,8 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let loads = face.kind == Kind::Page && board.loading.contains(&id);
     let run = board.runs.get(&id);
     let used = board.in_use == Some(id);
-    // One beside its search is used as it is.
-    let beside = board.seated.iter().any(|(card, _)| *card == id);
+    // One that lies in an answer is used as it is.
+    let beside = board.read.contains(&id);
     let tools = face.kind == Kind::Page
         && plan.head >= size::badge()
         && (used && !beside || frame.over && run.is_none());

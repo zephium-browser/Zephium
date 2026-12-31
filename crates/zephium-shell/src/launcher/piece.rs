@@ -14,7 +14,7 @@ use zephium_ui::material::edge_layer;
 use zephium_ui::parts::launcher::{Choice, Do, PieceLook, Row, Says};
 use zephium_ui::parts::{ButtonKind, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text};
 
 use super::copied::{own_title, when, SORTS};
 use super::draw::Page;
@@ -68,7 +68,7 @@ fn left(until: i64) -> String {
 impl Launcher {
     /// What it is, at the beginning of its row.
     pub(super) fn piece_mark(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
+        let look = zephium_ui::parts::launcher::glass(cx);
         let side = size::launcher_lead();
         let Some(entry) = self.entry(id).cloned() else {
             return div().size(side).into_any_element();
@@ -127,7 +127,7 @@ impl Launcher {
 
     /// One of the list. A press shows it, two paste it.
     fn kept(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
-        let look = cx.look();
+        let look = zephium_ui::parts::launcher::glass(cx);
         let row = self.rows.get(i)?.clone();
         let What::Copied(id) = row.what else {
             return None;
@@ -169,18 +169,12 @@ impl Launcher {
         });
         // Where it is from is said beside it.
         let chosen = self.at == At::Row(i);
-        let does = if chosen && taken.is_none() {
-            self.deeds(&row, false, cx)
-        } else {
-            Vec::new()
-        };
         Some(
             Row::new(("copied", i), row.name)
                 .lead(self.piece_mark(id, cx))
                 .end(Some(end.into_any_element()))
                 .keys(self.nth(i + 1))
                 .chosen(chosen)
-                .does(does)
                 .on_more(more)
                 .on_press(move |click, window, cx| {
                     let twice = click.click_count() > 1;
@@ -222,7 +216,7 @@ impl Launcher {
             div()
                 .pr(space::s6())
                 .step(text::small())
-                .text_color(cx.look().ink.secondary)
+                .text_color(zephium_ui::parts::launcher::glass(cx).ink.secondary)
                 .child(SORTS[sort].0)
         });
         let row = div().flex().items_center().gap(space::s2());
@@ -350,7 +344,7 @@ impl Launcher {
         .track_scroll(&self.copied.list)
         .size_full()
         .p(size::launcher_in());
-        self.page(list, self.rows.len(), beside, cx)
+        self.page(list, beside)
     }
 
     /// One plain sentence and the days, before anything is kept.

@@ -320,6 +320,20 @@ impl ProductService {
         .await
     }
 
+    /// What a coding agent waits for, in one line, wherever it works.
+    pub async fn wants(
+        &self,
+        profile: ProfileId,
+        run: ResourceId,
+    ) -> Result<Option<String>, Error> {
+        self.on_worker(move |w| {
+            let record = w.records.sessions.get(&run);
+            let own = record.filter(|r| r.session.scope.profile == profile);
+            Ok(own.and_then(|r| r.steps.last().cloned()))
+        })
+        .await
+    }
+
     /// The programs that came in by themselves and what each said it did.
     pub async fn visits(&self, scope: Scope) -> Result<Vec<Visited>, Error> {
         self.on_worker(move |w| {

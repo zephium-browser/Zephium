@@ -586,6 +586,7 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
                 vec![],
                 zephium_agents::Provider::Codex,
                 None,
+                None,
             )
         })
         .await
@@ -1232,7 +1233,14 @@ async fn workspace_turn(
     let peer = f
         .product
         .on_worker(move |w| {
-            w.open_session(s, "Review partner".into(), vec![], a::Provider::Codex, None)
+            w.open_session(
+                s,
+                "Review partner".into(),
+                vec![],
+                a::Provider::Codex,
+                None,
+                None,
+            )
         })
         .await
         .unwrap();

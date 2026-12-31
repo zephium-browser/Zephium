@@ -355,7 +355,7 @@ impl Way {
             Self::Note => ("way-note", Sign::Note, "Write a note"),
             Self::Paste => ("way-paste", Sign::Copy, "Paste"),
             Self::File => ("way-file", Sign::File, "Choose a file"),
-            Self::Bring => ("way-bring", Sign::Bookmark, "Bring your bookmarks over"),
+            Self::Bring => ("way-bring", Sign::Bookmark, "Import from another browser"),
         }
     }
 

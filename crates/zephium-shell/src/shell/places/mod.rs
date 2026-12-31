@@ -65,6 +65,7 @@ mod lexicon;
 pub(super) mod library;
 pub(super) mod listed;
 mod needs;
+mod offers;
 mod passwords;
 pub(super) mod people;
 mod person;
@@ -104,7 +105,7 @@ pub(crate) fn week_start() -> u8 {
 pub mod words;
 
 pub use needs::Suggestion;
-pub(super) use needs::{Act, DayNeed, Need};
+pub(super) use needs::{named, Act, DayNeed, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
@@ -172,6 +173,7 @@ pub struct Outcome {
     pub picture: Option<Arc<RenderImage>>,
     /// When it ended, in words: "07:40", "Yesterday".
     pub when: Option<SharedString>,
+    pub ended_ms: Option<i64>,
 }
 
 impl TaskRow {

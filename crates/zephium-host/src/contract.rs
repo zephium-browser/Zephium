@@ -89,6 +89,8 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    /// The days before today, the newest first.
+    pub days: Arc<[zephium_core::product::PastDay]>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
@@ -130,6 +132,7 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    pub page: Option<String>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -144,6 +147,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            page: w.page.clone(),
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
@@ -164,6 +168,8 @@ pub struct Attention {
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
     /// What runs anywhere in this profile wait for the person to say.
     pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
+    /// What coding agents wait for, in a line. It is allowed where they work.
+    pub wants: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -300,8 +306,9 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
-    /// A note takes the room its words need, which is no step to undo.
-    Grow(CardId, u16),
+    /// A note takes the room its words need, and a coding agent the one it
+    /// was given. Neither is a place somebody chose, or a step to undo.
+    Grow(CardId, (u16, u16)),
     /// Pages of other workspaces move into the open one, which takes this
     /// name if it has none.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),

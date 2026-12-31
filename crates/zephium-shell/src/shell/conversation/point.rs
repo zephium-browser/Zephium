@@ -146,6 +146,8 @@ impl Shell {
 
     /// What the pointer is on, on the canvas, lights up in the conversation.
     pub(in crate::shell) fn hear_canvas(&mut self, cx: &mut Context<Self>) {
+        self.follow_cards(cx);
+        self.near_searches(cx);
         let over = self.canvas.read(cx).over().filter(|_| self.aside_out());
         if self.companion.over == over {
             return;

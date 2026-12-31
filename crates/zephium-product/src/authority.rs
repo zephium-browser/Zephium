@@ -92,6 +92,8 @@ impl WindowFacts<'_> {
                     }
             }
             Intent::Split { cards, .. } => cards.iter().all(has),
+            // The store looks for both in the workspace this window shows.
+            Intent::Merge { .. } => true,
             Intent::SetOpen(id, _) | Intent::PageChanged { card: id, .. } => {
                 self.pages.contains(id) || matches!(intent, Intent::SetOpen(..)) && has(id)
             }

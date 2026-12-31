@@ -1070,8 +1070,8 @@ impl Hands {
     ) -> Said<Receipt> {
         let text = step.text.trim();
         if let ([Is::Note(id)], true, true) = (step.with.as_slice(), text.is_empty(), step.stands) {
-            let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
-            let says = self.stand(key, field, step, (*id, &summary.title, &text), back);
+            let (_, summary) = self.note(key, *id).await.map_err(sorry)?;
+            let says = self.stand(key, field, step, (*id, &summary.title), back);
             return Ok(Receipt::done(says.await?, things(step)));
         }
         if text.is_empty() {
@@ -1093,8 +1093,8 @@ impl Hands {
             self.rewrite(key, *id, add, back).await?;
             let mut says = "Added".to_owned();
             if step.stands {
-                let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
-                let note = (*id, summary.title.as_str(), text.as_str());
+                let (_, summary) = self.note(key, *id).await.map_err(sorry)?;
+                let note = (*id, summary.title.as_str());
                 let there = self.stand(key, field, step, note, back).await;
                 says = there.unwrap_or(says);
             }
@@ -1112,7 +1112,7 @@ impl Hands {
         back.push(Back::Note(NoteCall::Trash { id: summary.id }));
         let says = match step.stands {
             true => {
-                let note = (id, summary.title.as_str(), text);
+                let note = (id, summary.title.as_str());
                 // It is written all the same.
                 let there = self.stand(key, field, step, note, back).await;
                 there.unwrap_or_else(|_| "Note, in Notes".into())
@@ -1131,7 +1131,7 @@ impl Hands {
         key: Key,
         field: &[FieldEntry],
         step: &Step,
-        (id, title, text): (ResourceId, &str, &str),
+        (id, title): (ResourceId, &str),
         back: &mut Vec<Back>,
     ) -> Said<String> {
         let by = self.beside(key, field, step).await;
@@ -1158,15 +1158,9 @@ impl Hands {
             id,
             title: title.to_owned(),
         };
-        // The window knows what is free. Without one it lies in its row.
-        let (reply, at) = oneshot::channel();
-        let size = p::note_size(text);
-        let at = match self.desk.in_room(there, Order::Room { size, by, reply }) {
-            true => at.await.ok(),
-            false => None,
-        };
+        // It stands in the row of what it is beside.
         let open = Intent::Open {
-            content: Open::Batch(vec![(note, at)]),
+            content: note,
             origin: by.map_or(Origin::Field, Origin::Card),
         };
         let before = self.cards(there).await;

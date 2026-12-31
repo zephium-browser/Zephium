@@ -388,7 +388,7 @@ impl Shell {
             return;
         }
         visit.pages = opened + 1;
-        self.show_opened(card, cx);
+        self.show_all_opened(card, cx);
     }
 
     fn opened_by(&self, card: CardId) -> impl Iterator<Item = Rect> + '_ {
@@ -400,7 +400,7 @@ impl Shell {
 
     /// The work with all it opened, for as long as the person has not gone
     /// elsewhere themselves.
-    fn show_opened(&mut self, card: CardId, cx: &mut Context<Self>) {
+    fn show_all_opened(&mut self, card: CardId, cx: &mut Context<Self>) {
         let calm = self.place == Place::Canvas
             && self.places.open.is_none()
             && self.working.new.is_none()
@@ -425,7 +425,7 @@ impl Shell {
         };
         // One that it made gets its place beside the words first.
         if self.working.live.contains_key(&by) && !self.makes(page) {
-            self.show_opened(by, cx);
+            self.show_all_opened(by, cx);
         }
         true
     }

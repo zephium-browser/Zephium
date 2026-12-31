@@ -91,10 +91,7 @@ impl Shell {
                     least: if search.has_steps() { LEAST } else { 1. },
                     ends: false,
                 };
-                // The search before it is seen where there is room for both.
-                let before = search.line_before().map(|line| line + air);
-                let over = |left: f32| before.filter(|over| *over <= left).unwrap_or(air);
-                Some(stand.view(self.area(), over))
+                Some(stand.view(self.area(), |_| air))
             }
             Asked::Answer => Some(self.view_of_answer(self.answer_bounds(cx)?, cx)),
         }

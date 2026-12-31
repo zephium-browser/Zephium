@@ -8,6 +8,7 @@ mod backdrop;
 mod beside;
 mod copied;
 mod deeds;
+mod dock;
 mod draw;
 mod find;
 mod first;
@@ -26,6 +27,7 @@ mod panel;
 mod pictures;
 mod piece;
 mod press;
+mod shelf;
 mod talk;
 mod tasks;
 #[cfg(test)]
@@ -87,15 +89,17 @@ pub use press::{thing, To};
 pub(crate) use tests::made_panel;
 
 pub use crate::shell::creature::leads;
+pub use crate::shell::downloads::found as came;
 pub use crate::shell::places::books::{Kept, Unsaved};
+pub use shelf::{run, Kind as Shelf};
 pub use tasks::summary;
 
 /// How long it says that something was done.
 const SAID: std::time::Duration = std::time::Duration::from_millis(900);
 /// And for how long while it stays open.
 const TOLD: std::time::Duration = std::time::Duration::from_millis(2400);
-/// Apps offered before anything is typed.
-const LIKELY: usize = zephium_ui::parts::launcher::Apps::MANY;
+/// The most apps offered before anything is typed.
+const LIKELY: usize = zephium_ui::parts::launcher::Row::SEEN;
 /// Habits that are looked through for them.
 const HABITS: usize = 64;
 /// How many files are remembered between two letters. On Windows each is a
@@ -151,6 +155,10 @@ pub trait Around {
     fn find_picture(&self, url: &str, cx: &mut App) -> Task<bool>;
     /// It is closed: nothing that is only looked at is held any longer.
     fn left(&self);
+    /// What is on one of the shelves for these words, the last first.
+    fn shelf(&self, kind: Shelf, words: &str, cx: &App) -> Vec<Found>;
+    /// Opens something that came down, or shows where it lies.
+    fn open_download(&self, id: &str, show: bool, cx: &mut App) -> Task<bool>;
     /// Where the person was in Zephium, the last place first.
     fn places(&self, cx: &App) -> Vec<Found>;
     fn site_icon(&self, site: &str, cx: &App) -> Option<Arc<RenderImage>>;
@@ -391,13 +399,6 @@ enum At {
     Nowhere,
     /// An answer to what waits.
     Answer(usize),
-    /// A way to begin, before anything is known.
-    Begin(usize),
-    Place(usize),
-    /// One of the apps that are likely wanted now.
-    Likely(usize),
-    /// Something that goes on, waits or comes.
-    Next(usize),
     Row(usize),
 }
 
@@ -459,13 +460,12 @@ pub struct Launcher {
     copied: copied::Copied,
     notes: notes::Notes,
     tasks: tasks::Tasks,
+    shelf: shelf::Shelf,
     /// An agent's answer is read.
     talk: Option<talk::Talk>,
     /// Something gets a key: the next one that is pressed.
     gives: Option<give::Gives>,
     works: Vec<Work>,
-    /// What goes on, waits or comes, before anything is typed.
-    next: Vec<first::Next>,
     /// The person's things were changed here and not read again since.
     stale: bool,
     /// Nothing may move.
@@ -580,10 +580,10 @@ impl Launcher {
             copied: copied::Copied::default(),
             notes: notes::Notes::default(),
             tasks: tasks::Tasks::default(),
+            shelf: shelf::Shelf::default(),
             talk: None,
             gives: None,
             works: Vec::new(),
-            next: Vec::new(),
             held: false,
             holds: None,
             seen: beside::Seen::default(),
@@ -683,6 +683,7 @@ impl Launcher {
             self.copied.end(),
             self.notes.end(),
             self.tasks.end(),
+            self.shelf.end(),
         ] {
             was = led.or(was);
         }
@@ -695,6 +696,7 @@ impl Launcher {
         self.copied.level.is_some()
             || self.notes.is_open()
             || self.tasks.is_open()
+            || self.shelf.kind().is_some()
             || self.talk.is_some()
     }
 
@@ -727,6 +729,8 @@ impl Launcher {
             self.find_notes(cx);
         } else if self.tasks.is_open() {
             self.find_tasks();
+        } else if self.shelf.kind().is_some() {
+            self.find_on_shelf(cx);
         } else if self.talk.is_some() {
             // The words are the next question.
         } else if self.typed.trim().is_empty() {
@@ -744,6 +748,8 @@ impl Launcher {
         self.tasks_came(cx);
         if self.notes.is_open() {
             self.notes_came(cx);
+        } else if self.shelf.kind().is_some() {
+            self.shelf_came(cx);
         } else if !self.knew && self.with.is_none() && !self.is_turned() {
             self.answer(cx);
         }
@@ -778,28 +784,18 @@ impl Launcher {
         self.asked = cx.background_executor().now();
         self.due = self.around.due(cx);
         self.places = self.around.places(cx);
-        self.places.truncate(first::PLACES);
         self.seen = beside::Seen::default();
-        self.icons.seen_anew();
-        self.see_next(cx);
         self.likely = self.likely_apps();
         self.knew = !self.likely.is_empty();
-        // Nobody chose anything yet, and least of all an answer: a yes is only
-        // given by who went to it.
-        self.at = if self.is_first_day() {
-            At::Begin(0)
-        } else {
-            At::Nowhere
-        };
+        self.see_next(cx);
+        // Never an answer: a yes is only given by who went to it.
+        self.at = At::Row(0);
         self.by_keys = true;
     }
 
     /// The apps of this hour, and until habits are known what runs, what was
     /// used last, and then all there are.
     fn likely_apps(&self) -> Vec<Found> {
-        if !self.waits.is_empty() {
-            return Vec::new();
-        }
         // The app they came from is where they are already.
         let front = self.running.first().map(|id| format!("app:{id}"));
         let is_app = |key: &Option<String>| {
@@ -874,6 +870,7 @@ impl Launcher {
     }
 
     fn row(&self, i: usize) -> Option<&Found> {
+        let i = i.checked_sub(self.heads())?;
         let own = self.rows.len();
         let under = own + self.under.len();
         self.rows
@@ -890,17 +887,14 @@ impl Launcher {
     }
 
     fn many(&self) -> usize {
-        self.rows.len() + self.under.len() + self.late.len()
+        self.heads() + self.rows.len() + self.under.len() + self.late.len()
     }
 
     /// What the keys are on, if it is something found.
     fn chosen(&self) -> Option<&Found> {
         match self.at {
             At::Row(i) => self.row(i),
-            At::Next(i) => self.next_thing(i),
-            At::Likely(i) => self.likely.get(i),
-            At::Place(i) => self.places.get(i),
-            At::Answer(_) | At::Begin(_) | At::Nowhere => None,
+            At::Answer(_) | At::Nowhere => None,
         }
     }
 
@@ -918,12 +912,22 @@ impl Launcher {
     }
 
     fn pick(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_at_rest() {
+            // Nobody named it, so it is only gone to: nothing is ticked or
+            // pasted by the first Return.
+            match found.what {
+                What::Copied(id) => return self.open_copied(Some(id), window, cx),
+                What::Task(id) => return self.open_tasks_at(id, window, cx),
+                _ => {}
+            }
+        }
         match found.what {
             What::Do(doing) => return self.does(doing, window, cx),
             What::Copied(id) => return self.paste(id, false, window, cx),
             What::Files => return self.about(found, window, cx),
             What::Task(id) => return self.tick_task(id, !self.is_ticked(id), cx),
             What::Run(_) => return self.open_talk(&found, window, cx),
+            What::Download(id) => return self.open_file(&id, false, window, cx),
             What::NewNote(words) => return self.begin_note(&words, window, cx),
             What::NewTask(_) if self.tasks.is_open() => return self.add_written(window, cx),
             What::NewTask(words) => return self.keep_task(&words, window, cx),
@@ -1054,6 +1058,22 @@ impl Launcher {
                     this.said = None;
                     cx.notify();
                 }
+            });
+        }));
+    }
+
+    /// Opens something that came down, or shows where it lies.
+    fn open_file(&mut self, id: &str, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.around.open_download(id, show, cx);
+        self.doing = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, cx| {
+                this.doing = None;
+                if opened {
+                    return cx.emit(Asked::Away);
+                }
+                this.said = Some((false, "It isn’t there any more".into()));
+                cx.notify();
             });
         }));
     }

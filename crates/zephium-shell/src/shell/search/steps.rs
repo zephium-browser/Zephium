@@ -80,32 +80,6 @@ pub(super) struct Form {
     side: f32,
 }
 
-impl How {
-    /// Its search is folded: no page is read for it, and all steps stand
-    /// there when it is opened again.
-    pub(super) fn rest(&mut self) {
-        self.opening = None;
-        self.said = SharedString::default();
-        if let Some(known) = &mut self.told {
-            known.at = None;
-            known._reads = None;
-        }
-    }
-
-    /// Its search is open again. Steps that have lost all their pictures are
-    /// shown when somebody asks for them again.
-    pub(super) fn wake(&mut self, is_there: impl Fn(&Url) -> bool) {
-        let lost = |known: &Known| {
-            let mut all = known.pictures().peekable();
-            all.peek().is_some() && !all.any(&is_there)
-        };
-        if self.told.as_ref().is_some_and(lost) {
-            self.told = None;
-            self.led.clear();
-        }
-    }
-}
-
 impl Known {
     fn way(&self) -> &Done {
         &self.how.ways[self.way]
@@ -222,7 +196,7 @@ impl SearchLayer {
     /// The page that seems to have them.
     fn guide(&self) -> Option<&zephium_search::Page> {
         let now = self.now.as_ref()?;
-        let is_open = now.state == State::Done && now.with.is_none();
+        let is_open = now.state == State::Done && self.other.is_none();
         if !is_open || now.row.search.mode != Mode::Everything {
             return None;
         }

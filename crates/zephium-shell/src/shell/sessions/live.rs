@@ -14,7 +14,6 @@ use protocol::changes::repository::Undo;
 
 use super::model::Work;
 use super::*;
-use crate::model::{CanvasBounds as _, CardKind};
 
 pub(super) type Key = zephium_host::cards::outside::Session;
 
@@ -133,6 +132,7 @@ impl Shell {
             work.seen = true;
             work.undone = told.back.iter().map(|b| b.turn.clone()).collect();
             work.facts.points = told.points.clone();
+            work.first = told.first;
             if told.place == agent::Place::OwnCopy {
                 work.copy = super::model::Copy::Apart;
             }
@@ -216,25 +216,15 @@ impl Shell {
     /// A new one takes the place that was kept for it.
     fn session_came(&mut self, come: Come, cx: &mut Context<Self>) {
         let card = come.card;
-        let Some(known) = self.run_cards().get(&card) else {
+        if !self.run_cards().contains_key(&card) {
             // The store has not told of its card yet.
             self.working.come = Some(come);
             return;
-        };
-        let mut bounds = known.bounds;
-        let at = come.at.unwrap_or_else(|| {
-            let beside = self.place_by(&come.given, card, cx);
-            beside.unwrap_or_else(|| self.free_place(card, cx))
-        });
-        let at = super::section::room_at(at);
-        (bounds.x, bounds.y) = (at.origin.x.round() as i32, at.origin.y.round() as i32);
-        (bounds.width, bounds.height) = (at.size.x as u16, at.size.y as u16);
-        self.enqueue(crate::model::Ask::Place(vec![(card, bounds)]));
+        }
         self.session_layer.update(cx, |l, cx| {
             let before = l.work(come.before);
             let said = before.and_then(|w| w.sending.clone());
             let unread = before.map(|w| w.unread.clone()).unwrap_or_default();
-            l.place(&[(card, at)], cx);
             l.change(
                 card,
                 |w| {
@@ -246,76 +236,21 @@ impl Shell {
                 cx,
             );
             l.goes_on_as(come.before, card);
-            l.remove(come.before, cx);
+            if come.before != card {
+                l.remove(come.before, cx);
+            }
         });
         self.working.live.remove(&come.before);
         if let Some(live) = self.working.live.get_mut(&card) {
             live.given = come.given;
         }
-        self.tell_beside(cx);
+        self.place_sessions(cx);
         if come.follows {
             self.keep_draft(cx);
             self.working.chosen = Some(card);
             self.session_layer
                 .update(cx, |l, cx| l.choose(Some(card), cx));
         }
-    }
-
-    /// The nearest place where nothing lies: beside the others that are in
-    /// reach, so that all of them are seen at once, or in the middle.
-    pub(super) fn free_place(&self, card: CardId, cx: &gpui::App) -> Point {
-        /// Many in a row make the view wide before it is high.
-        const FLAT: f32 = 1.6;
-        let (wide, high) = super::section::SIDE;
-        let layer = self.session_layer.read(cx);
-        let others: Vec<Rect> = layer.places(card).collect();
-        let middle = self.canvas.read(cx).camera().center;
-        let far = |r: &Rect| (r.center().x - middle.x).hypot(r.center().y - middle.y);
-        let near: Vec<&Rect> = others.iter().filter(|r| far(r) < wide * 4.).collect();
-        let nearest = near.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
-        let (first, middle, step) = match nearest {
-            Some(at) => {
-                let many = near.len() as f32;
-                let x = near.iter().map(|r| r.origin.x).sum::<f32>() / many;
-                let y = near.iter().map(|r| r.origin.y).sum::<f32>() / many;
-                (at.origin, Point::new(x, y), 1.)
-            }
-            // Where the first card of a day goes.
-            None if self.is_today() && self.cards().is_empty() => {
-                let at = Point::new(0., 0.);
-                (at, at, 0.5)
-            }
-            None => {
-                let at = Point::new(middle.x - wide / 2., middle.y - high / 2.);
-                (at, at, 0.5)
-            }
-        };
-        let taken: Vec<Rect> = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .chain(others.iter().copied())
-            .chain(self.day_room())
-            .collect();
-        let mut ways: Vec<(f32, Point)> = (-6..=6)
-            .flat_map(|x| (-6..=6).map(move |y| (x as f32 * step, y as f32 * step)))
-            .map(|(x, y)| {
-                let at = Point::new(first.x + x * (wide + BESIDE), first.y + y * (high + BESIDE));
-                (((at.x - middle.x) / FLAT).hypot(at.y - middle.y), at)
-            })
-            .collect();
-        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let free = |at: &Point| {
-            let here = Rect::new(at.x - 32., at.y - 32., wide + 64., high + 64.);
-            !taken.iter().any(|t| t.overlaps(here))
-        };
-        let below = || {
-            let room = self.day_room();
-            let cards = taken.iter().filter(|t| Some(**t) != room);
-            let foot = cards.map(|t| t.end().y).fold(0., f32::max);
-            Point::new(first.x, foot + BESIDE)
-        };
-        ways.iter().map(|w| w.1).find(free).unwrap_or_else(below)
     }
 
     /// Goes to a piece of work, as near as it takes to read it.
@@ -355,15 +290,9 @@ impl Shell {
         self.session_layer.update(cx, |l, cx| l.clear(cx));
     }
 
-    /// Lays each piece of work where its card lies.
+    /// Lays each piece of work where it stands in its row.
     pub(in crate::shell) fn place_sessions(&mut self, cx: &mut Context<Self>) {
-        let places: Vec<_> = self
-            .run_cards()
-            .iter()
-            .filter(|(_, c)| matches!(c.kind, CardKind::AgentSession(_)))
-            .map(|(id, c)| (*id, super::section::room(c.bounds.rect())))
-            .collect();
-        self.session_layer.update(cx, |l, cx| l.place(&places, cx));
+        self.settle_rows(cx);
         self.tell_beside(cx);
     }
 
@@ -974,7 +903,6 @@ impl Shell {
             .read(cx)
             .work(card)
             .map(|w| w.items.clone());
-        let at = self.session_layer.read(cx).bounds(card).map(|r| r.origin);
         self.launch_session(
             Starting {
                 place: Some(live.place),
@@ -988,7 +916,7 @@ impl Shell {
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
-                at,
+                over: None,
             },
             cx,
         );
@@ -1056,7 +984,6 @@ impl Shell {
         };
         let turn = work.items[at].turn.clone();
         let before = work.items[..at].to_vec();
-        let lies = layer.bounds(card).map(|r| r.origin);
         let shown = SharedString::from(words.clone());
         self.session_layer.update(cx, |l, cx| {
             l.change(card, |w| w.sending = Some(shown.clone()), cx)
@@ -1093,7 +1020,7 @@ impl Shell {
                         words,
                         given,
                         instead: Some((key, before)),
-                        at: lies,
+                        over: None,
                     },
                     cx,
                 );
@@ -1107,10 +1034,27 @@ impl Shell {
     fn as_they_lie(&self, selected: &mut [Selected]) {
         let cards = &self.store.state.canvas.bindings.cards;
         for one in selected {
-            if let Some(changed) = cards.get(&one.card) {
-                one.changed = *changed;
+            let run = self.run_cards().get(&one.card);
+            if let Some(changed) = cards.get(&one.card).copied().or(run.map(|c| c.changed)) {
+                one.changed = changed;
             }
         }
+    }
+
+    /// What one says it did, for another one that looks it over. The two
+    /// stand beside each other.
+    fn said_by(&self, card: CardId, cx: &gpui::App) -> Option<Selected> {
+        let work = self.session_layer.read(cx).work(card)?;
+        let said = |i: &agent::Item| {
+            matches!(i.body, agent::ItemBody::Agent { .. }) && i.status == agent::ItemStatus::Done
+        };
+        work.items.iter().any(said).then_some(())?;
+        Some(Selected {
+            card,
+            changed: self.run_cards().get(&card)?.changed,
+            quote: None,
+            words: None,
+        })
     }
 
     /// The things of the canvas and the files that go along with some words.
@@ -1174,8 +1118,9 @@ impl Shell {
             words,
             given,
             instead,
-            at,
+            over,
         } = start;
+        selected.extend(over.and_then(|card| self.said_by(card, cx)));
         let words = match words.trim().is_empty() {
             true => super::given::CARE.to_owned(),
             false => words,
@@ -1207,26 +1152,24 @@ impl Shell {
             self.store.address(card).is_some_and(super::given::an_issue)
         });
         let pages = super::given::pages(&given);
-        let (here, at) = match old {
-            Some(old) => (old, at),
+        let here = match old {
+            Some(old) => old,
             None => {
                 let id = zephium_core::product::ResourceId::generate().bytes();
                 let here = CardId::from(u128::from_be_bytes(id));
-                let at = at
-                    .or_else(|| self.place_by(&given, here, cx))
-                    .unwrap_or_else(|| self.free_place(here, cx));
                 let name = folder.file_name().map(|f| f.to_string_lossy());
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
                 work.root = Some(folder.clone());
                 work.state = State::Starting(agent::Phase::Launching);
                 work.reads = pages.len();
-                self.session_layer.update(cx, |l, cx| {
-                    l.add(work, cx);
-                    l.place(&[(here, super::section::room_at(at))], cx);
-                });
+                let over = over.and_then(|card| self.run_cards().get(&card));
+                let row = over.map(|card| card.group).or(self.row_given(&given));
+                work.row = row.or_else(|| self.row_in(&folder));
+                self.session_layer.update(cx, |l, cx| l.add(work, cx));
+                self.settle_rows(cx);
                 self.working.chosen = Some(here);
                 self.show_beside(here, &given, cx);
-                (here, Some(at))
+                here
             }
         };
         self.session_layer.update(cx, |l, cx| {
@@ -1331,7 +1274,6 @@ impl Shell {
                         let follows = old.is_some() || s.working.chosen == Some(here);
                         let come = Come {
                             card: key.card,
-                            at,
                             before: here,
                             follows,
                             plain,
@@ -1566,9 +1508,6 @@ pub(super) struct Before {
     page: Option<CardId>,
     made: super::made::Made,
 }
-
-/// The room between a piece of work and what comes of it.
-const BESIDE: f32 = 64.;
 
 fn live_answering(
     shell: &mut Shell,

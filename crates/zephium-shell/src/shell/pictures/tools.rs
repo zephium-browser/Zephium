@@ -1061,7 +1061,8 @@ pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
             outcome: Some(Outcome {
                 line: line.to_owned().into(),
                 picture: None,
-                when: Some(when.to_owned().into()),
+                ended_ms: None,
+when: Some(when.to_owned().into()),
             }),
             ..row(title, At::Done, "")
         };

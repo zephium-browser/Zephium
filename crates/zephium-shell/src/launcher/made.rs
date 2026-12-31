@@ -26,7 +26,8 @@ use zephium_ui::parts::{ButtonKind, Lead};
 use crate::clips::{Clips, Front, Hands};
 use crate::launcher::commands::{Change, Here, Round};
 use crate::launcher::{
-    leads, summary, task_of, today, Around, Computer, Deed, Kept, Question, Told, Unsaved, Work,
+    leads, run, summary, task_of, today, Around, Computer, Deed, Kept, Question, Shelf, Told,
+    Unsaved, Work,
 };
 use crate::media;
 
@@ -546,7 +547,29 @@ fn works() -> Vec<Work> {
     ]
 }
 
+const DOWNLOADS: [(&str, &str); 5] = [
+    ("Boarding pass, Lisbon.pdf", "tap.pt, today"),
+    ("lease for the boat.pdf", "4 of 11 MB"),
+    ("harbour-at-night.jpg", "sketchroom.example, yesterday"),
+    ("budget 2027.xlsx", "Monday"),
+    ("chorus-take-3.wav", "18 December"),
+];
+
 impl Made {
+    fn place(&self, url: &str) -> Option<Found> {
+        let mind = self.mind();
+        let sources = Sources {
+            memory: Some(&mind.pages),
+            named: &[],
+            habits: None,
+            now: Moment::now(),
+            here: None,
+            front: None,
+            room: &|id| self.room(id),
+        };
+        sources.place(url)
+    }
+
     /// Nothing can be kept from now on.
     #[allow(dead_code)]
     pub fn fill(&self, full: bool) {
@@ -569,6 +592,21 @@ impl Made {
         let mut kept = self.kept.lock().unwrap();
         let id = kept.notes[at].summary.id.clone();
         kept.notes[at] = kept.note(id, words.to_owned(), 0);
+    }
+
+    /// The first of its agents is on this page.
+    #[allow(dead_code)]
+    pub fn reads(&self, at: usize) {
+        let Some(work) = self.works.first() else {
+            return;
+        };
+        let told = Told {
+            line: work.line.clone(),
+            going: true,
+            pages: self.place(PAGES[at].0).into_iter().collect(),
+            ..Told::default()
+        };
+        self.told.borrow_mut().insert(work.run, told);
     }
 
     /// So much of the answer is there.
@@ -824,6 +862,32 @@ impl Around for Made {
         };
         let kept = self.pictures.iter().find(|p| p.0 == card)?;
         Some(kept.1.clone())
+    }
+    fn shelf(&self, kind: Shelf, words: &str, cx: &App) -> Vec<Found> {
+        let words = words.to_lowercase();
+        let has = |found: &Found| found.name.to_lowercase().contains(&words);
+        let mind = self.mind();
+        match kind {
+            Shelf::History => {
+                let lately = mind.pages.lately(&words, 200);
+                lately
+                    .iter()
+                    .filter_map(|page| self.place(page.url))
+                    .collect()
+            }
+            Shelf::Agents => self.works(cx).iter().map(run).filter(has).collect(),
+            Shelf::Downloads => DOWNLOADS
+                .iter()
+                .map(|(name, detail)| {
+                    let what = What::Download((*name).into());
+                    Found::from(&Thing::new(what, *name, 0.).detail(*detail))
+                })
+                .filter(has)
+                .collect(),
+        }
+    }
+    fn open_download(&self, _: &str, _: bool, _: &mut App) -> Task<bool> {
+        Task::ready(true)
     }
     fn places(&self, _: &App) -> Vec<Found> {
         let mind = self.mind();

@@ -6,10 +6,7 @@ use std::time::SystemTime;
 
 use super::section::{GAP, LEAST};
 use super::*;
-use crate::model::Origin;
-
-/// How large it stands there: as wide as a film, under the bar with its name.
-const PAGE: (u16, u16) = (672, 420);
+use crate::model::{Bounds, Origin};
 
 pub(in crate::shell) struct Made {
     /// The page as it is shown, and the file it is.
@@ -213,16 +210,40 @@ impl Shell {
         .detach();
     }
 
+    /// It was moved, or made larger or smaller. That alone is no place
+    /// somebody chose: it still stands in its row, and that makes room.
+    pub(in crate::shell) fn session_moved(
+        &mut self,
+        card: CardId,
+        was: Rect,
+        at: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(known) = self.run_cards().get(&card) else {
+            return;
+        };
+        let bounds = Bounds::from_rect(at);
+        if was.origin == at.origin && self.put_by_hand(known).is_none() {
+            self.grow_card(card, bounds, window, cx);
+            return;
+        }
+        let mut moves = vec![(card, bounds)];
+        // The page at its side came along.
+        let work = self.session_layer.read(cx).work(card);
+        let page = work.filter(|w| w.beside).and_then(|w| w.page);
+        if let Some(page) = page.and_then(|p| self.card(p)) {
+            let by = Point::new(at.end().x - was.end().x, at.origin.y - was.origin.y);
+            let to = page.bounds.rect().translated(by);
+            moves.push((page.id, Bounds::from_rect(to)));
+        }
+        self.enqueue(crate::model::Ask::Place(moves));
+    }
+
     fn place_made(&mut self, card: CardId, page: CardId, cx: &mut Context<Self>) -> bool {
         let at = self.session_layer.read(cx).bounds(card);
-        let (Some(at), Some(_)) = (at, self.card(page)) else {
+        let (Some(_), Some(_)) = (at, self.card(page)) else {
             return false;
-        };
-        let bounds = crate::model::Bounds {
-            x: (at.end().x + GAP).round() as i32,
-            y: at.origin.y.round() as i32,
-            width: PAGE.0,
-            height: PAGE.1,
         };
         if self
             .working
@@ -232,8 +253,9 @@ impl Shell {
         {
             self.visit_served(page);
         }
-        self.enqueue(crate::model::Ask::Place(vec![(page, bounds)]));
-        self.show_with(card, Some(bounds.rect()), cx);
+        self.settle_rows(cx);
+        let with = self.card(page).map(|c| c.bounds.rect());
+        self.show_with(card, with, cx);
         true
     }
 

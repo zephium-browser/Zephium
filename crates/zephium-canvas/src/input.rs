@@ -8,11 +8,20 @@ use model::Direction;
 use std::collections::BTreeSet;
 
 pub(super) struct Gesture {
-    pub start: Point,
+    /// The press on the screen, which says how far the pointer has gone.
+    start: Point,
+    /// The same place on the canvas, which stays there while the view moves.
+    pub from: Point,
     pub at: Point,
     button: MouseButton,
-    /// The pointer has gone far enough for a drag.
+    /// What is in hand has begun to follow the pointer.
     moved: bool,
+    /// The pointer has gone far enough for a drag.
+    far: bool,
+    /// The sides the view may go toward: left, top, right, bottom.
+    armed: [bool; 4],
+    /// The view is going toward a side, and when it last went on.
+    pushed: Option<Instant>,
     pub kind: Kind,
 }
 
@@ -30,6 +39,20 @@ fn resize(mut rect: Rect, delta: Point) -> Rect {
     rect
 }
 
+/// How far the pointer is from each side: left, top, right, bottom.
+fn room(view: Rect, at: Point) -> [f32; 4] {
+    let (near, far) = (at - view.origin, view.end() - at);
+    [near.x, near.y, far.x, far.y]
+}
+
+/// How near a side the view goes along with what is in hand.
+const BAND: f32 = 56.;
+/// How far toward a side the pointer goes to mean it, when pressed beside it.
+const LEAN: f32 = 12.;
+/// Points of the screen a second, at the side and beyond.
+const SPEED: f32 = 1300.;
+/// A frame that was missed moves the view no further than this.
+const STEP: Duration = Duration::from_millis(50);
 /// How near its end a press changes a card's size.
 const CORNER: f32 = 12.;
 /// How long after its last step a gesture of the wheel is over.
@@ -93,7 +116,7 @@ impl Canvas {
         self.finish_after_input(false, cx);
     }
 
-    fn finish_after_input(&mut self, end: bool, cx: &mut Context<Self>) {
+    pub(super) fn finish_after_input(&mut self, end: bool, cx: &mut Context<Self>) {
         // While the fingers of a gesture are down it is not over, however long
         // they rest: a page that came under the pointer must not take the rest
         // of it.
@@ -132,8 +155,9 @@ impl Canvas {
             ));
         self.follow_fingers(e.touch_phase);
         if e.modifiers.control || e.modifiers.platform {
+            self.swipe = None;
             self.zoom_at(logical(e.position), (delta.y * 0.004).exp(), false, cx);
-        } else {
+        } else if !self.swiped(delta, e, cx) {
             // Precise wheel deltas already include OS momentum.
             let mut camera = self.camera;
             camera.pan(delta);
@@ -162,6 +186,7 @@ impl Canvas {
         self.cancel();
         self.first_press = None;
         self.fingers = false;
+        self.swipe = None;
         self.cards.pressed();
         self.focus.focus(window, cx);
         self.stalled = None;
@@ -198,8 +223,12 @@ impl Canvas {
         };
         self.gesture = Some(Gesture {
             start,
+            from: point,
             at: start,
             moved: false,
+            far: false,
+            armed: room(self.viewport, start).map(|room| room >= BAND),
+            pushed: None,
             kind,
             button: e.button,
         });
@@ -264,8 +293,14 @@ impl Canvas {
         };
         g.at = at;
         let away = at - g.start;
+        g.far |= away.x.hypot(away.y) >= self.style.drag;
+        let room = room(self.viewport, at);
+        let toward = [-away.x, -away.y, away.x, away.y];
+        for (side, armed) in g.armed.iter_mut().enumerate() {
+            *armed |= room[side] >= BAND || toward[side] >= LEAN;
+        }
         let cards = matches!(g.kind, Kind::Move(_) | Kind::Resize(..));
-        if !g.moved && cards && away.x.hypot(away.y) < self.style.drag {
+        if !g.moved && cards && !g.far {
             return;
         }
         let begins = !std::mem::replace(&mut g.moved, true);
@@ -276,23 +311,29 @@ impl Canvas {
         // What was still on its way is where the hand has it now.
         self.moves.retain(|id, _| !held.contains(id));
         self.hold(&held, true);
+        self.follow();
+        let still = self.push() == Point::default();
+        if let Some(g) = &mut self.gesture {
+            g.pushed = (!still).then(|| g.pushed.unwrap_or_else(clock::now));
+        }
+    }
+
+    /// Puts what is in hand where the pointer is now.
+    fn follow(&mut self) {
         let Some(g) = &self.gesture else {
             return;
         };
-        let delta = (at - g.start).scaled(self.camera.zoom().recip());
+        let to = self.camera.world(g.at, self.viewport);
+        let delta = to - g.from;
         match &g.kind {
             Kind::Pan(start) => {
                 self.camera = *start;
-                self.camera.pan(at - g.start);
+                self.camera.pan(g.at - g.start);
             }
-            Kind::Marquee(base) => self.selection.marquee(
-                &self.scene.cards,
-                Rect::between(
-                    self.camera.world(g.start, self.viewport),
-                    self.camera.world(at, self.viewport),
-                ),
-                base,
-            ),
+            Kind::Marquee(base) => {
+                self.selection
+                    .marquee(&self.scene.cards, Rect::between(g.from, to), base)
+            }
             Kind::Move(original) => {
                 for &(id, r) in original {
                     self.scene.cards.set(id, r.translated(delta));
@@ -303,6 +344,46 @@ impl Canvas {
             }
             Kind::Connect(_) => {}
         }
+    }
+
+    /// How fast the view goes toward the sides the pointer is near, faster the
+    /// nearer, in points of the screen a second.
+    fn push(&self) -> Point {
+        let gesture = self.gesture.as_ref();
+        let Some(g) = gesture.filter(|g| g.far && !matches!(g.kind, Kind::Pan(_))) else {
+            return Point::default();
+        };
+        let room = room(self.viewport, g.at);
+        let [left, top, right, bottom] = std::array::from_fn(|side| {
+            let near = ((BAND - room[side]) / BAND).clamp(0., 1.);
+            if g.armed[side] {
+                near * near * SPEED
+            } else {
+                0.
+            }
+        });
+        Point::new(right - left, bottom - top)
+    }
+
+    pub(super) fn pushing(&self) -> bool {
+        self.gesture.as_ref().is_some_and(|g| g.pushed.is_some())
+    }
+
+    /// Goes a frame further toward the side the pointer rests at.
+    pub(super) fn push_on(&mut self, cx: &mut Context<Self>) {
+        let push = self.push();
+        if push == Point::default() {
+            return;
+        }
+        let Some(last) = self.gesture.as_mut().and_then(|g| g.pushed.as_mut()) else {
+            return;
+        };
+        let passed = clock::since(*last).min(STEP);
+        *last = clock::now();
+        self.camera.pan(push.scaled(-passed.as_secs_f32()));
+        self.follow();
+        self.publish(cx);
+        cx.notify();
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {

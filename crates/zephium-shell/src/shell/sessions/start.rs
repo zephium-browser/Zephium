@@ -45,7 +45,8 @@ pub(super) struct Starting {
     pub given: Vec<Given>,
     /// The one this goes on from, and what was said in it.
     pub instead: Option<(Key, Vec<agent::Item>)>,
-    pub at: Option<Point>,
+    /// The work it looks over.
+    pub over: Option<CardId>,
 }
 
 /// One that is about to be started, while its first words are typed.
@@ -60,8 +61,8 @@ pub(in crate::shell) struct New {
     pub mode: Option<agent::ModeId>,
     /// How it would begin there, once that was looked at.
     pub begins: Option<Begins>,
-    /// The place that is kept for it on the canvas.
-    pub at: Option<Rect>,
+    /// The subject it was given something of, whose row it stands in.
+    pub row: Option<crate::model::GroupId>,
     /// What was begun in that folder in a terminal, the newest first.
     pub found: Vec<agent::FoundSession>,
 }
@@ -75,7 +76,7 @@ impl New {
             fresh,
             mode: None,
             begins: None,
-            at: None,
+            row: None,
             found: vec![],
         }
     }
@@ -174,16 +175,15 @@ impl Shell {
         }
         self.choose_session(None, window, cx);
         // Its place is kept from now on, and it begins right there.
-        let none = CardId::from(0);
-        let at = self.place_by(&given, none, cx);
-        let at = at.unwrap_or_else(|| self.free_place(none, cx));
-        let at = super::section::room_at(at);
         self.working.new = Some(New {
-            at: Some(at),
+            row: self.row_given(&given),
             ..New::begin(provider, folder, fresh)
         });
         self.tell_begins(cx);
-        self.view_to(at, self.around(&given), true, cx);
+        let at = self.session_layer.read(cx).begins.as_ref().map(|b| b.at);
+        if let Some(at) = at {
+            self.view_to(at, self.around(&given), true, cx);
+        }
         self.look_begins(cx);
         self.working.unsent = Some((words, given));
         self.open_words(window, cx);
@@ -361,13 +361,12 @@ impl Shell {
 
     /// Goes on here with what was begun in a terminal.
     pub(super) fn take_up(&mut self, found: agent::FoundSession, cx: &mut Context<Self>) {
-        let (Some(outside), Some(new)) = (self.connected.outside.clone(), &self.working.new) else {
+        let Some(outside) = self.connected.outside.clone() else {
             return;
         };
         if std::mem::replace(&mut self.working.starting, true) {
             return;
         }
-        let at = new.at.map(|at| at.origin);
         let scope = self.store.scope().0;
         cx.spawn(async move |this, cx| {
             let taken = outside.take_up(scope, found).await;
@@ -378,7 +377,6 @@ impl Shell {
                         s.working.new = None;
                         let come = Come {
                             card: key.card,
-                            at,
                             before: key.card,
                             follows: true,
                             plain: false,
@@ -400,13 +398,7 @@ impl Shell {
 
     /// Lets the layer draw the one that is about to begin.
     pub(in crate::shell) fn tell_begins(&mut self, cx: &mut Context<Self>) {
-        let none = CardId::from(0);
-        if self.working.new.as_ref().is_some_and(|n| n.at.is_none()) {
-            let at = super::section::room_at(self.free_place(none, cx));
-            if let Some(new) = &mut self.working.new {
-                new.at = Some(at);
-            }
-        }
+        let at = self.session_layer.read(cx).begins.as_ref().map(|b| b.at);
         let begins = self.working.new.as_ref().and_then(|new| {
             let (maker, who) = known(&new.provider);
             let about = match &new.folder {
@@ -420,7 +412,8 @@ impl Shell {
                 maker,
                 who,
                 about,
-                at: new.at?,
+                row: (new.row).or_else(|| self.row_in(new.folder.as_deref()?)),
+                at: at.unwrap_or_default(),
             })
         });
         if self.session_layer.read(cx).begins != begins {
@@ -428,6 +421,7 @@ impl Shell {
                 l.begins = begins;
                 cx.notify();
             });
+            self.settle_rows(cx);
         }
     }
 
@@ -506,7 +500,7 @@ impl Shell {
             words,
             given,
             instead: None,
-            at: new.at.map(|at| at.origin),
+            over: None,
         };
         match first {
             Some((card, ..)) => self.hold_start(start, card, cx),
@@ -566,8 +560,6 @@ impl Shell {
             work.title,
             names.join("\n")
         );
-        let at = layer.bounds(card);
-        let at = at.map(|r| Point::new(r.origin.x, r.end().y + 96.));
         self.launch_session(
             Starting {
                 place: Some(agent::Place::Folder),
@@ -582,7 +574,7 @@ impl Shell {
                 words,
                 given: vec![],
                 instead: None,
-                at,
+                over: Some(card),
             },
             cx,
         );

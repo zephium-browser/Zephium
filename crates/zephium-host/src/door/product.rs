@@ -107,6 +107,10 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn wants(&self, scope: Scope, run: ResourceId) -> Option<String> {
+        self.check(scope.profile).ok()?;
+        self.writer.wants(scope.profile, run).await.ok()?
+    }
     pub(crate) async fn question(
         &self,
         scope: Scope,

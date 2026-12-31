@@ -465,11 +465,6 @@ impl SearchLayer {
             limbs.push(self.form_limb(&form, branch, frame, sheet, cx));
         }
         let branches: Vec<usize> = branches.iter().map(|(i, _)| *i).collect();
-        if let Some((_, open)) = self.laid.main {
-            for limb in &mut limbs {
-                self.keep_seen(limb, open);
-            }
-        }
         let rows = |limb: &Limbed| Rows {
             rows: limb.rows.iter().map(|row| row.high).collect(),
             gap: limb.gap,
@@ -533,27 +528,13 @@ impl SearchLayer {
         out.spots.push((Spot::Grow(i), at, View::Limb));
     }
 
-    /// What is open beside it is among the first of its branch.
-    fn keep_seen(&self, limb: &mut Limbed, open: u64) {
-        let is_open = |row: &Block| {
-            let mut spots = row.spots.iter();
-            spots.any(|(spot, ..)| self.thing(*spot).is_some_and(|thing| thing.0 == open))
-        };
-        if let Some(at) = limb.rows.iter().position(is_open)
-            && at >= limb.least
-        {
-            let row = limb.rows.remove(at);
-            limb.rows.insert(limb.least.saturating_sub(1), row);
-        }
-    }
-
     fn form_room(&self) -> f32 {
         super::place::clear(self.room)
     }
 
-    /// How high it may be, with the line of the search before it over it.
+    /// How high it may be.
     fn form_height(&self) -> f32 {
-        self.room.y - AIR - self.line_over()
+        self.room.y - AIR
     }
 
     /// What else can be done with it. All but the first of them wait behind

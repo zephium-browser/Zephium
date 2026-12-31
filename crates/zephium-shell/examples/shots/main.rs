@@ -1461,7 +1461,7 @@ fn render(
             })?;
         }
         Shot::Morning(i) => {
-            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let spot = zephium_canvas_model::Point::default();
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
             let mut item = pieces().remove(3);
             item.name = "Orders shipped".into();
@@ -1555,7 +1555,7 @@ fn render(
             }
         }
         Shot::Pieces | Shot::Board => {
-            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let spot = zephium_canvas_model::Point::default();
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
             let list = pieces();
             let area = if shot == Shot::Pieces {
@@ -3216,6 +3216,7 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         outcome: Some(Outcome {
             line: s(line),
             picture,
+            ended_ms: None,
             when: Some(s(when)),
         }),
         ..TaskRow::new(id.into(), s(title), Done)

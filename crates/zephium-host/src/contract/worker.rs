@@ -721,7 +721,7 @@ impl Worker {
                     Ask::Undo => CanvasEdit::Undo,
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
-                    Ask::Grow(id, height) => CanvasEdit::Grow(id, height),
+                    Ask::Grow(id, size) => CanvasEdit::Grow(id, size),
                     Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Document(path, center, replace) => {

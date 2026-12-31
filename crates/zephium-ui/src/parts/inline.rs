@@ -30,6 +30,7 @@ pub fn line(
         .py_0()
         .h(text::reading().line)
         .text_size(text::reading().size)
+        .line_height(text::reading().line)
         .font_weight(weight)
         .aria_label(name)
 }
@@ -46,6 +47,7 @@ pub fn words(
         .py_0()
         .h(step.line)
         .text_size(step.size)
+        .line_height(step.line)
         .font_weight(FontWeight(step.weight))
         .aria_label(name)
 }

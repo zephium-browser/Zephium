@@ -77,15 +77,17 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
             Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
-    let site = r
-        .get::<_, Option<String>>(9)?
-        .and_then(|v| url::Url::parse(&v).ok())
+    let page = r.get::<_, Option<String>>(9)?;
+    let site = page
+        .as_deref()
+        .and_then(|v| url::Url::parse(v).ok())
         .and_then(|url| {
             url.host_str()
                 .map(|name| name.strip_prefix("www.").unwrap_or(name).to_owned())
         });
     Ok(Workspace {
         site,
+        page,
         pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
             .into_iter()
             .map(Into::into)
@@ -331,7 +333,7 @@ pub(super) fn insert(db: &Connection, w: WorkspaceId, c: &Card) -> Result<()> {
 }
 
 /// How large a page lies on a canvas until somebody changes it.
-pub(super) const PAGE: (u16, u16) = (480, 394);
+pub(super) const PAGE: (u16, u16) = (1040, 760);
 /// Between the cards of one group.
 const BESIDE: i32 = 32;
 
@@ -447,7 +449,8 @@ pub(super) fn create(
         ],
     )?;
     if day.is_none() {
-        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(max(sort_order),0)+1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
+        // What was begun last stands first, until the person puts it elsewhere.
+        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(min(sort_order),0)-1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
     }
     Ok(id)
 }
@@ -1008,6 +1011,10 @@ impl Edit<'_> {
             }
             Intent::Merge { from, into } => {
                 require(from != into)?;
+                // Both are rows of this workspace, whoever asks.
+                let there = "SELECT 1 FROM card_groups WHERE workspace=?1 AND id=?2";
+                let mut there = db.prepare_cached(there)?;
+                found(there.exists(params![key, into.to_string()])?)?;
                 found(db.execute("UPDATE placements SET grouping=?3,changed=?4 WHERE workspace=?1 AND grouping=?2",params![key,from.to_string(),into.to_string(),self.next])?>0)?;
                 self.changes.push(Change::Groups(w));
             }

@@ -35,6 +35,7 @@ pub(super) use layer::SessionLayer;
 pub(super) use model::Copy;
 pub(super) use model::{known, maker_of, Work};
 pub(super) use point::called;
+pub(super) use section::{room, SIDE};
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -58,7 +59,6 @@ use crate::model::{CanvasBounds as _, CardId};
 /// One that was just started and is about to be told of.
 struct Come {
     card: CardId,
-    at: Option<Point>,
     /// What stood there for it until now.
     before: CardId,
     /// The person is still at it, and has not gone elsewhere meanwhile.
@@ -289,25 +289,7 @@ impl Shell {
             }
             SessionIntent::Serve(card) => self.open_served(*card, window, cx),
             SessionIntent::Copy(words) => self.copy_words(words.clone(), cx),
-            SessionIntent::Moved(card, at) => {
-                if let Some(known) = self.run_cards().get(card) {
-                    let mut bounds = known.bounds;
-                    let was = (bounds.x, bounds.y);
-                    let was = (was.0 + i32::from(bounds.width), was.1);
-                    (bounds.x, bounds.y) = (at.origin.x.round() as i32, at.origin.y.round() as i32);
-                    (bounds.width, bounds.height) = (at.size.x as u16, at.size.y as u16);
-                    let mut moves = vec![(*card, bounds)];
-                    // The page at its side came along.
-                    let work = self.session_layer.read(cx).work(*card);
-                    let page = work.filter(|w| w.beside).and_then(|w| w.page);
-                    if let Some(mut page) = page.and_then(|p| Some((p, self.card(p)?.bounds))) {
-                        page.1.x += bounds.x + i32::from(bounds.width) - was.0;
-                        page.1.y += bounds.y - was.1;
-                        moves.push(page);
-                    }
-                    self.enqueue(crate::model::Ask::Place(moves));
-                }
-            }
+            SessionIntent::Moved(card, was, at) => self.session_moved(*card, *was, *at, window, cx),
             SessionIntent::Over(card, by) => self.second_look(*card, by.clone(), cx),
             SessionIntent::Point(at) => self.point_words(at, window, cx),
             SessionIntent::Undo(card) => self.undo_turn(*card, cx),

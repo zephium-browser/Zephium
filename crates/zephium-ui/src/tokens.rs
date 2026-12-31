@@ -255,6 +255,7 @@ pub struct Look {
     pub mode: Mode,
     pub tone: Tones,
     pub ink: Ink,
+    pub launcher_ink: Ink,
     pub fill: Fills,
     pub edge: Edges,
     pub main: MainFill,
@@ -279,6 +280,8 @@ pub struct Look {
     pub acrylic_cover: f32,
     pub sidebar_cover: f32,
     pub launcher_cover: f32,
+    pub launcher_line: [f32; 3],
+    pub launcher_piece: [f32; 3],
     pub buttons: Buttons,
     pub sidebar_pieces: Pieces,
     pub chosen_row: Pieces,
@@ -335,6 +338,14 @@ impl Look {
     pub fn solid(mut self) -> Self {
         self.sidebar_cover = 1.;
         self.launcher_cover = 1.;
+        self
+    }
+
+    /// On the launcher, unless it is a sheet of its own.
+    pub fn over_anything(mut self) -> Self {
+        if self.launcher_cover < 1. {
+            self.ink = self.launcher_ink;
+        }
         self
     }
 
@@ -810,6 +821,8 @@ numbers! {
         launcher_line: Pixels,
         launcher_gap: Pixels,
         launcher_piece: Pixels,
+        launcher_list: Pixels,
+        launcher_dock: Pixels,
         launcher_air: (Pixels, Pixels, Pixels),
         launcher_in: Pixels,
         launcher_edge: Pixels,
@@ -817,9 +830,6 @@ numbers! {
         launcher_face: (Pixels, Pixels),
         launcher_row: Pixels,
         launcher_lead: Pixels,
-        launcher_mark: Pixels,
-        launcher_app: Pixels,
-        launcher_place: (Pixels, Pixels),
         launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
         grid: Pixels,

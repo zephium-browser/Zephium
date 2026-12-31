@@ -37,58 +37,137 @@ async fn opening_during_the_first_read_gets_the_same_apps(cx: &mut gpui::TestApp
     assert!(!cx.update(|cx| computer.read_again(cx)).await);
 }
 
-/// The line and where the piece begins stay, whatever is typed and found. The
-/// lower edge goes down when something needs the room, and comes up only when
-/// the hands rest.
+/// The caret is as high as the words from the first frame on: not lower until
+/// it blinks, nor another size once the rest of the window measures itself.
 #[test]
-fn only_the_lower_edge_moves() -> anyhow::Result<()> {
-    use zephium_ui::parts::launcher::outlines;
-    for typed in ["helium", "coast", "harbour", "48*31.5", "12 usd in eur"] {
-        let mut shots = plain()?;
-        let mut now = settled(&mut shots)?;
-        let mut turns = 0;
-        for c in typed.chars() {
-            shots.press(&c.to_string())?;
-            // Somebody quick, and a frame between two letters.
-            for _ in 0..6 {
-                tick(&mut shots)?;
-                let next = shots.high();
-                assert!(next >= now, "{typed}: {now} to {next} while typing");
-                turns += usize::from(next != now);
-                now = next;
-            }
-        }
-        assert!(turns <= 3, "{typed}: it moved {turns} times");
-        let rests = settled(&mut shots)?;
-        assert!(rests <= now, "{typed}");
-        // It came there step by step, and stays.
-        assert_eq!(settled(&mut shots)?, rests);
-        let [line, piece] = outlines(gpui::px(rests));
-        let whole = zephium_ui::parts::launcher::whole();
-        assert_eq!(line.0.size.width, whole.width);
-        assert!(piece.0.bottom() - line.0.top() <= whole.height);
+fn the_caret_keeps_its_height() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    let caret = |shots: &mut Shots| {
+        let input = shots.launcher.clone();
+        shots.cx.update(|cx| {
+            let input = input.read(cx).input.read(cx);
+            let at = input.prepaint_caret_geometry().expect("it is typed in");
+            let at = at.cursor_bounds();
+            (at.top(), at.size.height)
+        })
+    };
+    tick(&mut shots)?;
+    let first = caret(&mut shots);
+    let line = zephium_ui::tokens::text::typed();
+    assert!(first.1 > line.size && first.1 < line.line);
+    shots.cx.update(|cx| {
+        zephium_ui::theme::set_caret_live(true, cx);
+        gpui_component::Theme::update(cx, |theme| theme.font_size = gpui::px(16.));
+    });
+    shots.press("c")?;
+    for _ in 0..150 {
+        tick(&mut shots)?;
+        assert_eq!(caret(&mut shots), first);
     }
     Ok(())
 }
 
-/// Coming up it is soft, and with little movement wanted it is there at once.
+/// Nothing of it moves, whatever is typed and found.
 #[test]
-fn the_edge_comes_up_when_the_hands_rest() -> anyhow::Result<()> {
+fn nothing_moves_while_somebody_types() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    let whole = settled(&mut shots)?;
+    assert_eq!(whole, f32::from(zephium_ui::tokens::size::launcher_list()));
+    for typed in [
+        "helium",
+        "coast",
+        "harbour",
+        "48*31.5",
+        "12 usd in eur",
+        "xqzj",
+    ] {
+        shots.words("")?;
+        for c in typed.chars() {
+            shots.press(&c.to_string())?;
+            for _ in 0..6 {
+                tick(&mut shots)?;
+                assert_eq!(shots.high(), whole, "{typed}");
+            }
+        }
+        assert_eq!(settled(&mut shots)?, whole, "{typed}");
+    }
+    Ok(())
+}
+
+/// Every place is one press away and takes the words along. The same way it is
+/// left, and before anything is chosen by name Return ticks and pastes nothing.
+#[test]
+fn every_place_is_one_press_away() -> anyhow::Result<()> {
+    use super::dock::Place;
+    let mut shots = plain()?;
+    let launcher = shots.launcher.clone();
+    let turned = |shots: &mut Shots| shots.cx.update(|cx| launcher.read(cx).is_turned());
+    for n in 1..=Place::ALL.len() {
+        shots.press(&format!("secondary-{n}"))?;
+        assert!(turned(&mut shots), "{n}");
+        shots.press("escape")?;
+        assert!(!turned(&mut shots), "{n}");
+    }
+    shots.types("boots")?;
+    let window = shots.window();
+    let turn = |shots: &mut Shots, to| {
+        shots.cx.update_window(window, |_, window, cx| {
+            launcher.update(cx, |this, cx| this.turn_to(to, window, cx));
+        })
+    };
+    turn(&mut shots, Place::Tasks)?;
+    assert!(turned(&mut shots));
+    assert_eq!(
+        shots.cx.update(|cx| launcher.read(cx).typed.clone()),
+        "boots"
+    );
+    turn(&mut shots, Place::Tasks)?;
+    assert!(!turned(&mut shots));
+
+    shots.words("")?;
+    let at = |cx: &mut App| {
+        let this = launcher.read(cx);
+        (0..this.many())
+            .position(|i| matches!(this.row(i).map(|row| &row.what), Some(What::Task(_))))
+    };
+    let at = shots.cx.update(at).expect("something is due");
+    for _ in 0..at {
+        shots.press("down")?;
+    }
+    shots.press("enter")?;
+    let open = shots.cx.update(|cx| {
+        let this = launcher.read(cx);
+        let ticked = this.chosen().map(|row| match row.what {
+            What::Task(id) => this.is_ticked(id),
+            _ => true,
+        });
+        (this.tasks.is_open(), ticked)
+    });
+    assert_eq!(open, (true, Some(false)));
+    Ok(())
+}
+
+/// A note takes more room. Left, the edge comes up softly, and with little
+/// movement wanted at once.
+#[test]
+fn the_edge_comes_up_when_a_note_is_left() -> anyhow::Result<()> {
     for still in [false, true] {
         let mut shots = plain()?;
-        shots.words("coast")?;
+        let list = settled(&mut shots)?;
+        shots.press("secondary-n")?;
+        for _ in 0..12 {
+            shots.types("One line")?;
+            shots.press("enter")?;
+        }
         let launcher = shots.launcher.clone();
         shots
             .cx
             .update(|cx| launcher.update(cx, |this, _| this.still = still));
         let tall = settled(&mut shots)?;
-        for _ in 0..5 {
-            shots.press("backspace")?;
-        }
-        shots.types("48*31.5")?;
-        assert_eq!(shots.high(), tall);
+        assert!(tall > list);
+        shots.press("escape")?;
         let mut seen = vec![tall];
-        for _ in 0..60 {
+        for _ in 0..90 {
             tick(&mut shots)?;
             let high = shots.high();
             if seen.last() != Some(&high) {
@@ -96,7 +175,7 @@ fn the_edge_comes_up_when_the_hands_rest() -> anyhow::Result<()> {
             }
         }
         assert!(seen.is_sorted_by(|a, b| a > b), "{seen:?}");
-        assert!(*seen.last().unwrap() < tall / 2., "{seen:?}");
+        assert_eq!(seen.last(), Some(&list));
         assert_eq!(seen.len() == 2, still, "{seen:?}");
     }
     Ok(())
@@ -243,9 +322,9 @@ fn answers(acts: &RefCell<Vec<Deed>>) -> usize {
         .count()
 }
 
-/// Its answers are the first thing the keys come to.
+/// Its answers stand at the right of it.
 fn to_the_question(shots: &mut Shots) -> anyhow::Result<()> {
-    shots.press("down")?;
+    shots.press("right")?;
     let launcher = shots.launcher.clone();
     let at = shots.cx.update(|cx| launcher.read(cx).at);
     assert_eq!(at, At::Answer(0));
@@ -611,7 +690,8 @@ fn a_note_is_as_high_as_its_lines() -> anyhow::Result<()> {
     let mut shots = plain()?;
     shots.press("secondary-n")?;
     let least = settled(&mut shots)?;
-    assert!(least < most / 2.);
+    // It begins as high as any list.
+    assert_eq!(least, f32::from(zephium_ui::tokens::size::launcher_list()));
     let mut was = least;
     for n in 0..24 {
         shots.types("Lamp oil")?;

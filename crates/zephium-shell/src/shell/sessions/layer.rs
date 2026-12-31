@@ -49,7 +49,8 @@ pub enum SessionIntent {
     Serve(CardId),
     Copy(String),
     /// It lies there now, and is so large.
-    Moved(CardId, Rect),
+    /// From where to where. One that only grew is no place somebody chose.
+    Moved(CardId, Rect, Rect),
     /// Lets another one look over it, or go on with it.
     Over(CardId, protocol::Provider),
     GoOn(CardId),
@@ -88,6 +89,7 @@ pub(in crate::shell) struct Begins {
     pub maker: zephium_ui::maker::Maker,
     pub who: SharedString,
     pub about: SharedString,
+    pub row: Option<crate::model::GroupId>,
     pub at: Rect,
 }
 
@@ -229,13 +231,6 @@ impl SessionLayer {
         if moved {
             cx.notify();
         }
-    }
-
-    /// Where everything lies but `card`.
-    pub fn places(&self, card: CardId) -> impl Iterator<Item = Rect> + '_ {
-        let others = self.works.iter().filter(move |w| w.card != card);
-        let begins = self.begins.iter().map(|b| b.at);
-        others.filter_map(|w| self.bounds(w.card)).chain(begins)
     }
 
     /// The piece of work that lies at `at` on the canvas.
@@ -432,7 +427,7 @@ impl SessionLayer {
             if held.moved
                 && let Some(at) = self.places.get(&held.card)
             {
-                cx.emit(SessionIntent::Moved(held.card, *at));
+                cx.emit(SessionIntent::Moved(held.card, held.at, *at));
             }
             cx.notify();
         }

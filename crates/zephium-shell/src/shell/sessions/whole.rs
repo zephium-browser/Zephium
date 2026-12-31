@@ -9,6 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
 use zephium_ui::material::{round_off, Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
+use zephium_ui::parts::place::Empty;
 use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Section};
 use zephium_ui::parts::{Button, ButtonSize, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
@@ -252,13 +253,12 @@ impl SessionLayer {
             .children(line.map(|line| div().flex_none().p(air).child(line)));
         let bar = self.stages(whole, files.len(), served_by, serves, cx);
         let inside = match whole.stage {
-            Stage::Changes if files.is_empty() && undone => nothing(
-                "What it changed was taken back. The files are as they were before.",
-                &look,
-            ),
+            Stage::Changes if files.is_empty() && undone => {
+                nothing("Taken back", "The files are as they were before.")
+            }
             Stage::Changes if files.is_empty() => nothing(
-                "It has changed nothing yet. What it writes shows up here, line by line.",
-                &look,
+                "No changes yet",
+                "What it writes shows up here, line by line.",
             ),
             Stage::Changes => self.lines(whole, files, &look, cx),
             Stage::Page => self.shows_page(whole, card, served, serves, &look, cx),
@@ -482,10 +482,7 @@ impl SessionLayer {
                 .into_any_element();
         }
         if !serves {
-            return nothing(
-                "It serves no page yet. When it starts one, it shows up here.",
-                look,
-            );
+            return nothing("No page yet", "When it starts one, it shows up here.");
         }
         let show = self.tells(move || SessionIntent::Serve(card), cx);
         div()
@@ -751,20 +748,9 @@ fn file_head(i: usize, file: &File, shut: bool, look: &Look) -> gpui::Stateful<g
         .child(counts.at(Scale(1.)))
 }
 
-fn nothing(words: &'static str, look: &Look) -> AnyElement {
+fn nothing(words: &'static str, about: &'static str) -> AnyElement {
     div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(space::s32())
-        .child(
-            div()
-                .min_w_0()
-                .step(text::body())
-                .text_center()
-                .text_color(look.ink.tertiary)
-                .child(words),
-        )
+        .px(space::s16())
+        .child(Empty::new(words, about))
         .into_any_element()
 }

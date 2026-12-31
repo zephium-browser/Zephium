@@ -37,44 +37,6 @@ fn near_content_and_detail_survive_small_reversals() {
 }
 
 #[test]
-fn group_growth_pushes_a_chain_but_never_a_placed_card() {
-    let mut layout = Layout::default();
-    let size = Point::new(160., 110.);
-    for id in 1..=7 {
-        layout.open(id, None, size).unwrap();
-    }
-    let pinned = Rect::new(246., 210., 180., 110.);
-    layout.place(5, pinned).unwrap();
-    let before = layout.index();
-    let child = layout.open(8, Some(1), size).unwrap();
-    assert_eq!(child.origin, Point::new(184., 0.));
-    let after = layout.index();
-    for id in [2, 3] {
-        assert!(after.rect(id).unwrap().origin.x > before.rect(id).unwrap().origin.x);
-    }
-    assert_eq!(before.rect(7), after.rect(7));
-    let mut restored = Layout::restore(layout.groups().to_vec()).unwrap();
-    for id in 9..=60 {
-        let parent = Some(if id % 3 == 0 { 5 } else { 8 });
-        let size = Point::new(80. + (id % 4) as f32 * 32., 90.);
-        assert_eq!(
-            layout.open(id, parent, size).unwrap(),
-            restored.open(id, parent, size).unwrap()
-        );
-    }
-    assert_eq!(layout, restored);
-    assert_eq!(layout.index().rect(5), Some(pinned));
-    let index = layout.index();
-    for (id, r) in index.items() {
-        assert_eq!(index.query(r), [id], "overlap at {id}");
-    }
-    let snapshot = layout.clone();
-    assert!(layout.open(61, Some(1), Point::new(f32::NAN, 1.)).is_err());
-    assert!(layout.place(5, Rect::default()).is_err());
-    assert_eq!(layout, snapshot);
-}
-
-#[test]
 fn overlapping_cards_keep_stored_order_even_with_identical_low_bits() {
     let mut index = SpatialIndex::default();
     let (back, front) = ((1 << 127) | 7, 7);

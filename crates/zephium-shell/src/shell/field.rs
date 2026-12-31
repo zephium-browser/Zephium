@@ -1055,7 +1055,7 @@ impl Shell {
                 self.go_back(window, cx);
             }
             if self.field.against.take().is_some_and(|_| !spoken) {
-                self.search.update(cx, |l, _| l.compare_next());
+                self.compare_next(cx);
             }
             self.begin_search(
                 super::search::Search {
@@ -1199,7 +1199,7 @@ impl Shell {
                 self.begin_agent(words, None, with, window, cx)
             }
             (Pick::Beside(id), _) => {
-                self.search.update(cx, |l, cx| l.compare(id, cx));
+                self.compare_with(id, cx);
                 self.focus_canvas(window, cx);
             }
             (Pick::Card(id), _) => {

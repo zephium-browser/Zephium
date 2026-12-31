@@ -2,6 +2,7 @@
 use super::*;
 use crate::model::Title as _;
 use crate::shell::places::Panel;
+use std::sync::Arc;
 
 /// The list of downloads comes from the web engine, which scenes do not have.
 #[cfg(debug_assertions)]
@@ -28,6 +29,82 @@ fn downloads(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.set_downloads(rows, cx))
 }
 
+/// Pages show what was seen of them: scenes have no web engine.
+pub(super) fn seen_pages(shots: &mut Shots) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Handle::current();
+    let pages = shots.bench.read(|s| {
+        let of = |card: &std::sync::Arc<crate::model::Card>| {
+            let url = s.store.address(card.id)?.to_owned();
+            Some((card.id, s.store.link.page_picture(url)))
+        };
+        s.cards().iter().filter_map(of).collect::<Vec<_>>()
+    });
+    for (id, picture) in pages {
+        let Some(picture) = runtime.block_on(picture) else {
+            continue;
+        };
+        let picture = std::sync::Arc::new(crate::media::render(picture));
+        shots
+            .bench
+            .update(|s, _, _| s.pages.borrow_mut().pictures.insert(id, picture))?;
+    }
+    Ok(())
+}
+
+/// Comes back to a workspace, looks at all of it and goes into one subject.
+pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    seen_pages(shots)?;
+    shots.take("01-today")?;
+    shots.bench.update(|s, _, cx| {
+        s.quiet(cx);
+        s.show_all(cx);
+    })?;
+    shots.rest()?;
+    shots.take("02-today-all")?;
+    for (name, step) in [
+        ("Pottery", "03-film"),
+        ("Flat", "04-flat"),
+        ("Dad", "05-few"),
+        ("Lamp", "06-one"),
+    ] {
+        workspace(shots, name, step)?;
+    }
+    shots.bench.update(|s, w, cx| s.create_workspace(w, cx))?;
+    shots.rest()?;
+    shots.take("07-new")
+}
+
+/// The way out to all of it, and the way into one subject.
+pub(super) fn far(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, w, cx| {
+        let rows = &s.store.state.places.active;
+        let found = rows
+            .iter()
+            .rev()
+            .find(|row| row.title().starts_with("Flat"));
+        if let Some(id) = found.map(|row| row.id) {
+            s.enter_workspace(id, w, cx);
+        }
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        s.quiet(cx);
+        s.show_all(cx);
+    })?;
+    shots.film("out", 12)?;
+    shots.take("out-rests")?;
+    shots.bench.update(|s, _, cx| {
+        let rows = &s.rows.laid.rows;
+        let to = rows.iter().rev().nth(3).map(|row| row.id);
+        s.leave_covers(to, cx);
+    })?;
+    shots.film("in", 12)?;
+    shots.take("in-rests")
+}
+
 /// Goes to the newest workspace whose name begins so, and shows all that lies
 /// there.
 fn workspace(shots: &mut Shots, name: &str, step: &str) -> anyhow::Result<()> {
@@ -40,10 +117,12 @@ fn workspace(shots: &mut Shots, name: &str, step: &str) -> anyhow::Result<()> {
         }
     })?;
     shots.rest()?;
+    seen_pages(shots)?;
     // Scenes have no service that reads an answer back, so it says so.
     shots.bench.update(|s, _, cx| s.quiet(cx))?;
     shots.take(step)?;
     shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    shots.rest()?;
     shots.take(&format!("{step}-all"))
 }
 
@@ -53,6 +132,7 @@ pub(super) fn screens(shots: &mut Shots) -> anyhow::Result<()> {
         downloads(shots)?;
     }
     shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    seen_pages(shots)?;
     shots.take("01-opens")?;
     shots.bench.update(|s, _, cx| {
         s.quiet(cx);
@@ -87,4 +167,166 @@ pub(super) fn screens(shots: &mut Shots) -> anyhow::Result<()> {
     shots.rest()?;
     shots.take("12-time-spent")?;
     Ok(())
+}
+
+/// The left side as it stands after some use: run with `ZEPHIUM_LIFE`.
+/// Agents that work: scenes have none that could.
+fn working(shots: &mut Shots) -> anyhow::Result<()> {
+    let steps = [
+        ("Reproduce the crash", "Exporting a three hour file"),
+        ("Check whether the desk lamp", "Reading the shop in Kraków"),
+        ("Watch the price", "Comparing 4 shops"),
+    ];
+    shots.bench.update(|s, _, cx| {
+        for task in &mut s.places.tasks.tasks {
+            let step = steps.iter().find(|(name, _)| task.title.starts_with(name));
+            if let Some((_, step)) = step {
+                task.state = crate::shell::places::TaskState::Running;
+                task.detail = (*step).into();
+            }
+        }
+        cx.notify();
+    })
+}
+
+pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
+    working(shots)?;
+    shots.take("01-today")?;
+    for (name, step) in [("Pottery", "02-film"), ("Flat", "03-flat")] {
+        shots.bench.update(|s, w, cx| {
+            let rows = &s.store.state.places.active;
+            let found = rows.iter().find(|row| row.title().starts_with(name));
+            if let Some(id) = found.map(|row| row.id) {
+                s.enter_workspace(id, w, cx);
+            }
+        })?;
+        shots.rest()?;
+        working(shots)?;
+        shots.take(step)?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.side.pretends = vec![(0, "news"), (2, "open"), (1, "open")];
+        s.side.tells = vec![
+            (
+                0,
+                "Ada Nowak: the proofs came back from the printer",
+                "10:12",
+            ),
+            (2, "zephium/zephium: review asked for by Tom", "09:40"),
+        ];
+        cx.notify();
+    })?;
+    shots.take("04-told")?;
+    shots.bench.update(|s, _, cx| {
+        s.side.top = true;
+        cx.notify();
+    })?;
+    shots.take("05-top")?;
+    shots.bench.update(|s, w, cx| {
+        s.side.top = false;
+        let past = s.store.state.places.days.get(1).map(|day| day.workspace);
+        if let Some(id) = past {
+            s.enter_workspace(id, w, cx);
+        }
+    })?;
+    shots.rest()?;
+    shots.take("06-past-day")?;
+    shots.bench.update(|s, _, cx| {
+        s.side.list.scroll_to_bottom();
+        cx.notify();
+    })?;
+    shots.take("07-end")?;
+    shots.bench.update(|s, _, cx| s.show_bell(cx))?;
+    shots.rest()?;
+    shots.take("08-bell")
+}
+
+/// Every tool in the card before anything is in it, on the first day or, with
+/// `ZEPHIUM_LIFE`, with what the person could keep.
+pub(super) fn empties(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| s.picture_browsers(cx))?;
+    shots.take("00-home")?;
+    for (step, panel) in [
+        ("01-tasks", Panel::Tasks),
+        ("02-notes", Panel::Notes),
+        ("03-time", Panel::Time),
+        ("04-bookmarks", Panel::Bookmarks),
+        ("05-history", Panel::History),
+        ("06-downloads", Panel::Downloads),
+        ("07-extensions", Panel::Extensions),
+    ] {
+        shots.bench.update(|s, _, cx| s.bring(panel, cx))?;
+        shots.rest()?;
+        shots.take(step)?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.turn_card_to(crate::shell::tools::Tool::Passwords, cx);
+    })?;
+    shots.rest()?;
+    shots.take("08-passwords")
+}
+
+/// What the hand meets on the left side: a look into a pinned place and into
+/// a subject, and a subject on its way into another workspace.
+pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
+    use gpui::{point, MouseButton, Pixels, PlatformInput, Point};
+    let hand = |shots: &mut Shots, event: PlatformInput| {
+        let window = shots.bench.window;
+        shots.bench.cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })
+    };
+    let moves = |to: Point<Pixels>, held: bool| {
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: to,
+            pressed_button: held.then_some(MouseButton::Left),
+            ..Default::default()
+        })
+    };
+    shots.bench.update(|s, w, cx| {
+        let rows = &s.store.state.places.active;
+        let found = rows.iter().find(|row| row.title().starts_with("Flat"));
+        if let Some(id) = found.map(|row| row.id) {
+            s.enter_workspace(id, w, cx);
+        }
+        s.side.tells = vec![(2, "zephium/zephium: review asked for by Tom", "09:40")];
+    })?;
+    shots.rest()?;
+    // Some of them were left alone for weeks.
+    shots.bench.update(|s, _, cx| {
+        let places = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).places);
+        let mut visits = (*places.visits).clone();
+        let old = ["Lamp", "Balcony", "Running", "A lighter"];
+        for row in &mut places.active {
+            if old.iter().any(|name| row.title().starts_with(name)) {
+                row.opened_ms = Some(0);
+                visits.remove(&row.id);
+            }
+        }
+        places.visits = visits.into();
+        cx.notify();
+    })?;
+    shots.rest()?;
+    let subject = point(197., 323.).map(Pixels::from);
+    let tile = point(230., 824.).map(Pixels::from);
+    for (step, at) in [("01-subject", subject), ("02-pin", tile)] {
+        hand(shots, moves(at, false))?;
+        shots.rest()?;
+        shots.take(step)?;
+    }
+    hand(shots, moves(subject, false))?;
+    hand(
+        shots,
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position: subject,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }),
+    )?;
+    for y in [340., 420., 540.] {
+        hand(shots, moves(point(190., y).map(Pixels::from), true))?;
+    }
+    shots.rest()?;
+    shots.take("03-carried")
 }

@@ -15,14 +15,15 @@ use super::near::card_number;
 use super::rows::Rows;
 use super::*;
 
-/// How large one is until somebody makes it larger or smaller, and at least.
-pub(in crate::shell) const SIDE: (f32, f32) = (640., 660.);
+/// How large one is until somebody makes it larger or smaller, as high as the
+/// pages beside it, and at least.
+pub(in crate::shell) const SIDE: (f32, f32) = (640., super::super::board::PAGE.high);
 pub(super) const LEAST: (f32, f32) = (376., 360.);
 /// Between one and the page it makes.
 pub(in crate::shell) const GAP: f32 = 32.;
 
 /// The room one takes, as its card says it where that was ever chosen.
-pub(super) fn room(card: Rect) -> Rect {
+pub(in crate::shell) fn room(card: Rect) -> Rect {
     match card.size.x >= LEAST.0 && card.size.y >= LEAST.1 {
         true => card,
         false => room_at(card.origin),

@@ -40,6 +40,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let c = &frame.canvas;
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
+    let past = |id: &WorkspaceId| frame.places.days.iter().any(|day| day.workspace == *id);
     let in_scope = match ask {
         Ask::Planner(rev, edit) => {
             *rev <= frame.revision
@@ -221,13 +222,15 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Enter(w) => {
             active(w)
+                || past(w)
                 || frame
                     .attention
                     .tasks
                     .values()
                     .any(|(_, ws)| ws.as_ref().is_some_and(|(id, _)| id == w))
         }
-        Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
+        Ask::Peek(w) => active(w) || past(w),
+        Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
         Ask::RestoreWorkspace(w) => frame.places.removed_workspace == Some(*w),
         Ask::OrderSpace(id, to) => *id == frame.places.space && *to < frame.places.spaces.len(),
         Ask::RemoveSpace(id) => {

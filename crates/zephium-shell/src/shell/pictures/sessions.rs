@@ -478,118 +478,39 @@ pub(super) fn look(shots: &mut Shots, camera: Camera) -> anyhow::Result<()> {
     })
 }
 
-/// Puts a card on the canvas and says which it is.
-pub(super) fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
-    use std::cell::Cell;
-    let made: Rc<Cell<Option<CardId>>> = Rc::default();
-    let note = made.clone();
-    shots.bench.update(|s, _, _| {
-        s.then(
-            Ask::Edit(Intent::Open {
-                content,
-                origin: Origin::Field,
-            }),
-            move |_, done, _, _| note.set(done.and_then(|d| d.card)),
-        );
-    })?;
-    let asked = made.clone();
-    shots.bench.settle(|_| true, |_| asked.get().is_some())?;
-    let card = made.get().ok_or_else(|| anyhow::anyhow!("no card"))?;
-    shots.bench.update(|s, _, _| {
-        s.touch(card);
-        s.enqueue(Ask::Place(vec![(card, at)]));
-    })?;
-    shots.bench.settle(
-        |_| true,
-        |s| {
-            s.store
-                .state
-                .canvas
-                .row(card)
-                .is_some_and(|c| c.bounds == at)
-        },
-    )?;
-    Ok(card)
-}
-
-/// A session card as the host makes it, without an agent behind it.
-pub(super) fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<CardId> {
-    session_on(shots, title, &[], x, y)
-}
-
-pub(super) fn session_on(
-    shots: &mut Shots,
-    title: &str,
-    given: &[CardId],
-    x: i32,
-    y: i32,
-) -> anyhow::Result<CardId> {
-    use zephium_core::product::{CardKind, Owner};
-    let product = shots.bench.product.clone();
-    let product = product.ok_or_else(|| anyhow::anyhow!("no product"))?;
-    let (scope, before) = shots.bench.read(|s| {
-        (
-            s.store.scope().0,
-            s.run_cards().keys().copied().collect::<Vec<_>>(),
-        )
-    });
-    let title = title.to_owned();
-    tokio::runtime::Handle::current().block_on(async {
-        let revision = product.snapshot(scope).await.map_err(told)?.revision;
-        let start = zephium_host::product::CanvasEdit::Intent(Intent::StartRun {
-            owner: Owner::Agent,
-            title: title.clone(),
-            cards: given.to_vec(),
-        });
-        let op = product.edit(scope, revision, start).await.map_err(told)?;
-        let run = op.changes.iter().find_map(|c| match c {
-            zephium_core::product::Change::Task(id) => Some(*id),
-            _ => None,
-        });
-        let run = run.ok_or_else(|| anyhow::anyhow!("no run"))?;
-        let open = zephium_host::product::CanvasEdit::Intent(Intent::Open {
-            content: Open::Reference {
-                title,
-                kind: CardKind::AgentSession(run),
-            },
-            origin: Origin::Field,
-        });
-        product.edit(scope, op.revision, open).await.map_err(told)
-    })?;
-    let new = |s: &Shell| s.run_cards().keys().find(|c| !before.contains(c)).copied();
-    shots.bench.settle(|_| true, |s| new(s).is_some())?;
-    let card = shots
+/// From where all of these are read, with as much of the window as they need.
+pub(super) fn frame(shots: &mut Shots, cards: &[CardId], most: f32) -> anyhow::Result<()> {
+    shots
         .bench
-        .read(new)
-        .ok_or_else(|| anyhow::anyhow!("no card"))?;
-    shots.bench.update(|s, _, _| {
-        if let Some(mut bounds) = s.run_cards().get(&card).map(|c| c.bounds) {
-            (bounds.x, bounds.y) = (x, y);
-            s.enqueue(Ask::Place(vec![(card, bounds)]));
-        }
+        .settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+    let camera = shots.bench.update(|s, _, cx| {
+        let layer = s.session_layer.read(cx);
+        let at = |card: &CardId| {
+            let page = || s.card(*card).map(|c| c.bounds.rect());
+            layer.bounds(*card).or_else(page)
+        };
+        let all = cards.iter().filter_map(at).reduce(Rect::union)?;
+        let area = s.area();
+        let wide = area.free.size.x / (all.size.x + 64.);
+        let zoom = wide.min(area.free.size.y / (all.size.y + 48.)).min(most);
+        let off = area.free.center() - area.view.center();
+        let center = Point::new(all.center().x - off.x / zoom, all.center().y - off.y / zoom);
+        Some(Camera::new(center, zoom))
     })?;
-    shots.bench.settle(
-        |_| true,
-        |s| {
-            s.run_cards()
-                .get(&card)
-                .is_some_and(|c| (c.bounds.x, c.bounds.y) == (x, y))
-        },
-    )?;
+    look(
+        shots,
+        camera.ok_or_else(|| anyhow::anyhow!("nothing there"))?,
+    )
+}
+
+pub(super) fn put(shots: &mut Shots, content: Open, from: Origin) -> anyhow::Result<CardId> {
+    let card = shots.bench.opens(content, from)?;
+    shots.bench.update(|s, _, _| s.touch(card))?;
     Ok(card)
 }
 
 pub(super) fn told(e: impl std::fmt::Debug) -> anyhow::Error {
     anyhow::anyhow!("{e:?}")
-}
-
-pub(super) fn rect(x: i32, y: i32, width: u16, height: u16) -> Bounds {
-    Bounds {
-        x,
-        y,
-        width,
-        height,
-    }
 }
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
@@ -611,15 +532,18 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         url: url.into(),
         title: title.into(),
     };
-    let served = put(
-        shots,
-        page("http://localhost:3000/booking", "Seats for the opening"),
-        rect(672, 0, 600, 440),
-    )?;
     let poster = put(
         shots,
         page("https://www.nasa.gov/moon", "The moon tonight"),
-        rect(2064, 0, 420, 330),
+        Origin::Field,
+    )?;
+    let a = shots
+        .bench
+        .works("Booking page for the opening", &[], None)?;
+    let served = put(
+        shots,
+        page("http://localhost:3000/booking", "Seats for the opening"),
+        Origin::Agent(a),
     )?;
     shots.bench.update(|s, _, _| {
         s.new_note(
@@ -628,22 +552,6 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         );
     })?;
     shots.bench.settle(|_| true, |s| s.cards().len() == 3)?;
-    let note = shots.bench.read(|s| {
-        let ids = s.cards().iter().map(|c| c.id);
-        ids.rev().find(|id| *id != served && *id != poster)
-    });
-    if let Some(note) = note {
-        shots
-            .bench
-            .update(|s, _, _| s.enqueue(Ask::Place(vec![(note, rect(2064, 380, 300, 220))])))?;
-        shots.bench.settle(
-            |_| true,
-            |s| {
-                s.card(note)
-                    .is_some_and(|c| c.bounds == rect(2064, 380, 300, 220))
-            },
-        )?;
-    }
     let dir = PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
     shots.bench.update(|s, _, cx| {
         for (card, name) in [(served, "booking"), (poster, "moon")] {
@@ -661,11 +569,18 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
             },
         ];
     })?;
-    let a = session(shots, "Booking page for the opening", 0, 0)?;
-    let b = session(shots, "Move the guest list to the new database", 0, 740)?;
-    let c = session(shots, "Photos that load sideways", 704, 740)?;
-    let d = session(shots, "The mail after a booking", 1360, 0)?;
-    let e = session(shots, "Second look at the booking page", 1408, 740)?;
+    let b = shots
+        .bench
+        .works("Move the guest list to the new database", &[], Some(a))?;
+    let c = shots
+        .bench
+        .works("Photos that load sideways", &[], Some(a))?;
+    let d = shots
+        .bench
+        .works("The mail after a booking", &[poster], None)?;
+    let e = shots
+        .bench
+        .works("Second look at the booking page", &[a], None)?;
     let mut works = vec![booking(a), guests(b), photos(c), mail(d), review(e)];
     works[0].work.page = Some(served);
     works[0].work.serves = Some(3000);
@@ -682,7 +597,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.tell_sessions(cx);
         s.quiet(cx);
     })?;
-    look(shots, Camera::new(Point::new(1240., 690.), 0.42))?;
+    frame(shots, &[a, served, b, c, d, e, poster], 1.)?;
     shots.take("a-five")?;
     // Without an engine behind them, pages show the picture they left.
     shots.bench.update(|s, _, _| {
@@ -690,23 +605,22 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         board.loading.extend([served, poster]);
         board.reveals.clear();
     })?;
-    let pair = Camera::new(Point::new(636., 330.), 0.86);
-    look(shots, pair)?;
+    frame(shots, &[a, served], 1.)?;
     shots.take("b0-near")?;
     shots
         .bench
         .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots.take("b1-near")?;
-    for (card, at, name) in [
-        (d, (1680., 330.), "d-asks"),
-        (b, (320., 1070.), "d-done"),
-        (c, (1024., 1070.), "d-changed"),
-        (e, (1728., 1070.), "d-helpers"),
+    for (card, name) in [
+        (d, "d-asks"),
+        (b, "d-done"),
+        (c, "d-changed"),
+        (e, "d-helpers"),
     ] {
         shots
             .bench
             .update(|s, w, cx| s.choose_session(Some(card), w, cx))?;
-        look(shots, Camera::new(Point::new(at.0, at.1), 1.))?;
+        frame(shots, &[card], 1.)?;
         shots.take(name)?;
     }
     shots
@@ -725,7 +639,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.close_whole(w, cx);
         s.set_field("/re".into(), w, cx);
     })?;
-    look(shots, pair)?;
+    frame(shots, &[a, served], 1.)?;
     shots.take("f-commands")?;
     shots.bench.update(|s, w, cx| {
         s.set_field("".into(), w, cx);
@@ -735,7 +649,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
             cx,
         );
     })?;
-    look(shots, Camera::new(Point::new(1024., 1070.), 1.))?;
+    frame(shots, &[c], 1.)?;
     shots.take("f-another-way")?;
     shots.bench.update(|s, w, cx| {
         s.close_whole(w, cx);

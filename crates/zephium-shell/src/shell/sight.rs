@@ -14,7 +14,7 @@ use super::board::{FOLLOWED, READABLE};
 use super::rest::Asked;
 use super::{camera, canvas_id, join, Place, Shell};
 use crate::media;
-use crate::model::{self as m, CanvasBounds as _, CardId};
+use crate::model::{CanvasBounds as _, CardId};
 
 /// The nearest the view goes along with a run.
 const CALM: f32 = 0.8;
@@ -121,7 +121,7 @@ impl Shell {
     /// from one side to the other.
     pub(super) fn seen_across(&self, cx: &gpui::App) -> (Camera, Vec<Rect>) {
         let (now, area) = (self.canvas.read(cx).heading(), self.area());
-        let mut all = self.lies(cx);
+        let mut all = self.lies();
         // What came before it may be out of sight.
         all.extend(self.answer_bounds(cx));
         all.retain(|world| camera::sees_across(now, *world, area));
@@ -421,6 +421,43 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows something that was just opened beside what it was opened from:
+    /// both where they can be read, and else all of the new one with as much
+    /// of the other as there is room for.
+    pub(super) fn show_opened(&mut self, card: CardId, cx: &mut Context<Self>) {
+        const READS: f32 = 0.8;
+        self.canvas.update(cx, |canvas, _| canvas.touch());
+        if self.place != Place::Canvas {
+            return;
+        }
+        let Some(own) = self.card(card).map(|c| c.bounds.rect()) else {
+            return;
+        };
+        let from = self.found_by(self.card(card).expect("it is there"));
+        let from = from.and_then(|(search, _)| self.search_of(search, cx));
+        let from = from.and_then(|layer| layer.read(cx).bounds());
+        let area = self.area();
+        let air = Point::new(AIR, AIR);
+        let both = from.map_or(own, |from| {
+            // They stand level, and what is at the top is what counts.
+            let left = from.origin.x.min(own.origin.x);
+            Rect::new(left, own.origin.y, own.end().x - left, own.size.y)
+        });
+        let whole = camera::fit(both.expand(air), area, 0.05, 1.);
+        let to = if whole.zoom() >= READS {
+            whole
+        } else {
+            let near = camera::fit(own.expand(air), area, 0.5, 1.);
+            // It ends where the free part does, and what came before it is
+            // seen at its left.
+            let end = near.project(own, area.view).end().x;
+            let off = end + AIR - area.free.end().x;
+            Camera::new(near.center + Point::new(off / near.zoom(), 0.), near.zoom())
+        };
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
     /// Glides the view to show `world`, a part of the canvas.
     pub fn look_at(&mut self, world: Rect, cx: &mut Context<Self>) {
         let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), 0.25, 1.);
@@ -448,77 +485,23 @@ impl Shell {
         self.canvas.update(cx, |canvas, _| canvas.untouch());
     }
 
-    /// Shows every card, or the start of an empty canvas.
-    pub(super) fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
-        // Where the person has not been yet, a run may lead.
-        self.lead_view(cx);
-        let c = self.store.state.canvas.workspace.camera;
-        let covered =
-            self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
-        let saved = (covered || c != m::Camera::default()).then(|| {
-            Camera::new(
-                Point::new(c.x as f32, c.y as f32),
-                c.zoom_milli as f32 / 1000.,
-            )
-        });
-        // The day is shown from its first line, wherever the last one was left.
-        let day = self
-            .day_view()
-            .filter(|_| self.cards().is_empty() && !covered);
-        let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
-        self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
-        self.unsure = true;
-    }
-
     /// Where everything lies that the canvas shows.
-    fn lies(&self, cx: &gpui::App) -> Vec<Rect> {
-        let search = self.search.read(cx);
-        (self.cards().iter())
-            .filter(|c| self.laid(c))
-            .map(|c| self.surroundings(c.id).map_or(c.bounds.rect(), |s| s.1))
-            .chain(self.answer_layer.read(cx).span(cx))
-            .chain(self.connected.workflow.rect)
-            .chain(search.bounds())
-            .chain(search.open_bounds())
-            .chain(self.day_rect())
-            .collect()
+    pub(super) fn lies(&self) -> Vec<Rect> {
+        let rows = self.rows.laid.rows.iter().map(|row| row.rect);
+        rows.chain(self.day_rect()).collect()
     }
 
-    /// Goes to what is nearest once where the view was left turns out to be
-    /// empty. Answers come after the cards, so it waits for them. One that goes
-    /// on from another is put elsewhere after a restart, and is what they saw.
-    pub(super) fn find_sight(&mut self, cx: &mut Context<Self>) {
-        if !self.unsure || self.place != Place::Canvas {
-            return;
-        }
-        if self.canvas.read(cx).touched() {
-            self.unsure = false;
-            return;
-        }
-        if self.looks_for_answer() {
-            return;
-        }
-        self.unsure = false;
-        let all = self.lies(cx);
-        let now = self.canvas.read(cx).camera();
-        let Some(to) = camera::found(now, &all, self.area()) else {
-            return;
-        };
-        if self.answer_bounds(cx).is_some() {
-            return self.come_to(Asked::Answer, Some(Duration::ZERO), cx);
-        }
-        self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+    /// All of it.
+    pub(super) fn all_of_it(&self) -> Option<Rect> {
+        self.rows.laid.all().or_else(|| self.day_rect())
     }
 
     /// A workspace comes in from where it stands in the list, seen from the
     /// one before: a lower one from below.
     pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
-        let map = self
-            .search
-            .read(cx)
-            .unseen()
-            .then(|| self.stands(Asked::Search, cx))
-            .flatten();
+        let chosen = std::mem::take(&mut self.coming.chosen);
+        let comes = !chosen && self.search.read(cx).unseen();
+        let map = comes.then(|| self.stands(Asked::Search, cx)).flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
             if let Some(to) = map {
                 self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
@@ -551,14 +534,7 @@ impl Shell {
     /// Everything at once if it fits above `min`, else the latest group.
     pub(super) fn overview(&self, min: f32) -> Camera {
         let area = self.area();
-        let all = self
-            .cards()
-            .iter()
-            .filter(|c| self.laid(c))
-            .map(|c| c.bounds.rect())
-            .chain(self.day_rect())
-            .reduce(crate::model::union);
-        let Some(all) = all else {
+        let Some(all) = self.all_of_it() else {
             return camera::fit(Rect::new(-1., -1., 2., 2.), area, 1., 1.);
         };
         let whole = camera::fit(all, area, 0.05, 1.);
@@ -570,41 +546,6 @@ impl Shell {
         match latest.and_then(|c| self.surroundings(c.id)) {
             Some((_, near)) => camera::fit(near, area, min, 1.),
             None => whole,
-        }
-    }
-
-    /// Cmd+0: the whole canvas.
-    pub(super) fn show_all(&mut self, cx: &mut Context<Self>) {
-        self.canvas.update(cx, |canvas, _| canvas.touch());
-        if self.place != Place::Canvas {
-            return;
-        }
-        if self.only_day(cx)
-            && let Some(to) = self.day_view()
-        {
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-            return;
-        }
-        let extras = self
-            .answer_layer
-            .read(cx)
-            .span(cx)
-            .into_iter()
-            .chain(self.connected.workflow.rect)
-            .chain(self.search.read(cx).bounds())
-            .chain(self.search.read(cx).open_bounds())
-            .chain(self.day_rect())
-            .reduce(join);
-        if let Some(rect) = extras {
-            let all = self
-                .cards()
-                .iter()
-                .fold(rect, |all, c| join(all, c.bounds.rect()));
-            let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-        } else {
-            let c = self.overview(0.05);
-            self.canvas.update(cx, |canvas, cx| canvas.glide(c, cx));
         }
     }
 
@@ -629,14 +570,9 @@ impl Shell {
 
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
-        // A search is shown by its map, never by a card of its own.
+        // A search is read from its first line.
         if self.store.subject(id).is_some() {
-            if self.search.read(cx).card() == Some(id) {
-                self.show_search(cx);
-            } else {
-                self.search.update(cx, |l, cx| l.reopen_card(id, cx));
-            }
-            return;
+            return self.go_to_search(id, cx);
         }
         let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
@@ -684,11 +620,7 @@ impl Shell {
         let gone = self.remove_after.filter(|id| *id == open);
         let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
         let laid = cards().filter(|card| self.laid(card));
-        let mut there = (laid.map(|card| card.bounds.rect()))
-            .chain(self.answer_layer.read(cx).span(cx))
-            .chain(self.connected.workflow.rect)
-            .chain(self.search.read(cx).taken())
-            .chain(self.day_rect());
+        let mut there = laid.map(|card| card.bounds.rect()).chain(self.day_rect());
         if there.any(|world| camera::sees(home, world, area)) {
             return None;
         }

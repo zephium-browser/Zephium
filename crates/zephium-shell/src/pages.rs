@@ -949,11 +949,18 @@ impl Surfaces {
             }
             self.frame.insert(id);
             let page = picture_div(live, self.pictures.get(&id));
-            // Give the picture the same blocking hitbox as a Windows page.
+            // It takes the pointer and the keyboard as a page of the system
+            // does: only once the window has let the press go.
             #[cfg(test)]
             let page = {
                 use gpui::InteractiveElement as _;
-                page.occlude().track_focus(&self.stand_ins[&id].0)
+                let keys = self.stand_ins[&id].0.clone();
+                let takes = div().absolute().inset_0().occlude();
+                page.track_focus(&keys).child(
+                    takes.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        keys.focus(window, cx)
+                    }),
+                )
             };
             return Some(page.into_any_element());
         };

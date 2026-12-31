@@ -33,7 +33,7 @@ impl Shell {
                 .tooltip(move |_, cx| zephium_ui::parts::Tooltip::new(name.clone()).view(cx))
                 .on_click(cx.listener(move |this, _, w, cx| this.space_at(i, w, cx)))
                 .drag_over::<Carry>(move |style, d, _, _| {
-                    if !here && matches!(d, Carry::Row { .. }) {
+                    if !here && matches!(d, Carry::Row { .. } | Carry::Subject(_)) {
                         style.bg(over)
                     } else {
                         style
@@ -81,10 +81,10 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cards = if let Carry::Row { id, .. } = from {
-            vec![id.into()]
-        } else {
-            Vec::new()
+        let cards = match from {
+            Carry::Row { id, .. } => self.with_inside(id.into()),
+            Carry::Subject(id) => self.cards_of(id.into()),
+            _ => Vec::new(),
         };
         self.drop_cards(from, to, cards, w, cx)
     }
@@ -114,10 +114,17 @@ impl Shell {
                     cx,
                 )
             }
-            (Carry::Workspace(id), Target::Workspace(_, to)) => Ask::Reorder {
-                workspace: id.into(),
-                to,
-            },
+            (Carry::Workspace(id), Target::Workspace(before, _)) => {
+                // By the whole order: some of them may have stepped back.
+                let mut all = self.store.state.places.active.iter();
+                let Some(to) = all.position(|row| row.id == before.into()) else {
+                    return;
+                };
+                Ask::Reorder {
+                    workspace: id.into(),
+                    to,
+                }
+            }
             (Carry::App(id), Target::Tile(to)) => Ask::App(AppAction::Reorder(id.into(), to)),
             (Carry::App(id), Target::Workspace(dest, _)) => {
                 Ask::App(AppAction::Keep(id.into(), dest.into(), None))
@@ -132,28 +139,41 @@ impl Shell {
                 });
                 return;
             }
-            (Carry::Row { .. }, Target::After(other)) => {
+            (Carry::Row { .. } | Carry::Subject(_), Target::Behind(other)) => {
+                let Some(last) = self.cards_of(other.into()).pop() else {
+                    return;
+                };
+                if cards.contains(&last) {
+                    return;
+                }
+                Ask::ReorderRows(cards, Some(last))
+            }
+            (Carry::Row { .. } | Carry::Subject(_), Target::After(other)) => {
                 if cards.contains(&other.into()) {
                     return;
                 }
                 Ask::ReorderRows(cards, Some(other.into()))
             }
-            (Carry::Row { .. }, Target::Workspace(other, _))
+            (Carry::Row { .. } | Carry::Subject(_), Target::Workspace(other, _))
                 if self.workspace() == Some(other.into()) =>
             {
                 Ask::ReorderRows(cards, None)
             }
-            (Carry::Row { .. }, Target::Workspace(dest, _)) => Ask::Edit(Intent::Move {
-                cards,
-                to: Destination::Existing(dest.into()),
-            }),
-            (Carry::Row { .. }, Target::Space(space)) => Ask::Edit(Intent::Move {
-                cards,
-                to: Destination::New {
-                    space: space.into(),
-                    name: String::new(),
-                },
-            }),
+            (Carry::Row { .. } | Carry::Subject(_), Target::Workspace(dest, _)) => {
+                Ask::Edit(Intent::Move {
+                    cards,
+                    to: Destination::Existing(dest.into()),
+                })
+            }
+            (Carry::Row { .. } | Carry::Subject(_), Target::Space(space)) => {
+                Ask::Edit(Intent::Move {
+                    cards,
+                    to: Destination::New {
+                        space: space.into(),
+                        name: String::new(),
+                    },
+                })
+            }
             _ => return,
         };
         self.enqueue(ask);

@@ -58,13 +58,13 @@ impl Shell {
         ids.truncate(many);
         self.field.glances.set(many);
         let board = self.board.borrow();
-        let search = self.search.read(cx);
         let places = ids
             .iter()
             .filter_map(|id| {
                 let Some(face) = board.faces.get(id) else {
                     // A search lies here without being a card.
-                    let (name, picture) = search.at_a_glance(*id)?;
+                    let layer = self.search_of(*id, cx)?;
+                    let (name, picture) = layer.read(cx).at_a_glance()?;
                     let sign = |side, ink| {
                         let sign = Glyph::new(Sign::Search).size(side).color(ink);
                         sign.into_any_element()
@@ -206,7 +206,8 @@ impl Shell {
         };
         let board = self.board.borrow();
         let Some(face) = board.faces.get(&id) else {
-            let name = self.search.read(cx).at_a_glance(id);
+            let layer = self.search_of(id, cx);
+            let name = layer.and_then(|layer| layer.read(cx).at_a_glance());
             let name = name.map_or("A search".into(), |(name, _)| name);
             return (name, sign(Sign::Search));
         };

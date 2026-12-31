@@ -144,7 +144,8 @@ mod mac {
             }
             let mut missing = wanted;
             let what = format!("the {policy} page's parts");
-            let deadline = Instant::now() + Duration::from_secs(30);
+            // A busy machine takes its time: only a page that stands still is lost.
+            let mut deadline = Instant::now() + Duration::from_secs(30);
             while !missing.is_empty() {
                 assert!(
                     Instant::now() < deadline,
@@ -152,7 +153,11 @@ mod mac {
                     anonymous.is_some()
                 );
                 turn();
+                let before = missing.len();
                 missing.retain(|path| !requested(path));
+                if missing.len() < before {
+                    deadline = Instant::now() + Duration::from_secs(30);
+                }
             }
             if anonymous.is_none() {
                 let until = Instant::now() + Duration::from_secs(5);

@@ -636,7 +636,7 @@ impl Worker<'_> {
         if self.records.sessions.len() >= 256 {
             self.forget_oldest_visit(scope);
         }
-        let session = self.open_session(scope, title, vec![], provider(&label), None)?;
+        let session = self.open_session(scope, title, vec![], provider(&label), None, None)?;
         self.settle_down(&session, &[])?;
         Ok(session)
     }
@@ -794,7 +794,7 @@ impl Worker<'_> {
 }
 
 /// How large a piece of work is on the canvas.
-const WORK: (u16, u16) = (640, 660);
+const WORK: (u16, u16) = (640, 760);
 const APART: i32 = 96;
 
 pub(super) fn overlap(a: &Bounds, b: &Bounds) -> bool {

@@ -79,7 +79,9 @@ impl<H: Capture> Check<'_, H> {
             .await;
         record(&format!("search {n} picture carried out"), kept);
         let covers = self.update(|s, _, cx| {
-            let taken = s.search.read(cx).taken();
+            let layers = s.searches.iter();
+            let taken = layers.filter_map(|s| s.layer.read(cx).bounds());
+            let taken: Vec<_> = taken.collect();
             let cards: Vec<CardId> = s.kept().map(|(_, id)| id).collect();
             let cards = cards.iter().filter_map(|id| s.card(*id));
             let mut places = cards.map(|c| c.bounds.rect());
@@ -188,9 +190,9 @@ impl<H: Capture> Check<'_, H> {
             self.pause(160).await;
             self.key("enter")?;
             let opened = self
-                .until(15, |s, cx| {
-                    let seated = s.search.read(cx).seated();
-                    seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+                .until(15, |s, _| {
+                    let page = s.board.borrow().in_use;
+                    page.is_some_and(|id| s.pages.borrow().presented(id))
                 })
                 .await;
             record(&format!("search {n} page beside"), opened);

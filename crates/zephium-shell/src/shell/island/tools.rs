@@ -143,7 +143,10 @@ impl Shell {
 
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn nearness(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let percent = self.projection.percent.clone();
+        let (percent, whole) = (
+            self.projection.percent.clone(),
+            self.whole.read(cx).open.clone(),
+        );
         let shell = cx.weak_entity();
         let item =
             |id: &'static str, name: &'static str, act: fn(&mut Shell, &mut Context<Shell>)| {
@@ -167,7 +170,14 @@ impl Shell {
         ]);
         Opens::new(
             "zoom-opens",
-            move |open, key| ZoomTrigger(Zoom { percent, open, key }),
+            move |open, key| {
+                ZoomTrigger(Zoom {
+                    percent,
+                    whole,
+                    open,
+                    key,
+                })
+            },
             Body::Menu(menu),
         )
         .anchor(Anchor::BottomRight)
@@ -187,6 +197,7 @@ impl gpui::RenderOnce for ZoomTrigger {
         let kept = window.use_keyed_state("zoom-kept", cx, |_, cx| {
             cx.new(|_| Zoom {
                 percent: now.percent.clone(),
+                whole: now.whole.clone(),
                 open: now.open,
                 key: now.key.clone(),
             })
@@ -210,6 +221,7 @@ impl gpui::RenderOnce for ZoomTrigger {
 
 struct Zoom {
     percent: gpui::Entity<u16>,
+    whole: gpui::Entity<bool>,
     open: bool,
     key: zephium_ui::parts::Handler,
 }
@@ -217,6 +229,10 @@ struct Zoom {
 impl gpui::Render for Zoom {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key.clone();
+        let near = match *self.whole.read(cx) {
+            true => "All".to_owned(),
+            false => format!("{}%", self.percent.read(cx)),
+        };
         div()
             .size_full()
             .flex()
@@ -224,7 +240,7 @@ impl gpui::Render for Zoom {
             .justify_end()
             .pr(space::s2())
             .child(
-                MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
+                MenuButton::new("zoom", near)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
                     .help("Zoom")
