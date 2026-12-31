@@ -246,11 +246,7 @@
     const url = knownUrl(change.url || tab?.pendingUrl || tab?.url);
     if (!candidates || !url || tab?.id !== id) return;
     awaitingUrl.delete(id);
-    const request = candidates.find(r => !r.settled && !r.tab && r.url === url);
-    if (request) {
-      request.tab = tab;
-      request.finish(true);
-    }
+    offerTab(candidates, tab, url, true);
   };
   const onCreated = async tab => {
     if (!Number.isInteger(tab?.id)) return;
@@ -268,13 +264,17 @@
         tab = current;
       } catch { return; }
     }
-    const request = candidates.find(request => !request.settled && !request.tab &&
-      knownUrl(request.url) === url);
-    if (request) {
-      request.tab = tab;
-      request.finish();
-    }
+    offerTab(candidates, tab, url, false);
   };
+  function offerTab(candidates, tab, url, confirmed) {
+    if (pending.some(r => r.events.has(tab.id))) return;
+    const matches = candidates.filter(r => !r.settled && !r.tab && !r.claimed.has(tab.id) && knownUrl(r.url) === url);
+    const request = matches.find(r => !r.events.size) || matches[0];
+    if (!request) return;
+    request.events.set(tab.id, {tab, confirmed});
+    if (request.nativeDone) request.acceptEvent();
+    else request.grace ??= setTimeout(request.acceptEvent, 150);
+  }
   function deliver(promise, callback) {
     if (typeof callback !== 'function') return promise;
     promise.then(callback, error => {
@@ -298,10 +298,28 @@
     }
     const promise = new Promise((resolve, reject) => {
       const request = {url: normalize(properties?.url), tab: null, nativeDone: false, finish: null, settled: false, remove: null, reject: null};
+      // WebView2 sometimes omits the callback. Give an explicit native ID
+      // priority before using a single unclaimed event as a fallback.
+      request.events = new Map();
+      request.claimed = new Set();
+      request.acceptEvent = () => {
+        clearTimeout(request.grace);
+        request.grace = null;
+        if (request.settled || !request.events.size) return;
+        if (request.events.size > 1) {
+          remove();
+          reject(new Error('Native tab creation is ambiguous'));
+          return;
+        }
+        const {tab, confirmed} = request.events.values().next().value;
+        request.tab = tab;
+        request.finish(confirmed);
+      };
       const remove = () => {
         if (request.settled) return;
         request.settled = true;
         clearTimeout(timer);
+        clearTimeout(request.grace);
         const index = pending.indexOf(request);
         if (index !== -1) pending.splice(index, 1);
         for (const [id, candidates] of awaitingUrl) {
@@ -356,11 +374,16 @@
           if (error) { remove(); reject(new Error(error.message)); return; }
           request.nativeDone = true;
           if (Number.isInteger(tab?.id)) {
+            for (const other of pending) {
+              other.claimed.add(tab.id);
+              other.events.delete(tab.id);
+            }
             awaitingUrl.delete(tab.id);
             request.tab = tab;
             remember(tab.id);
           }
-          request.finish();
+          if (request.tab) request.finish();
+          else request.acceptEvent();
         }]);
       } catch (error) { remove(); reject(error); }
     });

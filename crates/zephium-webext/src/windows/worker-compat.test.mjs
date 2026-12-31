@@ -43,7 +43,11 @@ function fixture(sendMessage, withoutGroups = false, debuggerApi) {
     action: {onClicked: event(), isEnabled: async () => true, getPopup: async () => ''}
   };
   if (withoutGroups) delete chrome.tabGroups;
-  const context = vm.createContext({chrome, URL, setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)});
+  const context = vm.createContext({chrome, URL, setTimeout: (fn, ms) => {
+    if (ms === 150) return setTimeout(fn, ms);
+    timers.add(fn);
+    return fn;
+  }, clearTimeout: fn => { if (!timers.delete(fn)) clearTimeout(fn); }});
   vm.runInContext(source, context);
   return {chrome, calls, timers, context};
 }
@@ -528,6 +532,38 @@ test('a native reply retires its blank tab before a concurrent URL update', asyn
   calls[0].callback({id: 77, url});
   chrome.tabs.onUpdated.emit(77, {url}, {id: 77, url});
   calls[1].callback({id: 88, url});
+  assert.equal((await first).id, 77);
+  assert.equal((await second).id, 88);
+});
+
+test('a native tab id takes priority over a same-URL creation event', async () => {
+  const {chrome, calls} = fixture();
+  const url = 'https://example.com/';
+  const result = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 90, url});
+  await new Promise(resolve => setImmediate(resolve));
+  calls[0].callback({id: 77, url});
+  assert.equal((await result).id, 77);
+});
+
+test('multiple same-URL events without a native reply are ambiguous', async () => {
+  const {chrome} = fixture();
+  const url = 'https://example.com/';
+  const result = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 90, url});
+  chrome.tabs.onCreated.emit({id: 77, url});
+  await assert.rejects(result, /ambiguous/);
+});
+
+test('a delayed creation event cannot reuse an already claimed native id', async () => {
+  const {chrome, calls} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  calls[0].callback({id: 77, url});
+  calls[1].callback();
+  chrome.tabs.onCreated.emit({id: 77, url});
+  chrome.tabs.onCreated.emit({id: 88, url});
   assert.equal((await first).id, 77);
   assert.equal((await second).id, 88);
 });
