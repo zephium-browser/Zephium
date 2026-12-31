@@ -713,9 +713,9 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
                 buckets: (0..24).map(bucket).collect(),
                 sites: vec![
                     site("github.com", [2, 5, 6, 3, 0, 4, 5, 2, 3, 0, 0]),
-                    site("youtube.com", [0, 0, 1, 0, 8, 1, 0, 0, 3, 7, 9]),
                     site("mail.google.com", [6, 2, 0, 1, 0, 2, 1, 4, 1, 0, 0]),
                     site("wikipedia.org", [0, 1, 1, 4, 0, 1, 2, 1, 1, 0, 0]),
+                    site("youtube.com", [0, 0, 1, 0, 8, 1, 0, 0, 3, 7, 9]),
                 ],
                 ..Default::default()
             },
@@ -1058,6 +1058,78 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("03-watching")
 }
 
+/// What agents did, with something of every kind they leave.
+pub(super) fn work(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::shell::places::{Outcome, TaskRow, TaskState as At, TasksView};
+    use zephium_core::product::{Came, Changed};
+    page(shots)?;
+    let cells = |rows: &[&str]| -> Vec<String> { rows.iter().map(|c| (*c).to_owned()).collect() };
+    let table = Came::table(
+        cells(&["", "Forty copies", "Ready in"]),
+        vec![
+            cells(&["Atelier Nord", "148 €", "4 days"]),
+            cells(&["Print Harbour", "162 €", "2 days"]),
+            cells(&["Folio & Son", "171 €", "6 days"]),
+            cells(&["Oficina do Papel", "195 €", "9 days"]),
+        ],
+    );
+    let file = |(name, added, removed): (&str, u32, u32)| Changed {
+        name: name.to_owned(),
+        added,
+        removed,
+    };
+    let many = [
+        ("catalogue.css", 84, 31),
+        ("plates.html", 46, 2),
+        ("index.html", 12, 9),
+        ("notes.md", 5, 0),
+        ("print.css", 3, 3),
+    ];
+    let files = Came::files(many.map(file));
+    shots.bench.update(|s, w, cx| {
+        let ended = |title: &str, said: &str, when: &str, came| TaskRow {
+            agent: true,
+            run: true,
+            outcome: Some(Outcome {
+                line: said.to_owned().into(),
+                when: Some(when.to_owned().into()),
+                came,
+                ..Default::default()
+            }),
+            ..TaskRow::new(ResourceId::generate(), title.to_owned(), At::Done)
+        };
+        let tasks = vec![
+            ended(
+                "Which paper takes ink without bleeding",
+                "Uncoated from 150 g. Below that the back of the plate shows through.",
+                "16:05",
+                None,
+            ),
+            ended(
+                "Compare print shops for the catalogue",
+                "Atelier Nord is the cheapest for forty copies",
+                "14:20",
+                table,
+            ),
+            ended(
+                "Put the plates in two columns",
+                "The plates stand in two columns now, and each caption stays with its picture when it is printed.",
+                "Yesterday",
+                files,
+            ),
+        ];
+        let view = TasksView {
+            tasks,
+            outside: vec![],
+        };
+        s.set_tasks(view, cx);
+        s.show_panel(Some(Panel::Tasks), cx);
+        s.show_runs(w, cx);
+    })?;
+    shots.rest()?;
+    shots.take("whole")
+}
+
 /// Something of every kind the bell tells.
 pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::shell::downloads::{Downloading, Got};
@@ -1073,10 +1145,12 @@ pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
         let ended = |title: &str, line: &str, when: &str| TaskRow {
             fresh: true,
             outcome: Some(Outcome {
+                came: None,
+                pictured: false,
                 line: line.to_owned().into(),
                 picture: None,
                 ended_ms: None,
-when: Some(when.to_owned().into()),
+                when: Some(when.to_owned().into()),
             }),
             ..row(title, At::Done, "")
         };

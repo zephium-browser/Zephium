@@ -172,6 +172,10 @@ pub struct Outcome {
     /// The result in one line.
     pub line: SharedString,
     pub picture: Option<Arc<RenderImage>>,
+    /// Whether there is a picture, also before it was read.
+    pub pictured: bool,
+    /// The thing it left.
+    pub came: Option<zephium_core::product::Came>,
     /// When it ended, in words: "07:40", "Yesterday".
     pub when: Option<SharedString>,
     pub ended_ms: Option<i64>,

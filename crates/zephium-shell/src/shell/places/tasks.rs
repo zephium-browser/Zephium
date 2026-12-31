@@ -107,19 +107,15 @@ pub(super) fn run_state(state: TaskState) -> RunState {
 
 impl Shell {
     pub(super) fn task_lines(&self) -> Vec<Line> {
-        lines(
-            &self
-                .places
-                .tasks
-                .tasks
-                .iter()
-                .filter(|t| t.run)
-                .cloned()
-                .collect::<Vec<_>>(),
-            self.today(),
-            // In the middle there is room for what came of it.
-            self.places.done_open || self.places.runs.across > 1,
-        )
+        let runs = self.places.tasks.tasks.iter().filter(|t| t.run);
+        let mut runs: Vec<TaskRow> = runs.cloned().collect();
+        // In the middle there is room for what came of it: first the things
+        // that were made, then what was only said.
+        let whole = self.places.runs.across > 1;
+        if whole {
+            runs.sort_by_key(|run| !super::runs::leaves(run));
+        }
+        lines(&runs, self.today(), self.places.done_open || whole)
     }
 
     pub(super) fn render_runs(
@@ -469,7 +465,7 @@ impl Shell {
         }
     }
 
-    fn task_row(
+    pub(super) fn task_row(
         &mut self,
         task: &TaskRow,
         today: Date,
@@ -488,12 +484,12 @@ impl Shell {
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
         let lead = at_work(run_state(task.state));
-        let detail = self.say_row(task);
-        let home = match (&task.by, &task.workspace) {
-            (Some(by), _) => Some(by.clone()),
-            (None, Some((_, name))) => Some(name.clone()),
-            _ => None,
-        };
+        let mut detail = self.say_row(task);
+        let came = task.outcome.as_ref().filter(|_| closed);
+        if let Some(came) = came.filter(|came| detail.is_empty() && came.line != task.title) {
+            detail = came.line.clone();
+        }
+        let home = super::runs::home_of(task);
         let (when, tone) = match task.due.filter(|_| !closed) {
             Some(due) => {
                 let mut when = say_day(due, today);
@@ -502,7 +498,13 @@ impl Shell {
                 }
                 (when, if due < today { Tone::Bad } else { Tone::Plain })
             }
-            None => (String::new(), Tone::Plain),
+            None => {
+                let when = came.and_then(|came| came.when.as_ref());
+                (
+                    when.map_or(String::new(), |when| when.to_string()),
+                    Tone::Plain,
+                )
+            }
         };
         let mut spoken = vec![task.title.to_string()];
         spoken.extend(
@@ -536,7 +538,8 @@ impl Shell {
         if let Some(home) = home {
             row = row.home(home);
         }
-        if closed {
+        // What came of it is read; one that left nothing steps back.
+        if closed && came.is_none() {
             row = row.quiet();
         }
         if task.fresh {

@@ -373,6 +373,8 @@ struct Live {
     turn: Option<agent::TurnId>,
     /// What it said last in this turn, in a line.
     came: Option<String>,
+    /// What it changed since it began.
+    changed: Vec<Changed>,
     paused: bool,
     pending: Vec<agent::RequestId>,
     turns_due: usize,
@@ -890,7 +892,8 @@ impl ProductService {
         state: TaskState,
         step: impl Into<String>,
     ) -> Result<(), Error> {
-        self.session_status(key, state, Some(step.into())).await
+        self.session_status(key, state, Some(step.into()), None)
+            .await
     }
 
     /// A line in its own words about how far it is.
@@ -927,6 +930,7 @@ impl ProductService {
         key: Session,
         state: TaskState,
         line: Option<String>,
+        came: Option<Came>,
     ) -> Result<(), Error> {
         self.on_worker(move |w| {
             let View::Task(task) = w.read(key.scope, Query::Task(key.run))? else {
@@ -937,7 +941,9 @@ impl ProductService {
             {
                 return Err(Error::Conflict);
             }
-            if task.state.closed() {
+            // Asked for more after it was done, its last answer counts.
+            let more = task.state == TaskState::Done && state == TaskState::Done && line.is_some();
+            if task.state.closed() && !more {
                 return Ok(());
             }
             let base = w.store.current_revision()?;
@@ -959,6 +965,7 @@ impl ProductService {
                 }
             });
             let result = (state == TaskState::Done).then(|| ResultBoard {
+                came,
                 picture: None,
                 summary: step.clone(),
                 pieces: vec![],
@@ -1561,6 +1568,7 @@ impl Sessions {
                 key,
                 turn: None,
                 came: None,
+                changed: vec![],
                 paused: false,
                 pending: vec![],
                 turns_due: usize::from(new),
@@ -2159,6 +2167,22 @@ impl Sessions {
                 }
                 if current
                     && item.status == agent::ItemStatus::Done
+                    && let agent::ItemBody::FileChange { files } = &item.body
+                {
+                    for file in files.iter().take(agent::bounds::FILES) {
+                        let name = file.path.rsplit(['/', '\\']).next().unwrap_or_default();
+                        let plain = safe(name, 255) && !name.chars().any(char::is_control);
+                        if plain && live.changed.len() < agent::bounds::ITEMS {
+                            live.changed.push(Changed {
+                                name: name.into(),
+                                added: file.added,
+                                removed: file.removed,
+                            });
+                        }
+                    }
+                }
+                if current
+                    && item.status == agent::ItemStatus::Done
                     && let Some(review) = &mut live.review
                     && let agent::ItemBody::FileChange { files } = &item.body
                 {
@@ -2234,7 +2258,10 @@ impl Sessions {
                 TaskState::Done => live.came.take(),
                 _ => Some(step.to_owned()),
             };
-            self.product.session_status(key, state, line).await?;
+            let came = (state == TaskState::Done)
+                .then(|| Came::files(live.changed.iter().cloned()))
+                .flatten();
+            self.product.session_status(key, state, line, came).await?;
         }
         live.publish_event(event);
         if matches!(event, SessionEvent::TurnEnded { .. }) {

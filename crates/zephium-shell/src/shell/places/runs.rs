@@ -1,15 +1,16 @@
 //! What agents did and do, in the middle: what goes on as cards, what came of
-//! the rest as it looks.
+//! the rest as it looks, and what was only said in lines.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement as _, Styled, Window,
+    SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
+use zephium_core::product::Came;
 use zephium_ui::material::{edge_layer, focus_ring, Reach, Relief};
 use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{Button, ButtonSize, Typed as _};
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look};
 
 use super::listed::key;
 use super::tasks::{run_state, Line, Stage};
@@ -18,11 +19,105 @@ use crate::model::ResourceId;
 use crate::shell::creature;
 use crate::shell::Shell;
 
-/// So many lines of what came of it are read on its tile.
-const SAID: usize = 7;
+/// So many files, and lines of what was said, have room on a tile.
+const FILES: usize = 3;
+const SAID: usize = 3;
 
 fn over(task: &TaskRow) -> bool {
     matches!(task.state, TaskState::Done | TaskState::Stopped)
+}
+
+/// Where it is done, or what began it where that is nowhere.
+pub(super) fn home_of(task: &TaskRow) -> Option<SharedString> {
+    let place = task.workspace.as_ref().map(|(_, name)| name.clone());
+    let place = place.filter(|name| !name.is_empty());
+    place.or_else(|| task.by.clone())
+}
+
+/// Whether it left something to look at, not only words.
+pub(super) fn leaves(task: &TaskRow) -> bool {
+    let came = task.outcome.as_ref();
+    over(task) && came.is_some_and(|came| came.pictured || came.came.is_some())
+}
+
+/// The files that were changed, or a comparison, as it lies on its tile.
+fn sheet(came: &Came, said: SharedString, look: &Look) -> AnyElement {
+    let page = div()
+        .size_full()
+        .bg(look.tone.raised)
+        .p(space::s12())
+        .flex()
+        .flex_col()
+        .gap(space::s4())
+        .step(text::small())
+        .text_color(look.ink.secondary);
+    let figures = |added: u32, removed: u32| {
+        let part = |sign, n, ink| {
+            let said = format!("{sign}{n}");
+            (n > 0).then(|| div().text_color(ink).child(said))
+        };
+        let row = div().flex().flex_none().gap(space::s4()).figures();
+        row.children(part("+", added, look.status.good.text))
+            .children(part("−", removed, look.status.bad.text))
+    };
+    let line = |name: String, figures: gpui::Div| {
+        let name = div().flex_1().min_w_0().one_line().child(name);
+        div().flex().gap(space::s8()).child(name).child(figures)
+    };
+    match came {
+        Came::Files {
+            first,
+            all,
+            added,
+            removed,
+        } => {
+            // The sum takes the place of the last where not all have room.
+            let shown = first.len().min(FILES);
+            let more = *all as usize > shown;
+            let files = first[..shown - usize::from(more)].iter();
+            let files =
+                files.map(|file| line(file.name.clone(), figures(file.added, file.removed)));
+            let all = more.then(|| {
+                line(format!("{all} files in all"), figures(*added, *removed))
+                    .text_color(look.ink.tertiary)
+            });
+            // What it says of it, and at the foot what it did.
+            let said = div()
+                .flex_1()
+                .min_h_0()
+                .step(text::label())
+                .text_color(look.ink.primary)
+                .child(div().lines(SAID).child(said));
+            page.child(said)
+                .children(files)
+                .children(all)
+                .into_any_element()
+        }
+        Came::Table { head, rows } => {
+            let row = |cells: &[String], first, others| {
+                let cells = cells.iter().enumerate().map(|(n, cell)| {
+                    let cell = div().min_w_0().one_line().child(cell.clone());
+                    match n {
+                        0 => cell
+                            .flex_grow(1.4)
+                            .flex_basis(Pixels::ZERO)
+                            .text_color(first),
+                        _ => cell
+                            .flex_grow(1.)
+                            .flex_basis(Pixels::ZERO)
+                            .text_color(others),
+                    }
+                });
+                div().flex().gap(space::s8()).children(cells)
+            };
+            let quiet = look.ink.tertiary;
+            let rows = rows.iter();
+            let rows = rows.map(|cells| row(cells, look.ink.primary, look.ink.secondary));
+            page.child(row(head, quiet, quiet))
+                .children(rows)
+                .into_any_element()
+        }
+    }
 }
 
 impl Shell {
@@ -41,11 +136,15 @@ impl Shell {
                 used = 0;
                 continue;
             };
-            let most = if over(task) {
-                across
-            } else {
-                across.div_ceil(2)
+            let most = match (over(task), leaves(task)) {
+                (true, false) => 1,
+                (true, true) => across,
+                _ => across.div_ceil(2),
             };
+            // What was only said begins a line of its own.
+            if used > 0 && over(task) && !leaves(task) {
+                used = most;
+            }
             if used == 0 || used == most {
                 (first, used) = (n, 0);
             }
@@ -54,7 +153,7 @@ impl Shell {
         }
         let keys = lines.iter().map(|line| match line {
             Line::Head(stage, _) => key(stage.name()),
-            Line::Task(task) => key((task.id.bytes(), over(task))),
+            Line::Task(task) => key((task.id.bytes(), over(task), leaves(task))),
         });
         let keys = keys.collect();
         self.places.runs.lay(keys);
@@ -105,6 +204,10 @@ impl Shell {
                 };
                 tile::head(self.tr(name), &look).into_any_element()
             }
+            Some(Line::Task(task)) if over(task) && !leaves(task) => {
+                let task = (**task).clone();
+                self.task_row(&task, self.today(), window, cx)
+            }
             Some(Line::Task(task)) if over(task) => {
                 let tiles: Vec<_> = tasks
                     .iter()
@@ -153,8 +256,7 @@ impl Shell {
             TaskState::Failed => look.status.bad.text,
             _ => look.ink.secondary,
         };
-        let home = task.by.clone();
-        let home = home.or_else(|| task.workspace.as_ref().map(|(_, name)| name.clone()));
+        let home = home_of(task);
         let round = radius::card();
         let answer = (task.state == TaskState::Waiting).then(|| {
             Button::new(("answer-run", key(id.bytes()) as usize), "Answer")
@@ -215,7 +317,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// What is over, as what came of it: its picture, or its first words.
+    /// What is over, as the thing that came of it.
     fn run_tile(
         &mut self,
         task: &TaskRow,
@@ -228,16 +330,11 @@ impl Shell {
         let (here, ring) = self.run_here(id, window, cx);
         let picture = self.result_picture(id, cx);
         let outcome = task.outcome.as_ref();
-        let words = outcome.map(|came| came.line.clone());
-        let words = words.filter(|words| !words.is_empty() && *words != task.title);
-        let stands = match words {
-            Some(words) => div()
-                .size_full()
-                .p(space::s12())
-                .step(text::label())
-                .text_color(look.ink.secondary)
-                .child(div().lines(SAID).child(words))
-                .into_any_element(),
+        let stands = match outcome.and_then(|came| came.came.as_ref()) {
+            Some(came) => {
+                let said = outcome.map(|outcome| outcome.line.clone());
+                sheet(came, said.unwrap_or_default(), &look)
+            }
             None => div()
                 .size_full()
                 .flex()
@@ -246,8 +343,7 @@ impl Shell {
                 .child(creature::works(run_state(task.state), size::control_l()))
                 .into_any_element(),
         };
-        let home = task.by.clone();
-        let home = home.or_else(|| task.workspace.as_ref().map(|(_, name)| name.clone()));
+        let home = home_of(task);
         let stopped = (task.state == TaskState::Stopped).then(|| "Stopped".into());
         let when = stopped.or_else(|| outcome.and_then(|came| came.when.clone()));
         let under = [when, home]

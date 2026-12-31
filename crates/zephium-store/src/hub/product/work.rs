@@ -463,6 +463,7 @@ impl Edit<'_> {
                     _ => return Err(DbError::InvalidQuery),
                 };
                 let result = (state == Review).then(|| ResultBoard {
+                    came: None,
                     picture: None,
                     summary: line.clone(),
                     pieces: vec![],

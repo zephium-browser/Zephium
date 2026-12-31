@@ -1383,6 +1383,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.answer.plan(vec![]);
         }
         let broke = self.state.broke.map(|broke| ResultBoard {
+            came: None,
             summary: broke.told().into(),
             picture: None,
             pieces: vec![],
@@ -1454,6 +1455,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .or(first)
                 .unwrap_or_else(|| self.state.request.words.clone());
             ResultBoard {
+                came: self.answer().came(outputs.as_ref()),
                 summary: line.chars().take(240).collect(),
                 picture,
                 pieces: vec![],

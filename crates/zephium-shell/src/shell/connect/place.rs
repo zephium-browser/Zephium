@@ -308,6 +308,8 @@ impl Shell {
                         .or(state.attention.past.get(&id))
                         .map(|result| places::Outcome {
                             line: result.line.clone().into(),
+                            pictured: result.picture.is_some(),
+                            came: result.came.clone(),
                             picture: result
                                 .picture
                                 .and_then(|id| self.connected.place.pictures.get(&id)?.clone()),

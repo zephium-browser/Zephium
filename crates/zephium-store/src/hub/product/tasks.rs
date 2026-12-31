@@ -401,7 +401,10 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     } else {
                         &line
                     };
+                    let came: Option<String> = r.get(18)?;
                     Some(RunOutcome {
+                        // One of another version is only not shown.
+                        came: came.and_then(|came| serde_json::from_str(&came).ok()),
                         line: line.split_whitespace().collect::<Vec<_>>().join(" "),
                         finished_ms: ended,
                         picture: r.get::<_, Option<String>>(13)?.map(parse).transpose()?,
