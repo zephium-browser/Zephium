@@ -1,7 +1,7 @@
 //! What it adds to a workspace, and how it keeps one in order.
 use super::*;
 use catalog::{Do, Priority};
-use workspace::{Activity, Event};
+use workspace::Activity;
 use zephium_core::{
     notes::{NoteCall, NoteResponse},
     tasks::{TaskPriority, TaskStep},
@@ -79,9 +79,6 @@ impl WorkspaceControl {
         }
         if let Some(id) = p.id {
             return self.rewrite(at, id, p.text).await;
-        }
-        if let Some(ids) = p.pages {
-            return self.put_answer(at, ids, p.text).await;
         }
         let card = p.beside.as_ref().filter(|_| p.workspace.is_none());
         let at = where_it_is(at, card).await?;
@@ -440,7 +437,7 @@ impl WorkspaceControl {
             match card.kind {
                 CardKind::Note(note) => Ok((card.id, note, card_name(w, scope, card.id)?)),
                 CardKind::Answer(_) => Err(Refusal::say(
-                    "An answer can't be rewritten yet. Put a new one and remove the old.",
+                    "That was put up with show, which changes a part by its id.",
                 )),
                 _ => Err(Refusal::say("That is not a note.")),
             }
@@ -471,38 +468,5 @@ impl WorkspaceControl {
         self.visits.settle(&at.caller.client, visit.key().workspace);
         visit.step(self.web()?.as_ref(), Activity::Note(card));
         Ok(Reply::said(format!("Rewrote note {name}.")))
-    }
-    async fn put_answer(&self, at: Place, ids: Vec<String>, text: String) -> Told<Reply> {
-        let visit = self.visit(&at, "Writing an answer").await?;
-        let (reader, session, scope) = (visit.0.clone(), visit.session, at.scope);
-        let web = self.web()?.clone();
-        let check = web.clone();
-        let save = move |w: &mut Worker| {
-            let mut sources = Vec::new();
-            for card in cards(w, scope, &ids)? {
-                let CardKind::Page(id) = card.kind else {
-                    return Err(Refusal::Invalid);
-                };
-                let View::Page { url, .. } = w.read(scope, Query::Page(id)).map_err(refusal)?
-                else {
-                    return Err(Refusal::NotFound);
-                };
-                if check.address(&url).is_none() {
-                    return Err(Refusal::Private);
-                }
-                sources.push(reader.source(&card, &url)?);
-            }
-            let card = w.guest_answer(session,&text,sources).map_err(|_|Refusal::say("Could not save this answer. Check its citations and figures against the pages you read."))?;
-            let placed = w.lay_out(&session, card).map_err(refusal)?;
-            Ok((card, placed.kind, card_name(w, scope, card)?))
-        };
-        let (card, kind, name) = visit.unless_stopped(at.step(Right::Change, save)).await?;
-        web.tell(session.run, Event::Card(card, kind));
-        visit.step(web.as_ref(), Activity::Answer(card));
-        // One that says how far it is ends its work itself.
-        if self.visits.untold(&at).is_some() {
-            self.leave(&visit.0, TaskState::Done).await;
-        }
-        Ok(Reply::said(format!("Put answer {name} on the canvas.")))
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: zephium
-description: Work in the person's own browser and workspace, Zephium. Use it to search the web, read pages, and leave what you found on their canvas as notes and tasks, next to the pages it came from.
+description: Work in the person's own browser and workspace, Zephium. Use it to search the web, read pages, and leave what you found on their canvas, drawn as comparisons, charts, plans and maps or as notes and tasks, next to the pages it came from.
 ---
 
 # Zephium
@@ -19,19 +19,19 @@ zephium look                               # what is on the canvas already
 zephium search standing desk 120 cm        # results with ids like 7k2q.3
 zephium open 7k2q.3                        # opens it beside the search and reads it
 zephium read 9fbm --find "price warranty"  # only the passages with these words
-zephium put "Desk B costs less and has the longer warranty" --beside 9fbm
-zephium report ready "Desk B is the better one. The note says why" --run RUN_ID
+zephium show '[{"part":"compare","id":"desks","items":[{"name":"Desk A","page":1,"price":"$420"},{"name":"Desk B","page":2,"price":"$380"}],"by":[{"name":"Price","better":"less"}],"take":"least Price"}]' --pages 7k2q,9fbm --words "# Desk B costs less"
+zephium report ready "Desk B is the better one" --run RUN_ID
 ```
 
 - Ids are the last letters of something on the canvas. Use what a command printed.
 - A long page comes in parts. The line that starts with More says how to go on.
 - Read a page before you say anything about it. A result is only a promise.
-- Leave the outcome on the canvas with `put`, beside the page it came from. Keep it short.
+- Leave the outcome on the canvas. `show` draws it: a comparison, a chart, how something works, steps, costs, days, a map. Run `zephium look parts` once before it. `put` leaves a short note beside the page it came from.
 
 ## More
 
 ```sh
-zephium look workspaces                    # also: tasks, knowledge, skills, workflows
+zephium look workspaces                    # also: tasks, knowledge, skills, workflows, parts
 zephium arrange new "Desk for the office"  # a workspace of its own for new work
 zephium arrange connect 7k2q 9fbm m3xd     # lines from the first to the others
 zephium arrange move 9fbm --to Today
@@ -54,11 +54,12 @@ zephium use 9fbm 4                         # press number 4 of that list
 zephium use 9fbm 3 --value "oak"           # fill field 3 without submitting
 zephium ask "How do I compare two warranties?"
 zephium time                               # today in this space
-zephium put "The oak desk costs 40 USD [1]." --pages 9fbm
+zephium put "Measure the wall first" --beside 9fbm
+zephium show --away desks                  # takes a part away again
 zephium put "Desk B after all: it fits the wall" --id 4hxa   # rewrites your note
 ```
 
-For a whole answer, pipe Markdown to `zephium put - --pages 9fbm,7k2q`. Give up to eight signed-out page ids in order. Read them in this workspace before you submit the answer. A saved answer ends this run. Cite facts with [1] or [2]. In a comparison table, cite each price and put the page number by each name. Use ![Oak desk](1) for the picture from page 1. Never supply an image address.
+For more parts, pipe the list to `zephium show - --pages 9fbm,7k2q --words "# Desk B costs less"`. Give up to eight signed-out pages you read in this workspace. `"page":1` in a part is the first of them. A price has to stand on its page, or it is left out. Figures of your own, such as what a test printed, stand in `--own`: they are shown as yours, and any others as a guess. Use the same id again to change a part. Pictures, the weather and what is generally known come by themselves. Never supply an image address.
 
 Your own pages are signed out. A page the person has open is read as they see it, and only when they allow that site. They are asked before anything that sends, pays, publishes or deletes.
 

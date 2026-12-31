@@ -639,6 +639,18 @@ impl Answer {
         Ok(())
     }
 
+    /// Takes a part away. What said more of it stands by itself from then on.
+    pub(super) fn take_down(&mut self, id: &str) -> bool {
+        let many = self.made.len();
+        self.made.retain(|m| m.id != id);
+        for made in &mut self.made {
+            if made.of.split('.').next() == Some(id) {
+                made.of.clear();
+            }
+        }
+        self.made.len() < many
+    }
+
     pub(super) fn plan(&mut self, planned: Vec<Planned>) {
         let there = |p: &Planned| self.made.iter().any(|m| m.id == p.id);
         self.planned = planned.into_iter().filter(|p| !there(p)).collect();

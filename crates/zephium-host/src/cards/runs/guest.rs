@@ -237,6 +237,12 @@ impl Web for Guests {
     async fn words(&self, key: Key, url: String) -> Result<Found> {
         self.guest(key.run)?.host.read_result(key, None, url).await
     }
+    async fn know(&self, key: Key, wants: Vec<w::blocks::Want>) -> Vec<w::blocks::Got> {
+        match self.guest(key.run) {
+            Ok(guest) => w::Host::know(guest.host.as_ref(), key, wants).await,
+            Err(_) => vec![],
+        }
+    }
     fn show(&self, key: Key, card: CardId) {
         if let Ok(guest) = self.guest(key.run) {
             let show = guest.host.present(key, card);

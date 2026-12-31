@@ -49,7 +49,7 @@ use gpui::{
 };
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
-use zephium_host::cards::outside::protocol;
+use zephium_host::cards::outside::{careful, protocol};
 use zephium_ui::tokens::ActiveLook as _;
 
 use super::conversation::{pace, page, rows};
@@ -132,8 +132,8 @@ pub(super) struct Working {
     reading: Option<Task<()>>,
 }
 
-/// What a person chose for an agent. Full access is not kept: that is said
-/// anew each time.
+/// What a person chose for an agent. That it need not ask is not kept: it is
+/// said anew each time.
 #[derive(Clone, Default)]
 struct Set {
     model: Option<String>,
@@ -215,8 +215,7 @@ impl Working {
             protocol::ConfigChange::Effort(effort) => set.effort = Some(effort.clone()),
             protocol::ConfigChange::Mode(mode) => {
                 // More than asking is allowed to one session, never to the next.
-                let careful = matches!(mode.0.as_str(), "plan" | "read_only");
-                set.mode = careful.then(|| mode.clone());
+                set.mode = Some(mode.clone()).filter(careful);
             }
         }
         self.set.retain(|(p, _)| p != provider);
