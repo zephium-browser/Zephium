@@ -567,3 +567,18 @@ test('a delayed creation event cannot reuse an already claimed native id', async
   assert.equal((await first).id, 77);
   assert.equal((await second).id, 88);
 });
+
+test('window recovery asks for the last focused window even when another is listed first', async () => {
+  const {chrome} = fixture();
+  const tabs = [{id: 1, windowId: 8, active: true}, {id: 2, windowId: 7, active: true}];
+  rescueQuery.value = async options => options.active && options.lastFocusedWindow ? [tabs[1]] : tabs;
+  const win = await chrome.windows.getLastFocused();
+  assert.equal(win.id, 7);
+  assert.deepEqual(Array.from(win.tabs, tab => tab.id), [2]);
+});
+
+test('window recovery refuses ambiguous active tabs when the host ignores focus filters', async () => {
+  const {chrome} = fixture();
+  rescueQuery.value = async () => [{id: 1, windowId: 8, active: true}, {id: 2, windowId: 7, active: true}];
+  assert.equal(await chrome.windows.getLastFocused(), null);
+});

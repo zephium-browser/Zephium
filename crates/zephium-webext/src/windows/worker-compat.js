@@ -518,9 +518,10 @@
   }
   async function focusedWindowId() {
     try {
-      const all = await tabs.query({active: true});
-      const tab = all.find(t => t.active);
-      return Number.isInteger(tab?.windowId) ? tab.windowId : null;
+      const all = await tabs.query({active: true, lastFocusedWindow: true});
+      const ids = new Set(all.filter(tab => tab.active).map(tab => tab.windowId));
+      const [id] = ids;
+      return ids.size === 1 && Number.isInteger(id) && id >= 0 ? id : null;
     } catch { return null; }
   }
 })();
