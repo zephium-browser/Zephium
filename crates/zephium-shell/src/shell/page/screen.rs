@@ -313,7 +313,7 @@ impl Shell {
             .is_some()
             .then(|| {
                 let whole = window.viewport_size();
-                self.render_capsule(whole, (gpui::px(0.), whole.width), window, cx)
+                self.render_capsule(whole, (gpui::px(0.), whole.width), &mut None, window, cx)
             })
             .flatten();
         let (voice, voice_bounds) = voice.unzip();

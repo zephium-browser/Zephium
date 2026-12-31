@@ -1,13 +1,16 @@
 //! Where the one that does the work stands and speaks while the chat is
-//! closed: one piece in the lower right corner that grows out of it.
+//! closed. On the canvas it grows out of the bar of tools and is one piece
+//! with it. Where there are none it stands in the lower right corner.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels,
-    RenderOnce, Size, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    Pixels, RenderOnce, Size, Styled, Window,
 };
 
 use crate::material::{Lit as _, Reach, Relief};
-use crate::tokens::{size, space, ActiveLook, Depth};
+use crate::parts::island::Island;
+use crate::tokens::{line, size, space, ActiveLook, Depth};
 
 #[derive(IntoElement)]
 pub struct Capsule {
@@ -16,11 +19,23 @@ pub struct Capsule {
     held: AnyElement,
     /// How far that has come in.
     seen: f32,
+    /// The bar it has grown out of.
+    tools: Option<AnyElement>,
 }
 
 impl Capsule {
     pub fn new(size: Size<Pixels>, held: AnyElement, seen: f32) -> Self {
-        Self { size, held, seen }
+        Self {
+            size,
+            held,
+            seen,
+            tools: None,
+        }
+    }
+    /// The tools stand at its foot, in the same piece.
+    pub fn tools(mut self, tools: AnyElement) -> Self {
+        self.tools = Some(tools);
+        self
     }
     /// The room on each side of what it holds.
     pub fn pad() -> Pixels {
@@ -40,7 +55,10 @@ impl RenderOnce for Capsule {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         // Its lowest line is a capsule, whatever stands over that.
-        let corner = Self::line() / 2. + Self::pad();
+        let foot = self.tools.as_ref().map(|_| Island::foot());
+        let corner = foot.map_or(Self::line() / 2. + Self::pad(), |foot| foot / 2.);
+        let foot = foot.unwrap_or_default();
+        let grown = self.size.height - foot;
         div()
             .id("capsule")
             .relative()
@@ -56,8 +74,10 @@ impl RenderOnce for Capsule {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .size_full()
-                    .rounded(corner)
+                    .w_full()
+                    .h(grown)
+                    .rounded_t(corner)
+                    .when(foot == px(0.), |el| el.rounded_b(corner))
                     .overflow_hidden()
                     .child(
                         div()
@@ -68,6 +88,28 @@ impl RenderOnce for Capsule {
                             .child(self.held),
                     ),
             )
+            .children(self.tools.map(|tools| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(foot)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(tools)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(corner)
+                            .right(corner)
+                            .h(line::edge())
+                            .opacity((grown / foot).clamp(0., 1.))
+                            .bg(look.guide),
+                    )
+            }))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
     }
 }

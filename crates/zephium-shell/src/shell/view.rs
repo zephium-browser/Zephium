@@ -133,11 +133,20 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let island = self.render_island(well.size, window, cx);
-        self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
-        let island = island.map(|(el, b)| {
+        let mut tools = self.canvas_tools(well.size, cx);
+        let capsule = self.render_capsule(well.size, self.seen_in_well(), &mut tools, window, cx);
+        self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
+        // What has grown out of the tools is one with them.
+        let has_grown = tools.is_none() && self.island.at.get().is_some();
+        let alone = self.island.at.get().map(|at| at + well.origin);
+        self.island_bounds = if has_grown {
+            self.capsule.bounds
+        } else {
+            alone
+        };
+        let island = tools.map(|(el, b)| {
             overlays.push(b);
-            el
+            self.draw_tools((el, b), cx)
         });
         let capsule = self.render_capsule(well.size, self.seen_in_well(), window, cx);
         self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
@@ -488,7 +497,7 @@ impl Shell {
                         for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
-                            let reserve=if island.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
+                            let reserve=if self.island_bounds.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
                             layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(stander.layer.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
