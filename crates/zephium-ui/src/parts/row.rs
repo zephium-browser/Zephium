@@ -193,6 +193,10 @@ pub struct TabRow {
     spoken: Option<SharedString>,
     lead: Option<Lead>,
     pub(super) indicators: Indicators,
+    /// A few quiet words after the name.
+    about: Option<SharedString>,
+    /// The marks of what is folded away in it.
+    marks: Vec<Lead>,
     /// A count or a time at the end.
     end: Option<SharedString>,
     /// An agent works in it.
@@ -262,6 +266,8 @@ impl TabRow {
             spoken: None,
             lead: None,
             indicators: Default::default(),
+            about: None,
+            marks: Vec::new(),
             end: None,
             run: None,
             chosen: false,
@@ -297,6 +303,15 @@ impl TabRow {
     }
     pub fn end(mut self, end: impl Into<SharedString>) -> Self {
         self.end = Some(end.into());
+        self
+    }
+    /// Says a little more after the name, as far as there is room.
+    pub fn about(mut self, about: Option<SharedString>) -> Self {
+        self.about = about;
+        self
+    }
+    pub fn marks(mut self, marks: Vec<Lead>) -> Self {
+        self.marks = marks;
         self
     }
     /// The state of an agent in it, at its end.
@@ -489,7 +504,20 @@ impl RenderOnce for TabRow {
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .children(self.hangs.map(Twig::draw))
             .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
-            .child(Self::words(self.editor, self.name, &look))
+            .map(|el| match self.about.filter(|_| self.editor.is_none()) {
+                // The name whole, and of the rest what fits.
+                Some(about) => el
+                    .child(div().flex_none().max_w_full().child(self.name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
+                            .text_color(look.ink.tertiary)
+                            .child(about),
+                    ),
+                None => el.child(Self::words(self.editor, self.name, &look)),
+            })
             .children(self.indicators.draw(size::icon_s(), &look))
             .children(
                 self.mates
@@ -506,6 +534,17 @@ impl RenderOnce for TabRow {
                         // nor on what holds it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
+                )
+            })
+            .when(!self.marks.is_empty() && !(here && !no_actions), |el| {
+                let marks = self.marks.into_iter();
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(space::s2())
+                        .opacity(0.8)
+                        .children(marks.map(|mark| mark.draw(look.ink.tertiary, &look))),
                 )
             })
             .when_some(end, |el, end| {

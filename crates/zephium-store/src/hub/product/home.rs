@@ -157,6 +157,30 @@ pub(super) fn talks(db: &Connection, w: WorkspaceId) -> Result<Vec<ResourceId>> 
     .collect()
 }
 
+/// The days before today that hold something. More than a year of them is
+/// found by looking for it.
+pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<PastDay>> {
+    db.prepare_cached(&format!(
+        "SELECT w.id,w.day,(SELECT json_group_array(title) FROM (
+            SELECT trim(c.title) title FROM placements p JOIN cards c ON c.id=p.card
+            WHERE p.workspace=w.id AND p.removed=0 AND trim(c.title)<>''
+              AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT})
+            ORDER BY c.kind ->> '$.Search' IS NULL,p.ordinal,c.id LIMIT 3))
+        FROM live_workspaces w
+        WHERE w.space_id=?1 AND w.day<?2 AND w.archived=0 AND EXISTS(
+            SELECT 1 FROM placements p WHERE p.workspace=w.id AND p.removed=0)
+        ORDER BY w.day DESC LIMIT 400"
+    ))?
+    .query_map([space.to_string(), today.to_string()], |r| {
+        Ok(PastDay {
+            workspace: parse(r.get(0)?)?,
+            day: parse(r.get(1)?)?,
+            about: decode(r.get_ref(2)?.as_str()?)?,
+        })
+    })?
+    .collect()
+}
+
 /// A name from what was asked or kept, once there are two things to keep.
 pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     if !unnamed(db, w)? {

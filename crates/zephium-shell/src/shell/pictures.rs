@@ -45,6 +45,7 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("life", life::screens),
+    ("home-life", life::home),
     ("bar", bar::scenes),
     ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),

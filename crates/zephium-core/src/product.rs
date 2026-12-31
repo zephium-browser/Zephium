@@ -701,6 +701,8 @@ pub enum Query {
     Outline,
     /// The runs of a workspace that are answered in the chat.
     Talks,
+    /// The days before today, the newest first.
+    Days,
     WindowTasks,
     Visits,
     Snapshot,
@@ -723,6 +725,15 @@ pub enum Query {
     Knowledge,
 }
 
+/// A day before today, and what it was about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastDay {
+    pub workspace: WorkspaceId,
+    pub day: Date,
+    /// What was looked for that day, or else the pages of it: the first few.
+    pub about: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     TaskList(TaskPage),
@@ -734,6 +745,7 @@ pub enum View {
     ClosedPages(Vec<ClosedPage>),
     Outline(Vec<CardId>),
     Talks(Vec<ResourceId>),
+    Days(Vec<PastDay>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
     Snapshot(Box<Snapshot>),

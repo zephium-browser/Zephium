@@ -24,9 +24,10 @@ use super::{
     AppTile, Body, Button, ButtonSize, Fold, Ground, Handler, Held, Menu, Opens, Place, Pointer,
     Slip, TabRow,
 };
+use crate::parts::Typed as _;
 use crate::parts::{Lead, Private};
 use crate::sign::Sign;
-use crate::tokens::{motion, radius, size, space, ActiveLook};
+use crate::tokens::{motion, radius, size, space, text, ActiveLook};
 pub use ends::Ghost;
 use ends::SpaceName;
 
@@ -281,6 +282,49 @@ impl Sidebar {
         )
     }
 
+    /// What came in the places over the list, one line for each.
+    fn told(&self, cx: &App) -> Vec<AnyElement> {
+        let look = cx.look();
+        let told = self.model.told.iter().enumerate();
+        told.map(|(n, told)| {
+            let (app, press) = (told.app, self.actions.on_app.clone());
+            div()
+                .id(("told", n))
+                .role(Role::Button)
+                .aria_label(told.words.clone())
+                .flex()
+                .items_center()
+                .gap(space::s8())
+                .h(size::row() - space::s4())
+                .px(space::s8())
+                .rounded(radius::groove())
+                .hover(|el| el.bg(look.fill.quiet))
+                .child(told.lead.clone().draw(look.ink.secondary, &look))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .step(text::small())
+                        .text_color(look.ink.secondary)
+                        .child(told.words.clone()),
+                )
+                .children(told.when.clone().map(|when| {
+                    div()
+                        .flex_none()
+                        .step(text::caption())
+                        .figures()
+                        .text_color(look.ink.tertiary)
+                        .child(when)
+                }))
+                .when_some(press, |el, press| {
+                    el.on_click(move |_, window, cx| press(app, window, cx))
+                })
+                .into_any_element()
+        })
+        .collect()
+    }
+
     fn space(&mut self) -> AnyElement {
         let name = SpaceName {
             mark: self.space_mark,
@@ -353,8 +397,9 @@ impl Sidebar {
                 .into_any_element()
         };
         for (i, (row, spoken)) in siblings.iter().zip(names).enumerate() {
-            if depth == 0 {
-                walk.workspace = i;
+            if let RowKey::Workspace(_) = row.key {
+                walk.workspace = walk.workspaces;
+                walk.workspaces += 1;
             }
             // The stem goes on below for the next of them, lit as far as the
             // way to where you are.
@@ -434,6 +479,24 @@ impl Sidebar {
         out
     }
 
+    /// Over a part of the list, as high as a row of it.
+    fn head(&self, row: &SidebarRow, cx: &App) -> AnyElement {
+        div()
+            .id(row.key.element(b"head"))
+            .role(Role::Heading)
+            .aria_label(row.name.clone())
+            .flex()
+            .flex_none()
+            .items_end()
+            .h(size::row())
+            .px(space::s8())
+            .pb(space::s4())
+            .step(text::small())
+            .text_color(cx.look().ink.tertiary)
+            .child(row.name.clone())
+            .into_any_element()
+    }
+
     fn line(
         &mut self,
         row: &SidebarRow,
@@ -444,6 +507,9 @@ impl Sidebar {
         cx: &App,
     ) -> AnyElement {
         let key = row.key;
+        if let RowKey::Head(_) = key {
+            return self.head(row, cx);
+        }
         let depth = twig.as_ref().map_or(0, Twig::depth);
         let renaming = self.model.renaming == Some(key);
         let mut held = Held {
@@ -474,6 +540,10 @@ impl Sidebar {
             .in_list()
             .held(held);
         el.indicators = row.indicators.clone();
+        el = el.about(row.about.clone());
+        if row.arrow != Some(true) {
+            el = el.marks(row.marks.clone());
+        }
         if let Some(end) = row.end.clone() {
             el = el.end(end);
         }
@@ -513,7 +583,13 @@ impl Sidebar {
         }
         if !renaming
             && self.actions.moving.is_none()
-            && !matches!(key, RowKey::Item(OutlineKey::Slot(_)))
+            && matches!(
+                key,
+                RowKey::Workspace(_)
+                    | RowKey::Day(_)
+                    | RowKey::Subject(_)
+                    | RowKey::Item(OutlineKey::Record(_))
+            )
         {
             if let Some(menu) = self.actions.on_menu.clone() {
                 el = el.action(
@@ -633,7 +709,7 @@ impl Sidebar {
         let other = self
             .model
             .current
-            .is_none_or(|id| RowKey::Workspace(id) != key);
+            .is_none_or(|id| RowKey::Workspace(id) != key && RowKey::Day(id) != key);
         if self.actions.moving.is_some() {
             return wrapped.into_any_element();
         }
@@ -663,7 +739,9 @@ impl Sidebar {
                 .into_any_element();
         }
         match (key, self.actions.peek.clone()) {
-            (RowKey::Workspace(id), Some(peek)) if other && self.model.renaming.is_none() => {
+            (RowKey::Workspace(id) | RowKey::Day(id), Some(peek))
+                if other && self.model.renaming.is_none() =>
+            {
                 HoverCard::new(key.element(b"peek"))
                     .anchor(Anchor::LeftCenter)
                     .open_delay(motion::peek())
@@ -681,6 +759,7 @@ impl Sidebar {
 /// Where the drawing of the list has come to, and what of it is in sight.
 struct Walk {
     workspace: usize,
+    workspaces: usize,
     selection: bool,
     place: Place,
     /// The stems of the rows it is in, and whether each goes on below.
@@ -739,13 +818,14 @@ impl Sidebar {
         let side = space::s8();
         let rows = std::mem::take(&mut self.model.rows);
         let current = self.model.current;
+        let mut selected = false;
+        for row in &rows {
+            row.walk(current, &mut |row| selected |= row.selected);
+        }
         let mut walk = Walk {
             workspace: 0,
-            selection: rows
-                .iter()
-                .filter(|r| r.is_open(current))
-                .flat_map(|r| &r.inside)
-                .any(|r| r.selected),
+            workspaces: 0,
+            selection: selected,
             place: place.clone(),
             stems: Vec::new(),
             at: 0,
@@ -833,6 +913,17 @@ impl RenderOnce for Sidebar {
         // slide.
         let doing = std::mem::take(&mut self.doing);
         let busy = !doing.is_empty();
+        let last = self.model.apps_last;
+        let told = self.told(cx);
+        // What they tell stands between them and the list, so at the foot it
+        // takes room from the list and moves nothing in it.
+        let (over, under) = match (last, tiles) {
+            (true, tiles) => (None, tiles.map(|tiles| told.into_iter().chain([tiles]))),
+            (false, tiles) => (tiles.map(|tiles| std::iter::once(tiles).chain(told)), None),
+        };
+        let part = || div().flex().flex_col().flex_none();
+        let over = over.map(|over| part().pb(space::s8()).children(over));
+        let under = under.map(|under| part().pt(space::s4()).children(under));
         div()
             .id("sidebar")
             .role(Role::Navigation)
@@ -861,6 +952,7 @@ impl RenderOnce for Sidebar {
                     .child(here(first).child(space))
                     .children(next_name),
             )
+            .children(over)
             .children(doing)
             .child(
                 div()
@@ -877,6 +969,6 @@ impl RenderOnce for Sidebar {
                 self.over_apps
                     .map(|line| div().flex_none().py(space::s8()).child(line)),
             )
-            .children(tiles)
+            .children(under)
     }
 }

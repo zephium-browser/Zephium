@@ -87,6 +87,8 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    /// The days before today, the newest first.
+    pub days: Arc<[zephium_core::product::PastDay]>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,

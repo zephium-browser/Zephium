@@ -40,3 +40,51 @@ pub(super) fn screens(shots: &mut Shots) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// The left side as it stands after some use: run with `ZEPHIUM_LIFE`.
+pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.take("01-today")?;
+    for (name, step) in [("Pottery", "02-film"), ("Flat", "03-flat")] {
+        shots.bench.update(|s, w, cx| {
+            let rows = &s.store.state.places.active;
+            let found = rows.iter().find(|row| row.title().starts_with(name));
+            if let Some(id) = found.map(|row| row.id) {
+                s.enter_workspace(id, w, cx);
+            }
+        })?;
+        shots.rest()?;
+        shots.take(step)?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.side.pretends = vec![(0, "news"), (2, "open"), (1, "open")];
+        s.side.tells = vec![
+            (
+                0,
+                "Ada Nowak: the proofs came back from the printer",
+                "10:12",
+            ),
+            (2, "zephium/zephium: review asked for by Tom", "09:40"),
+        ];
+        cx.notify();
+    })?;
+    shots.take("04-told")?;
+    shots.bench.update(|s, _, cx| {
+        s.side.top = true;
+        cx.notify();
+    })?;
+    shots.take("05-top")?;
+    shots.bench.update(|s, w, cx| {
+        s.side.top = false;
+        let past = s.store.state.places.days.get(1).map(|day| day.workspace);
+        if let Some(id) = past {
+            s.enter_workspace(id, w, cx);
+        }
+    })?;
+    shots.rest()?;
+    shots.take("06-past-day")?;
+    shots.bench.update(|s, _, cx| {
+        s.side.list.scroll_to_bottom();
+        cx.notify();
+    })?;
+    shots.take("07-end")
+}

@@ -418,6 +418,8 @@ pub enum Lead {
     Sign(Sign),
     Picture(Arc<RenderImage>),
     Letter(SharedString),
+    /// A leaf of the calendar with this day on it.
+    Leaf(u8),
     Run(RunState),
     /// An agent somebody else made.
     Maker(crate::maker::Maker),
@@ -451,6 +453,22 @@ impl Lead {
                 .into_any_element(),
             Self::Letter(name) => slot
                 .child(letter(&name, size::favicon(), look).text_size(size::favicon() * LETTER))
+                .into_any_element(),
+            Self::Leaf(day) => slot
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(size::favicon())
+                        .rounded(size::favicon() / 4.)
+                        .bg(look.fill.quiet_on)
+                        .step(text::caption())
+                        .figures()
+                        .text_size(size::favicon() * LETTER * 0.85)
+                        .text_color(look.ink.secondary)
+                        .child(day.to_string()),
+                )
                 .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
             Self::By(_, who) => slot
