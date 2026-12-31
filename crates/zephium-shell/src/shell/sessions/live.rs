@@ -7,7 +7,7 @@ use zephium_host::cards::outside::protocol::{
     self as agent, Answer, NativeId, SessionEvent, State,
 };
 use zephium_host::cards::outside::{
-    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges,
+    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges, Way,
 };
 
 use protocol::changes::repository::Undo;
@@ -23,8 +23,8 @@ pub(in crate::shell) struct Live {
     pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
-    /// How it asks, where the person said so.
-    asks: Option<agent::ModeId>,
+    /// How much it may do, as it is kept.
+    way: Option<Way>,
     /// The model it said it began with.
     pub(super) model: Option<String>,
     /// Where it works, which may be a copy of the folder it works for.
@@ -49,6 +49,21 @@ pub(in crate::shell) struct Live {
     pub(super) given: Vec<Given>,
     /// The page it made, and the task that shows it anew.
     pub(super) made: super::made::Made,
+}
+
+/// Said once, as that it asks is kept from then on.
+const ASKS_NOW: &str = "It asks first from now on. How much it was allowed before is not known.";
+
+impl Live {
+    /// How it asks when it goes on, and whether that is only because nobody
+    /// knows what it was told and it would not have asked by itself.
+    fn comes_back(&self) -> (Option<agent::ModeId>, bool) {
+        let by_itself = self.place == agent::Place::OwnCopy && agent::reads_little(&self.provider);
+        (
+            Way::asks(self.way.as_ref()),
+            self.way.is_none() && by_itself,
+        )
+    }
 }
 
 /// So many things are taken in at once before they are drawn.
@@ -113,7 +128,7 @@ impl Shell {
             };
             if let Some(live) = self.working.live.get_mut(&key.card) {
                 live.folder = actual.clone();
-                live.asks = told.asks;
+                live.way = told.way;
                 self.session_layer.update(cx, |l, cx| {
                     l.change(
                         key.card,
@@ -155,7 +170,7 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
-                    asks: told.asks,
+                    way: told.way,
                     model: None,
                     place: told.place,
                     folder: actual,
@@ -614,7 +629,7 @@ impl Shell {
                 if let agent::ConfigChange::Mode(mode) = &change
                     && let Some(live) = s.working.live.get_mut(&card)
                 {
-                    live.asks = Some(mode.clone()).filter(careful);
+                    live.way = Some(Way::Said(mode.clone()));
                 }
                 s.session_layer.update(cx, |l, cx| {
                     l.change(card, |w| w.configured(&change), cx);
@@ -915,6 +930,7 @@ impl Shell {
             .read(cx)
             .work(card)
             .map(|w| w.items.clone());
+        let (asks, unknown) = live.comes_back();
         self.launch_session(
             Starting {
                 place: Some(live.place),
@@ -923,8 +939,8 @@ impl Shell {
                 launch: agent::Launch::Continue(native),
                 model: None,
                 effort: None,
-                mode: live.asks.clone(),
-                begins: live.asks.clone(),
+                mode: asks.clone(),
+                begins: asks,
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
@@ -932,6 +948,9 @@ impl Shell {
             },
             cx,
         );
+        if unknown {
+            self.notice(ASKS_NOW, cx);
+        }
     }
 
     /// Puts what began this turn into the line, to say it differently.
@@ -990,7 +1009,7 @@ impl Shell {
         };
         let (key, place, provider) = (live.key, live.place, live.provider.clone());
         let (home, copy) = (live.home.clone(), live.folder.clone());
-        let asks = live.asks.clone();
+        let (asks, unknown) = live.comes_back();
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
             return;
@@ -1037,6 +1056,9 @@ impl Shell {
                     },
                     cx,
                 );
+                if unknown {
+                    s.notice(ASKS_NOW, cx);
+                }
             });
         })
         .detach();

@@ -691,16 +691,16 @@ impl Sessions {
         };
         // Kept before it holds: what it may do is never more after a start
         // than what was said last.
-        let asks = mode.clone().filter(super::careful);
-        if asks.is_some() {
-            self.keep_asks(key, asks).await?;
+        let less = mode.as_ref().is_some_and(super::careful);
+        if let Some(mode) = mode.clone().filter(|_| less) {
+            self.keep_way(key, mode).await?;
         }
         self.host
             .configure(&id, change)
             .map_err(|_| Error::Invalid)?;
         if let Some(mode) = mode {
-            if !super::careful(&mode) {
-                self.keep_asks(key, None).await?;
+            if !less {
+                self.keep_way(key, mode.clone()).await?;
             }
             if let Some(live) = self.live.get_mut(&id) {
                 live.mode = mode;
@@ -709,11 +709,11 @@ impl Sessions {
         Ok(())
     }
 
-    async fn keep_asks(&self, key: Session, asks: Option<agent::ModeId>) -> Result<(), Error> {
+    async fn keep_way(&self, key: Session, mode: agent::ModeId) -> Result<(), Error> {
         let keep = move |w: &mut crate::Worker| {
             w.session(key)?;
             let record = w.records.sessions.get_mut(&key.run).ok_or(Error::Missing)?;
-            record.conversation.asks = asks;
+            record.conversation.way = Some(super::Way::Said(mode));
             Ok(())
         };
         self.product.on_worker(keep).await

@@ -23,7 +23,7 @@ pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
     asks, careful, handed, made_here, named, place_in, words::Reading, Attachment, Begins,
     Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected, Session,
-    Settlement, TurnChanges, Visited,
+    Settlement, TurnChanges, Visited, Way,
 };
 pub use zephium_product::{AnswerError, PersonalAnswer, TaskQuestion};
 

@@ -26,7 +26,6 @@ const OVER: f32 = 36.;
 pub(in crate::shell) struct Parts {
     /// What they are kept as.
     pub card: CardId,
-    run: ResourceId,
     who: SharedString,
     maker: Maker,
     view: Entity<MadeView>,
@@ -192,7 +191,6 @@ impl Shell {
             ];
             let parts = Parts {
                 card,
-                run,
                 who,
                 maker,
                 view,
