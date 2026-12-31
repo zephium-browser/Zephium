@@ -296,7 +296,67 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         s.working.has_told(agent::Provider::Codex, told, "GPT-6.3");
         cx.notify();
     })?;
-    shots.take("begins")
+    shots.take("begins")?;
+    minds(shots)
+}
+
+/// Who could do it: before a program said its models, and after.
+fn minds(shots: &mut Shots) -> anyhow::Result<()> {
+    let (ours_is, theirs_is) = (agent::Provider::Claude, agent::Provider::Codex);
+    let can = |all: &[(&str, &str, &str)]| agent::Able {
+        can: agent::Capabilities {
+            models: all
+                .iter()
+                .map(|(id, label, about)| agent::ModelChoice {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                    about: (*about).into(),
+                    efforts: vec![],
+                })
+                .collect(),
+            efforts: ["low", "medium", "high"].map(Into::into).into(),
+            ..Default::default()
+        },
+        model: Some(all[0].0.into()),
+    };
+    let ours = can(&[
+        (
+            "default",
+            "Default (recommended)",
+            "Opus 4.6 · Most capable for complex work",
+        ),
+        ("sonnet", "Sonnet", "Sonnet 4.6 · Best for everyday tasks"),
+        ("haiku", "Haiku", "Haiku 4.5 · Fastest for quick answers"),
+    ]);
+    let theirs = can(&[
+        (
+            "gpt-6.3-astra",
+            "GPT-6.3-Astra",
+            "Latest frontier model for coding.",
+        ),
+        (
+            "gpt-6.2-sol",
+            "GPT-6.2-Sol",
+            "Fast, and a good fit for everyday work.",
+        ),
+    ]);
+    for (known, name) in [(None, "minds-first"), (Some((ours, theirs)), "minds")] {
+        begin(shots, "Rain")?;
+        shots.bench.update(|s, w, cx| {
+            s.working.forgets(&[ours_is.clone(), theirs_is.clone()]);
+            if let Some((ours, theirs)) = known {
+                s.working.can_now(&ours_is, ours);
+                s.working.can_now(&theirs_is, theirs);
+            }
+            s.begin_session(ours_is.clone(), w, cx);
+        })?;
+        shots.take("minds-shut")?;
+        shots.bench.update(|s, w, cx| s.show_minds(w, cx))?;
+        std::thread::sleep(zephium_ui::tokens::motion::open() * 2);
+        shots.take(name)?;
+        shots.bench.update(|s, w, cx| s.end_begin(w, cx))?;
+    }
+    Ok(())
 }
 
 /// A program that runs in its own window comes in with a task.

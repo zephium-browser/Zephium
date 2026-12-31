@@ -12,7 +12,8 @@ use zephium_ui::parts::{Body, Changed, Depth, Flyout, Menu, MenuItem, Opens, Sha
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
-use super::model::{capital, known, mode_name};
+use super::coders::Asked;
+use super::model::{behind, capital, fits, known, mode_name, model_name, USUAL};
 use super::*;
 use crate::shell::field::level;
 
@@ -107,8 +108,10 @@ pub(super) fn said_to(other: &agent::Provider, said: agent::ModeId) -> Option<ag
 impl Shell {
     /// How the next one will be set, as far as that is known.
     pub(super) fn before_it_begins(&self, new: &New) -> Settings {
-        let set = self.working.set(&new.provider);
-        let super::Ways { mut can, model } = self.working.ways(&new.provider);
+        let set = self.working.set_for(&new.provider);
+        let Ways { mut can, model } = self.working.ways(&new.provider);
+        let model = set.model.or(model);
+        fits(&mut can, model.as_ref());
         let modes = new.modes().into_iter();
         can.modes = modes
             .map(|id| agent::Mode {
@@ -116,18 +119,14 @@ impl Shell {
                 id,
             })
             .collect();
-        let named = |id: String| {
-            let known = can.models.iter().find(|m| m.id == id);
-            known.map(|m| m.label.clone()).unwrap_or(id)
-        };
-        let model = set.model.or(model).map(named).unwrap_or_default();
+        let model = model.map(|id| model_name(&can, &id)).unwrap_or_default();
         let effort = set.effort.map(|e| capital(&e));
         let mode = self.begins_as(new);
         let mode = mode.map(|m| mode_name(&can, &m.0));
         Settings {
             card: None,
             provider: Some(new.provider.clone()),
-            model: model.into(),
+            model,
             effort: effort.unwrap_or_default(),
             mode: mode.unwrap_or_default(),
             can,
@@ -162,17 +161,30 @@ impl Shell {
                 more: false,
             };
             let mut picks = vec![];
-            let mut minds: Vec<_> = can
-                .models
-                .iter()
-                .map(|m| {
+            // One that only stands for another is called by its own name once
+            // it runs.
+            let is_it =
+                |m: &agent::ModelChoice| m.label == *work.model || behind(m) == Some(&*work.model);
+            let chosen = can.models.iter().position(is_it).filter(|_| mine);
+            let models = can.models.iter().enumerate();
+            let mut minds: Vec<_> = models
+                .map(|(n, m)| {
                     picks.push((provider.clone(), Some(m.id.clone())));
-                    mind(m.label.clone(), None, mine && m.label == *work.model)
+                    let about = m.about.trim().trim_end_matches('.');
+                    let (name, about) = match behind(m).filter(|_| m.id == USUAL) {
+                        Some(name) => (name, about.replacen(name, "Recommended", 1)),
+                        None => (&*m.label, about.to_owned()),
+                    };
+                    let about = Some(about).filter(|about| !about.is_empty());
+                    mind(name.to_owned(), about.map(Into::into), Some(n) == chosen)
                 })
                 .collect();
             if minds.is_empty() {
                 picks.push((provider.clone(), None));
-                let about = "With the model it takes by itself";
+                let about = match self.working.asked(provider) {
+                    Some(Asked::Now) => "Looking which models it has",
+                    _ => "With its usual model",
+                };
                 minds.push(mind(name.to_string(), Some(about.into()), mine));
             }
             (kit::Group { name, minds }, picks)
@@ -222,10 +234,12 @@ impl Shell {
     ) -> AnyElement {
         let steps = Rc::new(work.can.efforts.clone());
         let at = stands(&work.can, &work.effort);
-        let (name, about) = match (steps.len(), at) {
-            (0 | 1, _) => ("At its own pace", "It decides itself how long to think"),
-            (_, Some(at)) => level(&steps[at]),
-            (_, None) => ("As it sees fit", "As long as the work needs"),
+        let deep = match (steps.len(), at) {
+            // Its program has not said so yet.
+            (0, _) if work.can.models.is_empty() => None,
+            (0 | 1, _) => Some(("At its own pace", "It decides itself how long to think")),
+            (_, Some(at)) => Some(level(&steps[at])),
+            (_, None) => Some(("As it sees fit", "As long as the work needs")),
         };
         let (groups, picks): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
         let titles = groups.len();
@@ -249,14 +263,14 @@ impl Shell {
             changed
         };
         let taken = picks.clone();
-        let high = Minds::height(titles, picks.len());
+        let high = Minds::height(deep.map(|_| steps.len()), titles, picks.len());
         let card = Minds {
-            deep: kit::Deep {
+            deep: deep.map(|(name, about)| kit::Deep {
                 name: name.into(),
                 about: about.into(),
                 at: at.unwrap_or(steps.len() / 2),
                 stops: steps.len(),
-            },
+            }),
             groups,
             find: None,
             finding: false,
@@ -287,10 +301,7 @@ impl Shell {
         let opens = Opens::new(
             "session-minds",
             move |open, key| field.on(open).on_press(move |w, cx| key(w, cx)),
-            Body::Panel(
-                Size::new(size::menu_choices(), high),
-                card.into_any_element(),
-            ),
+            Body::Panel(Size::new(size::menu_minds(), high), card.into_any_element()),
         )
         .kept(&flyout)
         .anchor(Anchor::BottomLeft);
@@ -302,6 +313,14 @@ impl Shell {
             }))
             .child(opens)
             .into_any_element()
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn show_minds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(flyout) = self.working.choice.flyout.clone() {
+            flyout.update(cx, |flyout, cx| flyout.open(window, cx));
+        }
+        cx.notify();
     }
 
     fn minds_key(

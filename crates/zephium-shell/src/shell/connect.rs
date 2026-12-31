@@ -183,6 +183,7 @@ impl Shell {
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
+        self.read_coders();
         self.find_agents(cx);
         self.read_sessions(cx);
         self.connected.listener = Some(cx.spawn(async move |this, cx| loop {

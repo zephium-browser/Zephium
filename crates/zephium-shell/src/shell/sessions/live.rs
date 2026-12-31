@@ -304,7 +304,7 @@ impl Shell {
     pub(in crate::shell) fn leave_sessions(&mut self, cx: &mut Context<Self>) {
         self.working.live.clear();
         self.working.visits.clear();
-        self.working.asked.clear();
+        self.working.told_parts.clear();
         self.working.chosen = None;
         self.working.reading = None;
         self.session_layer.update(cx, |l, cx| l.clear(cx));
@@ -401,6 +401,10 @@ impl Shell {
         let card = key.card;
         for event in events {
             self.session_named(card, event);
+        }
+        let begun = |e: &Arc<SessionEvent>| matches!(**e, SessionEvent::Started { .. });
+        if events.iter().any(begun) {
+            self.keep_coders(cx);
         }
         // Words alone change nothing around the canvas.
         let quiet = events
@@ -626,6 +630,7 @@ impl Shell {
                     return s.notice("This can be changed once it has its answer.", cx);
                 }
                 s.working.keep_set(&provider, &change);
+                s.keep_coders(cx);
                 if let agent::ConfigChange::Mode(mode) = &change
                     && let Some(live) = s.working.live.get_mut(&card)
                 {

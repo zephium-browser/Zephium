@@ -34,6 +34,8 @@ pub(crate) fn configs(d: &mut Driver, opts: &V) -> Result<(), Failure> {
             choices.push(ModelChoice {
                 id,
                 label: field(&value["name"], 512),
+                about: field(&value["description"], 512),
+                efforts: vec![],
             });
         }
         let current = option["currentValue"].as_str().map(|s| cap(s, 512));

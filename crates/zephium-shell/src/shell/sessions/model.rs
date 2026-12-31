@@ -549,6 +549,61 @@ const FULL: &str = "Full access";
 
 /// How a way of working is called. The usual ones have the same plain name for
 /// every maker.
+/// How thorough it can be told to be follows from the model it takes.
+pub(super) fn fits(can: &mut agent::Capabilities, model: Option<&String>) {
+    let chosen = can.models.iter().find(|m| Some(&m.id) == model);
+    if let Some(own) = chosen.filter(|m| !m.efforts.is_empty()) {
+        can.efforts = own.efforts.clone();
+    }
+}
+
+/// What a program calls the model it takes by itself.
+pub(super) const USUAL: &str = "default";
+
+/// The model behind one that only stands for another, as its maker says it:
+/// "Opus 4.6 · For most work".
+pub(super) fn behind(model: &agent::ModelChoice) -> Option<&str> {
+    let (name, _) = model.about.split_once(" · ")?;
+    (name.len() <= 32).then_some(name)
+}
+
+/// What a model is called. Never the name programs know it by.
+pub(super) fn model_name(can: &agent::Capabilities, id: &str) -> SharedString {
+    match can.models.iter().find(|m| m.id == id) {
+        Some(m) if m.id == USUAL => behind(m).unwrap_or(&m.label).to_owned().into(),
+        Some(m) if !m.label.trim().is_empty() => m.label.clone().into(),
+        _ => spoken(id).into(),
+    }
+}
+
+/// A name for programs as a person would say it: "maker/opus-4-6-20260205"
+/// is Opus 4.6.
+fn spoken(id: &str) -> String {
+    let id = id.rsplit('/').next().unwrap_or(id);
+    let id = id.split(['[', ':', '@']).next().unwrap_or(id);
+    let mut said = String::new();
+    let mut number = false;
+    for word in id.split(['-', '_']).filter(|w| !w.is_empty()) {
+        let digits = word.bytes().all(|b| b.is_ascii_digit());
+        // The day it came out.
+        if word == "claude" || digits && word.len() >= 6 {
+            continue;
+        }
+        match (said.is_empty(), number && digits) {
+            (true, _) => {}
+            (_, true) => said.push('.'),
+            _ => said.push(' '),
+        }
+        number = word.bytes().any(|b| b.is_ascii_digit());
+        // What nobody can say as a word is said letter by letter.
+        match !word.contains(['a', 'e', 'i', 'o', 'u', 'y']) && !number {
+            true => said.push_str(&word.to_uppercase()),
+            false => said.push_str(&capital(word)),
+        }
+    }
+    said
+}
+
 pub fn mode_name(can: &agent::Capabilities, id: &str) -> SharedString {
     match id {
         "ask" | "default" => "Ask first".into(),
@@ -684,8 +739,8 @@ impl Work {
     pub fn configured(&mut self, change: &agent::ConfigChange) {
         match change {
             agent::ConfigChange::Model(id) => {
-                let named = self.can.models.iter().find(|m| m.id == *id);
-                self.model = named.map_or(id, |m| &m.label).clone().into();
+                self.model = model_name(&self.can, id);
+                fits(&mut self.can, Some(id));
             }
             agent::ConfigChange::Effort(effort) => self.effort = capital(effort),
             agent::ConfigChange::Mode(mode) => {
@@ -704,8 +759,7 @@ impl Work {
                 ..
             } => {
                 if let Some(id) = model {
-                    let named = capabilities.models.iter().find(|m| m.id == *id);
-                    self.model = named.map_or(id, |m| &m.label).clone().into();
+                    self.model = model_name(capabilities, id);
                 }
                 self.can = capabilities.clone();
                 // One that comes back asks first, whatever it was told before.
@@ -1335,6 +1389,18 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_never_called_by_the_name_programs_know() {
+        for (id, said) in [
+            ("claude-opus-4-6-20260205", "Opus 4.6"),
+            ("claude-haiku-4-5[1m]", "Haiku 4.5"),
+            ("maker/gpt-6.2-sol", "GPT 6.2 Sol"),
+            ("sonnet", "Sonnet"),
+        ] {
+            assert_eq!(model_name(&Default::default(), id), said);
+        }
+    }
 
     #[test]
     fn a_command_is_named_by_what_it_does_first_and_hides_nothing() {

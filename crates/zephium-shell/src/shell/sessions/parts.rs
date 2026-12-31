@@ -112,7 +112,7 @@ impl Shell {
             match now {
                 Some(doc) if known.is_some_and(|parts| same(&parts.heard, &doc)) => {}
                 Some(doc) => self.show_parts((by, card, run), &doc, true, cx),
-                None if known.is_none() && self.working.asked.insert(card) => {
+                None if known.is_none() && self.working.told_parts.insert(card) => {
                     self.read_parts((by, card, run), cx);
                 }
                 None => {}

@@ -95,6 +95,12 @@ pub struct Mode {
 pub struct ModelChoice {
     pub id: String,
     pub label: String,
+    /// What it is good for, as its maker says it.
+    #[serde(default)]
+    pub about: String,
+    /// How thorough it can be told to be, where that is its own.
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]

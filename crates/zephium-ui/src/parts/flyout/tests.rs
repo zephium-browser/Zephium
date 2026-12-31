@@ -863,12 +863,12 @@ impl Render for Choosing {
         };
         let over = self.over.clone();
         let list = self.open.then(|| Minds {
-            deep: Deep {
+            deep: Some(Deep {
                 name: "".into(),
                 about: "".into(),
                 at: 0,
                 stops: 3,
-            },
+            }),
             find: Some(self.find.clone()),
             finding: false,
             groups: vec![Group {
@@ -914,7 +914,7 @@ impl Render for Choosing {
                     .top_0()
                     .left_0()
                     .w(long(420.))
-                    .h(Minds::height(1, 3))
+                    .h(Minds::height(Some(3), 1, 3))
                     .child(list)
             }))
     }
