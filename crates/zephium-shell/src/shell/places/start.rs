@@ -58,7 +58,7 @@ impl Step {
 }
 
 /// Sites many people live in, whose marks Zephium carries.
-const KNOWN: [(&str, &str); 13] = [
+pub(super) const KNOWN: [(&str, &str); 13] = [
     ("YouTube", "https://www.youtube.com/"),
     ("Gmail", "https://mail.google.com/"),
     ("Calendar", "https://calendar.google.com/"),
@@ -1004,7 +1004,7 @@ impl Shell {
 
     // Apps ----------------------------------------------------------------------
 
-    fn add_app(&mut self, title: String, url: String, cx: &mut Context<Self>) {
+    pub(super) fn add_app(&mut self, title: String, url: String, cx: &mut Context<Self>) {
         let apps = &self.store.state.places.apps;
         let order = apps.iter().map(|a| a.order).max().unwrap_or(0) + 1;
         let app = zephium_core::product::App {

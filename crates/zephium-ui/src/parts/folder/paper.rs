@@ -35,7 +35,8 @@ pub(super) struct Papers {
     pub out: f32,
 }
 
-type Key = (Vec<gpui::ImageId>, u32);
+type Key = (Vec<Option<gpui::ImageId>>, u32);
+type Page = Option<Arc<RenderImage>>;
 
 struct Kept {
     of: Key,
@@ -48,7 +49,7 @@ struct Kept {
 impl Papers {
     pub fn of(
         id: &ElementId,
-        pages: Vec<Arc<RenderImage>>,
+        pages: Vec<Page>,
         wide: Pixels,
         window: &mut Window,
         cx: &mut App,
@@ -58,7 +59,8 @@ impl Papers {
         }
         let scale = window.scale_factor();
         let page = f32::from(wide) * WIDE * scale;
-        let ids = pages.iter().map(|page| page.id).collect();
+        let ids = pages.iter().map(|page| page.as_ref().map(|page| page.id));
+        let ids = ids.collect();
         let key: Key = (ids, page.round() as u32);
         let kept: Entity<Kept> = window.use_keyed_state((id.clone(), "papers"), cx, |_, cx| {
             cx.on_release(|kept: &mut Kept, cx| kept.give_back(cx))
@@ -110,7 +112,7 @@ impl Kept {
     fn make(
         &mut self,
         key: Key,
-        pages: Vec<Arc<RenderImage>>,
+        pages: Vec<Page>,
         wide: f32,
         scale: f32,
         cx: &mut gpui::Context<Self>,
@@ -132,7 +134,7 @@ impl Kept {
 }
 
 fn made(
-    pages: &[Arc<RenderImage>],
+    pages: &[Page],
     wide: f32,
     round: f32,
 ) -> (Vec<Arc<RenderImage>>, Option<Arc<RenderImage>>) {
@@ -148,7 +150,11 @@ fn made(
         (wide * cos + high * sin).ceil() as u32 + 2,
         (high * cos + wide * sin).ceil() as u32 + 2,
     );
-    let seen: Vec<Seen> = pages.iter().filter_map(|page| Seen::of(page)).collect();
+    let seen = pages.iter().map(|page| {
+        let page = page.as_deref().and_then(Seen::of);
+        page.unwrap_or(BLANK)
+    });
+    let seen: Vec<Seen> = seen.collect();
     let papers = seen
         .iter()
         .enumerate()
@@ -167,6 +173,13 @@ struct Seen<'a> {
     wide: usize,
     high: usize,
 }
+
+/// Paper with nothing on it.
+const BLANK: Seen = Seen {
+    bytes: &[236, 236, 236, 255],
+    wide: 1,
+    high: 1,
+};
 
 impl<'a> Seen<'a> {
     fn of(page: &'a RenderImage) -> Option<Self> {
@@ -197,7 +210,7 @@ impl<'a> Seen<'a> {
 
     /// Paper with a breath of the colour of its mark.
     fn ground(&self) -> [f32; 3] {
-        let (mut sum, mut all) = ([0.; 3], 0.);
+        let (mut sum, mut all) = ([0.; 3], 0f32);
         for n in 0..64 {
             let [b, g, r, a] = self.at((n % 8) as f32 / 8. + 0.06, (n / 8) as f32 / 8. + 0.06);
             if a > 100. {
@@ -207,7 +220,11 @@ impl<'a> Seen<'a> {
                 }
             }
         }
-        sum.map(|sum| 236. + (sum / f32::max(all, 1.) - 236.) * 0.16)
+        let mean = sum.map(|sum| sum / all.max(1.));
+        // A white mark would be gone on white paper.
+        let bright = all < 56. && mean.iter().all(|part| *part > 200.);
+        let paper = if bright { 58. } else { 236. };
+        mean.map(|part| paper + (part - paper) * if bright { 0.04 } else { 0.16 })
     }
 
     /// The mark on its paper, softly, from four points around.
@@ -238,7 +255,7 @@ impl<'a> Seen<'a> {
         let mut sum = [0u32; 3];
         for y in down {
             let row = &self.bytes[(y * self.wide + across.start) * 4..][..across.len() * 4];
-            for pixel in row.chunks_exact(4) {
+            for pixel in row.as_chunks::<4>().0 {
                 for (sum, part) in sum.iter_mut().zip(pixel) {
                     *sum += u32::from(*part);
                 }
@@ -265,6 +282,9 @@ fn turned(
     let scale = (page.wide as f32 / wide).min(page.high as f32 / high);
     let left = (page.wide as f32 - wide * scale) / 2.;
     let (sx, sy) = (1. / page.wide as f32, 1. / page.high as f32);
+    // One paper ends where the next begins, also between two white ones.
+    let line = (round / 9.).max(1.);
+    let edge = |away: f32| 1. - 0.2 * (1. + away / line).clamp(0., 1.);
     let half = (scale / 2.).max(0.5);
     RgbaImage::from_fn(room.0, room.1, |x, y| {
         let (x, y) = (
@@ -286,9 +306,11 @@ fn turned(
                 true => page.over(ground, (u, v), near),
                 false => ground,
             };
-            let [b, g, r] = paper.map(|part| part as u8);
+            let edge = edge(away);
+            let [b, g, r] = paper.map(|part| (part * edge) as u8);
             return image::Rgba([b, g, r, (seen * 255.) as u8]);
         }
+        let edge = edge(away);
         let (u, v) = (
             (x + wide / 2.).clamp(0., wide) * scale + left,
             (y + high / 2.).clamp(0., high) * scale,
@@ -297,7 +319,8 @@ fn turned(
             ((u - half).max(0.) * sx, (u + half) * sx),
             ((v - half).max(0.) * sy, (v + half) * sy),
         );
-        image::Rgba([b as u8, g as u8, r as u8, (seen * 255.) as u8])
+        let [b, g, r] = [b, g, r].map(|part| (part * edge) as u8);
+        image::Rgba([b, g, r, (seen * 255.) as u8])
     })
 }
 
@@ -321,7 +344,10 @@ fn light(pages: &[Seen]) -> Option<RgbaImage> {
         let mut sum = [0.; 3];
         for (page, near) in of {
             let u = (at * 0.8 + 0.1).clamp(0., 1.);
-            let mean = page.mean((u - 0.12, u + 0.12), (down - 0.2, down + 0.2));
+            let mean = match page.is_mark() {
+                true => page.ground(),
+                false => page.mean((u - 0.12, u + 0.12), (down - 0.2, down + 0.2)),
+            };
             for (sum, part) in sum.iter_mut().zip(mean) {
                 *sum += part * near / all;
             }

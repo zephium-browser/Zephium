@@ -465,6 +465,7 @@ enum Cmd {
     ),
     Written(ProfileId, Sender<Option<i64>>),
     VisitsBetween(ProfileId, Vec<i64>, Sender<Option<Vec<u32>>>),
+    CameBack(ProfileId, i64, Sender<Option<Vec<crate::CameBack>>>),
     ClearHistory(ProfileId, Option<i64>, Sender<Option<u32>>),
     DiscardSessionBackup(ProfileId, Box<dyn FnOnce(bool) + Send>),
     SiteOrigins(ProfileId, String, Box<dyn FnOnce(Vec<String>, bool) + Send>),
@@ -629,6 +630,14 @@ impl SqliteStore {
         self.tx
             .try_send(Cmd::VisitsBetween(profile, moments, tx))
             .ok()?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT).ok()?
+    }
+
+    /// The pages somebody opened on more than one day since then and has not
+    /// kept, those of the most days first.
+    pub fn came_back(&self, profile: ProfileId, since: i64) -> Option<Vec<crate::CameBack>> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.try_send(Cmd::CameBack(profile, since, tx)).ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok()?
     }
 
@@ -2542,6 +2551,9 @@ fn actor(
             }
             Some(Cmd::Written(profile, reply)) => {
                 let _ = reply.send(hub.written(profile));
+            }
+            Some(Cmd::CameBack(profile, since, reply)) => {
+                let _ = reply.send(hub.came_back(profile, since));
             }
             Some(Cmd::VisitsBetween(profile, moments, reply)) => {
                 let _ = reply.send(hub.visits_between(profile, &moments));

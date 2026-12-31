@@ -28,6 +28,7 @@ pub(crate) mod menu;
 mod month;
 mod name;
 mod notice;
+pub mod offer;
 mod person;
 pub mod place;
 mod release;
@@ -103,7 +104,7 @@ pub enum Pointer {
 
 /// A control as the pointer leaves it: under the finger, or somewhere between
 /// cold and warm.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Warm {
     pub down: bool,
     /// From 0, with the pointer away, to 1.

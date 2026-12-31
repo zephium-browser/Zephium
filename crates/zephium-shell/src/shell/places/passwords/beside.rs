@@ -7,7 +7,8 @@ use super::*;
 use crate::shell::menu::Subject;
 use gpui::Pixels;
 use zephium_ui::parts::beside::Row;
-use zephium_ui::parts::place::Empty;
+use zephium_ui::parts::{offer::Offer, place::Empty};
+use zephium_ui::sign::{Glyph, Sign};
 
 /// Where one stands in the card.
 #[derive(Default)]
@@ -88,12 +89,21 @@ impl Shell {
                         "No passwords yet",
                         "Sign in to a site, and Zephium offers to save the password.",
                     )
-                    .action(
-                        Button::new("passwords-bring", "Import from a file")
-                            .on_press(act(cx, |s, _, cx| {
-                                s.show_settings(SettingsGroup::Passwords, cx)
-                            })),
-                    ),
+                    .offers(vec![Offer::new(
+                        "passwords-bring",
+                        "Bring your passwords",
+                        "From a file another browser saved",
+                        "",
+                    )
+                    .lead(
+                        Glyph::new(Sign::Download)
+                            .size(size::icon_m())
+                            .color(cx.look().ink.secondary),
+                    )
+                    .on_press(act(cx, |s, _, cx| {
+                        s.show_settings(SettingsGroup::Passwords, cx)
+                    }))
+                    .into_any_element()]),
                 ),
             })
             .flatten();

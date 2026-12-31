@@ -92,7 +92,7 @@ impl Shell {
         let bare = self.everyday.kept.nodes.is_empty()
             && (!find.is_empty() || stand == Stand::Front)
             && (read || failed);
-        let none = bare.then(|| self.no_bookmarks(failed, !find.is_empty(), cx));
+        let none = bare.then(|| self.no_bookmarks(wide, failed, !find.is_empty(), cx));
         let alone = none.is_some() && find.is_empty() && !failed;
 
         let mut above = vec![self.bookmarks_top(side, stand, &find, cx)];
@@ -163,7 +163,13 @@ impl Shell {
         )
     }
 
-    fn no_bookmarks(&self, failed: bool, looked: bool, cx: &Context<Self>) -> Empty {
+    fn no_bookmarks(
+        &mut self,
+        width: Pixels,
+        failed: bool,
+        looked: bool,
+        cx: &mut Context<Self>,
+    ) -> Empty {
         if failed {
             return Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(
                 Button::new("read-again", "Try again").on_press(act(cx, |s, _, cx| {
@@ -181,14 +187,7 @@ impl Shell {
                     .child(self.elsewhere(Of::Bookmarks, cx)),
             );
         }
-        let how = match self.keys_of("bookmark.add") {
-            Some(keys) => format!("Press {keys} on a page you want to come back to."),
-            None => "Keep a page you want to come back to.".into(),
-        };
-        Empty::new("No bookmarks yet", how).action(
-            Button::new("bring-bookmarks", "Bring them from another browser")
-                .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-        )
+        self.first_bookmarks(width, cx)
     }
 
     fn bookmarks_menu(&self, cx: &Context<Self>) -> Menu {
@@ -809,7 +808,7 @@ impl Shell {
         let inside = self.kept_list().and_then(|v| v.inside.get(&id).cloned());
         let papers = inside.unwrap_or_default();
         let papers = papers.iter().take(folder::OUT);
-        let papers = papers.filter_map(|url| self.looks_out(url, cx)).collect();
+        let papers = papers.map(|url| self.looks_out(url, cx)).collect();
         let mut el = Folder::new(
             ("tile", id as usize),
             wide,

@@ -14,7 +14,7 @@ use zephium_core::notes::NoteGlance;
 use zephium_core::tasks::Date;
 use zephium_ui::{
     parts::{
-        beside::{self, Find, Top},
+        beside::{self, Top},
         place::{self, Compose, Empty},
         Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _,
     },
@@ -211,13 +211,8 @@ impl Shell {
         self.sort_notes();
         let folder = self.places.books.folder.is_some();
         let whole = self.places.open == Some(super::super::Panel::Notes);
-        let line = self.line(
-            At::Notes,
-            "Find a note, or start one",
-            Self::note_enter,
-            window,
-            cx,
-        );
+        let asks = self.note_asks();
+        let line = self.line(At::Notes, asks, Self::note_enter, window, cx);
         let look = cx.look();
         let b = &self.places.books;
         let whole_list = !b.trash && b.mentions.is_none();
@@ -263,24 +258,8 @@ impl Shell {
         } else {
             head
         };
-        let hears = self.hears();
-        let into = line.clone();
         let field = (whole_list && !folder).then(|| {
-            let find = Find::new(&line, "Find a note, or start one");
-            let find = if hears || b.search.is_empty() {
-                let name = if hears { "Stop dictating" } else { "Dictate" };
-                find.end(
-                    icon("dictate-note", Sign::Speak, name)
-                        .size(ButtonSize::Small)
-                        .on(hears)
-                        .on_press(act(cx, move |s, w, cx| {
-                            into.update(cx, |line, cx| line.focus(w, cx));
-                            s.toggle_voice(w, cx);
-                        })),
-                )
-            } else {
-                find
-            };
+            let find = self.note_card(&line, window, cx);
             div()
                 .flex_none()
                 .pt(space::s4())
@@ -296,15 +275,16 @@ impl Shell {
         });
         if alone && self.nothing_written() && b.listing.is_none() && b.note.error.is_none() {
             // The middle has the page where the card has the list.
-            let page = (!side || !whole).then(|| self.blank_page(space::s8(), cx));
+            let begins = (!side || !whole)
+                .then(|| Empty::new("Begin with one of these", "").offers(self.beginnings(cx)));
             return div()
                 .flex()
                 .flex_col()
                 .h_full()
                 .min_w_0()
                 .child(head)
-                .gap(space::s12())
-                .children(page.map(|el| div().flex_1().min_h_0().child(el)))
+                .children(field)
+                .children(begins)
                 .into_any_element();
         }
         let mut rows = div()

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, fill, point, px, size as area, AnyElement, App, Bounds, Corners, Div, FontWeight,
-    IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, Window,
+    canvas, div, fill, point, px, size as area, AnyElement, App, Bounds, Context, Corners, Div,
+    FontWeight, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, Window,
 };
 use zephium_canvas::model::Rect;
 use zephium_ui::material::Outline;
@@ -15,7 +15,8 @@ use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near}
 
 use crate::model::{self as m, CanvasBounds as _, WorkspaceId};
 use crate::shell::field::card_sign;
-use crate::shell::{paint, Shell};
+use crate::shell::{paint, Board, Shell};
+use zephium_core::product::ResourceId;
 
 #[derive(Clone)]
 pub(in crate::shell) struct PeekCard {
@@ -37,6 +38,11 @@ impl Shell {
         let Some(card) = self.card(id) else {
             return div().into_any_element();
         };
+        let all = self.with_inside(id);
+        if all.len() > 1 {
+            // What is folded away under it is seen with it.
+            return self.cards_peek(self.card_row(card).name, all, cx);
+        }
         let board = self.board.borrow();
         let site = self.store.address(id).and_then(crate::media::site);
         let peek = Peek {
@@ -60,38 +66,110 @@ impl Shell {
         let board = self.board.borrow();
         // Asked for the first time, it is still on its way.
         let shown = self.preview(w);
-        let mut active = self.store.state.places.active.iter();
-        let name = active
-            .find(|row| row.id == w)
-            .map(|row| self.name_of(row))
-            .unwrap_or_default();
-        let cards = shown
-            .map(|c| {
-                c.cards
-                    .iter()
-                    .map(|card| {
-                        let site = self.store.address(card.id).and_then(crate::media::site);
-                        PeekCard {
-                            rect: card.bounds.rect(),
-                            picture: board.media.picture(card.id),
-                            icon: board.icon(card.id, site.as_deref()),
-                            title: board
-                                .faces
-                                .get(&card.id)
-                                .map(|f| f.title.clone())
-                                .filter(|t| !t.is_empty())
-                                .unwrap_or_else(|| card.title.clone().into()),
-                            sign: if self.is_pdf(card.id) {
-                                Sign::Pdf
-                            } else {
-                                card_sign(&card.kind)
-                            },
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Peek { name, cards }
+        let places = &self.store.state.places;
+        let name = places.active.iter().find(|row| row.id == w);
+        let name = name.map(|row| self.name_of(row)).or_else(|| {
+            let past = places.days.iter().find(|past| past.workspace == w)?;
+            Some(crate::shell::places::words::say_whole_day(past.day).into())
+        });
+        let cards = shown.map(|c| c.cards.iter().map(|card| self.peek_card(card, &board)));
+        Peek {
+            name: name.unwrap_or_default(),
+            cards: cards.into_iter().flatten().collect(),
+        }
+    }
+
+    fn peek_card(&self, card: &m::Card, board: &Board) -> PeekCard {
+        let site = self.store.address(card.id).and_then(crate::media::site);
+        let title = board.faces.get(&card.id).map(|face| face.title.clone());
+        PeekCard {
+            rect: card.bounds.rect(),
+            picture: board.media.picture(card.id),
+            icon: board.icon(card.id, site.as_deref()),
+            title: title
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| card.title.clone().into()),
+            sign: if self.is_pdf(card.id) {
+                Sign::Pdf
+            } else {
+                card_sign(&card.kind)
+            },
+        }
+    }
+
+    /// Everything of one subject, as it lies.
+    pub(super) fn subject_peek(&self, id: m::GroupId, cx: &App) -> AnyElement {
+        let name = self.subject_named(id).name.unwrap_or_default();
+        self.cards_peek(name, self.cards_of(id), cx)
+    }
+
+    fn cards_peek(&self, name: SharedString, cards: Vec<m::CardId>, cx: &App) -> AnyElement {
+        let board = self.board.borrow();
+        let cards = cards.into_iter();
+        let cards = cards.filter_map(|id| Some(self.peek_card(self.card(id)?, &board)));
+        let peek = Peek {
+            name,
+            cards: cards.collect(),
+        };
+        quick_look(&peek, cx)
+    }
+
+    /// The pointer rests on a pinned place, or went on.
+    pub(super) fn app_hovered(&mut self, app: ResourceId, over: bool, cx: &mut Context<Self>) {
+        let glance = &mut self.side.glance;
+        if over {
+            glance.0 = None;
+            glance.1 = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(zephium_ui::tokens::motion::peek())
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.side.glance = (Some(app), None);
+                    cx.notify();
+                });
+            }));
+        } else if glance.0.is_none_or(|of| of == app) {
+            *glance = (None, None);
+            cx.notify();
+        }
+    }
+
+    /// Into a pinned place without opening it: how it was left, and what it
+    /// told last. Until it was pictured there is nothing to see.
+    pub(super) fn app_glance(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.side.glance.0?;
+        if self.side.drag.is_some() {
+            return None;
+        }
+        let apps = &self.store.state.places.apps;
+        let at = apps.iter().position(|app| app.id == id)?;
+        let mut url = apps[at].url.clone();
+        let mut name = apps[at].title.clone();
+        let mut picture = None;
+        let pages = &self.store.state.canvas.app_pages;
+        if let Some(page) = pages.iter().find(|page| page.app == id) {
+            picture = self.board.borrow().media.picture(page.view);
+            if !page.saved.url.is_empty() {
+                url.clone_from(&page.saved.url);
+            }
+            if !page.title.is_empty() {
+                name.clone_from(&page.title);
+            }
+        }
+        let told = self.pins_told().into_iter().find(|told| told.app == at);
+        let picture = picture.or_else(|| self.kept_picture(&url, false, cx))?;
+        let peek = Peek {
+            // The sign under the pointer says what it is called.
+            name: told.map_or_else(|| name.into(), |told| told.words),
+            cards: vec![PeekCard {
+                rect: Rect::new(0., 0., 1280., 740.),
+                picture: Some(picture),
+                icon: None,
+                title: SharedString::default(),
+                sign: Sign::Page,
+            }],
+        };
+        Some(quick_look(&peek, cx))
     }
 }
 

@@ -10,12 +10,21 @@ use super::*;
 
 /// How many rows a workspace shows before what is not looked at stays folded.
 const CALM: usize = 12;
+/// From how many things on a subject has a row of its own.
+const WORTH: usize = 3;
 /// How many marks a folded one shows of what is in it.
 const MARKS: usize = 3;
 
+/// Whose page it is. Two parts of one site look alike.
+fn whose(address: &str) -> String {
+    let site = crate::media::site(address).unwrap_or_default();
+    let mut parts: Vec<_> = site.rsplit('.').take(2).collect();
+    parts.reverse();
+    parts.join(".")
+}
+
 /// One subject of the workspace in front.
 pub(super) struct Subject {
-    pub id: GroupId,
     /// What it is called. Without that, the first thing in it stands for it.
     pub name: Option<SharedString>,
     /// The search it came from.
@@ -58,7 +67,6 @@ impl Shell {
         let words = asked.map(|card| card.title.trim());
         let words = words.filter(|words| !words.is_empty());
         Subject {
-            id,
             name: named.or(words).map(|name| name.to_owned().into()),
             asked: asked.map(|card| card.id),
         }
@@ -73,6 +81,43 @@ impl Shell {
         rows.filter(|card| of(card).is_some_and(|c| self.subject_of_card(c, &shared) == id))
             .copied()
             .collect()
+    }
+
+    /// A row, and with it what it holds folded away.
+    pub(super) fn with_inside(&self, id: CardId) -> Vec<CardId> {
+        let folded = self.side.shown.borrow().get(&super::card_key(id)) == Some(&false);
+        let Some(card) = self.card(id).filter(|_| folded) else {
+            return vec![id];
+        };
+        let all = self.cards_of(self.subject_of_card(card, &self.shared_groups()));
+        if all.first() == Some(&id) {
+            return all;
+        }
+        let canvas = &self.store.state.canvas;
+        let under = |card: &CardId| {
+            let above = |id: &CardId| canvas.row(*id)?.origin.parent();
+            std::iter::successors(Some(*card), above)
+                .take(32)
+                .any(|above| above == id)
+        };
+        canvas.outline.iter().copied().filter(under).collect()
+    }
+
+    /// What most of the workspace in front is about, where that is several
+    /// pages with a name.
+    pub(in crate::shell) fn largest_subject(&self) -> Option<(SharedString, Vec<CardId>)> {
+        let canvas = &self.store.state.canvas;
+        let shared = self.shared_groups();
+        let mut all: HashMap<GroupId, Vec<CardId>> = HashMap::new();
+        for id in canvas.outline.iter() {
+            if let Some(card) = canvas.row(*id) {
+                let of = self.subject_of_card(card, &shared);
+                all.entry(of).or_default().push(*id);
+            }
+        }
+        let (id, cards) = all.into_iter().max_by_key(|(_, cards)| cards.len())?;
+        let name = self.subject_named(id).name?;
+        (cards.len() >= WORTH).then_some((name, cards))
     }
 
     fn shared_groups(&self) -> HashSet<GroupId> {
@@ -106,11 +151,20 @@ impl Shell {
                 None => order.push((Some(id), vec![row])),
             }
         }
-        let rows = order.into_iter().map(|(id, mut rows)| match id {
-            Some(id) if rows.len() > 1 => self.subject_row(id, rows, calm),
-            _ => rows.remove(0),
+        let rows = order.into_iter().map(|(id, rows)| match id {
+            Some(id) if rows.len() >= WORTH || rows.len() > 1 && self.has_name(id, &rows) => {
+                vec![self.subject_row(id, rows, calm)]
+            }
+            _ => rows,
         });
-        rows.collect()
+        rows.flatten().collect()
+    }
+
+    /// Two pages without a name for both are two rows: one under the other
+    /// would say that it belongs to it.
+    fn has_name(&self, id: GroupId, rows: &[SidebarRow]) -> bool {
+        let name = self.subject_named(id).name;
+        name.is_some() && name.as_ref() != rows.first().map(|row| &row.name)
     }
 
     fn subject_row(&self, id: GroupId, mut rows: Vec<SidebarRow>, calm: bool) -> SidebarRow {
@@ -132,20 +186,17 @@ impl Shell {
         let here = |row: &SidebarRow| row.chosen || row.selected;
         let stands = rows.iter().any(here) || here(&row);
         row.arrow = Some(self.subject_open(subject_key(id), stands, calm));
-        let mut seen: Vec<SharedString> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        if matches!(row.lead, Lead::Picture(_)) {
+            seen.push(whose(&row.address));
+        }
         for inside in &rows {
-            let site = crate::media::site(&inside.address).unwrap_or_default();
-            // Two parts of one site look alike.
-            let mut parts = site.rsplit('.');
-            let ends = (parts.next(), parts.next());
-            let site = format!(
-                "{}.{}",
-                ends.1.unwrap_or_default(),
-                ends.0.unwrap_or_default()
-            );
-            let new = !seen.iter().any(|known| **known == *site);
-            if row.marks.len() < MARKS && new && matches!(inside.lead, Lead::Picture(_)) {
-                seen.push(site.into());
+            let site = whose(&inside.address);
+            if row.marks.len() < MARKS
+                && !seen.contains(&site)
+                && matches!(inside.lead, Lead::Picture(_))
+            {
+                seen.push(site);
                 row.marks.push(inside.lead.clone());
             }
         }

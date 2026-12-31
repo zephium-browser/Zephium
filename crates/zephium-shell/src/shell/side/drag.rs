@@ -101,11 +101,14 @@ impl Shell {
                 let id = id.into();
                 let mut ids = self.canvas_selection(cx);
                 if !ids.contains(&id) {
-                    ids = vec![id]
+                    ids = self.with_inside(id)
                 }
                 let rows = &self.store.state.canvas.outline;
                 ids.sort_by_key(|id| rows.iter().position(|v| v == id));
                 drag.cards = ids;
+            }
+            if let Carry::Subject(id) = drag.from {
+                drag.cards = self.cards_of(id.into());
             }
             drag.lifted = true;
             if matches!(drag.from, Carry::Row { page: true, .. }) {
@@ -208,9 +211,12 @@ impl Shell {
             self.go_in(cx);
         }
         if on_canvas {
-            if let Carry::Row { id, .. } = drag.from
-                && let Some(card) = self.card(id.into())
-            {
+            let held = match drag.from {
+                Carry::Row { id, .. } => Some(id.into()),
+                Carry::Subject(_) => drag.cards.first().copied(),
+                _ => None,
+            };
+            if let Some(card) = held.and_then(|id| self.card(id)) {
                 let world = self.drop_world(at, cx);
                 let dx = (world.x - f32::from(card.bounds.width) / 2.).round() as i32;
                 let dx = dx.saturating_sub(card.bounds.x);
@@ -315,7 +321,7 @@ impl Shell {
         }
         if drag.ready
             && drag.space.is_none()
-            && matches!(drag.from, Carry::Row { .. })
+            && matches!(drag.from, Carry::Row { .. } | Carry::Subject(_))
             && let Some(Target::Workspace(id, _)) = drag.over
             && let Some(row) = model
                 .rows
@@ -362,6 +368,11 @@ impl Shell {
             Carry::Row { id, .. } => {
                 let row = self.card_row(self.card(id.into())?);
                 (row.name, row.lead)
+            }
+            Carry::Subject(id) => {
+                let row = find_mut(&mut model.rows, &|key| key == RowKey::Subject(id))?;
+                row.arrow = row.arrow.map(|_| false);
+                (row.name.clone(), row.lead.clone())
             }
             Carry::Workspace(id) => {
                 let row = model
@@ -486,7 +497,7 @@ impl Shell {
         if drag.ready {
             match drag.over {
                 Some(Target::Workspace(id, _))
-                    if !matches!(drag.from, Carry::Row { .. })
+                    if !matches!(drag.from, Carry::Row { .. } | Carry::Subject(_))
                         && drag.space.is_none()
                         && self.workspace() != Some(id.into()) =>
                 {
@@ -572,6 +583,8 @@ mod tests {
     #[test]
     fn delete_and_menu_restore_the_tile_in_place_on_undo() -> anyhow::Result<()> {
         crate::shell::bench::run(|b| {
+            // The tiles stand first, so few tabs lead to them.
+            b.update(|s, _, _| s.side.top = true)?;
             b.settle(|_| true, |s| s.side.laid_out)?;
             let apps = b.read(|s| s.store.state.places.apps.clone());
             let mut remaining = apps.clone();

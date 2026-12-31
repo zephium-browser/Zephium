@@ -88,3 +88,76 @@ pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("07-end")
 }
+
+/// Every tool in the card before anything is in it, on the first day or, with
+/// `ZEPHIUM_LIFE`, with what the person could keep.
+pub(super) fn empties(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.take("00-home")?;
+    for (step, panel) in [
+        ("01-tasks", Panel::Tasks),
+        ("02-notes", Panel::Notes),
+        ("03-time", Panel::Time),
+        ("04-bookmarks", Panel::Bookmarks),
+        ("05-history", Panel::History),
+        ("06-downloads", Panel::Downloads),
+        ("07-extensions", Panel::Extensions),
+    ] {
+        shots.bench.update(|s, _, cx| s.bring(panel, cx))?;
+        shots.rest()?;
+        shots.take(step)?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.turn_card_to(crate::shell::tools::Tool::Passwords, cx);
+    })?;
+    shots.rest()?;
+    shots.take("08-passwords")
+}
+
+/// What the hand meets on the left side: a look into a pinned place and into
+/// a subject, and a subject on its way into another workspace.
+pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
+    use gpui::{point, px, MouseButton, Pixels, PlatformInput, Point};
+    let hand = |shots: &mut Shots, event: PlatformInput| {
+        let window = shots.bench.window;
+        shots.bench.cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })
+    };
+    let moves = |to: Point<Pixels>, held: bool| {
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: to,
+            pressed_button: held.then_some(MouseButton::Left),
+            ..Default::default()
+        })
+    };
+    shots.bench.update(|s, w, cx| {
+        let rows = &s.store.state.places.active;
+        let found = rows.iter().find(|row| row.title().starts_with("Flat"));
+        if let Some(id) = found.map(|row| row.id) {
+            s.enter_workspace(id, w, cx);
+        }
+        s.side.tells = vec![(2, "zephium/zephium: review asked for by Tom", "09:40")];
+    })?;
+    shots.rest()?;
+    let (subject, tile) = (point(px(197.), px(251.)), point(px(230.), px(824.)));
+    for (step, at) in [("01-subject", subject), ("02-pin", tile)] {
+        hand(shots, moves(at, false))?;
+        shots.rest()?;
+        shots.take(step)?;
+    }
+    hand(shots, moves(subject, false))?;
+    hand(
+        shots,
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            position: subject,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }),
+    )?;
+    for y in [270., 380., 499.] {
+        hand(shots, moves(point(px(190.), px(y)), true))?;
+    }
+    shots.rest()?;
+    shots.take("03-carried")
+}

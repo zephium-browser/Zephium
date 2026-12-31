@@ -65,6 +65,7 @@ mod lexicon;
 pub(super) mod library;
 pub(super) mod listed;
 mod needs;
+mod offers;
 mod passwords;
 pub(super) mod people;
 mod person;

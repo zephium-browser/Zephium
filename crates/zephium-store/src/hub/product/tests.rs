@@ -297,6 +297,16 @@ fn today_carries_live_references_once_and_keeps_searchable_history() {
             .tasks_changed_since_open,
         vec![run]
     );
+    let View::Days(past) = store.read(s, tomorrow, Query::Days).unwrap() else {
+        panic!()
+    };
+    // The day itself is not over, and the searches name the one that is.
+    assert_eq!(past.len(), 1);
+    assert_eq!(
+        (past[0].workspace, past[0].day),
+        (s.workspace.unwrap(), day())
+    );
+    assert_eq!(past[0].about, ["old search", "live search"]);
     apply(&mut store, new, tomorrow, Intent::Today);
     let next = tomorrow.add_days(1).unwrap();
     apply(&mut store, new, next, Intent::Today);

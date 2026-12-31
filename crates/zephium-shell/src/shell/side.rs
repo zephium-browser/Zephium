@@ -84,6 +84,8 @@ pub struct SideState {
 
     dropped: bool,
     pub pinned: Option<WorkspaceId>,
+    /// The pinned place that is looked into, and the wait before it.
+    glance: (Option<ResourceId>, Option<gpui::Task<()>>),
     previewing: Option<u128>,
     warm: Option<std::time::Instant>,
     /// The keyboard's place while the sidebar has it.
@@ -153,6 +155,7 @@ impl SideState {
 
             dropped: false,
             pinned: None,
+            glance: (None, None),
             warm: None,
             previewing: None,
             focus,
@@ -815,7 +818,10 @@ impl Shell {
                 .children(marks)
                 .into_any_element()
         });
+        let (offers, offered) = (self.offered_places(cx), self.offered_apps(cx));
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .offers(offers)
+            .offered(offered)
             .inset(self.side_inset())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
             .doing(self.at_work(cx))
@@ -862,7 +868,18 @@ impl Shell {
             )
             .into_any_element()
         });
-        pinned.into_iter().chain(self.side.lifted.take())
+        let glance = self.app_glance(cx).map(|look| {
+            gpui::deferred(
+                gpui::anchored()
+                    .snap_to_window()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .position(point(card.right(), card.bottom()))
+                    .child(look),
+            )
+            .into_any_element()
+        });
+        let looks = pinned.into_iter().chain(glance);
+        looks.chain(self.side.lifted.take())
     }
 
     fn sidebar_actions(&self, cx: &mut Context<Self>) -> SidebarActions {
@@ -875,6 +892,16 @@ impl Shell {
             Some(Rc::new(move |value, window, cx| {
                 let _ = shell.update(cx, |this, cx| act(this, value, window, cx));
             }))
+        }
+        fn looks(
+            cx: &Context<Shell>,
+            look: fn(&Shell, u128, &gpui::App) -> AnyElement,
+        ) -> zephium_ui::parts::sidebar::PeekView {
+            let shell = cx.weak_entity();
+            Rc::new(move |id, _, cx| match shell.upgrade() {
+                Some(shell) => look(shell.read(cx), id, cx),
+                None => div().into_any_element(),
+            })
         }
         let does = |act: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
             let shell = cx.weak_entity();
@@ -931,15 +958,10 @@ impl Shell {
                         .saturating_duration_since(then)
                         < zephium_ui::motion::MENU_IN
                 }),
-            page_peek: Some({
-                let owner = cx.weak_entity();
-                Rc::new(move |id, _, cx| {
-                    let Some(shell) = owner.upgrade() else {
-                        return div().into_any_element();
-                    };
-                    let s = shell.read(cx);
-                    s.page_peek(id.into(), cx)
-                })
+            page_peek: Some(looks(cx, |s, id, cx| s.page_peek(id.into(), cx))),
+            subject_peek: Some(looks(cx, |s, id, cx| s.subject_peek(id.into(), cx))),
+            on_app_hover: hears(cx, |s, (id, over), _, cx| {
+                s.app_hovered(id.into(), over, cx)
             }),
             peek: Some(Rc::new(move |id, _, cx| {
                 let Some(shell) = peeked.upgrade() else {

@@ -13,7 +13,7 @@ pub use values::*;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Anchor, AnyElement, App, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    div, Anchor, AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
@@ -44,6 +44,8 @@ pub struct Sidebar {
     space_mark: Option<(Sign, u8)>,
     doing: Vec<AnyElement>,
     over_apps: Option<AnyElement>,
+    offers: Vec<AnyElement>,
+    offered: Vec<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
     inset: gpui::Pixels,
@@ -63,6 +65,8 @@ impl Sidebar {
             space_mark: None,
             doing: Vec::new(),
             over_apps: None,
+            offers: Vec::new(),
+            offered: Vec::new(),
             list: ScrollHandle::default(),
             focus: None,
             inset: gpui::px(0.),
@@ -108,6 +112,16 @@ impl Sidebar {
         self.over_apps = line;
         self
     }
+    /// What could stand in the list, after what does.
+    pub fn offers(mut self, offers: Vec<AnyElement>) -> Self {
+        self.offers = offers;
+        self
+    }
+    /// Tiles for places that could be pinned, after those that are.
+    pub fn offered(mut self, offered: Vec<AnyElement>) -> Self {
+        self.offered = offered;
+        self
+    }
     /// The list's scroll position, kept by the owner.
     pub fn list(mut self, list: &ScrollHandle) -> Self {
         self.list = list.clone();
@@ -118,7 +132,8 @@ impl Sidebar {
         self
     }
 
-    fn tiles(&self, cx: &App) -> Option<AnyElement> {
+    fn tiles(&mut self, cx: &App) -> Option<AnyElement> {
+        let offered = std::mem::take(&mut self.offered);
         let over = cx.look().fill.quiet_on;
         let ink = cx.look().ink.primary;
         if self.model.apps.is_empty()
@@ -153,7 +168,7 @@ impl Sidebar {
                     .into_any_element(),
             );
         }
-        if self.model.apps.is_empty() {
+        if self.model.apps.is_empty() && offered.is_empty() {
             return None;
         }
         let gap = space::s6();
@@ -161,7 +176,7 @@ impl Sidebar {
         let room = self.model.width.unwrap_or(size::card()) - side * 2.;
         // Buttons of one size, in columns, so a few don't grow into bars.
         let n = self.model.apps.len();
-        let columns = match n {
+        let columns = match n + offered.len() {
             0..=4 => 4,
             5 => 5,
             6..=8 => 4,
@@ -188,6 +203,9 @@ impl Sidebar {
             let moving = self.actions.moving == Some(Carry::App(id));
             div()
                 .id(("app-target", i))
+                .when_some(self.actions.on_app_hover.clone(), |el, hover| {
+                    el.on_hover(move |over, w, cx| hover((id, *over), w, cx))
+                })
                 .relative()
                 .rounded(radius::groove())
                 .when_some(self.actions.on_remove_app.clone(), |el, remove| {
@@ -256,11 +274,20 @@ impl Sidebar {
                     )
                 })
         };
-        let lines = (0..n).step_by(columns).map(|from| {
-            let tiles =
-                (from..(from + columns).min(n)).map(|i| tile((i, &self.model.apps[i]), wide));
-            div().flex().flex_none().gap(gap).children(tiles)
-        });
+        let apps = self.model.apps.iter().enumerate();
+        let mut tiles: Vec<AnyElement> =
+            apps.map(|app| tile(app, wide).into_any_element()).collect();
+        let offered = offered.into_iter();
+        tiles.extend(offered.map(|el| div().w(wide).child(el).into_any_element()));
+        let mut lines: Vec<Div> = Vec::new();
+        for (i, tile) in tiles.into_iter().enumerate() {
+            if i % columns == 0 {
+                lines.push(div().flex().flex_none().gap(gap));
+            }
+            if let Some(line) = lines.pop() {
+                lines.push(line.child(tile));
+            }
+        }
         Some(
             div()
                 .id("sidebar-apps")
@@ -639,6 +666,7 @@ impl Sidebar {
                 },
                 Target::After(id),
             )),
+            RowKey::Subject(id) => Some((Carry::Subject(id), Target::Behind(id))),
             _ => None,
         };
         let mut insert = false;
@@ -649,7 +677,7 @@ impl Sidebar {
             let moving = self.actions.moving == Some(drag);
             let over = look.fill.quiet_on;
             insert = self.actions.over == Some(target)
-                && (matches!(target, Target::After(_))
+                && (matches!(target, Target::After(_) | Target::Behind(_))
                     || matches!(self.actions.moving, Some(Carry::Workspace(_))));
             wrapped
                 .relative()
@@ -713,10 +741,15 @@ impl Sidebar {
         if self.actions.moving.is_some() {
             return wrapped.into_any_element();
         }
-        if row.kind == "page"
-            && let RowKey::Item(OutlineKey::Record(id)) = key
-            && self.model.renaming.is_none()
-            && let Some(peek) = self.actions.page_peek.clone()
+        let near = match key {
+            RowKey::Item(OutlineKey::Record(id)) if row.kind == "page" => {
+                Some(id).zip(self.actions.page_peek.clone())
+            }
+            RowKey::Subject(id) => Some(id).zip(self.actions.subject_peek.clone()),
+            _ => None,
+        };
+        if self.model.renaming.is_none()
+            && let Some((id, peek)) = near
         {
             let change = self.actions.preview_change.clone();
             return HoverCard::new(key.element(b"peek"))
@@ -815,6 +848,7 @@ const FIRST_ROWS: usize = 80;
 
 impl Sidebar {
     fn tree(&mut self, place: &Place, margin: bool, cx: &App) -> AnyElement {
+        let offers = std::mem::take(&mut self.offers);
         let side = space::s8();
         let rows = std::mem::take(&mut self.model.rows);
         let current = self.model.current;
@@ -849,6 +883,17 @@ impl Sidebar {
             .track_scroll(&self.list)
             .when(margin, |el| el.mb(space::s8()))
             .children(list)
+            .when(!offers.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(space::s6())
+                        .pt(space::s8())
+                        .children(offers),
+                )
+            })
             .into_any_element()
     }
 }
@@ -914,7 +959,10 @@ impl RenderOnce for Sidebar {
         let doing = std::mem::take(&mut self.doing);
         let busy = !doing.is_empty();
         let last = self.model.apps_last;
-        let told = self.told(cx);
+        let mut told = self.told(cx);
+        if last && !told.is_empty() {
+            told.push(div().h(space::s4()).into_any_element());
+        }
         // What they tell stands between them and the list, so at the foot it
         // takes room from the list and moves nothing in it.
         let (over, under) = match (last, tiles) {

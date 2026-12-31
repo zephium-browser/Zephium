@@ -38,6 +38,8 @@ struct Said {
 
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
+    /// Since when it was asked what they come back to.
+    pub(super) asked_back: Option<i64>,
     pub view: Option<std::sync::Arc<Frame>>,
     /// What the last frame brought. `view` runs ahead of it once a change is
     /// answered, and still has to be told as news.

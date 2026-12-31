@@ -678,6 +678,23 @@ impl AppTile {
     }
 }
 
+/// An app's icon by itself, this large.
+pub(super) fn pictured(icon: AppIcon, side: Pixels, look: &Look) -> AnyElement {
+    match icon {
+        AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
+            .size(side)
+            .rounded(side * 0.22)
+            .into_any_element(),
+        AppIcon::Letter(name) => letter(&name, side, look)
+            .text_size(side * LETTER)
+            .into_any_element(),
+        AppIcon::Sign(sign) => Glyph::new(sign)
+            .size(size::icon_l())
+            .color(look.ink.secondary)
+            .into_any_element(),
+    }
+}
+
 impl RenderOnce for AppTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -716,19 +733,7 @@ impl RenderOnce for AppTile {
                 el.shadow(look.shadow(look.slip_depth()))
             })
             .when_some(edge, |el, edge| el.lit(self.corner, edge))
-            .child(match self.icon {
-                AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
-                    .size(self.icon_size)
-                    .rounded(self.icon_size * 0.22)
-                    .into_any_element(),
-                AppIcon::Letter(name) => letter(&name, self.icon_size, &look)
-                    .text_size(self.icon_size * LETTER)
-                    .into_any_element(),
-                AppIcon::Sign(sign) => Glyph::new(sign)
-                    .size(size::icon_l())
-                    .color(look.ink.secondary)
-                    .into_any_element(),
-            })
+            .child(pictured(self.icon, self.icon_size, &look))
             .when(self.running, |el| {
                 el.child(
                     div()

@@ -10,7 +10,8 @@ use gpui::{
 use zephium_ui::{
     parts::{
         beside::{self, dot, Top, Turned},
-        place,
+        offer::Offer,
+        place::{self, Empty},
         sidebar::Carry,
         Button, ButtonKind, ButtonSize, Typed as _, Weight,
     },
@@ -562,63 +563,20 @@ impl Shell {
         if any || !matches!(plan.list, List::Today | List::Inbox) {
             return None;
         }
-        let look = cx.look();
         let example = |(i, (name, known, means)): (usize, &(&'static str, &'static str, &str))| {
             let words = format!("{name} {known}");
-            div()
-                .id(("example", i))
-                .role(gpui::Role::Button)
-                .aria_label(format!("Write “{words}”"))
-                .tab_index(0)
-                .focus_visible(|el| el.shadow(look.focus_shadow()))
-                .cursor_pointer()
-                .flex()
-                .flex_col()
-                .gap(space::s2())
-                .px(space::s8())
-                .py(space::s6())
-                .rounded(radius::row())
-                .hover(|el| el.bg(look.fill.quiet_hover))
-                .child(
-                    div()
-                        .flex()
-                        .gap(space::s4())
-                        .step(text::body())
-                        .text_color(look.ink.secondary)
-                        .child(*name)
-                        .child(
-                            div()
-                                .px(space::s4())
-                                .rounded(radius::mark())
-                                .bg(look.fill.quiet)
-                                .child(*known),
-                        ),
-                )
-                .child(
-                    div()
-                        .step(text::small())
-                        .text_color(look.ink.tertiary)
-                        .child(means.to_string()),
-                )
-                .on_click(cx.listener(move |s, _, w, cx| {
+            Offer::new(("example", i), *name, means.to_string(), "")
+                .known(*known)
+                .on_press(act(cx, move |s, w, cx| {
                     s.focus_line(At::Tasks, w, cx);
                     s.write_at(At::Tasks, &words, w, cx);
                 }))
+                .into_any_element()
         };
+        let examples = EXAMPLES.iter().enumerate().map(example).collect();
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .pt(space::s16())
-                .child(
-                    div()
-                        .px(space::s8())
-                        .pb(space::s4())
-                        .step(text::label())
-                        .text_color(look.ink.secondary)
-                        .child("Write it the way you say it"),
-                )
-                .children(EXAMPLES.iter().enumerate().map(example))
+            Empty::new("Write it the way you say it", "")
+                .offers(examples)
                 .into_any_element(),
         )
     }

@@ -65,7 +65,7 @@ pub struct Folder {
     wide: Pixels,
     name: SharedString,
     under: SharedString,
-    pages: Vec<Arc<RenderImage>>,
+    pages: Vec<Option<Arc<RenderImage>>>,
     front: Front,
     editor: Option<AnyElement>,
     actions: Vec<AnyElement>,
@@ -158,8 +158,9 @@ impl Folder {
             ..Self::new(id, wide, name, SharedString::default())
         }
     }
-    /// The pages that look out, the first of them in front.
-    pub fn pages(mut self, pages: Vec<Arc<RenderImage>>) -> Self {
+    /// The pages that look out, the first of them in front. One that nobody
+    /// has a picture of is a blank paper.
+    pub fn pages(mut self, pages: Vec<Option<Arc<RenderImage>>>) -> Self {
         self.pages = pages;
         self.pages.truncate(OUT);
         self
@@ -292,7 +293,7 @@ fn front(shape: Shape, papers: Option<&Papers>, offered: bool, part: f32, look: 
         el.bg(mix(look.tone.raised, look.ink.primary, LIFTED))
             .shadow(look.shadow(Depth::Control))
     })
-    .when(offered, |el| el.bg(look.tone.well))
+    .when(offered, |el| el.bg(look.tone.raised))
     .children(light.map(|light| {
         img(light)
             .absolute()
@@ -326,7 +327,7 @@ impl RenderOnce for Folder {
         let papers = Papers::of(&self.id, self.pages, self.wide, window, cx);
         // They come up out of it once they are drawn.
         let out = papers.as_ref().map_or(0., |papers| papers.out);
-        let dashes = mix(look.ink.faint, look.ink.tertiary, 0.4 + 0.6 * warm.heat);
+        let dashes = super::offer::dashes(warm, &look);
         let name = match self.editor {
             Some(editor) => div().child(editor),
             None => div().one_line().child(self.name.clone()),

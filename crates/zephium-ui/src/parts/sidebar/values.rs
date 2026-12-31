@@ -303,7 +303,12 @@ pub enum Carry {
     Task(u128),
     App(u128),
     Workspace(u128),
-    Row { id: u128, page: bool },
+    /// Everything that belongs to one subject.
+    Subject(u128),
+    Row {
+        id: u128,
+        page: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,6 +317,8 @@ pub enum Target {
     Apps,
     Workspace(u128, usize),
     After(u128),
+    /// Behind everything of a subject.
+    Behind(u128),
     Space(u128),
 }
 
@@ -321,8 +328,11 @@ impl Target {
             (Carry::Task(_), Self::Workspace(..))
             | (Carry::Row { page: true, .. }, Self::Tile(_) | Self::Apps)
             | (Carry::App(_), Self::Tile(_) | Self::Workspace(..))
-            | (Carry::Row { .. }, Self::Workspace(..) | Self::Space(_)) => true,
+            | (Carry::Row { .. } | Carry::Subject(_), Self::Workspace(..) | Self::Space(_))
+            | (Carry::Row { .. }, Self::Behind(_))
+            | (Carry::Subject(_), Self::After(_)) => true,
             (Carry::Workspace(id), Self::Workspace(other, _))
+            | (Carry::Subject(id), Self::Behind(other))
             | (Carry::Row { id, .. }, Self::After(other)) => id != other,
             _ => false,
         }
@@ -356,6 +366,10 @@ pub struct SidebarActions {
     /// A quick look at another workspace, shown while the pointer rests on it.
     pub peek: Option<PeekView>,
     pub page_peek: Option<PeekView>,
+    /// The same of a subject.
+    pub subject_peek: Option<PeekView>,
+    /// The pointer came to a pinned place, or left it.
+    pub on_app_hover: Option<Changed<(u128, bool)>>,
     pub warm: bool,
     pub preview_change: Option<Changed<(u128, bool)>>,
 }
