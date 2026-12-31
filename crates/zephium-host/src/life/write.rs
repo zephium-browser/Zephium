@@ -5,7 +5,8 @@ use super::{clock, draw, words, Dice, Size};
 use crate::cards::Profile;
 use crate::door::Product;
 use anyhow::{anyhow, Context as _, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 use zephium_core::{
     ids::ProfileId,
     ports::store::Store as _,
@@ -80,12 +81,36 @@ pub async fn write(profile: &Profile, size: Size) -> Result<()> {
     anyhow::ensure!(profile.temporary() && !profile.private, "a throwaway only");
     let plan = plan(size);
     let mut hand = Hand::new(profile).await?;
+    let mut took = BTreeMap::<&str, (u32, Duration)>::new();
     for (ms, act) in plan.0 {
         clock::set(ms);
+        let (kind, began) = (act.kind(), Instant::now());
         hand.act(ms, act).await?;
+        let of = took.entry(kind).or_default();
+        *of = (of.0 + 1, of.1 + began.elapsed());
     }
     clock::set(clock::end());
+    // Where the time went, door by door.
+    for (kind, (times, all)) in took {
+        println!("life: {kind} x{times} {all:.1?} ({:.1?} each)", all / times);
+    }
     hand.finish().await
+}
+
+impl Act {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Workspace(..) => "workspace",
+            Self::Search { .. } => "search",
+            Self::Pages { .. } => "pages",
+            Self::Visit(..) => "visit",
+            Self::List(..) => "list",
+            Self::Task(..) => "task",
+            Self::Change(..) => "task change",
+            Self::Note { .. } => "note",
+        }
+    }
 }
 
 fn plan(size: Size) -> Plan {
@@ -543,6 +568,8 @@ struct Hand<'a> {
     today: Option<WorkspaceId>,
     workspaces: HashMap<usize, WorkspaceId>,
     dice: Dice,
+    /// A few drawn once: drawing one for every page is what would take long.
+    pictures: Vec<Vec<u8>>,
 }
 
 fn refused<E: std::fmt::Debug>(of: E) -> anyhow::Error {
@@ -575,6 +602,10 @@ impl<'a> Hand<'a> {
             today: None,
             workspaces: HashMap::new(),
             dice: Dice::new(0x4C49_4645),
+            pictures: {
+                let dice = &mut Dice::new(0x5041_4745);
+                (0..16).map(|_| draw::page(dice)).collect()
+            },
         };
         hand.submit(Intent::SaveSpace(Space {
             id: scope.space,
@@ -700,7 +731,7 @@ impl<'a> Hand<'a> {
                 };
                 self.edit(place, CanvasEdit::Intent(open)).await?;
                 for (url, _) in group {
-                    let picture = draw::page(&mut self.dice);
+                    let picture = self.pictures[self.dice.below(self.pictures.len())].clone();
                     self.product
                         .keep_picture(url, ms / 1000, picture)
                         .await

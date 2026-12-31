@@ -2,12 +2,13 @@
 //! the doors their own actions would use, so that screens can be judged full.
 //! Only the drawn scenes and the check build have it.
 
-pub mod clock;
+mod clock;
 mod draw;
+mod kept;
 mod words;
 mod write;
 
-pub use write::write;
+pub use kept::furnish;
 
 /// How much of a life there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +46,9 @@ pub fn asked() -> Option<Size> {
         "week" => Some(Size::Week),
         "month" => Some(Size::Month),
         "year" => Some(Size::Year),
+        "" => None,
         other => panic!("ZEPHIUM_LIFE={other}: day, week, month or year"),
     }
-}
-
-/// Sets the clock to the first morning. Call it before the profile is made,
-/// so that nothing in it is newer than what comes after.
-pub fn begin(size: Size) {
-    clock::set(clock::end() - i64::from(size.days()) * 86_400_000);
 }
 
 /// The same numbers every time.
