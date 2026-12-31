@@ -24,6 +24,8 @@ const USER_AGENT: &str = "Zephium/2.0 (https://zephium.app)";
 const MAX_ANSWER: u64 = 1024 * 1024;
 const PER_HOST: usize = 2;
 const WIKI_GAP: Duration = Duration::from_millis(100);
+/// What the package registry and the book catalogue allow.
+const SLOW_GAP: Duration = Duration::from_secs(1);
 const MAX_CLOSED: Duration = Duration::from_secs(24 * 60 * 60);
 /// Where a source says wait and not how long.
 const CLOSED: Duration = Duration::from_secs(5);
@@ -54,7 +56,6 @@ impl Net {
             routes,
             client: OnceCell::new(),
             hosts: Mutex::default(),
-            wiki: tokio::sync::Mutex::new(Instant::now()),
         }))
     }
 
@@ -110,6 +111,9 @@ pub(crate) fn under(base: &str, name: &str) -> Result<Url, Failed> {
 struct Host {
     slots: Semaphore,
     closed: Mutex<Option<Instant>>,
+    /// The least time between two requests, and when the next may leave.
+    gap: Duration,
+    next: tokio::sync::Mutex<Instant>,
 }
 
 impl Host {
@@ -126,8 +130,6 @@ pub(crate) struct Live {
     routes: RouteSource,
     client: OnceCell<Client>,
     hosts: Mutex<HashMap<String, Arc<Host>>>,
-    /// When the encyclopedia may be asked next.
-    wiki: tokio::sync::Mutex<Instant>,
 }
 
 impl Live {
@@ -166,9 +168,16 @@ impl Live {
             .unwrap_or_else(PoisonError::into_inner)
             .entry(name.to_owned())
             .or_insert_with(|| {
+                let gap = match name {
+                    "wikipedia.org" => WIKI_GAP,
+                    "crates.io" | "openlibrary.org" => SLOW_GAP,
+                    _ => Duration::ZERO,
+                };
                 Arc::new(Host {
                     slots: Semaphore::new(PER_HOST),
                     closed: Mutex::default(),
+                    gap,
+                    next: tokio::sync::Mutex::new(Instant::now()),
                 })
             })
             .clone()
@@ -179,10 +188,10 @@ impl Live {
         let host = self.host(name);
         host.open()?;
         let _slot = host.slots.acquire().await.map_err(|_| Failed)?;
-        if name.ends_with(".wikipedia.org") {
-            let mut next = self.wiki.lock().await;
+        if !host.gap.is_zero() {
+            let mut next = host.next.lock().await;
             tokio::time::sleep_until(*next).await;
-            *next = Instant::now() + WIKI_GAP;
+            *next = Instant::now() + host.gap;
         }
         host.open()?;
         let mut request = self
