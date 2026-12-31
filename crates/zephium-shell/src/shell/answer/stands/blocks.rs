@@ -2,7 +2,7 @@
 //! and draws them where the answer stands.
 
 use zephium_canvas::{Seen, Stands as _};
-use zephium_host::cards::runs::blocks::{Got, Made, Want};
+use zephium_host::cards::runs::blocks::{Got, Made, Planned, Want};
 use zephium_host::cards::runs::{self, Hand};
 use zephium_ui::tokens::space;
 
@@ -21,15 +21,19 @@ const ON: f32 = 720.;
 pub struct Blocks {
     pub made: Vec<Made>,
     pub got: Vec<(Want, Got)>,
+    /// What is announced and still to come.
+    pub planned: Vec<Planned>,
 }
 
 impl Blocks {
     pub fn of(doc: &runs::Document) -> Option<Arc<Self>> {
         let (made, got) = (doc.answer.made(), doc.answer.got());
-        (!made.is_empty()).then(|| {
+        let planned = doc.answer.planned();
+        (!made.is_empty() || !planned.is_empty()).then(|| {
             Arc::new(Self {
                 made: made.to_vec(),
                 got: got.to_vec(),
+                planned: planned.to_vec(),
             })
         })
     }
@@ -116,7 +120,8 @@ impl AnswerLayer {
         let (head, works) = doc.head();
         let sources = doc.sources.clone();
         view.update(cx, |view, cx| {
-            let Blocks { made, got } = (*blocks).clone();
+            let Blocks { made, got, planned } = (*blocks).clone();
+            view.announce(planned);
             view.show(head, made, got, sources, works, cx);
         });
     }

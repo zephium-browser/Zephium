@@ -3,7 +3,7 @@
 
 use super::*;
 use zephium_core::thing;
-use zephium_host::cards::runs::blocks::{Amount, Cell, Item};
+use zephium_host::cards::runs::blocks::{Amount, Cell, Item, Planned};
 use zephium_host::cards::runs::regional;
 use zephium_ui::parts::answer::{Dial, Setting};
 use zephium_ui::parts::block::*;
@@ -122,6 +122,30 @@ impl Drawn {
     }
 }
 
+/// The place kept for a part that is announced, about as large as it will be.
+pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
+    let tiles = |n: usize| (Form::Tiles(n), n as f32 * PICK + (n as f32 - 1.) * 14.);
+    let days = 4. * DAY + 3. * DAYS;
+    let (form, wide) = match &*planned.block {
+        "choose" => tiles(3),
+        "set" => tiles(4),
+        "thing" => tiles(1),
+        "days" => (Form::Columns(4), days),
+        "journey" | "weather" => (Form::Lines(2), PLAIN),
+        "map" => (Form::Ground, super::ground::SIZE.0),
+        "works" => (Form::Drawing, DRAWING),
+        "compare" => (Form::Lines(5), MEASURE + 3. * COLUMN),
+        "steps" | "find_out" => (Form::Lines(4), LETTER),
+        _ => (Form::Lines(4), PLAIN),
+    };
+    ToCome {
+        title: planned.title.clone().into(),
+        form,
+        wide,
+        scale: s,
+    }
+}
+
 /// How many stand beside each other so that no row is left with one.
 fn columns(count: usize, most: usize) -> usize {
     match count {
@@ -133,6 +157,9 @@ fn columns(count: usize, most: usize) -> usize {
         _ => 5.min(most),
     }
 }
+
+/// How many pages are looked at for the picture of one thing.
+const PAGES: usize = 3;
 
 impl MadeView {
     pub(super) fn size(&self, made: &Made, cx: &App) -> (f32, f32) {
@@ -193,26 +220,32 @@ impl MadeView {
         items.chain(stops).chain(placed)
     }
 
+    /// Only what shows this very thing: a page about it alone, whichever of
+    /// those that were read, and what is generally known of it. A page about
+    /// many shows any of them, and one would see the wrong hotel.
     fn pictures_of(&self, item: &Item) -> (Vec<From>, bool) {
         let board = self.board();
+        let own = item.page.and_then(|n| usize::from(n).checked_sub(1));
+        let own = own.and_then(|n| self.sources.get(n));
+        let pages = own.into_iter().chain(&self.sources);
+        let pages = pages.filter(|s| !s.entered && self.alone(&s.title, &item.name));
+        let mut out: Vec<_> = pages
+            .filter_map(|s| s.url.as_ref())
+            .map(|url| From::Page(url.to_string()))
+            .collect();
+        let mut seen = HashSet::new();
+        out.retain(|from| seen.insert(from.clone()));
+        out.truncate(PAGES);
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
-        let mut out: Vec<_> = known.cloned().map(From::Picture).collect();
-        let source = item
-            .page
-            .and_then(|n| self.sources.get(usize::from(n).checked_sub(1)?));
-        let open = source.filter(|s| !s.entered);
-        if let Some(source) = open
-            && let Some(url) = &source.url
-        {
-            let from = From::Page(url.to_string());
-            // Its own page shows it best. One about many things shows any.
-            if about(&source.title, &item.name) {
-                out.insert(0, from);
-            } else {
-                out.push(from);
-            }
-        }
+        out.extend(known.cloned().map(From::Picture));
         (out, board.comes(&item.wants()))
+    }
+
+    /// Whether a page with this title is about this one and none beside it.
+    fn alone(&self, title: &str, name: &str) -> bool {
+        let items = self.made.iter().flat_map(|made| made.items());
+        let mut others = items.map(|i| i.is().name.as_str());
+        about(title, name) && !others.any(|o| !about(o, name) && about(title, o))
     }
 
     fn drawn(
@@ -737,16 +770,38 @@ fn val_text(value: &Val) -> String {
     value.known().map(|v| v.to_string()).unwrap_or_default()
 }
 
-/// Whether a page with this title is about this thing alone.
+/// Whether these words name this thing.
 fn about(title: &str, name: &str) -> bool {
     let words = |text: &str| -> Vec<String> {
         let parts = text.split(|c: char| !c.is_alphanumeric());
+        let parts = parts.filter(|w| !w.is_empty());
         parts
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
+            .map(|w| w.to_lowercase().chars().map(bare).collect())
             .collect()
     };
     let (title, name) = (words(title), words(name));
     let there = name.iter().filter(|w| title.contains(w)).count();
     !name.is_empty() && there * 3 >= name.len() * 2
+}
+
+/// A letter without its accent: the same place is written both ways.
+fn bare(letter: char) -> char {
+    const ALL: [(&str, char); 14] = [
+        ("áàâäãåą", 'a'),
+        ("çćč", 'c'),
+        ("ď", 'd'),
+        ("éèêëęě", 'e'),
+        ("ğ", 'g'),
+        ("íìîïı", 'i'),
+        ("ł", 'l'),
+        ("ñńň", 'n'),
+        ("óòôöõøő", 'o'),
+        ("ř", 'r'),
+        ("śšş", 's'),
+        ("ť", 't'),
+        ("úùûüůű", 'u'),
+        ("źżž", 'z'),
+    ];
+    let of = ALL.iter().find(|(marked, _)| marked.contains(letter));
+    of.map_or(letter, |(_, bare)| *bare)
 }

@@ -531,10 +531,15 @@ impl<H: Capture> Check<'_, H> {
     /// One real question from beginning to end, looked at all the way: while
     /// it reads, its answer, and the way there once that is started. What
     /// stands behind ">>" is said to it while it works, and what stands behind
-    /// "<<" is the reply to what the answer asks at its end.
+    /// "<<" is the reply to what the answer asks at its end. What stands behind
+    /// "++" they ask once they have the answer.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
         let (words, reply) = match words.split_once(" << ") {
             Some((words, reply)) => (words, Some(reply)),
+            None => (words, None),
+        };
+        let (words, on) = match words.split_once(" ++ ") {
+            Some((words, on)) => (words, Some(on)),
             None => (words, None),
         };
         let (words, said) = match words.split_once(" >> ") {
@@ -549,6 +554,23 @@ impl<H: Capture> Check<'_, H> {
         self.lower(n, "answer").await?;
         self.spent(n).await?;
         self.recorded(n)?;
+        // Something they ask once they have looked at it.
+        if let Some(words) = on {
+            self.update(|s, _, cx| {
+                let card = s.connected.agent.answer.context("no answer")?;
+                s.answer_layer.update(cx, |_, cx| {
+                    let (words, typed) = (words.to_owned(), true);
+                    cx.emit(AnswerIntent::Further { card, words, typed });
+                });
+                Ok::<_, anyhow::Error>(())
+            })??;
+            self.answered(n, "on", None).await?;
+            self.pause(900).await;
+            self.picture(&name("further"), None).await?;
+            self.lower(n, "further").await?;
+            self.spent(n).await?;
+            self.recorded(n + 20)?;
+        }
         if let Some(words) = reply {
             self.update(|s, _, cx| {
                 let card = s.connected.agent.answer.context("no answer")?;
@@ -679,6 +701,10 @@ impl<H: Capture> Check<'_, H> {
                 ),
                 ("pages.json", serde_json::to_string_pretty(&doc.sources)?),
                 ("run.json", serde_json::to_string_pretty(&run)?),
+                (
+                    "made.json",
+                    zephium_host::cards::runs::saved::drawn(&doc).to_string(),
+                ),
             ];
             let look = |(i, s): (usize, &core::Source)| {
                 let (url, _) = s.page.as_ref()?;

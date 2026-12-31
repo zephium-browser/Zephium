@@ -155,7 +155,11 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     };
     let made = super::blocks::made_of("a run", &told)?;
     let got = serde_json::from_value(told["got"].clone()).unwrap_or_default();
-    let made = answer::Blocks { made, got };
+    let made = answer::Blocks {
+        made,
+        got,
+        planned: vec![],
+    };
     let made = (!made.made.is_empty()).then(|| Arc::new(made));
     let stock = made
         .as_ref()
@@ -197,6 +201,26 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         pages,
         theirs,
     })
+}
+
+/// What was announced and what of it stood there at first, or halfway.
+fn stage(dir: &Path, state: &str) -> anyhow::Result<Option<answer::Blocks>> {
+    if !matches!(state, "early" | "half") {
+        return Ok(None);
+    }
+    let all: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(dir.join("stages.json"))?)?;
+    let some = |v: &serde_json::Value| v["made"].as_array().is_some_and(|m| !m.is_empty());
+    let at = match state {
+        "early" => all.first(),
+        _ => all.iter().find(|v| some(v)),
+    };
+    let Some(at) = at else { return Ok(None) };
+    Ok(Some(answer::Blocks {
+        made: serde_json::from_value(at["made"].clone())?,
+        got: serde_json::from_value(at["got"].clone())?,
+        planned: serde_json::from_value(at["planned"].clone())?,
+    }))
 }
 
 /// What the pages look like and the marks of their sites, read once as the
@@ -636,12 +660,19 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
     dirs.sort();
     for dir in dirs {
         let mut kept = shots.bench.read(|s| kept(&dir, s))?;
+        if let Some(made) = stage(&dir, state)? {
+            kept.view.made = Some(Arc::new(made));
+            kept.view.blocks.clear();
+            kept.blocks.clear();
+        }
         let states = [
             (At::Begins, "begins"),
             (At::Reading, "reading"),
             (At::Asking, "asking"),
             (At::Asks, "asks"),
             (At::Writing, "writing"),
+            (At::Writing, "early"),
+            (At::Writing, "half"),
             (At::Failed, "failed"),
             (At::Stopped, "stopped"),
             (At::Cut, "cut"),

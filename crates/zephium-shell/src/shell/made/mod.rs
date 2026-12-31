@@ -14,7 +14,7 @@ use gpui::{
 use zephium_canvas::model::rows::Wants;
 use zephium_canvas::model::{Point, Rect};
 use zephium_canvas::{Front, Seen, Stands, Weight};
-use zephium_host::cards::runs::blocks::{self, Board, Got, Made, Turn, Want, What};
+use zephium_host::cards::runs::blocks::{self, Board, Got, Made, Planned, Turn, Want, What};
 use zephium_ui::parts::block::{Crown, Deed, Does};
 use zephium_ui::parts::found::{cables, width, Cable, Scale, Still, Whose};
 use zephium_ui::tokens::{motion, text, ActiveLook as _};
@@ -58,6 +58,8 @@ pub struct MadeView {
     head: Head,
     made: Vec<Made>,
     got: Vec<(Want, Got)>,
+    /// What is announced and not there yet.
+    planned: Vec<Planned>,
     sources: Vec<Source>,
     works: bool,
     language: String,
@@ -81,6 +83,20 @@ pub struct MadeView {
 
 impl EventEmitter<MadeIntent> for MadeView {}
 
+/// How far something has come into its place.
+fn rises(since: Duration, still: bool) -> f32 {
+    let part = (since.as_secs_f32() / motion::open().as_secs_f32()).min(1.);
+    match still {
+        true => 1.,
+        false => 1. - (1. - part).powi(3),
+    }
+}
+
+/// What the place kept for a part is called, beside the part itself.
+fn kept(planned: &Planned) -> String {
+    format!("{} to come", planned.id)
+}
+
 /// How long one takes to go from one part of a drawing to the next.
 fn follows() -> Duration {
     motion::open() * 2
@@ -92,6 +108,7 @@ impl MadeView {
             head: Head::default(),
             made: vec![],
             got: vec![],
+            planned: vec![],
             sources: vec![],
             works: false,
             language: "en".into(),
@@ -121,6 +138,12 @@ impl MadeView {
         self.grounds.atlas = atlas;
     }
 
+    /// What is still to come, as it was announced. It is seen with what is
+    /// shown next.
+    pub fn announce(&mut self, planned: Vec<Planned>) {
+        self.planned = planned;
+    }
+
     /// Shows this from now on. What was there before stays where it is.
     pub fn show(
         &mut self,
@@ -133,7 +156,13 @@ impl MadeView {
     ) {
         let now = Instant::now();
         for block in &made {
-            self.came.entry(block.id.clone()).or_insert(now);
+            // What was announced has kept its place and is only now there.
+            if !self.made.iter().any(|m| m.id == block.id) {
+                self.came.insert(block.id.clone(), now);
+            }
+        }
+        for one in &self.planned {
+            self.came.entry(kept(one)).or_insert(now);
         }
         (self.head, self.works) = (head, works);
         (self.made, self.got, self.sources) = (made, got, sources);
@@ -241,10 +270,25 @@ impl MadeView {
             }
         };
         let wishes: Vec<_> = (0..order.len()).map(wish).collect();
-        let mut out = vec![None; self.made.len()];
-        for (at, place) in order.iter().zip(lay::lay(&wishes)) {
+        // What is announced stands after all that is there, so nothing that
+        // can be read ever makes room for it.
+        let none = !self.made.iter().any(|m| self.grand(m));
+        let planned = self.planned.iter().enumerate().map(|(n, planned)| {
+            let part = draw::to_come(planned, Scale(1.));
+            let by = if none && n == 0 { GRAND } else { 1. };
+            Wish {
+                wide: part.wide * by,
+                high: part.height() * by,
+                small: false,
+                begins: !planned.of.is_empty(),
+            }
+        });
+        let wishes: Vec<_> = wishes.into_iter().chain(planned).collect();
+        let kept = self.made.len()..self.made.len() + self.planned.len();
+        let mut out = vec![None; kept.end];
+        for (at, place) in order.into_iter().chain(kept).zip(lay::lay(&wishes)) {
             let origin = Point::new(place.origin.x, place.origin.y + Crown::height() + UNDER);
-            out[*at] = Some(Rect { origin, ..place });
+            out[at] = Some(Rect { origin, ..place });
         }
         out
     }
@@ -511,20 +555,37 @@ impl Render for MadeView {
             let drawn = self.draw(at, by, cx);
             // It rises into its place once, and never again.
             let came = self.came.get(&id).map_or(motion::open(), |at| at.elapsed());
-            let part = (came.as_secs_f32() / motion::open().as_secs_f32()).min(1.);
-            let part = if look.reduce_motion {
-                1.
-            } else {
-                1. - (1. - part).powi(3)
+            let part = rises(came, look.reduce_motion);
+            let rise = match self.came.contains_key(&format!("{id} to come")) {
+                true => 0.,
+                false => 10. * (1. - part),
             };
             kids.push(
                 div()
                     .id(("made", at))
                     .absolute()
                     .left(s.at(place.origin.x))
-                    .top(s.at(place.origin.y + 10. * (1. - part)))
+                    .top(s.at(place.origin.y + rise))
                     .opacity(part)
                     .child(drawn)
+                    .into_any_element(),
+            );
+        }
+        for (n, planned) in self.planned.iter().enumerate() {
+            let Some(place) = self.laid.get(self.made.len() + n).copied().flatten() else {
+                continue;
+            };
+            let mut part = draw::to_come(planned, s);
+            part.scale = Scale(s.0 * place.size.x / part.wide);
+            let came = self.came.get(&kept(planned));
+            let there = came.map_or(1., |at| rises(at.elapsed(), look.reduce_motion));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(s.at(place.origin.x))
+                    .top(s.at(place.origin.y))
+                    .opacity(there)
+                    .child(part)
                     .into_any_element(),
             );
         }
