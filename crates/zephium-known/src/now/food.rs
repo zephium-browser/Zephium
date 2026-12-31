@@ -92,22 +92,75 @@ fn number(value: &Value) -> Option<f64> {
         .filter(|n| (0.0..100_000.0).contains(n))
 }
 
-/// Whether the product carries every word that was asked, in any of its
-/// endings: "nutelli" is of "Nutella".
-fn carries(product: &Value, asked: &str) -> bool {
-    let has = fold(&format!(
-        "{} {}",
-        text(&product["product_name"]),
-        text(&product["brands"])
-    ));
-    fold(asked).split_whitespace().all(|word| {
-        let long = word.chars().count();
-        let stem: String = word.chars().take(long.saturating_sub(2).max(3)).collect();
-        has.contains(&stem)
-    })
+/// Words a name may add and still be of the plain thing.
+const PLAIN: [&str; 6] = [
+    "the",
+    "original",
+    "classic",
+    "oryginalne",
+    "klasyczne",
+    "das",
+];
+
+/// Whether this is the thing that was asked and not one made with it: its
+/// name carries every word asked, in any of its endings, and nothing beside
+/// them but its maker. "Banana" answers "banan"; "banana purée" does not.
+fn is_of(product: &Value, asked: &str) -> bool {
+    let split = |text: &str| -> Vec<String> {
+        fold(text)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let name = split(&text(&product["product_name"]));
+    let brands = split(&text(&product["brands"]));
+    let asked = split(asked);
+    let same = |said: &String, word: &String| {
+        let long = said.chars().count();
+        let stem: String = said.chars().take(long.saturating_sub(2).max(3)).collect();
+        word.starts_with(&stem) && word.chars().count() <= long + 2
+    };
+    let carried = asked
+        .iter()
+        .all(|said| name.iter().chain(&brands).any(|word| same(said, word)));
+    let nothing_more = name.iter().all(|word| {
+        brands.contains(word)
+            || PLAIN.contains(&word.as_str())
+            || asked.iter().any(|said| same(said, word))
+    });
+    carried && nothing_more && !name.is_empty()
 }
 
-/// The code of the closest product that says how much energy it holds.
+/// The one entry that speaks for those of this name. Anyone may write one, so
+/// of three or more most have to agree on the energy, and fewer are believed only of a
+/// product many have scanned: a name of plain fruit gathers figures that are
+/// all over, and then nothing is said.
+fn agreed<'a>(hits: &'a [Value], name: &str) -> Option<&'a Value> {
+    let energy = |hit: &Value| number(&hit["nutriments"]["energy-kcal_100g"]);
+    let scans = |hit: &Value| hit["unique_scans_n"].as_u64().unwrap_or_default();
+    let of_name: Vec<(f64, &Value)> = hits
+        .iter()
+        .filter(|hit| is_of(hit, name))
+        .filter_map(|hit| Some((energy(hit)?, hit)))
+        .collect();
+    let mut energies: Vec<f64> = of_name.iter().map(|(kcal, _)| *kcal).collect();
+    energies.sort_by(f64::total_cmp);
+    let middle = *energies.get(energies.len() / 2)?;
+    let near: Vec<&Value> = of_name
+        .iter()
+        .filter(|(kcal, _)| (kcal - middle).abs() <= middle * 0.2)
+        .map(|(_, hit)| *hit)
+        .collect();
+    let many = of_name.len() >= 3 && near.len() * 2 > of_name.len();
+    // Of equals the first, which the search holds closest.
+    near.into_iter()
+        .rev()
+        .max_by_key(|hit| scans(hit))
+        .filter(|hit| many || of_name.len() < 3 && scans(hit) >= 10)
+}
+
+/// The code of the product of this name.
 async fn found(net: &Net, name: &str, tongue: Tongue) -> Result<Option<String>, Failed> {
     // The search reads these signs as its own.
     let plain: String = name
@@ -119,17 +172,16 @@ async fn found(net: &Net, name: &str, tongue: Tongue) -> Result<Option<String>, 
         SEARCH,
         &[
             ("q", plain.as_str()),
-            ("page_size", "10"),
+            ("page_size", "20"),
             ("langs", &languages),
-            ("fields", "code,product_name,brands,nutriments"),
+            (
+                "fields",
+                "code,product_name,brands,nutriments,unique_scans_n",
+            ),
         ],
     )?;
     let reply: Hits = net.json(&url).await?.ok_or(Failed)?;
-    Ok(reply
-        .hits
-        .iter()
-        .filter(|hit| number(&hit["nutriments"]["energy-kcal_100g"]).is_some())
-        .find(|hit| carries(hit, name))
+    Ok(agreed(&reply.hits, name)
         .and_then(|hit| hit["code"].as_str())
         .filter(|code| code.len() <= 24 && code.bytes().all(|b| b.is_ascii_digit()))
         .map(str::to_owned))
@@ -224,4 +276,41 @@ pub(super) async fn of(
         from,
         ..Fact::default()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thing_made_with_what_was_asked_is_not_it() {
+        let is = |name: &str, brand: &str, asked: &str| {
+            let product = serde_json::json!({ "product_name": name, "brands": brand });
+            is_of(&product, asked)
+        };
+        assert!(is("Banana", "", "banan"));
+        assert!(is("Ptasie Mleczko", "E. Wedel", "ptasie mleczko"));
+        assert!(is("The Original Oreo", "Cristie", "oreo"));
+        assert!(is("Nutella", "Ferrero", "nutelli"));
+        assert!(!is("Petit Pot Bananes 2x130g", "Blédina", "banan"));
+        assert!(!is("Jajko, szynka, ogórek", "Tomcio Paluch", "jajko"));
+        assert!(!is("Banana chips", "", "banana"));
+    }
+
+    #[test]
+    fn entries_that_disagree_say_nothing() {
+        let hit = |kcal: f64, scans: u64| {
+            serde_json::json!({
+                "product_name": "Banana",
+                "unique_scans_n": scans,
+                "nutriments": { "energy-kcal_100g": kcal },
+            })
+        };
+        let stray = [hit(361.0, 1), hit(81.0, 8), hit(346.0, 1), hit(1.0, 0)];
+        assert_eq!(agreed(&stray, "banana"), None);
+        let close = [hit(89.0, 1), hit(300.0, 9), hit(92.0, 4)];
+        assert_eq!(agreed(&close, "banana"), Some(&close[2]));
+        assert_eq!(agreed(&[hit(89.0, 2)], "banana"), None);
+        assert!(agreed(&[hit(89.0, 30)], "banana").is_some());
+    }
 }
