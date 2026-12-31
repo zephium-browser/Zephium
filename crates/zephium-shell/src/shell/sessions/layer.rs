@@ -1,6 +1,9 @@
 //! The work of every coding agent here, drawn over the canvas where its card
 //! lies.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Marks, Scale, Trace};
@@ -30,6 +33,8 @@ pub enum SessionIntent {
     /// The same, with the keyboard in its line.
     Speak(CardId),
     Stop(CardId),
+    /// Says what began this turn in another way. The talk goes on from there.
+    Anew(CardId, protocol::TurnId),
     Open(CardId),
     /// Shows all of what it asks, only to be answered.
     Look(CardId),
@@ -112,6 +117,10 @@ pub struct SessionLayer {
     pub(super) distant: Option<bool>,
     pub(in crate::shell) whole: Option<Whole>,
     pub(super) chosen: Option<CardId>,
+    /// What is said in another way, and the place of it in the talk.
+    pub(super) anew: Option<(CardId, usize)>,
+    /// The pictures that came of what was done, once they were read.
+    pub(super) shown: RefCell<HashMap<protocol::ItemId, Vec<Arc<gpui::RenderImage>>>>,
     /// How its page looked last, until the page itself is there.
     pub(in crate::shell) picture: Option<std::sync::Arc<gpui::RenderImage>>,
     /// Where that page is.
@@ -142,6 +151,8 @@ impl SessionLayer {
             distant: None,
             whole: None,
             chosen: None,
+            anew: None,
+            shown: RefCell::default(),
             picture: None,
             address: Address::default(),
             held: None,

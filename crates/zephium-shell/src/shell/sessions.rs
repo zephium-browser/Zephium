@@ -267,6 +267,7 @@ impl Shell {
                 self.open_words(window, cx);
             }
             SessionIntent::Stop(card) => self.halt_session(*card, cx),
+            SessionIntent::Anew(card, turn) => self.say_anew(*card, turn.clone(), window, cx),
             SessionIntent::Menu(card, at) => {
                 let key = super::side::card_key(*card);
                 self.open_menu(super::menu::Subject::Row(key), *at, window, cx);

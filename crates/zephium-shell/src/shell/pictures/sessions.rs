@@ -85,6 +85,47 @@ impl Teller {
         self
     }
 
+    fn knows(&mut self, known: agent::Known) -> &mut Self {
+        self.work.take(&SessionEvent::Known(known));
+        self
+    }
+
+    /// A helper it sent, with what that one read and said to it.
+    fn sends(&mut self, status: ItemStatus, label: &str, files: &[&str], said: &str) -> &mut Self {
+        let label = label.into();
+        self.put(
+            status.clone(),
+            ItemBody::Subagent {
+                label,
+                parent: None,
+            },
+        );
+        let parent = Some(Box::new(ItemId(self.seq.to_string())));
+        let reads = files.iter().map(|file| ItemBody::Tool {
+            server: None,
+            name: "Read".into(),
+            input: format!(r#"{{"file_path":"{file}"}}"#),
+            result: String::new(),
+            error: false,
+        });
+        let said = (!said.is_empty()).then(|| ItemBody::Agent {
+            markdown: said.into(),
+        });
+        for body in reads.chain(said).collect::<Vec<_>>() {
+            self.seq += 1;
+            self.work.take(&SessionEvent::Item(Item {
+                id: ItemId(self.seq.to_string()),
+                turn: self.turn(),
+                seq: self.seq,
+                rev: 0,
+                status: status.clone(),
+                body,
+                parent: parent.clone(),
+            }));
+        }
+        self
+    }
+
     pub fn done(&mut self, body: ItemBody) -> &mut Self {
         self.put(ItemStatus::Done, body)
     }
@@ -277,6 +318,17 @@ fn booking(card: CardId) -> Teller {
         "Opus 5.6",
     );
     t.work.effort = "High".into();
+    let offer = |name: &str, about: &str| agent::Offer {
+        name: name.into(),
+        about: about.into(),
+        skill: false,
+    };
+    t.knows(agent::Known::Offered(vec![
+        offer("review", "Looks over what was changed"),
+        offer("release-notes", "Writes what is new, from the last tag on"),
+        offer("init", "Writes down how this project works"),
+        offer("security-review", "Looks for ways in, in what was changed"),
+    ]));
     t.asks(
         "Build the booking page from Ada’s note. Keep the look of the poster, and never lose what somebody typed.",
         &[("Opening night", AttachmentKind::Selection), ("Poster.png", AttachmentKind::Image)],
@@ -336,9 +388,26 @@ fn photos(card: CardId) -> Teller {
         "Photos that load sideways",
         "Gemini 3.5 Pro",
     );
-    t.asks("Some photos from last year lie on their side. Find out why.", &[])
-        .reads(&["/x/lib/photos.ts"])
-        .runs(ItemStatus::Done, "pnpm test photos", "", 6_000)
+    t.asks(
+        "Some photos from last year lie on their side. Find out why.",
+        &[],
+    )
+    .reads(&["/x/lib/photos.ts", "/x/public/lisbon.jpg"]);
+    let dir = PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
+    if let Ok(bytes) = std::fs::read(dir.join("belem.png")) {
+        let item = ItemId(t.seq.to_string());
+        let mime = "image/png".into();
+        t.knows(agent::Known::Pictures {
+            item,
+            pictures: vec![agent::Picture::Bytes { mime, bytes }],
+        });
+    }
+    let turn = t.turn();
+    t.knows(agent::Known::Point {
+        turn,
+        point: "1".into(),
+    });
+    t.runs(ItemStatus::Done, "pnpm test photos", "", 6_000)
         .changes(&[("lib/photos.ts", FileChangeKind::Update, PHOTOS)])
         .says("Phones write down how they were held, and the resizer threw that away. It is read first now. All **38** photos of the opening stand upright, and there is a test with one of them.")
         .ends();
@@ -385,6 +454,19 @@ fn review(card: CardId) -> Teller {
     );
     t.asks("Look over what Claude Code did on the booking page.", &[])
         .reads(&["/x/app/booking/page.tsx", "/x/lib/seats.ts"])
+        .says("I look at the form and at how seats are held at the same time.")
+        .sends(
+            ItemStatus::Done,
+            "Can two people hold one seat?",
+            &["/x/lib/seats.ts", "/x/lib/database.ts", "/x/prisma/schema.prisma"],
+            "No. The lock is taken inside one transaction, so the second one is told which seat is gone.",
+        )
+        .sends(
+            ItemStatus::Running,
+            "What the form does with a slow answer",
+            &["/x/app/booking/page.tsx", "/x/app/booking/form.tsx"],
+            "",
+        )
         .runs(ItemStatus::Running, "rg holdSeats app", "", 0);
     t
 }
@@ -619,6 +701,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         (d, (1680., 330.), "d-asks"),
         (b, (320., 1070.), "d-done"),
         (c, (1024., 1070.), "d-changed"),
+        (e, (1728., 1070.), "d-helpers"),
     ] {
         shots
             .bench
@@ -638,6 +721,22 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.open_whole(a, None, w, cx);
     })?;
     shots.take("c-page")?;
+    shots.bench.update(|s, w, cx| {
+        s.close_whole(w, cx);
+        s.set_field("/re".into(), w, cx);
+    })?;
+    look(shots, pair)?;
+    shots.take("f-commands")?;
+    shots.bench.update(|s, w, cx| {
+        s.set_field("".into(), w, cx);
+        s.session_intent(
+            &crate::shell::sessions::SessionIntent::Anew(c, TurnId("1".into())),
+            w,
+            cx,
+        );
+    })?;
+    look(shots, Camera::new(Point::new(1024., 1070.), 1.))?;
+    shots.take("f-another-way")?;
     shots.bench.update(|s, w, cx| {
         s.close_whole(w, cx);
         s.choose_session(None, w, cx);

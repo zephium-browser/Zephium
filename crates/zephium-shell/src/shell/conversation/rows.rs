@@ -122,6 +122,14 @@ impl<K: Copy + PartialEq> Rows<K> {
         self.list.scroll_to_end();
     }
 
+    /// Such rows are not as high as they were.
+    pub fn again(&self, is: impl Fn(&K) -> bool) {
+        for (n, _) in self.keys.iter().enumerate().filter(|(_, key)| is(key)) {
+            let n = n + self.lead();
+            self.list.remeasure_items(n..n + 1);
+        }
+    }
+
     /// Something opens where one looks. It stays there.
     pub fn stay(&self) {
         self.list.pause_following_tail();

@@ -132,6 +132,7 @@ impl Shell {
             work.state = State::Ready { awake: false };
             work.seen = true;
             work.undone = told.back.iter().map(|b| b.turn.clone()).collect();
+            work.facts.points = told.points.clone();
             if told.place == agent::Place::OwnCopy {
                 work.copy = super::model::Copy::Apart;
             }
@@ -713,6 +714,15 @@ impl Shell {
         queue: bool,
         cx: &mut Context<Self>,
     ) {
+        let anew = self.session_layer.update(cx, |l, _| {
+            let anew = l.anew.filter(|(of, _)| *of == card);
+            l.anew = None;
+            anew
+        });
+        if let Some(anew) = anew {
+            self.go_on_anew(anew, words, given, cx);
+            return;
+        }
         if self.tell_visitor(card, &words) {
             return;
         }
@@ -982,6 +992,114 @@ impl Shell {
             },
             cx,
         );
+    }
+
+    /// Puts what began this turn into the line, to say it differently.
+    pub(super) fn say_anew(
+        &mut self,
+        card: CardId,
+        turn: agent::TurnId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.session_layer.read(cx).work(card).and_then(|w| {
+            let at = w.items.iter().position(|i| i.turn == turn)?;
+            let words = w.items[at..].iter().find_map(|i| match &i.body {
+                agent::ItemBody::User { text, .. } => Some(text.trim().to_owned()),
+                _ => None,
+            })?;
+            Some((at, words))
+        });
+        let Some((at, words)) = found else {
+            return;
+        };
+        self.choose_session(Some(card), window, cx);
+        self.working.drafts.insert(card, (words, vec![]));
+        self.open_words(window, cx);
+        self.session_layer.update(cx, |l, cx| {
+            l.anew = Some((card, at));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn leave_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.session_layer.update(cx, |l, cx| {
+            cx.notify();
+            l.anew.take()
+        });
+        if left.is_some() {
+            self.set_field(String::new(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes on from before what was said there, in a new talk that takes the
+    /// place of this one. This one is put away and can be brought back.
+    fn go_on_anew(
+        &mut self,
+        (card, at): (CardId, usize),
+        words: String,
+        given: Vec<Given>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(outside), Some(live)) =
+            (self.connected.outside.clone(), self.working.live.get(&card))
+        else {
+            return;
+        };
+        let (key, place, provider) = (live.key, live.place, live.provider.clone());
+        let (home, copy) = (live.home.clone(), live.folder.clone());
+        let layer = self.session_layer.read(cx);
+        let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
+            return;
+        };
+        let turn = work.items[at].turn.clone();
+        let before = work.items[..at].to_vec();
+        let lies = layer.bounds(card).map(|r| r.origin);
+        let shown = SharedString::from(words.clone());
+        self.session_layer.update(cx, |l, cx| {
+            l.change(card, |w| w.sending = Some(shown.clone()), cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let launch = outside.branch(key, Some(turn)).await;
+            // Two would work over each other.
+            let _ = outside.act(key, Action::Finish).await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(live) = s.working.live.get_mut(&card) {
+                    live.here = false;
+                    live._follow = None;
+                }
+                let begins = matches!(launch, Ok(agent::Launch::New { .. }));
+                let folder = match begins {
+                    true => home,
+                    false => copy.or(home),
+                };
+                let (Ok(launch), Some(folder)) = (launch, folder) else {
+                    let why = "It cannot go back that far any more.";
+                    s.unsaid(card, shown, given, false, why, cx);
+                    return;
+                };
+                s.launch_session(
+                    Starting {
+                        place: Some(place),
+                        provider,
+                        folder,
+                        launch,
+                        model: None,
+                        effort: None,
+                        mode: None,
+                        begins: None,
+                        words,
+                        given,
+                        instead: Some((key, before)),
+                        at: lies,
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// Reading takes a moment, and a thing may have moved or been named anew

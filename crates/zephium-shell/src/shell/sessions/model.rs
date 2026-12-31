@@ -499,6 +499,8 @@ pub(in crate::shell) enum Row {
     /// What was done between two things that were said, from the first to
     /// the last.
     Did(usize, usize),
+    /// A helper it sent, with what that one does.
+    Helper(usize),
     Plan(usize),
     Notice(usize),
     /// What was changed in the turn above was taken back.
@@ -515,8 +517,28 @@ pub(in crate::shell) enum Row {
     Changed,
 }
 
+impl Row {
+    /// What it shows first, where it shows something that was told.
+    pub fn item(self) -> Option<usize> {
+        match self {
+            Self::Asked(n)
+            | Self::Said(n, _)
+            | Self::Did(n, _)
+            | Self::Helper(n)
+            | Self::Plan(n)
+            | Self::Notice(n)
+            | Self::Undone(n) => Some(n),
+            Self::Brings => None,
+            Self::Sending | Self::Asks | Self::After | Self::Works | Self::Changed => {
+                Some(usize::MAX)
+            }
+        }
+    }
+}
+
+/// It said this itself. What its helpers say is told to it, not here.
 fn is_said(item: &Item) -> bool {
-    matches!(item.body, ItemBody::Agent { .. })
+    matches!(item.body, ItemBody::Agent { .. }) && item.parent.is_none()
 }
 
 const FULL: &str = "Full access";
@@ -903,9 +925,9 @@ impl Work {
             )
         };
         let turn = self.turn();
-        let here = self.items.iter().rev();
+        let here = self.items.iter().rev().filter(|i| i.parent.is_none());
         let here = here.take_while(|i| turn.is_none_or(|t| i.turn == *t));
-        let mut here = here.filter(|i| acts(i) || matches!(i.body, ItemBody::Agent { .. }));
+        let mut here = here.filter(|i| acts(i) || is_said(i));
         let live = |i: &&Item| i.status == ItemStatus::Running;
         if let Some(item) = here.clone().filter(live).find(acts) {
             return self.did(item).into();
@@ -1048,7 +1070,8 @@ impl Work {
 
     /// The first of what it said last, in plain words.
     pub fn last_words(&self) -> Option<SharedString> {
-        let said = self.items.iter().rev().find_map(|i| match &i.body {
+        let said = self.items.iter().rev().filter(|i| is_said(i));
+        let said = said.into_iter().find_map(|i| match &i.body {
             ItemBody::Agent { markdown } => agent::first_words(markdown),
             _ => None,
         });
@@ -1059,7 +1082,7 @@ impl Work {
     pub fn said(&self) -> Option<&Item> {
         let turn = self.turn()?;
         let mut here = self.items.iter().rev().take_while(|i| i.turn == *turn);
-        here.find(|i| matches!(i.body, ItemBody::Agent { .. }) && !self.asked_as(i))
+        here.find(|i| is_said(i) && !self.asked_as(i))
     }
 
     /// These words are the question that stands open below, with its answers.
@@ -1073,8 +1096,7 @@ impl Work {
     /// Brings the words it writes onto the screen, a few more with every
     /// frame. True while some are left.
     pub fn write_on(&mut self, now: Instant, manner: Manner) -> bool {
-        let words = |i: &&Item| matches!(i.body, ItemBody::Agent { .. });
-        let Some(item) = self.items.iter().rev().find(words) else {
+        let Some(item) = self.items.iter().rev().find(|i| is_said(i)) else {
             return false;
         };
         let ItemBody::Agent { markdown } = &item.body else {
@@ -1133,8 +1155,12 @@ impl Work {
                 rows.extend(undone(turn).then_some(Row::Undone(n)));
                 (turn, plan) = (Some(&item.turn), None);
             }
+            if item.parent.is_some() {
+                continue;
+            }
             match &item.body {
                 ItemBody::User { .. } => rows.push(Row::Asked(n)),
+                ItemBody::Subagent { .. } => rows.push(Row::Helper(n)),
                 ItemBody::Agent { .. } if self.asked_as(item) => {}
                 ItemBody::Agent { .. } => {
                     let long = self.said.get(&item.id).map_or(0, Telling::long);
@@ -1165,8 +1191,22 @@ impl Work {
     /// What was done from the `first` to the `last` thing.
     pub fn stretch(&self, first: usize, last: usize) -> Vec<&Item> {
         let all = self.items.get(first..=last).unwrap_or_default().iter();
-        all.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
+        let own = all.filter(|i| i.parent.is_none());
+        own.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
             .collect()
+    }
+
+    /// What the helper that began with `n` did, and what it said last.
+    pub fn helped(&self, n: usize) -> (Vec<&Item>, Option<&Item>) {
+        let Some(helper) = self.items.get(n) else {
+            return (vec![], None);
+        };
+        let under = self.items[n..].iter();
+        let under = under.filter(|i| i.parent.as_deref() == Some(&helper.id));
+        let (said, did): (Vec<_>, Vec<_>) = under
+            .filter(|i| !matches!(i.body, ItemBody::Reasoning { .. } | ItemBody::User { .. }))
+            .partition(|i| matches!(i.body, ItemBody::Agent { .. }));
+        (did, said.last().copied())
     }
 
     fn in_project<'a>(&self, path: &'a str) -> &'a str {

@@ -93,8 +93,10 @@ impl Shell {
         if let Some(field) = &mut self.working.field {
             field.given = given;
             field.input.update(cx, |s, cx| {
+                let end = words.len();
                 s.set_placeholder(says, window, cx);
                 s.set_value(words, window, cx);
+                s.set_selected_range(end..end, cx);
             });
         }
     }
@@ -129,6 +131,7 @@ impl Shell {
         self.working.chosen = hears;
         self.session_layer.update(cx, |l, cx| {
             l.choose(card, cx);
+            l.anew = l.anew.filter(|(of, _)| Some(*of) == card);
             if let Some(card) = card {
                 l.change(card, |w| w.seen = true, cx);
             }
@@ -146,6 +149,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.stop_pointing(window, cx) {
+            return true;
+        }
+        if self.session_layer.read(cx).anew.is_some() {
+            self.leave_anew(window, cx);
             return true;
         }
         let typing = self.session_typing(window, cx);
@@ -270,9 +277,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let end = words.len();
+        self.set_field_at(words, end, window, cx);
+    }
+
+    /// The same with the cursor behind the first `at` bytes.
+    pub(super) fn set_field_at(
+        &mut self,
+        words: String,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(field) = &self.working.field {
             field.input.update(cx, |s, cx| {
                 s.set_value(words, window, cx);
+                s.set_selected_range(at..at, cx);
                 s.focus(window, cx);
             });
         }
@@ -599,6 +619,29 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        let chosen = self.working.chosen.filter(|_| self.working.new.is_none());
+        let anew = self.session_layer.read(cx).anew;
+        if anew.is_some_and(|(of, _)| Some(of) == chosen) {
+            let leave = small("session-anew-leave", "Leave it")
+                .on_press(self.on_shell(cx, |s, w, cx| s.leave_anew(w, cx)));
+            before.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s8())
+                    .pl(space::s12())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .step(text::small())
+                            .text_color(look.ink.secondary)
+                            .child("Back to before these words. Files stay as they are."),
+                    )
+                    .child(leave)
+                    .into_any_element(),
+            );
+        }
         let names = names.map(IntoElement::into_any_element).into_iter();
         let meets = meets.map(IntoElement::into_any_element);
         let whole_typing = whole && self.session_typing(window, cx);
@@ -606,7 +649,6 @@ impl Shell {
             Some(new) => Some((self.before_it_begins(&new), self.place_choice(new, cx))),
             None => settings.map(|settings| (settings, None)),
         };
-        let chosen = self.working.chosen.filter(|_| self.working.new.is_none());
         let room = chosen.and_then(|card| self.session_room(card, cx));
         ends.splice(0..0, room);
         let mut tools = vec![give];
