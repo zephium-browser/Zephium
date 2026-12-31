@@ -131,6 +131,9 @@ impl Asked {
     }
 }
 
+/// The words, the person's country and the language they read.
+type Rule = fn(&str, &str, &str) -> Option<About>;
+
 /// `country` is the person's, as "PL"; `language` the one they read. None
 /// where the search is not plainly one of these questions, or holds what is
 /// not to be sent anywhere.
@@ -139,7 +142,7 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return None;
     }
     let country = country.to_ascii_uppercase();
-    let rules: [fn(&str, &str, &str) -> Option<About>; 3] = [
+    let rules: [Rule; 3] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),

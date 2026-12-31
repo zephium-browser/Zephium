@@ -180,7 +180,13 @@ fn as_of(about: &About, mut fact: Fact, tongue: Tongue, today: Date) -> Option<F
             fact.is = tongue.span(from, to);
         }
         if fact.also.is_empty() {
-            fact.also = tongue.wait(today, from, to);
+            let wait = tongue.wait(today, from, to);
+            // Under a whole year it has to say which one is meant.
+            fact.also = if whole && matches!(about, About::Holidays { .. }) {
+                format!("{name}, {wait}")
+            } else {
+                wait
+            };
         }
     }
     Some(fact)
