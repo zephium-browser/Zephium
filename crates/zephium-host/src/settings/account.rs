@@ -22,6 +22,10 @@ pub enum Request {
     Revoke(String),
     Payment,
     Models,
+    /// Shows this picture for the person; nothing takes it away.
+    Picture(Option<Vec<u8>>),
+    /// The most a day may use, in whole credits.
+    Limit(Option<u64>),
 }
 pub struct Device {
     pub id: String,
@@ -33,7 +37,9 @@ pub struct Summary {
     pub person: String,
     pub email: String,
     pub plan: Option<String>,
-    pub usage: Option<String>,
+    pub usage: Option<Used>,
+    /// Their picture, as the service sent it.
+    pub picture: Option<Arc<Vec<u8>>>,
     pub devices: Option<Vec<Device>>,
     pub billing: bool,
     pub paid: bool,
@@ -76,33 +82,63 @@ fn clean(text: &str) -> String {
         .take(160)
         .collect()
 }
-fn usage(u: &zephium_account::wire::Usage) -> Option<String> {
-    let used = u.allowance.used_units.as_deref()?.parse::<u64>().ok()?;
+/// What of the plan is used, in the credits the service counts in.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Used {
+    pub used: String,
+    pub total: Option<String>,
+    /// How much of it is used, from nothing to all.
+    pub part: Option<f32>,
+    /// It is given once and never filled up again.
+    pub once: bool,
+    /// When it is filled up again, or ends.
+    pub until: Option<jiff::Timestamp>,
+    /// Bought or given besides the plan.
+    pub extra: Option<String>,
+    pub today: Option<String>,
+    /// The most a day may use, in whole credits.
+    pub limit: Option<u64>,
+    /// All of it is used and nothing else is there to answer with.
+    pub empty: bool,
+}
+
+fn usage(u: &zephium_account::wire::Usage) -> Option<Used> {
+    let units = |text: &Option<String>| text.as_deref()?.parse::<u64>().ok();
+    let used = units(&u.allowance.used_units)?;
     let scale = u.credit_units()?;
     let amount = |n: u64| {
         let hundredths = u128::from(n) * 100 / u128::from(scale);
-        if hundredths == 0 && n > 0 {
-            return "less than 0.01".to_owned();
+        match (hundredths / 100, hundredths % 100) {
+            (0, 0) if n > 0 => "less than 0.01".to_owned(),
+            (whole, 0) => whole.to_string(),
+            (whole, part) => format!("{whole}.{part:02}"),
         }
-        format!("{}.{:02}", hundredths / 100, hundredths % 100)
     };
-    let total = u
-        .allowance
-        .total_units
-        .as_deref()
-        .and_then(|v| v.parse().ok())
-        .map(|n| format!(" of {}", amount(n)))
-        .unwrap_or_default();
-    let period = if u.one_time_allowance() {
-        "one-time allowance"
+    let total = units(&u.allowance.total_units);
+    let extra = [&u.purchased_remaining, &u.bonus_remaining];
+    let extra = extra
+        .into_iter()
+        .filter_map(units)
+        .fold(0, u64::saturating_add);
+    let once = u.one_time_allowance();
+    let until = if once {
+        &u.allowance.expires_at
     } else {
-        "current allowance"
+        &u.period_end
     };
-    Some(format!(
-        "{}{} credits used from your {period}.",
-        amount(used),
-        total
-    ))
+    Some(Used {
+        used: amount(used),
+        total: total.map(amount),
+        part: total
+            .filter(|total| *total > 0)
+            .map(|total| (used as f64 / total as f64).min(1.) as f32),
+        once,
+        until: until.as_deref().and_then(|at| at.parse().ok()),
+        extra: (extra > 0).then(|| amount(extra)),
+        today: units(&u.spent_today).filter(|n| *n > 0).map(amount),
+        limit: units(&u.daily_limit_units).map(|n| n / scale),
+        empty: extra == 0 && total.is_some_and(|total| used >= total),
+    })
 }
 /// The models a service offers to answer with.
 fn offered(catalog: zephium_agentic::lead::CloudCatalog) -> Vec<Model> {
@@ -259,6 +295,14 @@ pub(crate) async fn request(
                 };
             return Ok(Reply::Models(offered(catalog)));
         }
+        Request::Picture(Some(bytes)) => account.upload_avatar(&bytes).await?,
+        Request::Picture(None) => account.remove_avatar().await?,
+        Request::Limit(credits) => {
+            let scale = account.view().usage.and_then(|usage| usage.credit_units());
+            let scale = scale.ok_or(AccountError::Unavailable)?;
+            let units = credits.map(|n| n.saturating_mul(scale).to_string());
+            account.set_daily_limit(units.as_deref()).await?;
+        }
         Request::Read => {}
     }
     account.refresh(true).await?;
@@ -281,6 +325,8 @@ pub(crate) async fn request(
         Err(AccountError::SignedOut) => return Ok(Reply::Out),
         Err(_) => None,
     };
+    // Without its picture the account is still all there.
+    let _ = account.load_avatar().await;
     let v = account.view();
     let profile = v.profile.ok_or(AccountError::SignedOut)?;
     let plan = account
@@ -293,8 +339,40 @@ pub(crate) async fn request(
         email: clean(&profile.email),
         plan,
         usage: v.usage.as_ref().and_then(usage),
+        picture: v.avatar.and_then(|revision| account.avatar_image(revision)),
         devices,
         billing: v.billing.as_ref().is_some_and(|b| b.sells()) && !v.custom_server,
         paid: v.billing.is_some_and(|b| b.paid),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_used_is_said_in_credits() {
+        let read = |text: &str| usage(&serde_json::from_str(text).unwrap());
+        let plan = read(
+            r#"{"credit_units":"1000","period_end":"2027-01-16T00:00:00.000Z",
+                "allowance":{"total_units":"40000","used_units":"12405","renews":true},
+                "purchased_remaining":"5000","bonus_remaining":"1500",
+                "spent_today":"0","daily_limit_units":"10000"}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.used, "12.40");
+        assert_eq!(plan.total.as_deref(), Some("40"));
+        assert_eq!(plan.extra.as_deref(), Some("6.50"));
+        assert_eq!((plan.today, plan.limit), (None, Some(10)));
+        assert!(plan.until.is_some() && !plan.once && !plan.empty);
+        let free = read(
+            r#"{"credit_units":"1000","allowance":
+                {"total_units":"2000","used_units":"2000","renews":false}}"#,
+        )
+        .unwrap();
+        assert!(free.once && free.empty);
+        assert_eq!(free.part, Some(1.));
+        // Without a factor there are no credits to speak of.
+        assert_eq!(read(r#"{"allowance":{"used_units":"5"}}"#), None);
+    }
 }

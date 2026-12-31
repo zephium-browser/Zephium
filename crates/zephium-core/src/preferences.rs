@@ -54,6 +54,9 @@ pub const LANGUAGES: &[&str] = &[
 
 /// Monospaced faces for code, by id. The system's own on each platform, or
 /// one the person has installed; the frame offers only those it can find.
+/// What can be cleared by itself when the app quits.
+pub const CLEARED: &[&str] = &["history", "cookies", "cache", "downloads"];
+
 pub const CODE_FONTS: &[&str] = &[
     "system",
     "menlo",

@@ -40,13 +40,20 @@ pub struct SkillInfo {
     pub name: String,
     pub hint: String,
     pub body: String,
+    /// The person wrote it or changed it.
+    pub own: bool,
+    /// Zephium has one of this name.
+    pub ours: bool,
 }
 
 pub fn describe(personal: &[Skill]) -> Vec<SkillInfo> {
     let mut seen = std::collections::HashSet::new();
+    let ours: Vec<_> = entries(&[]).map(|(name, _, _)| name).collect();
     entries(personal)
         .filter(|(name, _, _)| seen.insert(*name))
         .map(|(name, hint, body)| SkillInfo {
+            own: personal.iter().any(|s| s.name == name),
+            ours: ours.contains(&name),
             name: name.into(),
             hint: hint.into(),
             body: body.into(),

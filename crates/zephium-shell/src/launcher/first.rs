@@ -123,8 +123,11 @@ impl Launcher {
         rows.truncate(PLACES[usize::from(asks)]);
         let copied = self.copied.just.flatten();
         rows.extend(copied.and_then(|id| self.piece_row(id)));
-        rows.extend(self.note_to_go_on(cx));
+        if self.uses(Place::Notes) {
+            rows.extend(self.note_to_go_on(cx));
+        }
         let mut due = self.due.clone();
+        due.retain(|_| self.uses(Place::Tasks));
         due.sort_by_key(|task| task.detail.is_empty());
         rows.extend(due.into_iter().take(DUE));
         rows.extend(self.likely.iter().cloned());

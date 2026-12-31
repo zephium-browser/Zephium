@@ -380,6 +380,7 @@ impl Desktop {
             launcher: None,
         })));
         desktop.share_clipboard(clipboard, cx);
+        let left = core.clear_left(interrupted);
         // The fresh run keeps its directory and the warm run owns it. Use
         // the measurement flag for both, without taking personal shortcuts.
         let measure = cfg!(all(windows, feature = "measure")) && flags().any(|a| a == "--measure");
@@ -394,6 +395,7 @@ impl Desktop {
         if keys && !check {
             desktop.install_ready(&core, cx);
         }
+        cx.spawn(async move |_| left.await).detach();
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
@@ -1000,6 +1002,11 @@ impl Desktop {
                 marker,
                 temp,
             });
+            cx.spawn({
+                let left = core.clear_left(interrupted);
+                async move |_| left.await
+            })
+            .detach();
             (core, interrupted)
         };
         let result = self
@@ -2080,6 +2087,7 @@ impl OpenProfile {
         let Ok(core) = Rc::try_unwrap(self.core) else {
             return progress.check(false);
         };
+        core.clear_on_quit(deadline).await;
         let mut clean = progress.check(matches!(
             core.shutdown_with_progress(deadline, progress.clone())
                 .await,

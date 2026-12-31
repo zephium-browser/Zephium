@@ -152,6 +152,12 @@ fn load(profile: ProfileId) -> Result<Option<Connection>, &'static str> {
     value.validate()?;
     Ok(Some(value))
 }
+/// Where it answers from, its key and its model, to ask it whether it does.
+pub(super) fn whole(profile: ProfileId) -> Result<(LeadTarget, LeadSecret, String), &'static str> {
+    let own = load(profile)?.ok_or("No model is connected.")?;
+    let secret = own.secret().map_err(|_| FAILED)?;
+    Ok((own.validate()?, secret, own.model))
+}
 pub(crate) fn edit(profile: ProfileId, edit: Edit) -> Result<Option<String>, &'static str> {
     if cfg!(test) || vault::running_identity().is_none() {
         return Err(FAILED);

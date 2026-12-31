@@ -438,12 +438,13 @@ async fn adding_a_skill_preserves_other_spaces_and_rejects_a_shadowed_builtin() 
     .await
     .unwrap();
     let add = |scope, name: &str| {
-        p.add_skill(
-            scope,
-            name.into(),
-            "Use with notes.".into(),
-            "Write clear titles.".into(),
-        )
+        let edit = SkillEdit::Keep {
+            was: None,
+            name: name.into(),
+            hint: "Use with notes.".into(),
+            body: "Write clear titles.".into(),
+        };
+        p.edit_skill(scope, edit)
     };
     add(s, "Edit titles").await.unwrap();
     add(second, "Check drafts").await.unwrap();
@@ -454,6 +455,39 @@ async fn adding_a_skill_preserves_other_spaces_and_rejects_a_shadowed_builtin() 
         assert_eq!(library.skills.len(), 1);
         assert_eq!(library.skills[0].name, name);
     }
+    // One of ours is changed in one space, and is then as it was again.
+    let first = workspace::describe(&[])[0].clone();
+    let change = |was: &str, name: &str, body: &str| {
+        let edit = SkillEdit::Keep {
+            was: Some(was.into()),
+            name: name.into(),
+            hint: "For this.".into(),
+            body: body.into(),
+        };
+        p.edit_skill(s, edit)
+    };
+    let read = async |scope, name: &str| {
+        let library = p.library(scope, String::new()).await.unwrap();
+        let mut all = workspace::describe(&library.skills).into_iter();
+        all.find(|skill| skill.name == name)
+    };
+    change(&first.name, &first.name, "Mine.").await.unwrap();
+    let mine = read(s, &first.name).await.unwrap();
+    assert!(mine.own && mine.ours && mine.body == "Mine.");
+    assert_eq!(read(second, &first.name).await.unwrap().body, first.body);
+    p.edit_skill(s, SkillEdit::Remove(first.name.clone()))
+        .await
+        .unwrap();
+    assert_eq!(read(s, &first.name).await.unwrap().body, first.body);
+    // Theirs takes a new name, but not one that is taken.
+    assert!(change("Edit titles", &first.name, "New.").await.is_err());
+    change("Edit titles", "Titles", "New.").await.unwrap();
+    assert!(read(s, "Edit titles").await.is_none());
+    assert_eq!(read(s, "Titles").await.unwrap().body, "New.");
+    assert!(p
+        .edit_skill(s, SkillEdit::Remove("Check drafts".into()))
+        .await
+        .is_err());
     p.close().await.unwrap()
 }
 

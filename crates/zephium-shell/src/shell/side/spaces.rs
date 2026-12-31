@@ -91,7 +91,11 @@ impl Shell {
                     (Matters::Failed, format!("{}: failed", t.title).into())
                 }
                 TaskState::Running if t.run => (Matters::Works, said(t)),
-                _ if !t.run && t.due == Some(today) && t.state != TaskState::Done => {
+                _ if !t.run
+                    && t.due == Some(today)
+                    && t.state != TaskState::Done
+                    && self.uses(crate::shell::tools::Tool::Tasks) =>
+                {
                     match &t.time {
                         Some(time) => (Matters::Timed, format!("{time} {}", t.title).into()),
                         None => (Matters::Due, format!("Today: {}", t.title).into()),
