@@ -248,8 +248,12 @@ impl Shell {
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
                 let failed = state.attention.failed.get(&id);
+                // One they look at that has no answer to show did not finish.
+                let shown = self.connected.agent.projected.as_ref();
+                let is_lost = shown.is_some_and(|r| r.key.run == id && r.error.is_some());
                 let state_of = match t.state {
                     T::Waiting if failed.is_some() => TaskState::Failed,
+                    T::Done if is_lost => TaskState::Failed,
                     T::Done => TaskState::Done,
                     T::Cancelled => TaskState::Stopped,
                     T::Running => TaskState::Running,

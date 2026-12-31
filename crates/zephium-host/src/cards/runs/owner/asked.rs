@@ -694,7 +694,7 @@ impl Person {
         let mut scope = link.advance().canvas.scope;
         let product = profile.product();
         let base = product.snapshot(scope).await.unwrap().revision;
-        let made = Intent::CreateWorkspace(String::new());
+        let made = p::Intent::CreateWorkspace(String::new());
         let made = product.submit(scope, base, made).await.unwrap();
         scope.workspace = made.workspace;
         Self {

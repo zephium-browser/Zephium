@@ -2684,12 +2684,8 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
     assert_eq!(run.state.status, TaskState::Done);
     assert!(made >= 2);
     assert_eq!(run.answer().made().len(), 2);
-    let asked = script.1.lock().unwrap();
-    assert_eq!(
-        asked.len(),
-        2,
-        "a sum that stands nowhere is sent back once"
-    );
+    let asked = script.1.lock().unwrap().len();
+    assert_eq!(asked, 2, "a sum that stands nowhere is sent back once");
     let said: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
     assert!(said.iter().all(|p| !matches!(
         p,
