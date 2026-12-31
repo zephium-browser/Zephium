@@ -254,17 +254,23 @@ impl Shell {
         }
     }
 
+    /// Whether a live page comes to lie under this part of the field.
+    ///
+    /// On the canvas where a page is in this frame is known only once it is
+    /// painted, and one that moves is there a frame later. So what covers it
+    /// is there with the first live page, wherever that lies.
+    fn pages_reach(&self, at: Bounds<Pixels>) -> bool {
+        let pages = self.pages.borrow();
+        match self.place {
+            Place::Canvas => pages.any_live(),
+            _ => pages.lies_under(at),
+        }
+    }
+
     /// Whether a live page lies under the field, and what covers it.
     #[cfg(target_os = "macos")]
     fn lies_on(&mut self, hang: &Hang, window: &mut Window, cx: &mut Context<Self>) -> Under {
-        let at = hang.sheet();
-        // A card carried along under it is there before the next frame.
-        let near = if self.place == Place::Canvas {
-            space::s24()
-        } else {
-            gpui::px(0.)
-        };
-        if !self.pages.borrow().lies_under(at.dilate(near)) {
+        if !self.pages_reach(hang.sheet()) {
             return Under::Own;
         }
         Under::Page(self.veil(hang, window, cx))
@@ -315,13 +321,7 @@ impl Shell {
                 ),
             )
         });
-        let near = if self.place == Place::Canvas {
-            space::s24()
-        } else {
-            Pixels::ZERO
-        };
-        let under = |bounds: Bounds<Pixels>| self.pages.borrow().lies_under(bounds.dilate(near));
-        let needed = under(hang.sheet()) || caption.is_some_and(under);
+        let needed = self.pages_reach(hang.sheet()) || caption.is_some_and(|c| self.pages_reach(c));
         if !needed || cx.look().sidebar_cover >= 1. {
             if let Some(frame) = &self.field.frame
                 && frame.hide().is_err()
