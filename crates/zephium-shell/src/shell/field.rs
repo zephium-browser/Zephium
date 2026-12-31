@@ -7,6 +7,7 @@ mod find;
 mod glance;
 mod local;
 pub(super) mod models;
+pub(super) use models::level;
 mod quick;
 mod room;
 mod sites;

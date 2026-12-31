@@ -8,16 +8,19 @@ mod cost;
 pub(super) mod diff;
 mod field;
 mod files;
+mod foot;
 mod given;
 mod hand;
 pub(super) mod layer;
 mod live;
 mod made;
 mod menu;
+mod mind;
 pub(super) mod model;
 mod near;
 mod point;
 mod programs;
+mod section;
 mod start;
 mod turns;
 mod visits;
@@ -113,6 +116,7 @@ pub(super) struct Working {
     /// Those that began with the model their program takes by itself.
     plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
+    choice: mind::Choice,
     earlier: Vec<menu::Earlier>,
     /// Those that were put away, or gone on from.
     pub(super) away: std::collections::HashSet<CardId>,
@@ -258,6 +262,11 @@ impl Shell {
                 self.focus_canvas(window, cx);
                 self.choose_session(Some(*card), window, cx);
             }
+            SessionIntent::Speak(card) => {
+                self.choose_session(Some(*card), window, cx);
+                self.open_words(window, cx);
+            }
+            SessionIntent::Stop(card) => self.halt_session(*card, cx),
             SessionIntent::Menu(card, at) => {
                 let key = super::side::card_key(*card);
                 self.open_menu(super::menu::Subject::Row(key), *at, window, cx);
@@ -283,13 +292,15 @@ impl Shell {
                 if let Some(known) = self.run_cards().get(card) {
                     let mut bounds = known.bounds;
                     let was = (bounds.x, bounds.y);
-                    (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
+                    let was = (was.0 + i32::from(bounds.width), was.1);
+                    (bounds.x, bounds.y) = (at.origin.x.round() as i32, at.origin.y.round() as i32);
+                    (bounds.width, bounds.height) = (at.size.x as u16, at.size.y as u16);
                     let mut moves = vec![(*card, bounds)];
                     // The page at its side came along.
                     let work = self.session_layer.read(cx).work(*card);
                     let page = work.filter(|w| w.beside).and_then(|w| w.page);
                     if let Some(mut page) = page.and_then(|p| Some((p, self.card(p)?.bounds))) {
-                        page.1.x += bounds.x - was.0;
+                        page.1.x += bounds.x + i32::from(bounds.width) - was.0;
                         page.1.y += bounds.y - was.1;
                         moves.push(page);
                     }
@@ -426,7 +437,16 @@ impl Shell {
             .cards()
             .iter()
             .any(|c| layer::holds(c.bounds.rect(), at));
-        if card || self.session_layer.read(cx).under(at).is_some() {
+        let layer = self.session_layer.read(cx);
+        let begins = layer
+            .begins
+            .as_ref()
+            .is_some_and(|b| layer::holds(b.at, at));
+        if card || begins || layer.under(at).is_some() {
+            return;
+        }
+        // Whoever began to say something goes on where they left it.
+        if self.working.new.is_some() && !self.typed_words(cx).trim().is_empty() {
             return;
         }
         self.keep_draft(cx);
@@ -434,7 +454,7 @@ impl Shell {
         self.choose_session(None, window, cx);
     }
 
-    /// Whether the island is taken by a session.
+    /// Whether one is spoken to, or about to begin.
     pub(super) fn speaks_to_session(&self) -> bool {
         self.working.chosen.is_some() || self.working.new.is_some()
     }

@@ -56,8 +56,6 @@ enum Over {
     Run,
     /// Every agent at work here.
     Agents,
-    /// The words for an agent of the workspace.
-    Work,
     /// A decision, by its number.
     Asks(u64),
     Voice,
@@ -140,12 +138,7 @@ impl Shell {
     }
 
     /// What it holds now, and what that looks like.
-    fn holds(
-        &mut self,
-        wide: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (Over, Option<AnyElement>) {
+    fn holds(&mut self, wide: Pixels, cx: &mut Context<Self>) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
         if let Some(voice) = self.voice_apart().cloned() {
             let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
@@ -182,17 +175,6 @@ impl Shell {
                 div().pt(space::s4()).child(sheet).into_any_element()
             });
             return (Over::Asks(self.flow_serial()), sheet);
-        }
-        if self.speaks_to_session()
-            && self.place == Place::Canvas
-            && self.places.open.is_none()
-            && let Some(part) = self.session_part(wide, window, cx)
-        {
-            // The talk ends above it where one is open in full.
-            let foot = self.capsule.bounds.map_or(px(0.), |b| b.size.height);
-            self.session_layer
-                .update(cx, |l, cx| l.stands_over(foot, cx));
-            return (Over::Work, Some(part));
         }
         if (!over_page || self.focus_status().is_some())
             && self.show_agents()

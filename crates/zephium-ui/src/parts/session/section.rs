@@ -8,13 +8,15 @@ use gpui::{div, AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce,
 use super::Scale;
 use crate::material::{written, Lit as _, Reach, Relief};
 use crate::parts::card;
-use crate::tokens::{radius, ActiveLook, Depth};
+use crate::tokens::{radius, space, ActiveLook, Depth};
 
 #[derive(IntoElement)]
 pub struct Section {
-    pub head: AnyElement,
-    pub talk: AnyElement,
+    pub head: Option<AnyElement>,
+    pub talk: Option<AnyElement>,
     pub foot: Option<AnyElement>,
+    /// What is read of it from far off, and how far that is there.
+    pub gist: Option<(AnyElement, f32)>,
     /// It is the one that is spoken to.
     pub chosen: bool,
     pub size: gpui::Size<Pixels>,
@@ -39,6 +41,8 @@ impl RenderOnce for Section {
             false => look.edge(Relief::Raised, Reach::Panel),
         };
         let footed = self.foot.is_some();
+        let far = self.gist.as_ref().map_or(0., |(_, far)| *far);
+        let near = move |el: gpui::Div| el.when(far > 0., |el| el.opacity(1. - far));
         div()
             .relative()
             .flex()
@@ -47,16 +51,13 @@ impl RenderOnce for Section {
             .h(self.size.height)
             .bg(look.tone.raised)
             .shadow(look.shadow(Depth::Card))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
+            .children(self.head.map(|head| {
+                near(div().flex().flex_none().items_center())
                     .h(s.at(Self::HEAD))
-                    .child(self.head),
-            )
-            .child(
-                div()
+                    .child(head)
+            }))
+            .children(self.talk.map(|talk| {
+                near(div())
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -65,9 +66,20 @@ impl RenderOnce for Section {
                     .rounded(inner)
                     .bg(look.tone.well)
                     .overflow_hidden()
-                    .child(self.talk),
-            )
-            .children(self.foot)
+                    .child(talk)
+            }))
+            .children(self.foot.map(|foot| near(div().flex_none()).child(foot)))
+            .children(self.gist.map(|(gist, far)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .overflow_hidden()
+                    .p(space::s12())
+                    .opacity(far)
+                    .child(gist)
+            }))
             .lit(corner, edge)
     }
 }

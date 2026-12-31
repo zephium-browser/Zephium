@@ -225,7 +225,9 @@ impl Shell {
             let beside = self.place_by(&come.given, card, cx);
             beside.unwrap_or_else(|| self.free_place(card, cx))
         });
-        (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
+        let at = super::section::room_at(at);
+        (bounds.x, bounds.y) = (at.origin.x.round() as i32, at.origin.y.round() as i32);
+        (bounds.width, bounds.height) = (at.size.x as u16, at.size.y as u16);
         self.enqueue(crate::model::Ask::Place(vec![(card, bounds)]));
         self.session_layer.update(cx, |l, cx| {
             let before = l.work(come.before);
@@ -260,10 +262,10 @@ impl Shell {
 
     /// The nearest place where nothing lies: beside the others that are in
     /// reach, so that all of them are seen at once, or in the middle.
-    fn free_place(&self, card: CardId, cx: &gpui::App) -> Point {
+    pub(super) fn free_place(&self, card: CardId, cx: &gpui::App) -> Point {
         /// Many in a row make the view wide before it is high.
         const FLAT: f32 = 1.6;
-        let (wide, high) = (super::layer::WIDE, super::layer::HIGH);
+        let (wide, high) = super::section::SIDE;
         let layer = self.session_layer.read(cx);
         let others: Vec<Rect> = layer.places(card).collect();
         let middle = self.canvas.read(cx).camera().center;
@@ -317,9 +319,13 @@ impl Shell {
 
     /// Goes to a piece of work, as near as it takes to read it.
     pub(in crate::shell) fn show_session(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let Some(at) = self.session_layer.read(cx).bounds(card) else {
-            return;
-        };
+        if let Some(at) = self.session_layer.read(cx).bounds(card) {
+            self.read_at(at, cx);
+        }
+    }
+
+    /// Goes to where all of this reads well.
+    pub(super) fn read_at(&mut self, at: Rect, cx: &mut Context<Self>) {
         let area = self.area();
         let zoom = (area.free.size.x / (at.size.x + 64.))
             .min(area.free.size.y / (at.size.y + 48.))
@@ -354,7 +360,7 @@ impl Shell {
             .run_cards()
             .iter()
             .filter(|(_, c)| matches!(c.kind, CardKind::AgentSession(_)))
-            .map(|(id, c)| (*id, c.bounds.rect().origin))
+            .map(|(id, c)| (*id, super::section::room(c.bounds.rect())))
             .collect();
         self.session_layer.update(cx, |l, cx| l.place(&places, cx));
         self.tell_beside(cx);
@@ -1098,7 +1104,7 @@ impl Shell {
                 work.reads = pages.len();
                 self.session_layer.update(cx, |l, cx| {
                     l.add(work, cx);
-                    l.place(&[(here, at)], cx);
+                    l.place(&[(here, super::section::room_at(at))], cx);
                 });
                 self.working.chosen = Some(here);
                 self.show_beside(here, &given, cx);
@@ -1302,7 +1308,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn session_started(
+    pub(super) fn session_started(
         &mut self,
         key: Key,
         instead: Option<(Key, Vec<agent::Item>)>,

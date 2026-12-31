@@ -1,19 +1,17 @@
 //! The one place to speak to an agent of the workspace: in the island for the
 //! one that is chosen, whether it is far, near or open in full.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{Anchor, AppContext as _, ClipboardItem, Focusable as _, Pixels};
 use gpui_component::input::{InputEvent, TextareaState};
 use zephium_host::cards::outside::protocol as agent;
-use zephium_ui::maker::MakerMark;
 use zephium_ui::parts::composer::{Along, Composer};
 use zephium_ui::parts::{
-    inline::composer, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
-    Opens, Typed as _,
+    inline::composer, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuItem, Opens, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text};
 
+use super::mind::Settings;
 use super::model::known;
 use super::*;
 
@@ -25,25 +23,6 @@ pub(in crate::shell) struct Field {
 
 /// More things than this go along with nothing.
 const MOST: usize = 12;
-
-/// Said where it is chosen, so that nobody finds out later.
-const FREELY: &str = "Edit freely can delete files in this folder without asking, also some that \
-                      cannot be brought back.";
-const FULL: &str = "Full access can read, change and delete anything on this computer and use the \
-                    network, without asking. It holds only for this session.";
-const READS: &str = "This agent can read files outside of this folder, also when it asks first.";
-
-/// How one is set, and what else it could be set to.
-struct Settings {
-    /// None before it begins.
-    card: Option<CardId>,
-    can: agent::Capabilities,
-    model: SharedString,
-    effort: SharedString,
-    mode: SharedString,
-    /// It can only read what it works with until it asked.
-    reads_little: bool,
-}
 
 impl Shell {
     fn session_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -128,17 +107,7 @@ impl Shell {
             .working
             .chosen
             .and_then(|card| self.session_layer.read(cx).work(card));
-        let Some(work) = work else {
-            return SharedString::default();
-        };
-        match (work.request(), work.works()) {
-            (Some(r), _) if matches!(r.kind, agent::RequestKind::Question { .. }) => {
-                "Or say it in your own words".into()
-            }
-            (Some(_), _) => "It waits for your answer first".into(),
-            (None, true) => format!("Tell {} something while it works", work.who).into(),
-            (None, false) => format!("What should {} do next?", work.who).into(),
-        }
+        work.map(Work::hint).unwrap_or_default()
     }
 
     /// Chooses the one that is spoken to, or none.
@@ -317,7 +286,9 @@ impl Shell {
                 true => "",
                 false => " ",
             };
-            let words = format!("{apart}{at} ");
+            // More of a name follows right behind it.
+            let after = if at == "@" { "" } else { " " };
+            let words = format!("{apart}{at}{after}");
             field.input.update(cx, |s, cx| {
                 s.focus(window, cx);
                 s.insert(words, window, cx);
@@ -452,13 +423,12 @@ impl Shell {
             Some(_) => "What the new agent should do",
             None => "Say something to this agent",
         };
-        let maker = match (new, work) {
-            (Some(new), _) => known(&new.provider).0,
-            (None, Some(work)) => work.maker,
-            _ => return None,
-        };
+        if new.is_none() && work.is_none() {
+            return None;
+        }
         let settings = work.map(|w| Settings {
             card: Some(w.card),
+            provider: self.working.live.get(&w.card).map(|l| l.provider.clone()),
             can: w.can.clone(),
             model: w.model.clone(),
             effort: w.effort.clone(),
@@ -470,6 +440,7 @@ impl Shell {
                 .is_some_and(|l| agent::reads_little(&l.provider)),
         });
         let works = work.is_some_and(Work::works);
+        let whole = layer.whole.is_some();
         let stops = works || work.is_some_and(|w| w.request().is_some());
         let steers = work.is_some_and(|w| w.can.steer);
         let queued: Vec<_> = work.map(|w| w.queued.clone()).unwrap_or_default();
@@ -503,39 +474,23 @@ impl Shell {
                 }))
                 .into_any_element()
         });
-        let mut along: Vec<AnyElement> = chips.collect();
+        let along: Vec<AnyElement> = chips.collect();
         // The page says how, while it is pointed at.
         let pointing = self.working.pointing.is_some();
-        if let Some(page) = self.points_at(cx) {
-            along.push(
-                Button::new("point", "Point at the page")
-                    .sign(Sign::Pointer)
-                    .size(ButtonSize::Small)
-                    .kind(ButtonKind::Bare)
-                    .on(pointing)
-                    .on_press(self.on_shell(cx, move |s, w, cx| {
-                        if !s.stop_pointing(w, cx) {
-                            s.pick_spot(page, w, cx)
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if let [first, rest @ ..] = offers.as_slice() {
-            let name = match rest.len() {
-                0 => format!("Add “{}”", clip(&first.title())),
-                n => format!("Add {} chosen things", n + 1),
-            };
-            let offers = offers.clone();
-            along.push(
-                Button::new("give-chosen", name)
-                    .sign(Sign::Add)
-                    .size(ButtonSize::Small)
-                    .kind(ButtonKind::Bare)
-                    .on_press(self.on_shell(cx, move |s, _, cx| s.give(offers.clone(), cx)))
-                    .into_any_element(),
-            );
-        }
+        let points = self.points_at(cx).map(|page| {
+            Button::icon(
+                "session-point",
+                Sign::Pointer,
+                "Point at something on its page",
+            )
+            .on(pointing)
+            .on_press(self.on_shell(cx, move |s, w, cx| {
+                if !s.stop_pointing(w, cx) {
+                    s.pick_spot(page, w, cx)
+                }
+            }))
+            .into_any_element()
+        });
         let waits = queued.iter().enumerate().map(|(i, words)| {
             div()
                 .flex()
@@ -561,22 +516,7 @@ impl Shell {
                 )
         });
         let waits: Vec<_> = waits.collect();
-        // It stands with the model, as beside one's own agent.
-        let who = div()
-            .flex_none()
-            .pl(space::s6())
-            .child(MakerMark::new(maker).size(space::s16()));
         let names = self.names_part(cx);
-        let quiet = match (new, settings) {
-            (Some(new), _) => div()
-                .flex()
-                .items_center()
-                .child(self.folder_choice(new.clone(), cx))
-                .child(self.session_choices(self.before_it_begins(new), cx))
-                .into_any_element(),
-            (None, Some(settings)) => self.session_choices(settings, cx).into_any_element(),
-            _ => div().into_any_element(),
-        };
         let stop = self.on_shell(cx, |s, _, cx| {
             if let Some(card) = s.working.chosen {
                 s.halt_session(card, cx);
@@ -588,11 +528,10 @@ impl Shell {
             .filter(|n| n.place == Some(agent::Place::Folder))
             .and_then(|new| self.meets_line(new, cx));
         let later = self.on_shell(cx, |s, w, cx| s.say_words(true, w, cx));
-        let files = self.on_shell(cx, |s, _, cx| s.pick_files(cx));
         let words = div()
             .capture_key_down(cx.listener(Self::words_key))
             .child(composer(&input, spoken));
-        let give = Button::icon("session-give", Sign::Add, "Give it a file").on_press(files);
+        let give = self.gives(offers, cx);
         let small = |id: &'static str, name: &'static str| {
             Button::new(id, name)
                 .size(ButtonSize::Small)
@@ -602,7 +541,7 @@ impl Shell {
             true => ButtonKind::Main,
             false => ButtonKind::Usual,
         };
-        let mut ends = vec![];
+        let mut ends: Vec<AnyElement> = vec![];
         if works && typed && steers {
             let keys = match cfg!(target_os = "macos") {
                 true => "⌘↩",
@@ -611,26 +550,30 @@ impl Shell {
             ends.push(
                 small("session-later", "When it is done")
                     .keys(keys)
-                    .on_press(later),
+                    .on_press(later)
+                    .into_any_element(),
             );
         }
         if meets.is_some() {
             ends.push(
                 small("session-beside", "Start anyway")
                     .disabled(!typed)
-                    .on_press(beside),
+                    .on_press(beside)
+                    .into_any_element(),
             );
             ends.push(
                 small("session-after", "Start after it")
                     .kind(kind)
                     .disabled(!typed)
-                    .on_press(send),
+                    .on_press(send)
+                    .into_any_element(),
             );
         } else if stops && !typed {
             ends.push(
                 Button::icon("session-stop", Sign::Stop, "Stop")
                     .kind(ButtonKind::Usual)
-                    .on_press(stop),
+                    .on_press(stop)
+                    .into_any_element(),
             );
         } else {
             let starts = self.working.starting;
@@ -638,7 +581,8 @@ impl Shell {
                 Button::icon("session-send", Sign::Send, "Send")
                     .kind(kind)
                     .busy(starts.then_some(zephium_ui::parts::Turning::Going))
-                    .on_press(send),
+                    .on_press(send)
+                    .into_any_element(),
             );
         }
         let mut before = vec![];
@@ -656,20 +600,32 @@ impl Shell {
             );
         }
         let names = names.map(IntoElement::into_any_element).into_iter();
+        let meets = meets.map(IntoElement::into_any_element);
+        let whole_typing = whole && self.session_typing(window, cx);
+        let settings = match new.cloned() {
+            Some(new) => Some((self.before_it_begins(&new), self.place_choice(new, cx))),
+            None => settings.map(|settings| (settings, None)),
+        };
+        let chosen = self.working.chosen.filter(|_| self.working.new.is_none());
+        let room = chosen.and_then(|card| self.session_room(card, cx));
+        ends.splice(0..0, room);
+        let mut tools = vec![give];
+        tools.extend(points);
+        if let Some((settings, place)) = settings {
+            tools.extend(self.session_minds(&settings, cx));
+            tools.extend(place);
+        }
         let focus = input.clone();
         let field = Composer {
             id: "session-words".into(),
             waits: before,
             along,
-            names: (names.chain(meets.map(IntoElement::into_any_element))).collect(),
+            names: names.chain(meets).collect(),
             words: words.into_any_element(),
-            tools: vec![give.into_any_element(), who.into_any_element(), quiet],
-            ends: ends
-                .into_iter()
-                .map(IntoElement::into_any_element)
-                .collect(),
-            writes: false,
-            bare: true,
+            tools,
+            ends,
+            writes: whole_typing,
+            bare: !whole,
             focus: Some(std::rc::Rc::new(move |window, cx| {
                 focus.update(cx, |input, cx| input.focus(window, cx))
             })),
@@ -694,6 +650,37 @@ impl Shell {
                 .child(field)
                 .into_any_element(),
         )
+    }
+
+    /// What can go along with the words: what is chosen on the canvas, and
+    /// files of this computer.
+    fn gives(&self, offers: Vec<Given>, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = Menu::new("session-give-menu", size::menu_wide());
+        if let [first, rest @ ..] = offers.as_slice() {
+            let name = match rest.len() {
+                0 => clip(&first.title()),
+                n => format!("{} chosen things", n + 1),
+            };
+            let item = MenuItem::new("give-chosen", name)
+                .on_press(self.on_shell(cx, move |s, _, cx| s.give(offers.clone(), cx)));
+            menu = menu.titled("Chosen on the canvas", vec![item]);
+        }
+        let files = MenuItem::new("give-file", "Files…")
+            .on_press(self.on_shell(cx, |s, _, cx| s.pick_files(cx)));
+        let name = MenuItem::new("give-name", "A file of its folder")
+            .end("@")
+            .on_press(self.on_shell(cx, |s, w, cx| s.point_words("@", w, cx)));
+        Opens::new(
+            "session-give",
+            |open, key| {
+                Button::icon("session-give-button", Sign::Add, "Give it something")
+                    .on(open)
+                    .on_press(move |w, cx| key(w, cx))
+            },
+            Body::Menu(menu.group(vec![name, files])),
+        )
+        .anchor(Anchor::BottomLeft)
+        .into_any_element()
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -750,231 +737,46 @@ impl Shell {
         .detach();
     }
 
-    /// Where it works. One thing to look at: the folder, and whether what lies
-    /// there is kept apart from what it does.
-    fn folder_choice(&self, new: New, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = |folder: &std::path::Path| {
-            let name = folder.file_name().unwrap_or_default();
-            SharedString::from(name.to_string_lossy().into_owned())
-        };
-        let folders = self.folders().into_iter().map(|folder| {
-            let on = !new.fresh && new.folder.as_ref() == Some(&folder);
-            let id = SharedString::from(folder.display().to_string());
-            let item = MenuItem::new(id, name(&folder))
-                .sign(Sign::Folder)
-                .on_press(self.on_shell(cx, move |s, _, cx| s.works_for(Some(folder.clone()), cx)));
-            match on {
+    /// Whether what lies in its folder is kept apart from what it does.
+    fn place_choice(&self, new: New, cx: &mut Context<Self>) -> Option<AnyElement> {
+        new.folder.as_ref().filter(|_| !new.fresh)?;
+        let ways = [
+            ("In a copy of its own", None),
+            ("In the folder itself", Some(agent::Place::Folder)),
+        ];
+        let label = ways.iter().find(|(_, place)| *place == new.place);
+        let label = label.map_or("In its own copy", |(label, _)| label);
+        let ways = ways.into_iter().map(|(label, place)| {
+            let item = MenuItem::new(label, label)
+                .on_press(self.on_shell(cx, move |s, _, cx| s.works_at(place, cx)));
+            match place == new.place {
                 true => item.ticked(),
                 false => item,
             }
         });
-        let folders: Vec<_> = folders.collect();
-        let fresh = MenuItem::new("folder-new", "A new folder")
-            .sign(Sign::Add)
-            .on_press(self.on_shell(cx, |s, _, cx| s.works_for(None, cx)));
-        let others = vec![
-            match new.fresh {
-                true => fresh.ticked(),
-                false => fresh,
-            },
-            MenuItem::new("folder-other", "Choose a folder…")
-                .sign(Sign::Open)
-                .on_press(self.on_shell(cx, |s, _, cx| s.pick_folder(cx))),
-        ];
-        let mut menu = Menu::new("session-place-menu", size::menu_wide());
-        if !folders.is_empty() {
-            menu = menu.group(folders);
+        let mut menu = Menu::new("session-place-menu", size::menu_wide()).group(ways.collect());
+        if !agent::reads_little(&new.provider) {
+            menu = menu.says(
+                &["This program can still reach files outside of its copy."],
+                cx,
+            );
         }
-        menu = menu.group(others);
-        if new.folder.is_some() && !new.fresh {
-            let ways = [
-                ("In a copy of its own", None),
-                ("In the folder itself", Some(agent::Place::Folder)),
-            ];
-            let ways = ways.into_iter().map(|(label, place)| {
-                let item =
-                    MenuItem::new(label, label).on_press(self.on_shell(cx, move |s, _, cx| {
-                        s.works_at(place, cx);
-                    }));
-                match place == new.place {
-                    true => item.ticked(),
-                    false => item,
-                }
-            });
-            let notice = match agent::reads_little(&new.provider) {
-                true => "What it changes in its copy comes into the folder once you say so.",
-                false => {
-                    "What it changes in its copy comes into the folder once you say so. This \
-                     program can still reach files outside of it."
-                }
-            };
-            menu = menu.group(ways.collect()).says(&[notice], cx);
-        }
-        let label = match &new.folder {
-            Some(folder) if !new.fresh => name(folder),
-            _ if new.fresh => "A new folder".into(),
-            _ => "Choose a folder".into(),
-        };
-        Opens::new(
+        let opens = Opens::new(
             "session-place",
             move |open, key| {
-                MenuButton::new("session-place-button", label)
-                    .sign(Sign::Folder)
-                    .size(ButtonSize::Small)
-                    .kind(ButtonKind::Bare)
-                    .open(open)
-                    .on_press(move |w, cx| key(w, cx))
+                zephium_ui::parts::adding::Field::new(
+                    "session-place-button",
+                    Sign::Folder,
+                    "Where it works",
+                    label,
+                )
+                .plain()
+                .on(open)
+                .on_press(move |w, cx| key(w, cx))
             },
             Body::Menu(menu),
-        )
-        .anchor(Anchor::BottomLeft)
-    }
-
-    /// How the next one will be set, as far as that is known.
-    fn before_it_begins(&self, new: &New) -> Settings {
-        let set = self.working.set(&new.provider);
-        let super::Ways { mut can, model } = self.working.ways(&new.provider);
-        let modes = new.modes().into_iter();
-        can.modes = modes
-            .map(|id| agent::Mode {
-                label: id.0.clone(),
-                id,
-            })
-            .collect();
-        let named = |id: String| {
-            let known = can.models.iter().find(|m| m.id == id);
-            known.map(|m| m.label.clone()).unwrap_or(id)
-        };
-        let model = set.model.or(model).map(named).unwrap_or_default();
-        let effort = set.effort.map(|e| super::model::capital(&e));
-        let mode = self.begins_as(new);
-        let mode = mode.map(|m| super::model::mode_name(&can, &m.0));
-        Settings {
-            card: None,
-            model: model.into(),
-            effort: effort.unwrap_or_default(),
-            mode: mode.unwrap_or_default(),
-            can,
-            reads_little: agent::reads_little(&new.provider),
-        }
-    }
-
-    /// Model, effort and how much it may do, as quiet as they can be.
-    fn session_choices(&self, work: Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = work.card;
-        let change = |id: String,
-                      name: String,
-                      on: bool,
-                      to: agent::ConfigChange,
-                      cx: &mut Context<Self>| {
-            let to = std::rc::Rc::new(std::cell::RefCell::new(Some(to)));
-            let item = MenuItem::new(SharedString::from(id), name).on_press(self.on_shell(
-                cx,
-                move |s, _, cx| match (to.borrow_mut().take(), card) {
-                    (Some(to), Some(card)) => s.configure_session(card, to, cx),
-                    (Some(to), None) => s.configure_new(to, cx),
-                    _ => {}
-                },
-            ));
-            if on {
-                item.ticked()
-            } else {
-                item
-            }
-        };
-        let models: Vec<_> = work
-            .can
-            .models
-            .iter()
-            .map(|m| {
-                let to = agent::ConfigChange::Model(m.id.clone());
-                let on = m.label == *work.model;
-                change(format!("model-{}", m.id), m.label.clone(), on, to, cx)
-            })
-            .collect();
-        let efforts: Vec<_> = work
-            .can
-            .efforts
-            .iter()
-            .map(|e| {
-                let to = agent::ConfigChange::Effort(e.clone());
-                let name = super::model::capital(e);
-                let on = name == work.effort;
-                change(format!("effort-{e}"), name.to_string(), on, to, cx)
-            })
-            .collect();
-        let modes: Vec<_> = work
-            .can
-            .modes
-            .iter()
-            .map(|m| {
-                let to = agent::ConfigChange::Mode(m.id.clone());
-                let name = super::model::mode_name(&work.can, &m.id.0);
-                let on = name == work.mode;
-                change(format!("mode-{}", m.id.0), name.to_string(), on, to, cx)
-            })
-            .collect();
-        let mind: Vec<&str> = [&work.model, &work.effort]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.as_ref())
-            .collect();
-        let mind = SharedString::from(match mind.is_empty() {
-            true => "Model".into(),
-            false => mind.join(" · "),
-        });
-        let mode = match work.mode.is_empty() {
-            true => "How it works".into(),
-            false => work.mode.clone(),
-        };
-        let pick = |id: &'static str, value: SharedString, menu: Menu| {
-            Opens::new(
-                id,
-                move |open, key| {
-                    MenuButton::new(SharedString::from(format!("{id}-button")), value)
-                        .size(ButtonSize::Small)
-                        .kind(ButtonKind::Bare)
-                        .open(open)
-                        .on_press(move |w, cx| key(w, cx))
-                },
-                Body::Menu(menu),
-            )
-            .anchor(Anchor::BottomLeft)
-        };
-        let two = !models.is_empty() || !efforts.is_empty();
-        div()
-            .flex()
-            .items_center()
-            .when(two, |el| {
-                let mut menu = Menu::new("session-mind-menu", size::menu_choices());
-                if !models.is_empty() {
-                    menu = menu.titled("Model", models);
-                }
-                if !efforts.is_empty() {
-                    menu = menu.titled("Effort", efforts);
-                }
-                el.child(pick("session-mind", mind, menu))
-            })
-            .when(!modes.is_empty(), |el| {
-                let named = |name: &str| {
-                    let mut all = work.can.modes.iter();
-                    all.any(|m| super::model::mode_name(&work.can, &m.id.0) == name)
-                };
-                let says = [
-                    (named("Edit freely"), FREELY),
-                    (named("Full access"), FULL),
-                    (!work.reads_little, READS),
-                ];
-                let says: Vec<_> = says.iter().filter(|s| s.0).map(|s| s.1).collect();
-                let mut menu = Menu::new("session-mode-menu", size::menu_wide() * 1.5).group(modes);
-                if !says.is_empty() {
-                    menu = menu.says(&says, cx);
-                }
-                let ways = pick("session-mode", mode, menu);
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                let ways = ways.asked(self.working.check_modes);
-                el.child(ways)
-            })
+        );
+        Some(opens.anchor(Anchor::BottomLeft).into_any_element())
     }
 
     pub(super) fn copy_words(&self, words: String, cx: &mut Context<Self>) {

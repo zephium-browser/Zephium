@@ -869,7 +869,7 @@ impl Render for Choosing {
                 at: 0,
                 stops: 3,
             },
-            find: self.find.clone(),
+            find: Some(self.find.clone()),
             finding: false,
             groups: vec![Group {
                 name: "Zephium".into(),
@@ -895,7 +895,7 @@ impl Render for Choosing {
                 keep: told("keep"),
                 over: Rc::new(move |i, _, _| over.set(i)),
                 deep: Rc::new(|_, _, _| {}),
-                settings: Rc::new(|_, _| {}),
+                settings: Some(Rc::new(|_, _| {})),
             },
         });
         div()

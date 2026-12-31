@@ -47,6 +47,35 @@ fn arc(center: Point<Pixels>, radius: Pixels, thick: Pixels, turn: f32) -> PathB
     path
 }
 
+/// How much of something is full, in the size of a sign.
+#[derive(IntoElement)]
+pub struct Share(pub f32);
+
+impl RenderOnce for Share {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let part = self.0.clamp(0., 1.);
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let thick = line::focus();
+                let ring = Ring::within(bounds, thick);
+                for (part, ink) in [(1., look.track()), (part, look.ink.secondary)] {
+                    // A whole turn has no end to go to.
+                    let part = part.min(0.999);
+                    if part > 0.
+                        && let Ok(path) = arc(ring.center, ring.radius, thick, part).build()
+                    {
+                        window.paint_path(path, ink);
+                    }
+                }
+            },
+        )
+        .flex_none()
+        .size(size::key_sign())
+    }
+}
+
 struct Ring {
     center: Point<Pixels>,
     radius: Pixels,

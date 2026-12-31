@@ -222,11 +222,14 @@ fn what_words_cost() -> anyhow::Result<()> {
                 let mut places = vec![];
                 for (n, card) in cards.iter().enumerate() {
                     l.add(talks(*card, 1), cx);
-                    places.push((*card, Point::new(0., n as f32 * 520.)));
+                    places.push((
+                        *card,
+                        super::section::room_at(Point::new(0., n as f32 * 720.)),
+                    ));
                 }
                 l.place(&places, cx);
             });
-            let camera = Camera::new(Point::new(400., 750.), 0.62);
+            let camera = Camera::new(Point::new(320., 1050.), 0.45);
             s.canvas
                 .update(cx, |c, cx| c.frame_view(camera, Duration::ZERO, cx));
         })?;

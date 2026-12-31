@@ -257,6 +257,16 @@ const SEATS: &str = "\
 +}
 ";
 
+const PHOTOS: &str = "\
+@@ -31,3 +31,5 @@ export async function resize(photo: File, wide: number) {
+   const picture = await read(photo);
+-  return picture.resize(wide).save();
++  // Phones say how they were held. It is gone once the picture is saved.
++  const upright = picture.turn(await held(photo));
++  return upright.resize(wide).save();
+ }
+";
+
 const MORE: &str = "@@ -8,4 +8,9 @@\n   seats Seat[]\n-  mail String\n+  mail String\n+  until DateTime?\n+  @@index([until])\n }\n";
 
 fn booking(card: CardId) -> Teller {
@@ -329,7 +339,7 @@ fn photos(card: CardId) -> Teller {
     t.asks("Some photos from last year lie on their side. Find out why.", &[])
         .reads(&["/x/lib/photos.ts"])
         .runs(ItemStatus::Done, "pnpm test photos", "", 6_000)
-        .changes(&[("lib/photos.ts", FileChangeKind::Update, MORE)])
+        .changes(&[("lib/photos.ts", FileChangeKind::Update, PHOTOS)])
         .says("Phones write down how they were held, and the resizer threw that away. It is read first now. All **38** photos of the opening stand upright, and there is a test with one of them.")
         .ends();
     t
@@ -522,12 +532,12 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     let served = put(
         shots,
         page("http://localhost:3000/booking", "Seats for the opening"),
-        rect(880, 0, 560, 440),
+        rect(672, 0, 600, 440),
     )?;
     let poster = put(
         shots,
         page("https://www.nasa.gov/moon", "The moon tonight"),
-        rect(880, 560, 420, 330),
+        rect(2064, 0, 420, 330),
     )?;
     shots.bench.update(|s, _, _| {
         s.new_note(
@@ -543,12 +553,12 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     if let Some(note) = note {
         shots
             .bench
-            .update(|s, _, _| s.enqueue(Ask::Place(vec![(note, rect(1380, 560, 300, 220))])))?;
+            .update(|s, _, _| s.enqueue(Ask::Place(vec![(note, rect(2064, 380, 300, 220))])))?;
         shots.bench.settle(
             |_| true,
             |s| {
                 s.card(note)
-                    .is_some_and(|c| c.bounds == rect(1380, 560, 300, 220))
+                    .is_some_and(|c| c.bounds == rect(2064, 380, 300, 220))
             },
         )?;
     }
@@ -570,10 +580,10 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         ];
     })?;
     let a = session(shots, "Booking page for the opening", 0, 0)?;
-    let b = session(shots, "Move the guest list to the new database", 0, 560)?;
-    let c = session(shots, "Photos that load sideways", 0, 1120)?;
-    let d = session(shots, "The mail after a booking", 1560, 0)?;
-    let e = session(shots, "Second look at the booking page", 880, 1120)?;
+    let b = session(shots, "Move the guest list to the new database", 0, 740)?;
+    let c = session(shots, "Photos that load sideways", 704, 740)?;
+    let d = session(shots, "The mail after a booking", 1360, 0)?;
+    let e = session(shots, "Second look at the booking page", 1408, 740)?;
     let mut works = vec![booking(a), guests(b), photos(c), mail(d), review(e)];
     works[0].work.page = Some(served);
     works[0].work.serves = Some(3000);
@@ -590,7 +600,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.tell_sessions(cx);
         s.quiet(cx);
     })?;
-    look(shots, Camera::new(Point::new(1130., 760.), 0.42))?;
+    look(shots, Camera::new(Point::new(1240., 690.), 0.42))?;
     shots.take("a-five")?;
     // Without an engine behind them, pages show the picture they left.
     shots.bench.update(|s, _, _| {
@@ -598,16 +608,27 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         board.loading.extend([served, poster]);
         board.reveals.clear();
     })?;
-    look(shots, Camera::new(Point::new(560., 330.), 1.))?;
+    let pair = Camera::new(Point::new(636., 330.), 0.86);
+    look(shots, pair)?;
+    shots.take("b0-near")?;
     shots
         .bench
         .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots.take("b1-near")?;
+    for (card, at, name) in [
+        (d, (1680., 330.), "d-asks"),
+        (b, (320., 1070.), "d-done"),
+        (c, (1024., 1070.), "d-changed"),
+    ] {
+        shots
+            .bench
+            .update(|s, w, cx| s.choose_session(Some(card), w, cx))?;
+        look(shots, Camera::new(Point::new(at.0, at.1), 1.))?;
+        shots.take(name)?;
+    }
     shots
         .bench
-        .update(|s, w, cx| s.choose_session(Some(d), w, cx))?;
-    look(shots, Camera::new(Point::new(1880., 330.), 1.))?;
-    shots.take("d-asks")?;
+        .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots
         .bench
         .update(|s, w, cx| s.open_whole(a, Some(0), w, cx))?;
@@ -621,7 +642,8 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.close_whole(w, cx);
         s.choose_session(None, w, cx);
         s.begin_session(agent::Provider::Codex, w, cx);
+        s.knows_folders("/Users/ada/code", &["opening-site", "guest-list"]);
+        cx.notify();
     })?;
-    look(shots, Camera::new(Point::new(560., 330.), 1.))?;
     shots.take("e-start")
 }

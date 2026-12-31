@@ -4313,6 +4313,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {

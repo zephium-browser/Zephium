@@ -681,7 +681,7 @@ impl Shell {
                 stops: steps.len(),
             },
             groups: groups.collect(),
-            find: choice.find.clone(),
+            find: Some(choice.find.clone()),
             finding: !choice.find.read(cx).value().is_empty(),
             at: choice.at,
             by_keys: choice.by_keys,
@@ -696,11 +696,11 @@ impl Shell {
                     cx.notify();
                 }),
                 deep: changed(|this, at, _, cx| this.think(at, cx)),
-                settings: Rc::new(self.on_shell(cx, |this, window, cx| {
+                settings: Some(Rc::new(self.on_shell(cx, |this, window, cx| {
                     this.field.models.open = false;
                     this.field.close(window, cx);
                     this.show_settings(Group::Agent, cx);
-                })),
+                }))),
             },
         }
         .into_any_element()

@@ -70,14 +70,16 @@ pub struct Presses {
     pub keep: Changed<usize>,
     pub over: Changed<usize>,
     pub deep: Changed<usize>,
-    pub settings: Handler,
+    /// Where the models and keys are set up, if that is somewhere else.
+    pub settings: Option<Handler>,
 }
 
 #[derive(IntoElement)]
 pub struct Minds {
     pub deep: Deep,
     pub groups: Vec<Group>,
-    pub find: Entity<InputState>,
+    /// None where there are too few of them to look for one.
+    pub find: Option<Entity<InputState>>,
     /// Something is typed to find one by.
     pub finding: bool,
     /// The one the keys or the pointer are on.
@@ -158,7 +160,7 @@ impl Minds {
                     .size(size::icon_s())
                     .color(look.ink.tertiary),
             )
-            .child(self.typed());
+            .children(self.typed());
         let line = div()
             .relative()
             .flex()
@@ -171,15 +173,15 @@ impl Minds {
                         .absolute()
                         .size_0()
                         .overflow_hidden()
-                        .child(self.typed()),
+                        .children(self.typed()),
                 ),
             })
-            .child(
+            .children(settings.map(|settings| {
                 Button::icon("model-settings", Sign::Settings, "Models and keys")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
-                    .on_press(move |window, cx| settings(window, cx)),
-            );
+                    .on_press(move |window, cx| settings(window, cx))
+            }));
         let tuner = (self.deep.stops > 1).then(|| {
             Tuner::new(
                 "deep",
@@ -199,14 +201,15 @@ impl Minds {
             .child(div().h(Tuner::height()).mt(space::s4()).children(tuner))
     }
 
-    fn typed(&self) -> impl IntoElement {
-        Input::new(&self.find)
+    fn typed(&self) -> Option<impl IntoElement> {
+        let find = Input::new(self.find.as_ref()?)
             .appearance(false)
             .px_0()
             .py_0()
             .h(text::body().line)
             .text_size(text::body().size)
-            .aria_label("Find a model")
+            .aria_label("Find a model");
+        Some(find)
     }
 
     fn mind(

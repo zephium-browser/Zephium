@@ -153,8 +153,9 @@ impl Shell {
         self.field.tall.aim(grown, motion::lead(), reduce);
         moving |= self.field.tall.step(now);
         // The two one can turn to stand under it from the start, but not over
-        // a page.
-        let tab = (!over_page && !self.store.link.private).then(|| who_wide(cx));
+        // a page, nor over work that is open in full.
+        let covered = over_page || self.whole_talk(well.size.width, cx).is_some();
+        let tab = (!covered && !self.store.link.private).then(|| who_wide(cx));
         let hang = Hang {
             well: self.seen(),
             whole: well,

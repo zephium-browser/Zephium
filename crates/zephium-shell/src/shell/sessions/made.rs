@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use super::layer::{HIGH, WIDE};
-use super::near::{GAP, SAID};
+use super::section::{GAP, LEAST};
 use super::*;
 use crate::model::Origin;
 
@@ -220,7 +219,7 @@ impl Shell {
             return false;
         };
         let bounds = crate::model::Bounds {
-            x: (at.origin.x + SAID + GAP).round() as i32,
+            x: (at.end().x + GAP).round() as i32,
             y: at.origin.y.round() as i32,
             width: PAGE.0,
             height: PAGE.1,
@@ -238,23 +237,26 @@ impl Shell {
         true
     }
 
-    /// Whether its page lies where what it did would stand, and what leads to it.
+    /// Whether its page lies right beside it, or on a part of it, and what
+    /// leads to it.
     pub(in crate::shell) fn tell_beside(&mut self, cx: &mut Context<Self>) {
         let layer = self.session_layer.read(cx);
-        let beside: Vec<(CardId, bool)> = layer
+        let beside: Vec<_> = layer
             .works
             .iter()
             .filter_map(|w| {
-                let at = layer.origin(w.card)?;
-                let room = Rect::new(at.x + SAID, at.y, WIDE - SAID, HIGH);
-                let page = w.page.and_then(|p| self.card(p));
-                let there = w.visitor || page.is_some_and(|c| c.bounds.rect().overlaps(room));
-                (there != w.beside).then_some((w.card, there))
+                let at = layer.whole_room(w.card)?;
+                let page = w.page.and_then(|p| self.card(p)).map(|c| c.bounds.rect());
+                let near = Rect::new(at.end().x, at.origin.y, GAP * 2., at.size.y);
+                let over = page.filter(|p| p.overlaps(at) && p.origin.x > at.origin.x);
+                let narrow = over.map(|p| (p.origin.x - GAP - at.origin.x).max(LEAST.0));
+                let there = narrow.is_some() || page.is_some_and(|p| p.overlaps(near));
+                ((there, narrow) != (w.beside, w.narrow)).then_some((w.card, there, narrow))
             })
             .collect();
         self.session_layer.update(cx, |l, cx| {
-            for (card, there) in beside {
-                l.change(card, |w| w.beside = there, cx);
+            for (card, there, narrow) in beside {
+                l.change(card, |w| (w.beside, w.narrow) = (there, narrow), cx);
             }
             l.tell_ends(cx);
         });

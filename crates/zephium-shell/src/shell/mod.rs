@@ -814,6 +814,7 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
         };
+        sessions::SessionLayer::speaks(&session_layer, cx);
         subs.push(cx.subscribe_in(
             &session_layer,
             window,

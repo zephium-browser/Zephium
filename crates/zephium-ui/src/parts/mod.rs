@@ -51,7 +51,7 @@ pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use coming::coming;
-pub use dial::{Dial, DialMark};
+pub use dial::{Dial, DialMark, Share};
 pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;

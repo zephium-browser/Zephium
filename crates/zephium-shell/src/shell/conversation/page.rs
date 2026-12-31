@@ -48,24 +48,6 @@ fn place(id: u64, n: usize) -> u16 {
 }
 
 impl Page {
-    /// What of a message is there, the first words of it in `first`.
-    pub fn message(&self, id: u64, seen: &Seen, first: Step) -> gpui::Div {
-        let s = self.scale;
-        let mut before: Option<&Section> = None;
-        let mut page = div().flex().flex_col().min_w_0();
-        let parts = seen.whole.iter().map(|p| &**p).chain(&seen.last);
-        for (i, section) in parts.enumerate() {
-            let step = if i == 0 { first } else { text::reading() };
-            let Some(drawn) = self.section(place(id, i), section, step) else {
-                continue;
-            };
-            let gap = before.map_or(gpui::px(0.), |b| between(b, section));
-            page = page.child(div().min_w_0().pt(s.of(gap)).child(drawn));
-            before = Some(section);
-        }
-        page
-    }
-
     /// The `n`th part of a message alone. The first words are shown as
     /// `first` makes them.
     pub fn part(
@@ -203,18 +185,18 @@ pub(in crate::shell) fn yours(
     words: impl IntoElement,
     about: Option<SharedString>,
     look: &Look,
+    s: Scale,
 ) -> gpui::Div {
-    let about =
-        about.map(|about| look::words(about, text::small(), 1, look.ink.tertiary, Scale(1.)));
+    let about = about.map(|about| look::words(about, text::small(), 1, look.ink.tertiary, s));
     div()
         .flex()
         .flex_none()
         .flex_col()
         .max_w_full()
-        .gap(space::s2())
-        .px(space::s12())
-        .py(space::s8())
-        .rounded(radius::card())
+        .gap(s.of(space::s2()))
+        .px(s.of(space::s12()))
+        .py(s.of(space::s8()))
+        .rounded(s.of(radius::card()))
         .bg(look.fill.quiet)
         .children(about)
         .child(words)

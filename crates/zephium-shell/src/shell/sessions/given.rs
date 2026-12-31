@@ -4,8 +4,8 @@
 use zephium_host::cards::outside::{named, Selected};
 use zephium_ui::sign::Sign;
 
-use super::layer::{HIGH, WIDE};
 use super::model::{Unread, Work};
+use super::section::SIDE;
 use super::*;
 
 /// The room between what was given and the work that began with it.
@@ -60,11 +60,6 @@ fn pointing(words: &str) -> Option<Vec<String>> {
     (points && said.len() <= 4).then_some(said)
 }
 
-/// Whether these words say nothing that the name of the work does not.
-pub(super) fn only_points(words: &str) -> bool {
-    pointing(words).is_some()
-}
-
 /// A name for the work. Words that only point at what was given say nothing
 /// alone, so it is called by that: by `about` first, then by a page.
 pub(super) fn title(
@@ -92,22 +87,6 @@ pub(super) fn title(
         _ => first.to_owned(),
     };
     (title, true)
-}
-
-/// What was said beyond the sentence the work is called by.
-pub(super) fn beyond<'a>(words: &'a str, title: &str) -> &'a str {
-    let (words, title) = (words.trim(), title.trim());
-    let same = |(a, b): (char, char)| a.to_lowercase().eq(b.to_lowercase());
-    let known = words.chars().zip(title.chars()).take_while(|p| same(*p));
-    if title.is_empty() || known.count() < title.chars().count() {
-        return words;
-    }
-    let rest = words.char_indices().nth(title.chars().count());
-    let rest = rest.map_or("", |(at, _)| &words[at..]);
-    if rest.starts_with(char::is_alphanumeric) {
-        return words;
-    }
-    rest.trim_start_matches(|c: char| c.is_whitespace() || ".,:;!?".contains(c))
 }
 
 /// A page about something that is wrong or wanted.
@@ -206,7 +185,7 @@ impl Shell {
     }
 
     /// Where these lie, if they lie here.
-    fn around(&self, given: &[Given]) -> Option<Rect> {
+    pub(super) fn around(&self, given: &[Given]) -> Option<Rect> {
         let mut all: Option<Rect> = None;
         for g in given {
             let Given::Card { card, .. } = g else {
@@ -223,6 +202,7 @@ impl Shell {
     /// A free place beside what it was given: at the right, below or at the
     /// left. None where all of that is taken, or it was given nothing.
     pub(super) fn place_by(&self, given: &[Given], card: CardId, cx: &gpui::App) -> Option<Point> {
+        let (wide, high) = SIDE;
         let around = self.around(given)?;
         let layer = self.session_layer.read(cx);
         let taken: Vec<Rect> = self
@@ -233,7 +213,7 @@ impl Shell {
             .chain(self.day_room())
             .collect();
         let free = |at: &Point| {
-            let here = Rect::new(at.x - 32., at.y - 32., WIDE + 64., HIGH + 64.);
+            let here = Rect::new(at.x - 32., at.y - 32., wide + 64., high + 64.);
             !taken.iter().any(|t| t.overlaps(here))
         };
         let right = around.end().x + APART;
@@ -241,11 +221,11 @@ impl Shell {
         let ways = [
             Point::new(right, around.origin.y),
             Point::new(around.origin.x, below),
-            Point::new(around.origin.x - APART - WIDE, around.origin.y),
+            Point::new(around.origin.x - APART - wide, around.origin.y),
             Point::new(right, below),
             // Another one that began here lies there already.
-            Point::new(right, around.origin.y + HIGH + APART),
-            Point::new(right + WIDE + APART, around.origin.y),
+            Point::new(right, around.origin.y + high + APART),
+            Point::new(right + wide + APART, around.origin.y),
         ];
         ways.into_iter().find(free)
     }
@@ -268,15 +248,24 @@ impl Shell {
         far: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(at) = self.session_layer.read(cx).bounds(card) {
+            self.view_to(at, with, far, cx);
+        }
+    }
+
+    pub(super) fn view_to(
+        &mut self,
+        at: Rect,
+        with: Option<Rect>,
+        far: bool,
+        cx: &mut Context<Self>,
+    ) {
         /// Smaller than this it is only told of, and so in a few words.
         const READ: f32 = 0.68;
         /// From this far off those words have a size of their own.
         const TOLD: f32 = 0.58;
         /// Smaller than this nothing else is known again.
         const KNOWN: f32 = 0.4;
-        let Some(at) = self.session_layer.read(cx).bounds(card) else {
-            return;
-        };
         let both = with.map_or(at, |with| around(at, with));
         let area = self.area();
         let free = area.free;
@@ -299,7 +288,7 @@ impl Shell {
         };
         if most == 0. {
             if camera.zoom() < READ || !seen(at) {
-                self.show_session(card, cx);
+                self.read_at(at, cx);
             }
             return;
         }
@@ -346,16 +335,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_the_name_says_is_not_said_again() {
-        let words = "Make an opening. The sun sinks.";
-        assert_eq!(beyond(words, "Make an opening"), "The sun sinks.");
-        assert_eq!(beyond("make an opening", "Make an opening"), "");
-        assert_eq!(beyond(words, "Make an open"), words);
-        assert_eq!(beyond(words, "Make an…"), words);
-        assert_eq!(beyond("Slower", "Make an opening"), "Slower");
-    }
 
     fn card(n: u128, title: &str, page: bool) -> Given {
         Given::Card {

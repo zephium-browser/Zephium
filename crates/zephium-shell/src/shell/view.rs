@@ -225,6 +225,7 @@ impl Shell {
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
             }
         }
+        self.tell_begins(cx);
         // Work that is open in full covers every page but its own.
         if self.place == Place::Canvas
             && let Some(talk) = self.whole_talk(well.size.width, cx)

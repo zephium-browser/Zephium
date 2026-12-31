@@ -1,4 +1,5 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
+use super::Typed as _;
 use gpui::{
     div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
 };
@@ -169,6 +170,17 @@ pub fn lines(
             .line_height(step.line)
             .aria_label(name),
     )
+}
+
+/// Words that stand where a composer writes, while there is none.
+pub fn rests(words: SharedString, ink: gpui::Hsla) -> impl IntoElement {
+    let size = gpui_component::Size::Medium;
+    div()
+        .px(size.input_px())
+        .one_line()
+        .step(text::reading())
+        .text_color(ink)
+        .child(words)
 }
 
 /// A single line until the text wraps. The state owns the row limits.
