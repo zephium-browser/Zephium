@@ -51,6 +51,12 @@ const BESIDE: [&str; 24] = [
     "bis",
 ];
 
+/// With these it is people, animals or things that are not versions.
+const OTHER: [&str; 12] = [
+    "care", "plan", "planning", "dog", "cat", "pet", "tires", "tyres", "vehicle", "vehicles",
+    "pain", "symptoms",
+];
+
 pub(super) fn support(words: &str) -> Option<About> {
     let mut asked = Asked::new(words);
     if !asked.take(&ASKING) {
@@ -60,7 +66,8 @@ pub(super) fn support(words: &str) -> Option<About> {
     let rest: Vec<&str> = asked.rest().map(|w| w.raw.as_str()).collect();
     // A product and perhaps its version.
     let named = rest.iter().any(|w| w.starts_with(char::is_alphabetic));
-    (named && rest.len() <= 3).then(|| About::Support {
+    let other = asked.rest().any(|w| OTHER.contains(&w.plain.as_str()));
+    (named && !other && rest.len() <= 3).then(|| About::Support {
         product: rest.join(" "),
     })
 }

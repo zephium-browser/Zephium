@@ -17,7 +17,7 @@ pub(crate) fn barcode(word: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-const ASKING: [&str; 22] = [
+const ASKING: [&str; 19] = [
     "ile kalorii ma",
     "ile kalorii",
     "ile kcal ma",
@@ -32,18 +32,15 @@ const ASKING: [&str; 22] = [
     "nutrition facts",
     "calories",
     "kcal",
-    "nutrition",
-    "ingredients",
     "allergens",
     "wie viele kalorien hat",
     "kalorien",
     "nahrwerte",
-    "zutaten",
     "allergene",
 ];
 const BESIDE: [&str; 8] = ["w", "ma", "a", "an", "the", "in", "of", "von"];
 /// With these it is a recipe, a diet or the body that is asked about.
-const OTHER: [&str; 24] = [
+const OTHER: [&str; 26] = [
     "for",
     "dla",
     "fur",
@@ -65,6 +62,8 @@ const OTHER: [&str; 24] = [
     "tag",
     "deficit",
     "deficyt",
+    "pylki",
+    "pollen",
     "i",
     "my",
     "how",

@@ -522,7 +522,7 @@ const LIVE: &[(&str, &str)] = &[
     ("was bedeutet Feierabend", "de"),
     ("3017620422003", "pl"),
     ("ile kalorii ma ptasie mleczko", "pl"),
-    ("nutella nutrition", "en"),
+    ("nutella calories", "en"),
     ("ubuntu 24.04 end of life", "en"),
     ("do kiedy wsparcie windows 10", "pl"),
     ("iphone 12 end of support", "en"),

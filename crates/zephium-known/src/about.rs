@@ -19,6 +19,9 @@ mod town;
 mod weak;
 mod word;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) use food::barcode;
 pub(crate) use private::sendable;
 pub(crate) use release::part;

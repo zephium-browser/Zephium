@@ -56,7 +56,10 @@ pub(super) fn meaning(words: &str) -> Option<About> {
         };
         let starts = asking.iter().any(|phrase| ends(phrase));
         // "what does X mean" closes with its own word.
-        if !starts || !asked.take(asking) {
+        // "what does the fox say" asks for no meaning.
+        let said = |word: &str| asked.words.iter().any(|w| w.plain == word);
+        let open = said("does") && !said("mean");
+        if !starts || open || !asked.take(asking) {
             return None;
         }
         asked.take(beside);
@@ -65,7 +68,9 @@ pub(super) fn meaning(words: &str) -> Option<About> {
             word.chars()
                 .all(|c| c.is_alphabetic() || matches!(c, '-' | '\''))
         };
-        ((1..=2).contains(&rest.len()) && rest.iter().all(letters)).then(|| About::Word {
+        // The meaning of life is not in a dictionary.
+        let asks = (1..=2).contains(&rest.len()) && rest != ["life"];
+        (asks && rest.iter().all(letters)).then(|| About::Word {
             word: rest.join(" "),
             language: (*language).to_owned(),
         })
