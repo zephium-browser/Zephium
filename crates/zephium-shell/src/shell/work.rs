@@ -85,6 +85,9 @@ impl At {
     }
 }
 
+/// What is said of work that failed, wherever it is told.
+pub(super) const FAILED: &str = "Couldn’t finish it";
+
 /// One piece of work, as it stands now.
 #[derive(Clone, Debug)]
 pub(super) struct Job {

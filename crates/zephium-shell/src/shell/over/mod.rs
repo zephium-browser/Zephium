@@ -286,7 +286,7 @@ impl Shell {
             going: job.at == Stands::Working,
             line: match (&job.at, job.line.is_empty()) {
                 (Stands::Ready, true) => "Ready to read".into(),
-                (Stands::Failed, true) => "It couldn’t go on".into(),
+                (Stands::Failed, true) => super::work::FAILED.into(),
                 _ => job.line,
             },
             lead: match (&job.doer, job.at) {
