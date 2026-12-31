@@ -1105,6 +1105,7 @@ impl Window {
                 bounds,
                 content_mask,
                 background: crate::Hsla::transparent_black(),
+                erases: true,
             });
     }
 }

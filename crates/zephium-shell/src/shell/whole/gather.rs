@@ -72,12 +72,41 @@ impl Shell {
         rows.filter_map(|row| self.cover_of(row, cx)).collect()
     }
 
-    fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
-        let card = |id: Id| {
-            let id = CardId::from(id);
-            self.card(id).or_else(|| self.run_cards().get(&id))
+    fn cards_in(&self, row: &Row) -> Vec<&Card> {
+        let things = row.things.iter().map(|thing| CardId::from(thing.id));
+        let cards = things.filter_map(|id| self.card(id).or_else(|| self.run_cards().get(&id)));
+        cards.collect()
+    }
+
+    /// What a subject is called: the name it was given, what was looked for,
+    /// what was asked, or what it began with.
+    pub(in crate::shell) fn row_called(&self, row: &Row, cx: &gpui::App) -> Option<SharedString> {
+        let cards = self.cards_in(row);
+        let group = cards.first().map(|card| card.group);
+        let groups = self.store.state.canvas.groups.iter();
+        let mut named = groups.filter(|g| Some(g.id) == group);
+        let named = named.find_map(|g| {
+            let name = g.name.trim();
+            (!name.is_empty() && name != "Group").then(|| SharedString::from(name.to_owned()))
+        });
+        let asked = || {
+            let mut cards = cards.iter();
+            let search = cards.find(|card| matches!(card.kind, CardKind::Search(_)))?;
+            Some(self.search_name(search, cx))
         };
-        let cards: Vec<&Card> = row.things.iter().filter_map(|t| card(t.id)).collect();
+        let runs = || {
+            let runs = cards.iter().filter_map(|card| match card.kind {
+                CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
+                _ => None,
+            });
+            runs.last().map(|job| job.title)
+        };
+        let first = || cards.first().map(|card| self.card_row(card).name);
+        named.or_else(asked).or_else(runs).or_else(first)
+    }
+
+    fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
+        let cards = self.cards_in(row);
         let newest = cards.iter().map(|card| card.id).max_by_key(|id| id.bytes());
         let of = |is: fn(&CardKind) -> bool| cards.iter().filter(move |card| is(&card.kind));
         let pages = of(|kind| matches!(kind, CardKind::Page(_)));
@@ -90,22 +119,7 @@ impl Shell {
         });
         let run = runs.last();
 
-        let group = cards.first().map(|card| card.group);
-        let groups = self.store.state.canvas.groups.iter();
-        let mut named = groups.filter(|g| Some(g.id) == group);
-        let named = named.find_map(|g| {
-            let name = g.name.trim();
-            (!name.is_empty() && name != "Group").then(|| SharedString::from(name.to_owned()))
-        });
-        let asked = searches
-            .clone()
-            .next()
-            .map(|card| self.search_name(card, cx));
-        let first = cards.first().map(|card| self.card_row(card).name);
-        let name = named
-            .or(asked)
-            .or_else(|| run.as_ref().map(|job| job.title.clone()))
-            .or(first)?;
+        let name = self.row_called(row, cx)?;
 
         // The picture somebody took, what they opened, and what they found.
         // What came last says most, and one goes on with it.

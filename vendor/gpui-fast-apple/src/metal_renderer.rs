@@ -1482,7 +1482,11 @@ pub(crate) fn write_instances(
         native_views: writer.write_iter(scene.native_views.iter().map(|native_view| {
             SurfaceBounds {
                 bounds: native_view.bounds,
-                content_mask: native_view.content_mask,
+                // One that leaves the ground is only placed.
+                content_mask: match native_view.erases {
+                    true => native_view.content_mask,
+                    false => Default::default(),
+                },
             }
         }))?,
     })

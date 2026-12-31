@@ -20,6 +20,7 @@ mod conversation;
 pub mod creature;
 mod day;
 pub mod downloads;
+mod edge;
 mod extension_bar;
 mod extension_pages;
 mod field;
@@ -536,6 +537,7 @@ pub struct Shell {
     working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     whole: Entity<whole::WholeLayer>,
+    edge: Entity<edge::EdgeLayer>,
     work: work::Work,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -715,6 +717,10 @@ impl Shell {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
         };
+        let edge = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| edge::EdgeLayer::new(shell, &canvas, cx))
+        };
         let field = FieldState::new(window, cx, &mut subs);
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
@@ -847,6 +853,7 @@ impl Shell {
             working: Default::default(),
             day_layer,
             whole,
+            edge,
             work: Default::default(),
             sight: None,
             running: None,

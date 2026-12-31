@@ -99,6 +99,7 @@ pub(crate) struct NativeViewState {
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
     background: Cell<Hsla>,
+    erases: Cell<bool>,
     /// The hitbox of the occurrence that shows the view, which is the one
     /// painted first in a frame that paints the view more than once.
     shown_hitbox: Cell<Option<HitboxId>>,
@@ -136,6 +137,7 @@ impl NativeView {
             window: window.handle,
             focus_handle: cx.focus_handle(),
             background: Cell::new(Hsla::transparent_black()),
+            erases: Cell::new(true),
             shown_hitbox: Cell::new(None),
             reserved_actions: RefCell::default(),
             _attachment: attachment,
@@ -163,6 +165,12 @@ impl NativeView {
         cx.defer(move |cx| {
             window.update(cx, |_, window, _| window.refresh()).ok();
         });
+    }
+
+    /// Leaves what was painted before the view where it is, for a view whose
+    /// shape is no rectangle. It is seen where an opening was painted.
+    pub fn leave_ground(&self) {
+        self.0.erases.set(false);
     }
 
     /// Makes key bindings for `A` apply before the view sees the key.
@@ -287,6 +295,7 @@ impl Element for NativeViewElement {
             bounds,
             content_mask,
             background: self.0.0.background.get(),
+            erases: self.0.0.erases.get(),
         });
     }
 }

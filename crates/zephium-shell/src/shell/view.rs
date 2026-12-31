@@ -497,6 +497,9 @@ impl Shell {
                         if !self.around.read(cx).is_empty() {
                             layers = layers.child(self.around.clone().cached(fill()));
                         }
+                        if self.place == Place::Canvas {
+                            layers = layers.child(self.edge.clone().cached(fill()));
+                        }
                         if self.whole.read(cx).is_seen() {
                             layers = layers.child(self.whole.clone().cached(fill()));
                         }
