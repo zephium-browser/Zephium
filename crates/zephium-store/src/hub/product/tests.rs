@@ -1025,6 +1025,7 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
     };
     let zephium_core::resources::ResourceContent::Note { document } = record.draft.content else {
         panic!()
+        at: None,
     };
     assert_eq!(document.plain_text(), "First\n\nLast\n");
 }

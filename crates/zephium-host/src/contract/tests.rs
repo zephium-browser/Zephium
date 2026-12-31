@@ -540,6 +540,7 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
         x: 45,
         y: -12,
         zoom_milli: 850,
+        at: None,
     };
     let bounds = Bounds {
         x: 398,
@@ -1236,6 +1237,7 @@ async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_ful
         x: -123,
         y: 36,
         zoom_milli: 850,
+        at: Some(zephium_core::product::Landmark { card, x: -40, y: 8 }),
     };
     done(&mut b, Ask::Edit(Intent::Camera(camera))).await;
     assert_ne!(a.advance().canvas.workspace.camera, camera);

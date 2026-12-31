@@ -4,11 +4,6 @@ use crate::moments;
 pub(super) use projection::rows;
 use zephium_core::product as p;
 
-fn valid_camera(camera: &Camera) -> bool {
-    camera.zoom_milli > 0
-        && zephium_core::work::environment::valid_work_coordinates(camera.x, camera.y)
-}
-
 pub(super) struct Worker {
     private: bool,
     service: Product,
@@ -220,7 +215,7 @@ impl Window {
                 .workspace
                 .zip(
                     camera
-                        .filter(valid_camera)
+                        .filter(Camera::is_valid)
                         .filter(|_| Some(scope) == desired),
                 )
                 .into_iter()
@@ -467,7 +462,7 @@ impl Worker {
                     .await?
             }
             Ask::Edit(Intent::Camera(camera)) if self.slot != 0 => {
-                if !valid_camera(&camera) {
+                if !camera.is_valid() {
                     return Err(Error::Invalid);
                 }
                 let workspace = scope.workspace.ok_or(Error::Missing)?;

@@ -84,6 +84,27 @@ pub struct Camera {
     pub x: i32,
     pub y: i32,
     pub zoom_milli: u16,
+    /// What was seen there. Rows stand elsewhere until all of them has been
+    /// read again, and the view is found by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Landmark>,
+}
+
+/// A card, and where it stood when the view was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landmark {
+    pub card: CardId,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Camera {
+    pub fn is_valid(&self) -> bool {
+        let is_there = crate::work::environment::valid_work_coordinates;
+        self.zoom_milli > 0
+            && is_there(self.x, self.y)
+            && self.at.is_none_or(|at| is_there(at.x, at.y))
+    }
 }
 
 impl Default for Camera {
@@ -92,6 +113,7 @@ impl Default for Camera {
             x: 0,
             y: 0,
             zoom_milli: 1000,
+            at: None,
         }
     }
 }

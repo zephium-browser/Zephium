@@ -15,7 +15,7 @@ mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
-mod coming;
+pub(crate) mod coming;
 mod connect;
 mod conversation;
 pub mod creature;

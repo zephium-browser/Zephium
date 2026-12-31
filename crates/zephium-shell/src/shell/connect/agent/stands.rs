@@ -98,6 +98,20 @@ impl Shell {
         self.run_cards().values().find(is_card)
     }
 
+    /// Whether it was asked on the canvas: neither in the chat nor for a
+    /// coding agent, which has a card of its own.
+    fn is_asked_here(&self, run: p::ResourceId) -> bool {
+        !self.is_talk(run) && !self.works_outside(run) && self.working.card_of(run).is_none()
+    }
+
+    /// The card of the one at hand.
+    pub(in crate::shell) fn at_hand_unread(&self, cx: &gpui::App) -> Option<&p::Card> {
+        let run = self.answer_at_hand()?;
+        let card = self.run_card(run).filter(|_| self.is_asked_here(run))?;
+        let sessions = self.session_layer.read(cx);
+        sessions.work(card.id).is_none().then_some(card)
+    }
+
     /// All that was asked on this canvas and is not at hand. What was asked on
     /// from an answer stands beside it, so only the last of those is told.
     pub(in crate::shell) fn asked_here(&self) -> Vec<AskedHere> {
@@ -110,8 +124,7 @@ impl Shell {
         let on_canvas: Vec<(p::ResourceId, &p::Card)> = cards
             .values()
             .filter_map(|card| Some((session(card)?, card)))
-            .filter(|(run, _)| !self.is_talk(*run) && !self.works_outside(*run))
-            .filter(|(run, _)| self.working.card_of(*run).is_none())
+            .filter(|(run, _)| self.is_asked_here(*run))
             .collect();
         let before = |card: &p::Card| {
             let p::Origin::Card(id) = card.origin else {
