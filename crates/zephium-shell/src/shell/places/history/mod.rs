@@ -74,6 +74,13 @@ impl Shell {
         self.everyday.lines.borrow().chosen()
     }
 
+    /// The same, as they stand beside each other.
+    pub(super) fn history_across(&self) -> Vec<Vec<usize>> {
+        let lines = self.everyday.lines.borrow();
+        let list = self.listed(Of::History);
+        lines.across(list.grid(), list.across.max(1))
+    }
+
     fn visit(&self, row: usize) -> Option<HistoryVisit> {
         self.everyday.lines.borrow().visit(row).cloned()
     }
@@ -104,24 +111,23 @@ impl Shell {
                 cx.notify();
             }
             Some(Line::Search { words, .. }) => self.search_again(words.to_string(), window, cx),
-            Some(Line::KeptIn { name, .. }) => {
-                let list = self
-                    .everyday
-                    .view
-                    .as_ref()
-                    .map(|v| v.bookmarks.value.clone());
-                let list = list.unwrap_or_default();
-                match list.collections.iter().find(|n| *n.title == *name) {
-                    Some(node) => self.open_collection(node.id, window, cx),
-                    None => self.bring(Panel::Bookmarks, cx),
-                }
-            }
+            Some(Line::KeptIn { name, .. }) => self.open_kept_in(&name, window, cx),
             Some(Line::Visit { .. }) => {
                 if let Some(visit) = self.visit(row) {
                     self.visit_address(visit.url, visit.title, new, window, cx);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The collection a page was kept in.
+    fn open_kept_in(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.everyday.view.as_ref();
+        let list = view.map(|v| v.bookmarks.value.clone()).unwrap_or_default();
+        match list.collections.iter().find(|n| *n.title == *name) {
+            Some(node) => self.open_collection(node.id, window, cx),
+            None => self.bring(Panel::Bookmarks, cx),
         }
     }
 
@@ -319,7 +325,8 @@ impl Shell {
             self.keep_item(visit.url.clone(), visit.title.clone(), cx),
             self.copy_item(visit.url.clone(), cx),
         ];
-        if self.everyday.lines.borrow().times(row) > 1 {
+        let plain = self.listed(Of::History).grid().is_empty();
+        if plain && self.everyday.lines.borrow().times(row) > 1 {
             let id = visit.id;
             let run =
                 move |s: &mut Self, _: &mut Window, cx: &mut Context<Self>| s.unfold_times(id, cx);

@@ -181,6 +181,9 @@ impl Worker {
             if let Some(outcome) = row.outcome {
                 state.outcomes.insert(id, outcome);
             }
+            if let Some(past) = row.past {
+                state.past.insert(id, past);
+            }
             state.tasks.insert(id, (row.task, row.workspace));
         }
         let View::Knowledge(facts) = self.service.read(scope, Query::Knowledge).await? else {

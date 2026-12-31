@@ -71,6 +71,7 @@ pub(super) mod people;
 mod person;
 mod plan;
 pub(crate) mod planner;
+mod runs;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
@@ -262,6 +263,8 @@ pub struct PlacesState {
     watching: bool,
     /// Failed work they know of. It is told anew once it fails again.
     pub(super) passed: std::collections::HashSet<ResourceId>,
+    /// Agent’s work as it stands in the middle.
+    runs: listed::Listed,
     watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,

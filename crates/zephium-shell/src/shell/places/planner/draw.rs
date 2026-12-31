@@ -299,12 +299,13 @@ impl Shell {
         // The card beside them shows the lists.
         let apart = self.lists_in_card(Panel::Tasks);
         if self.places.planner.runs {
-            let wide = if side {
-                room - space::s8() * 2.
-            } else {
-                place::column(room)
+            let narrow = side || place::narrow(room);
+            let wide = match narrow {
+                true if side => room - space::s8() * 2.,
+                true => place::column(room),
+                false => place::content_width(room),
             };
-            return self.render_runs(wide, window, cx);
+            return self.render_runs(wide, narrow, window, cx);
         }
         self.load_list(cx);
         if !cx.has_active_drag() && !self.places.planner.carried.lands {

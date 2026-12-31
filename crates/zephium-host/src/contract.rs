@@ -164,6 +164,8 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// The same of those that were looked at, as far back as is shown.
+    pub past: IndexMap<ResourceId, RunOutcome>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -1009,9 +1011,10 @@ impl Window {
     pub fn outcome_picture(
         &self,
         run: ResourceId,
-    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static {
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static + use<> {
         let attention = &self.issued.attention;
-        let picture = attention.outcomes.get(&run).and_then(|row| row.picture);
+        let came = attention.outcomes.get(&run).or(attention.past.get(&run));
+        let picture = came.and_then(|row| row.picture);
         let space = attention.spaces.get(&run).map(|row| row.0);
         let allowed =
             crate::door::window_scope(self.queue.id, self.issued.window, picture.is_some());

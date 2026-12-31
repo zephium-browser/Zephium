@@ -687,7 +687,10 @@ pub struct WindowTask {
     pub task: Task,
     pub workspace: Option<(WorkspaceId, String)>,
     pub space: Option<(SpaceId, String)>,
+    /// What came of it, and nobody has looked at yet.
     pub outcome: Option<RunOutcome>,
+    /// What came of it, and was looked at. Only of the latest.
+    pub past: Option<RunOutcome>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

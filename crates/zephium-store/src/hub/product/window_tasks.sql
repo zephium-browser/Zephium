@@ -13,6 +13,10 @@ WITH finished AS (
     FROM runs r LEFT JOIN workflows f ON f.id=r.workflow
     WHERE r.review=0 AND r.state<>'needs_you' AND r.context ->> '$.aside' IS NULL AND (r.workflow IS NULL OR f.space=?1)
     ORDER BY r.id DESC LIMIT 1000
+), past AS (
+    -- The latest that were looked at, with what came of them.
+    SELECT id,finished,result FROM runs
+    WHERE review=0 AND state<>'needs_you' AND state='done' ORDER BY id DESC LIMIT 60
 ), planned AS (
     SELECT id FROM user_resources INDEXED BY planner_today WHERE kind='task' AND task_unreadable=0 AND trashed=0
         AND completed=0 AND day_due IS NOT NULL ORDER BY today_order,day_due,id LIMIT 24
@@ -29,7 +33,9 @@ WITH finished AS (
     UNION ALL SELECT * FROM history
     ORDER BY id DESC LIMIT 1000
 ), rows AS (
-    SELECT *,0 AS sequence,NULL AS finished,NULL AS summary,NULL AS picture FROM ordinary
+    SELECT o.*,0 AS sequence,past.finished,substr(past.result ->> '$.summary',1,240) AS summary,
+        coalesce(past.result ->> '$.picture',past.result ->> '$.pieces[0].picture') AS picture
+    FROM ordinary o LEFT JOIN past ON o.run=1 AND past.id=o.id
     UNION ALL
     SELECT r.id,r.title,r.state,r.context,1,r.review,recent.changed,r.finished,
         CASE WHEN r.review THEN substr(r.result ->> '$.summary',1,240) END,

@@ -693,23 +693,37 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
             browse_ms: minutes.get(i).copied().unwrap_or(0) * 60_000,
             work_ms: 0,
         };
-        let site = |name: &str, minutes: i64| SiteTime {
-            site: name.into(),
-            spent_ms: minutes * 60_000,
-            opens: 4,
-            series: vec![],
+        // Which part of each hour it took, in tenths.
+        let site = |name: &str, tenths: [i64; 11]| {
+            let hour = |i: usize| {
+                let part = i.checked_sub(8).and_then(|i| tenths.get(i));
+                let part = part.copied().unwrap_or(0);
+                part * minutes.get(i).copied().unwrap_or(0) * 6_000
+            };
+            let series: Vec<i64> = (0..24).map(hour).collect();
+            SiteTime {
+                site: name.into(),
+                spent_ms: series.iter().sum(),
+                opens: 4,
+                series,
+            }
         };
         let data = Overview {
             report: TimeReport {
                 buckets: (0..24).map(bucket).collect(),
                 sites: vec![
-                    site("youtube.com", 84),
-                    site("github.com", 71),
-                    site("wikipedia.org", 26),
+                    site("github.com", [2, 5, 6, 3, 0, 4, 5, 2, 3, 0, 0]),
+                    site("youtube.com", [0, 0, 1, 0, 8, 1, 0, 0, 3, 7, 9]),
+                    site("mail.google.com", [6, 2, 0, 1, 0, 2, 1, 4, 1, 0, 0]),
+                    site("wikipedia.org", [0, 1, 1, 4, 0, 1, 2, 1, 1, 0, 0]),
                 ],
                 ..Default::default()
             },
-            workspaces: vec![("Winter exhibition".into(), 212 * 60_000)],
+            workspaces: vec![
+                ("Winter exhibition".into(), 212 * 60_000),
+                ("Lisbon in spring".into(), 64 * 60_000),
+                ("New headphones".into(), 21 * 60_000),
+            ],
             focused_today: 75 * 60_000,
             ..Default::default()
         };

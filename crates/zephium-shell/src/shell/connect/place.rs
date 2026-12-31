@@ -298,6 +298,7 @@ impl Shell {
                         .attention
                         .outcomes
                         .get(&id)
+                        .or(state.attention.past.get(&id))
                         .map(|result| places::Outcome {
                             line: result.line.clone().into(),
                             picture: result
