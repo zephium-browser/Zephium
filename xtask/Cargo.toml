@@ -33,7 +33,7 @@ zephium-map-driver = { version = "=0.1.0", path = "../crates/zephium-map-driver"
 zephium-public-fetch = { version = "=0.1.0", path = "../crates/zephium-public-fetch" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 nix = { version = "=0.31.3", features = ["resource"] }
 
 [target.'cfg(windows)'.dependencies]
