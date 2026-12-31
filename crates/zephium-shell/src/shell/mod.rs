@@ -493,6 +493,8 @@ pub struct Shell {
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    /// The page in front that was not there before it was opened.
+    came_open: Option<CardId>,
     returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -657,6 +659,7 @@ impl Shell {
         };
         // Its last height is known once nothing in it moves any more.
         subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
+            this.answer_grew(cx);
             this.rest_again(false, cx)
         }));
         subs.push(cx.subscribe(
@@ -806,6 +809,7 @@ impl Shell {
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            came_open: None,
             returning: None,
 
             notes: HashMap::new(),
@@ -1451,6 +1455,7 @@ impl Shell {
             pages.blur(beside.card, &self.focus, window, cx);
         }
         let elsewhere = self.view_without(id, cx);
+        self.came_open = None;
         if immediately || self.has_no_place(id) {
             self.canvas.update(cx, |c, cx| {
                 c.set_camera(elsewhere.or(c.home()).unwrap_or(c.camera()), cx)

@@ -49,6 +49,8 @@ const ANSWER: Id = Id::MAX - 1;
 const SEARCH: Wants = Wants::new(1028., 640.);
 /// A note stands beside pages, and is read from as far as they are.
 const NOTE: (f32, f32) = (480., 320.);
+/// A long one goes on inside.
+const LONG: f32 = 760.;
 
 fn row_id(group: GroupId) -> Id {
     Id::from_be_bytes(group.bytes())
@@ -290,7 +292,7 @@ impl Shell {
             }
             CardKind::Note(_) if put.is_none() => {
                 let own = kept().rect().size;
-                Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, PAGE.high))
+                Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, LONG))
             }
             CardKind::Page(_) => put.map_or(PAGE, |put| size(put.rect().size)),
             _ => size(kept().rect().size),
@@ -299,7 +301,7 @@ impl Shell {
 
     /// The answer with its question and all that was asked before it: what it
     /// goes by, its row, and the room it takes.
-    fn answer_stands(&self, cx: &gpui::App) -> Option<(Id, Id, Rect)> {
+    pub(super) fn answer_stands(&self, cx: &gpui::App) -> Option<(Id, Id, Rect)> {
         let layer = self.answer_layer.read(cx);
         let all = layer.span(cx)?;
         let card = layer.place().map(|(card, _)| card);
@@ -307,6 +309,19 @@ impl Shell {
         let row = self.connected.agent.row.or(of.map(|card| card.group));
         let id = card.map_or(ANSWER, canvas_id);
         Some((id, row.map_or(COMES, |group| self.row_it_joins(group)), all))
+    }
+
+    /// It came out larger than its row was told, and the ones under it make
+    /// room.
+    pub(super) fn answer_grew(&mut self, cx: &mut Context<Self>) {
+        let Some((id, _, all)) = self.answer_stands(cx) else {
+            return;
+        };
+        let known = self.rows.laid.things.get(&id);
+        let off = known.map(|known| known.size - all.size);
+        if off.is_some_and(|off| off.x.abs().max(off.y.abs()) > 1.) {
+            self.settle_rows(cx);
+        }
     }
 
     /// What draws itself goes to its place.

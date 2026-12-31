@@ -11,6 +11,7 @@ mod shelves;
 mod words;
 mod write;
 
+pub(crate) use asked::read_back;
 pub use kept::furnish;
 pub use shelves::FETCHED;
 
@@ -52,6 +53,13 @@ pub fn asked() -> Option<Size> {
         "year" => Some(Size::Year),
         "" => None,
         other => panic!("ZEPHIUM_LIFE={other}: day, week, month or year"),
+    }
+}
+
+/// Lets a window that has no agent show what the agents of this life did.
+pub fn read_runs(profile: &crate::cards::Profile) {
+    if profile.temporary() {
+        let _ = profile.runs.reads.set(profile.product());
     }
 }
 

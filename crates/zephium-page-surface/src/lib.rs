@@ -306,6 +306,11 @@ impl Surface {
         })
     }
 
+    /// It is on screen, or was told to leave it and could not yet.
+    pub fn is_out(&self) -> bool {
+        self.shown || self.active.is_some()
+    }
+
     /// The layout the page has now, if it is on screen.
     fn laid(&self) -> Option<Placement> {
         self.placement.filter(|_| self.active.is_some())

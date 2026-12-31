@@ -628,7 +628,12 @@ impl Shell {
         });
     }
 
-    pub(super) fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_task(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }
