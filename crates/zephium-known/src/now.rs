@@ -5,6 +5,7 @@ mod air;
 mod code;
 mod food;
 mod holidays;
+mod matches;
 mod release;
 mod shops;
 mod support;
@@ -145,6 +146,7 @@ impl Known {
                 ecosystem,
             } => weak::holes(&self.net, package, version, ecosystem, tongue).await,
             About::Air { place } => air::now(self, place, tongue).await,
+            About::Match { team } => matches::next(&self.net, team, today, &self.zone()).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }

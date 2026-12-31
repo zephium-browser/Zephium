@@ -425,6 +425,34 @@ async fn old_air_is_not_told_and_polands_is_not_asked_for_yet() {
     assert_eq!(rows(&fact)[0], ("PM2.5", "very good"));
 }
 
+#[tokio::test]
+async fn a_teams_next_match_is_told_in_the_hours_of_who_asks() {
+    let known = known(vec![
+        (
+            &["/getmatchesbyteam/FC%20Bayern%20M%C3%BCnchen/0/8"],
+            recorded!("match-bayern.json"),
+        ),
+        (&["/2026-27/en.1.json"], recorded!("match-arsenal.json")),
+    ]);
+    let question = about("kiedy gra bayern", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(
+        fact.name,
+        "Borussia Mönchengladbach – FC Bayern München, 17:30"
+    );
+    assert_eq!(fact.is, "9 stycznia 2027");
+    assert_eq!(fact.also, "za 9 dni");
+    // The women's side is another team.
+    assert!(fact.days.iter().all(|(_, pair)| !pair.contains("Frauen")));
+    assert_eq!(fact.from[0].name, "OpenLigaDB, ODbL");
+
+    let question = about("when do arsenal play", "GB", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert!(fact.name.contains("Arsenal FC"));
+    assert!(fact.days.len() == 3 && fact.days[0].0.as_str() > "2026-12-31");
+    assert_eq!(fact.from[0].name, "openfootball, CC0");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -473,4 +501,7 @@ const LIVE: &[(&str, &str)] = &[
     ("django 4.2.0 podatności", "pl"),
     ("air quality berlin", "en"),
     ("luftqualität münchen", "de"),
+    ("kiedy gra bayern", "pl"),
+    ("when do arsenal play", "en"),
+    ("mecz realu madryt", "pl"),
 ];

@@ -13,6 +13,7 @@ mod food;
 mod private;
 mod release;
 mod support;
+mod team;
 mod town;
 mod weak;
 mod word;
@@ -20,6 +21,7 @@ mod word;
 pub(crate) use food::barcode;
 pub(crate) use private::sendable;
 pub(crate) use release::part;
+pub(crate) use team::{of as team, Team};
 
 /// A question with a living answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -161,7 +163,7 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return food::food(words);
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 10] = [
+    let rules: [Rule; 11] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
@@ -169,6 +171,7 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         |words, _, _| release::release(words),
         |words, _, _| weak::weak(words),
         |words, _, _| air::air(words),
+        |words, _, _| team::next(words),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
         |words, _, _| food::food(words),
