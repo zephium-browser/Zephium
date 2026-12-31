@@ -219,6 +219,67 @@ pub(super) fn staged(
     })
 }
 
+/// Everything it can be, once.
+#[test]
+#[ignore = "draws pictures to look at"]
+fn form() -> anyhow::Result<()> {
+    let asked = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_default());
+    let (dir, desk) = (asked("ZEPHIUM_PICTURES"), asked("ZEPHIUM_DESK"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let only = std::env::var("ZEPHIUM_LOOK").unwrap_or_default();
+    for (word, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(only.as_str()) {
+            continue;
+        }
+        let stage = |waits: bool, bare: bool| {
+            let made = Made::new(&desk, waits, bare);
+            stage(look, made, dir.clone(), format!("{word}-form"))
+        };
+        let mut shots = stage(false, false)?;
+        shots.made.reads(3);
+        shots.made.says(1.);
+        shots.take("rest")?;
+        for step in ["rest-2", "rest-3", "rest-4", "rest-5"] {
+            shots.press("down")?;
+            shots.take(step)?;
+        }
+        shots.holds(true)?;
+        shots.take("held")?;
+        shots.holds(false)?;
+        for (n, name) in ["tasks", "notes", "copied", "downloads", "history", "agents"]
+            .into_iter()
+            .enumerate()
+        {
+            shots.press(&format!("secondary-{}", n + 1))?;
+            shots.take(name)?;
+            if name == "agents" {
+                shots.press("down")?;
+                shots.take("agents-done")?;
+            }
+            shots.press("escape")?;
+        }
+        for (words, name) in [
+            ("l", "l"),
+            ("li", "li"),
+            ("lisbon", "lisbon"),
+            ("250 gbp in usd", "money"),
+            ("what does a tern eat", "ask"),
+            ("12*3.5", "sum"),
+            ("lull", "word"),
+            ("music", "app"),
+        ] {
+            shots.words(words)?;
+            shots.take(&format!("typed-{name}"))?;
+        }
+        let mut shots = stage(true, false)?;
+        shots.take("asked")?;
+        shots.press("right")?;
+        shots.take("asked-yes")?;
+        stage(false, true)?.take("first")?;
+    }
+    Ok(())
+}
+
 /// Notes, tasks, agents and their answers.
 #[test]
 #[ignore = "draws pictures to look at"]

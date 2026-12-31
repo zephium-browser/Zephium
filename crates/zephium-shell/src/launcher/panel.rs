@@ -189,6 +189,16 @@ impl Panel {
         }
     }
 
+    /// A download is further, or another one came.
+    pub fn came(&self, cx: &mut App) {
+        let shown = self.0.shown.borrow();
+        let launcher = shown.as_ref().map(|s| s.launcher.clone());
+        drop(shown);
+        if let Some(launcher) = launcher {
+            let _ = launcher.update(cx, |launcher, cx| launcher.shelf_came(cx));
+        }
+    }
+
     /// The names of what is found, for a run that tries it out.
     #[cfg(feature = "measure")]
     pub fn rows(&self, cx: &App) -> Vec<String> {

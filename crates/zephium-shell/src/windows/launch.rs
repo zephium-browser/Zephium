@@ -14,6 +14,7 @@ use zephium_core::product::{CardId, Error, ResourceId, Task as Todo, TaskChange,
 use zephium_find::doing::Doing;
 use zephium_find::words::Reader;
 use zephium_find::{habits::Moment, Found, Sources, Thing, What};
+use zephium_host::downloads::DownloadAsk;
 use zephium_host::launch::Request;
 use zephium_host::memory::{MemoryAsk, Mind};
 use zephium_host::over::Over;
@@ -21,8 +22,8 @@ use zephium_host::product::{Book, Scope};
 use zephium_search::Quick;
 use zephium_shell::launcher::commands::{cleared, Change, Here, Round};
 use zephium_shell::launcher::{
-    due_today, reader, task_of, today, Around, Computer, Deed, Kept, Panel, Question, Told,
-    Unsaved, Work,
+    came, due_today, reader, run, task_of, today, Around, Computer, Deed, Kept, Panel, Question,
+    Shelf, Told, Unsaved, Work,
 };
 
 use super::{front, CardHost, Closing, Desktop, Link, Rescue, State};
@@ -34,6 +35,8 @@ mod walk;
 /// Site icons held for the next time, and pictures of pages.
 const ICONS: usize = 200;
 const PAGES: usize = 12;
+/// The most on one of its shelves.
+const SHELF: usize = 100;
 
 pub(super) struct Launch {
     desktop: Weak<RefCell<State>>,
@@ -533,6 +536,50 @@ impl Around for Launch {
         })
     }
 
+    fn shelf(&self, kind: Shelf, words: &str, cx: &App) -> Vec<Found> {
+        let low = words.to_lowercase();
+        let has = |found: &Found| found.name.to_lowercase().contains(&low);
+        match kind {
+            Shelf::History => {
+                let mind = self.mind();
+                let lately = mind.pages.lately(words, SHELF);
+                let pages = lately.iter().map(|page| {
+                    let what = What::Page(page.url.to_owned());
+                    let mut found = Found::from(&Thing::new(what, page.title.to_owned(), 0.));
+                    found.url = Some(page.url.to_owned());
+                    found
+                });
+                pages.collect()
+            }
+            Shelf::Agents => self.works(cx).iter().map(run).filter(has).collect(),
+            Shelf::Downloads => {
+                let Some(core) = self.core() else {
+                    return Vec::new();
+                };
+                let downloads = core.profile().downloads.feed().borrow().clone();
+                if !downloads.value.loaded {
+                    let _ = core.profile().downloads.ask(DownloadAsk::List {
+                        before: None,
+                        limit: SHELF as u32,
+                    });
+                }
+                let rows = downloads.value.rows.iter().map(|row| came(row));
+                rows.filter(has).collect()
+            }
+        }
+    }
+
+    fn open_download(&self, id: &str, show: bool, cx: &mut App) -> Task<bool> {
+        let (Some(core), id) = (self.core(), id.to_owned()) else {
+            return Task::ready(false);
+        };
+        let ask = match show {
+            true => DownloadAsk::Reveal { id },
+            false => DownloadAsk::Open { id },
+        };
+        settles(core.profile().downloads.ask(ask), cx)
+    }
+
     fn places(&self, cx: &App) -> Vec<Found> {
         if let Some(places) = self.shell(cx, |shell| shell.over_places()) {
             return places;
@@ -741,6 +788,14 @@ fn follow(panel: &Panel, core: &CardHost, cx: &mut App) {
     cx.spawn(async move |cx| {
         while read.changed().await.is_ok() {
             cx.update(|cx| news.news(cx));
+        }
+    })
+    .detach();
+    let mut came = core.profile().downloads.feed();
+    let news = panel.clone();
+    cx.spawn(async move |cx| {
+        while came.changed().await.is_ok() {
+            cx.update(|cx| news.came(cx));
         }
     })
     .detach();

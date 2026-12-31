@@ -11,13 +11,13 @@ use gpui::{
 use super::Do;
 use crate::parts::{Button, ButtonKind, ButtonSize, Handler, Held, Pointer, Tooltip, Touch, Typed};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{size, space, text, ActiveLook};
+use crate::tokens::{size, space, text};
 
 type Pressed = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What can be done, beside each other at the end of a row. While their keys
 /// are `held` each shows its own.
-pub(super) fn deeds(does: Vec<Do>, held: bool) -> Div {
+pub fn deeds(does: Vec<Do>, held: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -48,8 +48,7 @@ pub struct Row {
     chosen: bool,
     over: bool,
     going: bool,
-    does: Vec<Do>,
-    held: bool,
+    waits: bool,
     press: Option<Pressed>,
     more: Option<Handler>,
 }
@@ -66,8 +65,7 @@ impl Row {
             chosen: false,
             over: false,
             going: false,
-            does: Vec::new(),
-            held: false,
+            waits: false,
             press: None,
             more: None,
         }
@@ -103,15 +101,9 @@ impl Row {
         self.going = going;
         self
     }
-    /// What can be done with it, while it is chosen. What is filled is what
-    /// Return does.
-    pub fn does(mut self, does: Vec<Do>) -> Self {
-        self.does = does;
-        self
-    }
-    /// Their keys are held.
-    pub fn held(mut self, held: bool) -> Self {
-        self.held = held;
+    /// It waits for the person.
+    pub fn waits(mut self, waits: bool) -> Self {
+        self.waits = waits;
         self
     }
     pub fn on_press(
@@ -126,6 +118,9 @@ impl Row {
         self.more = Some(more);
         self
     }
+    /// So many are seen at once, whatever the words lead to.
+    pub const SEEN: usize = 6;
+
     pub fn height() -> Pixels {
         size::launcher_row()
     }
@@ -133,7 +128,7 @@ impl Row {
 
 impl RenderOnce for Row {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let near = touch.pointer(cx) != Pointer::Away;
         let ink = match (self.over, self.chosen) {
@@ -146,10 +141,6 @@ impl RenderOnce for Row {
             None => self.end,
         };
         let out = size::launcher_edge() - size::launcher_in();
-        let does = self.does;
-        // The last button shares the centre of the slip's end.
-        let end = end.filter(|_| does.is_empty());
-        let near_end = (Self::height() - ButtonSize::Medium.height()) / 2.;
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -161,11 +152,7 @@ impl RenderOnce for Row {
             .w_full()
             .h(Self::height())
             .pl(out)
-            .pr(if does.is_empty() {
-                space::s12()
-            } else {
-                near_end
-            })
+            .pr(space::s12())
             .rounded(super::inner())
             .when(self.chosen, |el| el.bg(look.fill.slip))
             .when(near && !self.chosen, |el| el.bg(look.fill.quiet))
@@ -178,7 +165,20 @@ impl RenderOnce for Row {
                     .justify_center()
                     .size(size::launcher_lead())
                     .mr(size::launcher_words() - size::launcher_edge() - size::launcher_lead())
-                    .children(self.lead),
+                    .relative()
+                    .children(self.lead)
+                    .when(self.waits, |el| {
+                        // The one colour here: it asks.
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(-space::s2())
+                                .right(-space::s2())
+                                .size(space::s6())
+                                .rounded_full()
+                                .bg(look.status.wait.solid),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -225,9 +225,6 @@ impl RenderOnce for Row {
                     .text_color(look.ink.secondary)
                     .child(end)
             }))
-            .when(!does.is_empty(), |el| {
-                el.child(deeds(does, self.held).ml(space::s12()))
-            })
             .when_some(self.more, |el, more| {
                 el.on_mouse_down(MouseButton::Right, move |_, window, cx| more(window, cx))
             })
@@ -250,7 +247,7 @@ pub struct Choice {
 
 impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let near = touch.pointer(cx) != Pointer::Away;
         let ink = match (self.on, near) {

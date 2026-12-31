@@ -46,6 +46,8 @@ struct Row {
     known: u8,
     /// How often and how lately they were there.
     weight: f32,
+    /// Which visit was the last one here, counted from the newest.
+    last: Option<std::num::NonZeroU32>,
     letters: Letters,
     first: Letters,
 }
@@ -128,6 +130,9 @@ impl Reading {
             };
             let page = &mut self.memory.rows[i as usize];
             page.weight += weight;
+            if matches!(row.target, FieldTarget::History) && page.last.is_none() {
+                page.last = std::num::NonZeroU32::new(self.visits as u32);
+            }
             match row.target {
                 FieldTarget::App(id) => {
                     page.known |= APP;
@@ -370,6 +375,22 @@ impl Memory {
         open.map(|i| self.known(i))
     }
 
+    /// Where one was, the last page first, as far as it has these words.
+    pub fn lately(&self, words: &str, many: usize) -> Vec<Known<'_>> {
+        let words = fit::fold(words);
+        let has = |row: &Row| {
+            let title = self.part(row, (row.url + row.title, row.plain));
+            let address = self.part(row, row.low);
+            let mut words = words.split_whitespace();
+            words.all(|word| title.contains(word) || address.contains(word))
+        };
+        let there = (0..).zip(&self.rows).filter(|(_, row)| has(row));
+        let mut there: Vec<_> = there.filter_map(|(i, row)| Some((row.last?, i))).collect();
+        there.sort_unstable();
+        there.truncate(many);
+        there.into_iter().map(|(_, i)| self.known(i)).collect()
+    }
+
     /// The page at this very address.
     pub fn at(&self, url: &str) -> Option<Known<'_>> {
         self.read_as(&address(url)?)
@@ -389,6 +410,27 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_one_was_is_told_from_the_last_page_on() {
+        let memory = Memory::new(
+            [
+                visit("https://b.example/", "Boats"),
+                visit("https://a.example/", "Apples"),
+                visit("https://b.example/", "Boats"),
+                visit("https://c.example/", "Boat covers"),
+            ],
+            [],
+        );
+        let names = |words| {
+            let pages = memory.lately(words, 9);
+            pages.iter().map(|page| page.title).collect::<Vec<_>>()
+        };
+        assert_eq!(names(""), ["Boats", "Apples", "Boat covers"]);
+        assert_eq!(names("Boat"), ["Boats", "Boat covers"]);
+        assert_eq!(names("boat c.exa"), ["Boat covers"]);
+        assert_eq!(memory.lately("", 1).len(), 1);
+    }
 
     fn visit(url: &str, title: &str) -> FieldEntry {
         FieldEntry {

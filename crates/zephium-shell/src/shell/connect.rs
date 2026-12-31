@@ -89,10 +89,7 @@ impl Shell {
         // A background transfer can update the feed before its first page.
         // That page only emits rows whose revision changed since the update.
         if loaded || (cfg!(windows) && !owner.rows.is_empty()) {
-            self.set_downloads(
-                owner.rows.iter().map(|d| Self::download_row(d)).collect(),
-                cx,
-            )
+            self.set_downloads(owner.rows.iter().map(|d| downloads::row(d)).collect(), cx)
         }
         if !loaded {
             self.download_call(
@@ -203,41 +200,6 @@ impl Shell {
             }
         }));
     }
-    fn download_row(d: &zephium_core::downloads::DownloadView) -> downloads::Downloading {
-        use downloads::*;
-        use zephium_core::downloads::DownloadState as D;
-        let got = match d.state {
-            D::Pending => Got::Starting,
-            D::Receiving => Got::Coming,
-            D::Cancelling => Got::Stopping,
-            D::Finalizing => Got::Finishing,
-            D::Paused => Got::Paused,
-            D::PausedRestart if d.can_restart => Got::PausedRestart,
-            D::PausedRestart => Got::NeedsLink,
-            D::Held => Got::Held,
-            D::Completed => Got::Done,
-            D::Cancelled => Got::Stopped,
-            D::Interrupted if cfg!(windows) => Got::Stopped,
-            D::Failed | D::Interrupted => Got::Failed(
-                d.error
-                    .map(zephium_host::downloads::message)
-                    .unwrap_or("Download interrupted")
-                    .into(),
-            ),
-        };
-        Downloading {
-            id: d.id.clone().into(),
-            name: d.filename.clone().into(),
-            site: media::site(&d.source)
-                .unwrap_or_else(|| "this site".into())
-                .into(),
-            received: d.received.parse().unwrap_or_default(),
-            total: d.total.as_ref().and_then(|v| v.parse().ok()),
-            got,
-            insecure: d.insecure,
-            at: d.created_at.parse().unwrap_or_default(),
-        }
-    }
     fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {
         let entries = match response {
             DownloadResponse::Page { entries, .. } => entries,
@@ -253,7 +215,7 @@ impl Shell {
         let mut ended = None;
         let mut came = Vec::new();
         for d in entries.iter().rev() {
-            let row = Self::download_row(d);
+            let row = downloads::row(d);
             let at = self.downloads.partition_point(|old| old.id > row.id);
             if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
                 if row.just_ended(old) {

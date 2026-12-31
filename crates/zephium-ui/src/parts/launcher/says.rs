@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::parts::{Button, ButtonKind, ButtonSize, Handler, Typed};
 use crate::sign::Sign;
-use crate::tokens::{size, space, text, ActiveLook, Step};
+use crate::tokens::{size, space, text, Step};
 
 /// Something that can be done.
 pub struct Do {
@@ -128,7 +128,7 @@ fn edge() -> Pixels {
 
 impl RenderOnce for Says {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let (high, wide, foot) = (self.height(window), self.wide(), self.foot());
         let said = self.lines.into_iter().filter(|line| !line.is_empty());
         let said: Vec<_> = said

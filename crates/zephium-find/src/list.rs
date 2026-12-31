@@ -20,6 +20,8 @@ pub enum What {
     File(String),
     /// All files that fit the words.
     Files,
+    /// Something that came down, by the number the engine gave it.
+    Download(String),
     /// Something that was copied, by its number.
     Copied(u64),
     /// A page that isn't open.
@@ -67,6 +69,7 @@ impl What {
             Self::Card(..)
             | Self::Copied(_)
             | Self::Files
+            | Self::Download(_)
             | Self::Do(_)
             | Self::Task(_)
             | Self::Search { .. }

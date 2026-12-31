@@ -27,7 +27,7 @@ mod hands;
 mod layer;
 mod parts;
 mod pictures;
-pub(super) mod read;
+pub(crate) mod read;
 pub(in crate::shell) mod road;
 mod run;
 mod sheet;

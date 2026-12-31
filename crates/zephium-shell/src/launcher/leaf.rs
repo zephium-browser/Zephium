@@ -8,7 +8,7 @@ use gpui::{
 use zephium_find::What;
 use zephium_ui::parts::launcher::{buttons, Do, Row};
 use zephium_ui::parts::{ButtonKind, Typed as _};
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text};
 
 use super::copied::when;
 use super::draw::{keys, Page};
@@ -56,7 +56,7 @@ impl Launcher {
         .track_scroll(&self.notes.list)
         .size_full()
         .p(size::launcher_in());
-        self.page(list, self.rows.len(), beside, cx)
+        self.page(list, beside)
     }
 
     /// Words with all the room, on the line where every word here begins.
@@ -73,7 +73,7 @@ impl Launcher {
 
     /// The note itself. A press below its last line goes on writing.
     fn leaf(&mut self, cx: &mut Context<Self>) -> Page {
-        let look = cx.look();
+        let look = zephium_ui::parts::launcher::glass(cx);
         let list = self.notes.note.list();
         let last = list.as_ref().map_or(0, |list| list.item_count());
         let own = list.as_ref().and_then(tall);
@@ -146,7 +146,7 @@ impl Launcher {
             Some(own) => own.max(text::reading().line * LINES) + around,
             None => self.foot.told().max(text::reading().line * LINES + around),
         };
-        let high = high.min(size::launcher_piece());
+        let high = high.clamp(size::launcher_list(), size::launcher_piece());
         let page = div()
             .flex()
             .flex_col()
@@ -190,11 +190,6 @@ impl Launcher {
         });
         let mark = self.mark(&found, cx);
         let chosen = self.at == At::Row(i);
-        let does = if chosen {
-            self.deeds(&found, false, cx)
-        } else {
-            Vec::new()
-        };
         Some(
             Row::new(("note", i), name)
                 .about(about.filter(|_| !chosen).unwrap_or_default())
@@ -202,7 +197,6 @@ impl Launcher {
                 .end(end.map(IntoElement::into_any_element))
                 .keys(self.nth(i + 1))
                 .chosen(chosen)
-                .does(does)
                 .on_more(more)
                 .on_press(move |click, window, cx| {
                     let twice = click.click_count() > 1;

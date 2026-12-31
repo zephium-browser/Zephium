@@ -363,8 +363,6 @@ impl Recipe {
         ] {
             tint.text = check(tint.text);
         }
-        #[cfg(windows)]
-        launcher_tint(look);
     }
 }
 
@@ -446,41 +444,6 @@ pub(crate) fn acrylic_words(look: &mut Look) {
     ] {
         *text = check(*text);
     }
-}
-
-/// The host brush supplies blur alone. Check the brightest desktop in dark
-/// mode and the darkest in light mode, including the selected row.
-#[cfg(windows)]
-fn launcher_tint(look: &mut Look) {
-    if look.launcher_cover >= 1. {
-        return;
-    }
-    let mut veil = look.fill.launcher;
-    let mut desktop = veil.alpha(1.);
-    desktop.l = if look.is_dark() { 1. } else { 0. };
-    let ink = [
-        look.ink.primary,
-        look.ink.name,
-        look.ink.secondary,
-        look.ink.tertiary,
-        look.ink.hint,
-        look.accent.text,
-        look.status.good.text,
-        look.status.wait.text,
-        look.status.bad.text,
-    ];
-    for step in 0..10 {
-        veil.a = 0.8 + step as f32 * 0.02;
-        let ground = desktop.blend(veil);
-        if [ground, ground.blend(look.fill.slip)]
-            .into_iter()
-            .all(|bg| ink.iter().all(|&text| ratio(bg, text) >= 4.5))
-        {
-            look.fill.launcher = veil;
-            return;
-        }
-    }
-    look.launcher_cover = 1.;
 }
 
 /// Keep a snapshot so removing or changing a saved copy never alters another space.
@@ -642,26 +605,26 @@ mod tests {
         let book = Library::parse(&book.encode().unwrap()).unwrap();
         assert_eq!(book.worn("home", true).text, Type::Regular);
     }
-    #[cfg(windows)]
+    /// Only blur lies under it, so its words read over the brightest and the
+    /// darkest desktop there is, down to where they end.
     #[test]
     fn launcher_text_reads_over_both_ends_of_the_desktop_range() {
         for mode in [Mode::Dark, Mode::Light] {
             let mut look = Look::new(mode);
             ORIGINAL.apply(&mut look, false);
-            assert_eq!(look.launcher_cover, 0.);
-            assert!(look.fill.launcher.a < 1.);
+            let look = look.over_anything();
+            let ink = look.ink;
             for desktop in [gpui::black(), gpui::white()] {
-                let ground = desktop.blend(look.fill.launcher);
-                for bg in [ground, ground.blend(look.fill.slip)] {
-                    for ink in [
-                        look.ink.primary,
-                        look.ink.secondary,
-                        look.ink.tertiary,
-                        look.ink.hint,
-                        look.accent.text,
-                        look.status.bad.text,
-                    ] {
-                        assert!(ratio(bg, ink) >= 4.5);
+                for words in [look.launcher_line[1], look.launcher_piece[1]] {
+                    let ground = desktop.blend(look.fill.launcher.opacity(words));
+                    for quiet in [ink.tertiary, ink.hint] {
+                        let actual = ratio(ground, quiet);
+                        assert!(actual >= 4.5, "quiet {actual} on {ground:?}");
+                    }
+                    let slip = ground.blend(look.fill.slip);
+                    for text in [ink.primary, ink.name, ink.secondary] {
+                        let actual = ratio(slip, text);
+                        assert!(actual >= 4.5, "{actual} on {slip:?}");
                     }
                 }
             }

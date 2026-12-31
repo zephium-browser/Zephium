@@ -32,13 +32,11 @@ impl Launcher {
                 let words = answer.map_or("See it".into(), |answer| answer.0);
                 asks.map(|asks| format!("{asks} {words}").into())
             }
-            At::Begin(0) => Some("Import from another browser".into()),
-            At::Begin(_) => Some("Write a note".into()),
-            At::Next(i) if self.next_thing(i).is_none() => match self.next.get(i) {
-                Some(super::first::Next::Waits(other)) => {
-                    self.waits.get(*other).map(|question| question.asks.clone())
+            At::Row(i) if let Some(head) = self.head(i) => match head {
+                super::first::Head::Begins => Some("Import from another browser".into()),
+                super::first::Head::Asks(i) => {
+                    self.waits.get(i).map(|question| question.asks.clone())
                 }
-                _ => None,
             },
             _ => self.chosen().map(|found| {
                 let parts = [found.name.as_str(), found.detail.as_str()];
@@ -64,7 +62,10 @@ impl Launcher {
             Some(_) => Some("Nothing you copied fits."),
             None if self.notes.is_open() => Some("No notes yet. Type how the first one begins."),
             None if self.tasks.is_open() => Some("No open tasks. Type one to add it."),
-            None => words.then_some("Nothing fits these words."),
+            None => match self.shelf.kind().filter(|_| !words) {
+                Some(kind) => Some(super::shelf::none(kind)),
+                None => words.then_some("Nothing fits these words."),
+            },
         }
     }
 }
