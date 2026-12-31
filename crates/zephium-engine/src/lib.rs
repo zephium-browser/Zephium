@@ -51,6 +51,18 @@ pub fn stop_previews() {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
+
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+pub struct MeasuredSleep {
+    pub state: &'static str,
+    pub suspended: Option<bool>,
+    pub retry_seconds: Option<u64>,
+    pub visible: Option<bool>,
+    pub visible_before_try: Option<bool>,
+    pub last_try: Option<bool>,
+    pub last_show: Option<&'static str>,
+}
+
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
 

@@ -227,6 +227,8 @@ fn hides_return_focus_after_settlement_including_a_revision_redrive() {
             stage.state.borrow_mut().views.insert(
                 id,
                 HostView {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: Rc::default(),
                     visual: None,
                     container: Some(page),
                     controller,
@@ -279,6 +281,71 @@ fn hides_return_focus_after_settlement_including_a_revision_redrive() {
     }
 }
 
+fn hidden_view(stage: &Stage, on_hide: impl Fn() + 'static) -> ItemId {
+    let id = ItemId::generate();
+    let controller: ICoreWebView2Controller = Controller {
+        label: "page",
+        on_hide: Box::new(on_hide),
+    }
+    .into();
+    stage.state.borrow_mut().views.insert(
+        id,
+        HostView {
+            #[cfg(all(debug_assertions, feature = "measure"))]
+            last_show: Rc::default(),
+            visual: None,
+            container: None,
+            controller,
+            serial: 1,
+            applied: Cell::new(AppliedPlacement {
+                window_visible: Some(false),
+                controller_visible: Some(false),
+                ..AppliedPlacement::default()
+            }),
+            consecutive_failures: Cell::new(0),
+            terminal_failure_reported: Cell::new(false),
+            generation: Arc::new(AtomicBool::new(true)),
+            presentation_permit: Arc::new(AtomicBool::new(true)),
+        },
+    );
+    id
+}
+
+#[test]
+fn failed_wake_cleanup_hides_even_with_a_hidden_placement() {
+    let stage = Stage::new(HWND::default(), 8.0, |_, _| panic!("placement failed"));
+    let hides = Rc::new(Cell::new(0));
+    let calls = hides.clone();
+    let id = hidden_view(&stage, move || calls.set(calls.get() + 1));
+    stage.after_wake(id, true);
+    sync(&stage.state);
+    assert_eq!(hides.get(), 0);
+    stage.after_wake(id, false);
+    sync(&stage.state);
+    assert_eq!(hides.get(), 1);
+    assert!(stage.allows_suspend(id));
+}
+
+#[test]
+fn a_new_layout_during_one_hide_cannot_lose_the_other_hide() {
+    let stage = Stage::new(HWND::default(), 8.0, |_, _| panic!("placement failed"));
+    let seen = Rc::new(Cell::new(0));
+    for bit in [1, 2] {
+        let state = Rc::downgrade(&stage.state);
+        let hidden = seen.clone();
+        let id = hidden_view(&stage, move || {
+            if hidden.get() == 0 {
+                state.upgrade().unwrap().borrow_mut().revision += 1;
+            }
+            hidden.set(hidden.get() | bit);
+        });
+        stage.after_wake(id, false);
+    }
+    sync(&stage.state);
+    sync(&stage.state);
+    assert_eq!(seen.get(), 3);
+}
+
 #[test]
 fn a_page_never_revealed_returns_focus_once_deselected() {
     for selected in [false, true] {
@@ -298,6 +365,8 @@ fn a_page_never_revealed_returns_focus_once_deselected() {
         stage.state.borrow_mut().views.insert(
             id,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page),
                 controller,
@@ -362,6 +431,8 @@ fn closing_a_focused_tab_returns_focus_before_teardown_and_focuses_the_successor
         s.views.insert(
             tab_a,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_a),
                 controller: ctrl_a,
@@ -380,6 +451,8 @@ fn closing_a_focused_tab_returns_focus_before_teardown_and_focuses_the_successor
         s.views.insert(
             tab_b,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_b),
                 controller: ctrl_b,
@@ -470,6 +543,8 @@ fn switching_tabs_transfers_focus_to_the_revealed_page_unless_chrome_held_focus(
             s.views.insert(
                 tab_a,
                 HostView {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: Rc::default(),
                     visual: None,
                     container: Some(page_a),
                     controller: ctrl_a,
@@ -488,6 +563,8 @@ fn switching_tabs_transfers_focus_to_the_revealed_page_unless_chrome_held_focus(
             s.views.insert(
                 tab_b,
                 HostView {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: Rc::default(),
                     visual: None,
                     container: Some(page_b),
                     controller: ctrl_b,
@@ -556,6 +633,8 @@ fn empty_stage_clears_pending_focus_handoff_so_chrome_keeps_focus() {
         s.views.insert(
             tab_a,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_a),
                 controller: Controller {
@@ -578,6 +657,8 @@ fn empty_stage_clears_pending_focus_handoff_so_chrome_keeps_focus() {
         s.views.insert(
             tab_b,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_b),
                 controller: Controller {
@@ -647,6 +728,8 @@ fn removing_focused_split_pane_schedules_sync_when_surviving_pane_is_clean() {
         s.views.insert(
             tab_a,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_a),
                 controller: Controller {
@@ -669,6 +752,8 @@ fn removing_focused_split_pane_schedules_sync_when_surviving_pane_is_clean() {
         s.views.insert(
             tab_b,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show: Rc::default(),
                 visual: None,
                 container: Some(page_b),
                 controller: Controller {
@@ -800,6 +885,8 @@ fn closing_focused_split_pane_focuses_the_intended_successor_not_first_tree_leaf
             s.views.insert(
                 id,
                 HostView {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: Rc::default(),
                     visual: None,
                     container: Some(container),
                     controller: Controller {
@@ -942,6 +1029,8 @@ fn delayed_split_handoff(interrupt: impl FnOnce(HWND, HWND, HWND), should_focus:
             s.views.insert(
                 id,
                 HostView {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: Rc::default(),
                     visual: None,
                     container: Some(container),
                     controller: Controller {

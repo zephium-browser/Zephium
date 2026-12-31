@@ -333,6 +333,7 @@ pub(crate) fn capture_piece(
     view: &wry::WebView,
     clip: crate::workflow::Clip,
     background: bool,
+    #[cfg(all(debug_assertions, feature = "measure"))] last_show: &Cell<Option<&'static str>>,
     done: Completion,
 ) {
     use base64::Engine;
@@ -344,6 +345,8 @@ pub(crate) fn capture_piece(
             done(None);
             return;
         };
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        last_show.set(Some("workflow-picture"));
         Some(painting)
     } else {
         None

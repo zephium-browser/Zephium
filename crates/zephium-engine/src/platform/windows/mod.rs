@@ -165,7 +165,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5,
     ICoreWebView2Environment7, ICoreWebView2Environment8, ICoreWebView2Profile2,
     ICoreWebView2Settings4, ICoreWebView2Settings7, ICoreWebView2_10, ICoreWebView2_13,
-    ICoreWebView2_14, ICoreWebView2_18, ICoreWebView2_5,
+    ICoreWebView2_14, ICoreWebView2_18, ICoreWebView2_3, ICoreWebView2_5,
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
@@ -2793,57 +2793,137 @@ pub fn install_zoom_listener(
     Ok(ZoomRegistration { controller, token })
 }
 
-// Edge's sleeping-tabs primitive: a suspended view frees most of its
-// renderer working set and wakes on SetIsVisible(true).
-pub fn try_suspend(view: &wry::WebView, done: impl FnOnce(bool) + 'static) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-    use webview2_com::TrySuspendCompletedHandler;
+pub(crate) fn controller_visible(controller: &ICoreWebView2Controller) -> Option<bool> {
+    let mut visible = windows_core::BOOL::default();
+    unsafe { controller.IsVisible(&mut visible) }.ok()?;
+    Some(visible.as_bool())
+}
+
+// Each native call can run a newer layout. Return what we found before repair.
+fn confirm_hidden(
+    wanted_hidden: impl Fn() -> bool,
+    visible: impl Fn() -> Option<bool>,
+    hide: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let shown = visible()?;
+    if shown && (!wanted_hidden() || !hide() || visible()?) {
+        return None;
+    }
+    wanted_hidden().then_some(shown)
+}
+
+#[cfg(test)]
+mod suspension_tests {
+    use super::{confirm_hidden, Cell};
+
+    #[test]
+    fn a_show_during_either_native_call_stops_suspension() {
+        let wanted = Cell::new(true);
+        assert_eq!(
+            confirm_hidden(
+                || wanted.get(),
+                || {
+                    wanted.set(false);
+                    Some(true)
+                },
+                || panic!("the page was selected"),
+            ),
+            None
+        );
+        wanted.set(true);
+        let visible = Cell::new(true);
+        assert_eq!(
+            confirm_hidden(
+                || wanted.get(),
+                || Some(visible.get()),
+                || {
+                    visible.set(false);
+                    wanted.set(false);
+                    true
+                },
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn suspension_needs_a_confirmed_hide_and_never_toggles_a_hidden_page() {
+        let visible = Cell::new(Some(true));
+        let read = || visible.get();
+        assert_eq!(confirm_hidden(|| true, read, || false), None);
+        assert_eq!(confirm_hidden(|| true, read, || true), None);
+        assert_eq!(
+            confirm_hidden(
+                || true,
+                read,
+                || {
+                    visible.set(Some(false));
+                    true
+                }
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            confirm_hidden(|| true, read, || panic!("already hidden")),
+            Some(false)
+        );
+        visible.set(None);
+        assert_eq!(confirm_hidden(|| true, read, || panic!("unknown")), None);
+    }
+}
+
+pub(crate) fn prepare_suspend(
+    view: &wry::WebView,
+    wanted_hidden: impl Fn() -> bool,
+) -> Option<(ICoreWebView2_3, bool)> {
     use windows_core::Interface;
     let controller = view.controller();
-    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
-        return false;
-    };
-    let Ok(v3) = core.cast::<ICoreWebView2_3>() else {
-        return false;
-    };
+    let core = unsafe { controller.CoreWebView2() }.ok()?.cast().ok()?;
+    let shown = confirm_hidden(
+        wanted_hidden,
+        || controller_visible(&controller),
+        || unsafe { controller.SetIsVisible(false) }.is_ok(),
+    )?;
+    Some((core, shown))
+}
+
+pub(crate) fn try_suspend(core: ICoreWebView2_3, done: impl FnOnce(bool) + 'static) -> bool {
+    use webview2_com::TrySuspendCompletedHandler;
     let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
         done(result.is_ok() && suspended);
         Ok(())
     }));
-    if let Err(e) = unsafe { v3.TrySuspend(&handler) } {
+    if let Err(e) = unsafe { core.TrySuspend(&handler) } {
         eprintln!("engine: suspend failed: {e}");
         return false;
     }
     true
 }
 
-/// Wakes a suspended view. One that stays off screen is shown and hidden:
-/// `Resume` alone leaves its page believing it is visible, so it runs at full
-/// speed and every later suspension is refused. The shell holds the view's
-/// place on screen, so nothing appears.
-pub fn resume(view: &wry::WebView) {
+/// A hidden page needs a show and hide to wake. Resume alone leaves it
+/// running as if visible. Return whether the hide was confirmed.
+pub(crate) fn resume(view: &wry::WebView, shown: impl FnOnce()) -> Option<bool> {
     if !suspended(view) {
-        return;
+        return None;
     }
     let controller = view.controller();
-    let mut visible = windows_core::BOOL::default();
-    // SAFETY: the view keeps its controller alive, and this is its apartment.
-    unsafe {
-        if controller.IsVisible(&mut visible).is_ok()
-            && !visible.as_bool()
-            && controller.SetIsVisible(true).is_ok()
-        {
-            let _ = controller.SetIsVisible(false);
-        }
+    if controller_visible(&controller) != Some(false)
+        || unsafe { controller.SetIsVisible(true) }.is_err()
+    {
+        return Some(false);
     }
+    shown();
+    Some(
+        unsafe { controller.SetIsVisible(false) }.is_ok()
+            && controller_visible(&controller) == Some(false),
+    )
 }
 
 /// Whether WebView2 still has the view suspended.
 pub fn suspended(view: &wry::WebView) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows_core::Interface;
     let mut suspended = windows_core::BOOL::default();
-    // SAFETY: as above.
+    // SAFETY: the live view owns this controller on the calling thread.
     unsafe { view.controller().CoreWebView2() }
         .and_then(|core| core.cast::<ICoreWebView2_3>())
         .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })

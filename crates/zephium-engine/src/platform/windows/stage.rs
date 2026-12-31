@@ -62,6 +62,9 @@ const MAX_NATIVE_RETRIES: u8 = 2;
 
 type PhysicalRect = (i32, i32, i32, i32);
 
+#[cfg(all(debug_assertions, feature = "measure"))]
+type LastShow = Rc<Cell<Option<&'static str>>>;
+
 /// Native state that has actually been applied. Each field is independent so
 /// a failed COM call is retried without replaying successful calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +139,8 @@ fn placement_delta(
 }
 
 struct HostView {
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    last_show: LastShow,
     container: Option<HWND>,
     visual: Option<Weak<dyn wry::WebView2CompositionHost>>,
     controller: ICoreWebView2Controller,
@@ -745,6 +750,30 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
+    pub(crate) fn allows_suspend(&self, id: ItemId) -> bool {
+        self.state.try_borrow().is_ok_and(|state| {
+            !state.visible.contains(&id)
+                && !state.visibility_uncertain.contains(&id)
+                && !state.covered_departure.is_some_and(|(old, _, _)| old == id)
+        })
+    }
+
+    // A temporary show can finish after a layout it pumped. Never let the
+    // cached placement suppress the correction in either direction.
+    pub(crate) fn after_wake(&self, id: ItemId, hidden: bool) {
+        let serial = {
+            let state = self.state.borrow();
+            let Some(view) = state.views.get(&id) else {
+                return;
+            };
+            if hidden && view.applied.get().controller_visible == Some(false) {
+                return;
+            }
+            view.serial
+        };
+        redrive_uncertain_visibility(&self.state, id, serial);
+    }
+
     pub(crate) fn prepare_tab_preview(&self, id: ItemId, departing: bool) -> bool {
         let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
             (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
@@ -787,6 +816,7 @@ impl Stage {
         view: &wry::WebView,
         generation: Arc<AtomicBool>,
         presentation_permit: Arc<AtomicBool>,
+        #[cfg(all(debug_assertions, feature = "measure"))] last_show: LastShow,
     ) -> bool {
         let controller = view.controller();
         let visual = view.composition_host();
@@ -803,6 +833,8 @@ impl Stage {
         state.views.insert(
             id,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show,
                 container,
                 visual,
                 controller,
@@ -1620,6 +1652,8 @@ fn schedule_sync(state: &Rc<RefCell<State>>) {
 }
 
 struct NativePlacement {
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    last_show: LastShow,
     id: ItemId,
     serial: u64,
     revision: u64,
@@ -1684,7 +1718,13 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
                 continue;
             }
         }
-        let controller_failed = if applied.controller_visible != Some(false) {
+        let needs_hide = applied.controller_visible != Some(false)
+            || super::controller_visible(&hide.controller) == Some(true);
+        if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
+            redrive_uncertain_visibility(state, hide.id, hide.serial);
+            continue;
+        }
+        let controller_failed = if needs_hide {
             let hidden = unsafe { hide.controller.SetIsVisible(false) }.is_ok();
             if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
                 redrive_uncertain_visibility(state, hide.id, hide.serial);
@@ -1694,6 +1734,7 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
                 applied.controller_visible = Some(false);
                 false
             } else {
+                applied.controller_visible = None;
                 true
             }
         } else {
@@ -2075,6 +2116,8 @@ fn sync(state: &Rc<RefCell<State>>) {
                     delta.controller_visibility = true;
                 }
                 (!delta.is_empty()).then(|| NativePlacement {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: view.last_show.clone(),
                     id,
                     serial: view.serial,
                     revision,
@@ -2203,6 +2246,8 @@ fn clip_to_stage(
 
 fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacement) {
     if !placement_is_current(state, placement) {
+        // The pass took the dirty set before placing its first page.
+        redrive_uncertain_visibility(state, placement.id, placement.serial);
         return;
     }
 
@@ -2216,6 +2261,10 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         if placement_may_reveal(state, placement) {
             if let Some(host) = &visual {
                 failed = unsafe { placement.controller.SetIsVisible(true) }.is_err();
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                if !failed {
+                    placement.last_show.set(Some("stage-visual"));
+                }
                 if !failed && placement_may_reveal(state, placement) {
                     failed = host.set_presented(true).is_err();
                     visible = !failed && placement_may_reveal(state, placement);
@@ -2252,6 +2301,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
                 applied.controller_visible = Some(false);
             } else {
+                applied.controller_visible = None;
                 failed = true;
             }
             if !placement_is_current(state, placement) {
@@ -2406,6 +2456,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     if geometry_ready && placement_may_reveal(state, placement) {
         if placement.delta.controller_visibility {
             if unsafe { placement.controller.SetIsVisible(true) }.is_ok() {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                placement.last_show.set(Some("stage-child"));
                 applied.controller_visible = Some(true);
             } else {
                 failed = true;
@@ -2415,8 +2467,9 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             // SetIsVisible is a COM boundary and may pump a newer tab/split
             // update whose old leaf still has a valid navigation permit.
             // Revision and logical visibility therefore dominate the permit.
-            let _ = unsafe { placement.controller.SetIsVisible(false) };
-            applied.controller_visible = Some(false);
+            applied.controller_visible = unsafe { placement.controller.SetIsVisible(false) }
+                .is_ok()
+                .then_some(false);
             let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
         } else if applied.controller_visible == Some(true) && placement.delta.window_visibility {
@@ -2432,6 +2485,9 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             applied.window_visible = Some(false);
             if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
                 applied.controller_visible = Some(false);
+            } else {
+                applied.controller_visible = None;
+                failed = true;
             }
         }
     } else {
@@ -2439,6 +2495,9 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         applied.window_visible = Some(false);
         if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
             applied.controller_visible = Some(false);
+        } else {
+            applied.controller_visible = None;
+            failed = true;
         }
         failed |= !geometry_ready;
     }
@@ -2691,12 +2750,19 @@ mod tests {
         stage.state.borrow_mut().visible.insert(visible);
         assert!(stage.wants_visible(visible));
         assert!(!stage.wants_visible(background));
+        assert!(!stage.allows_suspend(visible));
+        assert!(stage.allows_suspend(background));
         let layout = stage.state.borrow_mut();
         assert!(stage.wants_visible(visible));
         assert!(stage.wants_visible(background));
+        assert!(!stage.allows_suspend(background));
         drop(layout);
         stage.state.borrow_mut().visible.clear();
         assert!(!stage.wants_visible(visible));
+        stage.state.borrow_mut().covered_departure = Some((visible, 1, super::Instant::now()));
+        assert!(!stage.allows_suspend(visible));
+        stage.state.borrow_mut().covered_departure = None;
+        assert!(stage.allows_suspend(visible));
     }
 
     #[test]

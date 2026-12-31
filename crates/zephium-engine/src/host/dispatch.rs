@@ -689,7 +689,7 @@ impl crate::WebviewEngine {
         })
     }
 
-    pub fn measured_sleep(&self, id: ItemId) -> Option<(&'static str, Option<bool>, Option<u64>)> {
+    pub fn measured_sleep(&self, id: ItemId) -> Option<crate::MeasuredSleep> {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
         use windows_core::Interface;
         use wry::WebViewExtWindows;
@@ -697,25 +697,45 @@ impl crate::WebviewEngine {
         if HOST_SEALED.get() || HOST_INSTALLING.get() {
             return None;
         }
-        let (state, pause, controller) = HOST.with(|slot| {
+        let (controller, permit, token) = HOST.with(|slot| {
             let host = slot.try_borrow().ok()?;
             let host = host.as_ref()?;
             let view = host.views.get(&id)?;
-            view.event_permit.active_token()?;
             Some((
-                host.measured_sleep(id),
-                host.measured_retry(id),
                 view.view.controller(),
+                view.event_permit.clone(),
+                view.event_permit.active_token()?,
             ))
         })?;
-        // Read the native bit without running script in a sleeping page.
+        // Read both bits without running script in a sleeping page.
         let mut suspended = windows_core::BOOL::default();
         let actual = unsafe { controller.CoreWebView2() }
             .and_then(|core| core.cast::<ICoreWebView2_3>())
             .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })
             .ok()
             .map(|()| suspended.as_bool());
-        Some((state, actual, pause))
+        let visible = crate::platform::imp::controller_visible(&controller);
+        if HOST_SEALED.get() || HOST_INSTALLING.get() {
+            return None;
+        }
+        HOST.with(|slot| {
+            let host = slot.try_borrow().ok()?;
+            let host = host.as_ref()?;
+            let view = host.views.get(&id)?;
+            if !permit.matches_token(&token) || !view.event_permit.same_generation(&permit) {
+                return None;
+            }
+            let last = view.last_suspend.get();
+            Some(crate::MeasuredSleep {
+                state: host.measured_sleep(id),
+                suspended: actual,
+                retry_seconds: host.measured_retry(id),
+                visible,
+                visible_before_try: last.map(|(shown, _)| shown),
+                last_try: last.map(|(_, accepted)| accepted),
+                last_show: view.last_show.get(),
+            })
+        })
     }
 }
 

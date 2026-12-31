@@ -269,6 +269,10 @@ struct ObservedView {
     suspend_deadline: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(target_os = "windows")]
     suspend_attempt: Option<Arc<discard::SuspendAttempt>>,
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    last_show: Rc<Cell<Option<&'static str>>>,
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    last_suspend: Cell<Option<(bool, bool)>>,
     #[cfg(target_os = "windows")]
     results_capture: Option<Rc<crate::platform::imp::tab_preview::ResultsCapture>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]

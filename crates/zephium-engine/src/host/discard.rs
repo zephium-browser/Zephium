@@ -168,6 +168,8 @@ pub(super) struct SuspendAttempt {
     epoch: NavigationEpoch,
     deadline: std::time::Instant,
     started: std::sync::atomic::AtomicBool,
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    was_visible: std::sync::atomic::AtomicBool,
     expired: std::sync::atomic::AtomicBool,
     cycle: u64,
 }
@@ -1350,9 +1352,7 @@ impl EngineHost {
                 .collect();
             let wake: Vec<ItemId> = self.dormant.difference(&next).copied().collect();
             for id in wake {
-                if let Some(view) = self.views.get(&id) {
-                    crate::platform::imp::resume(view);
-                }
+                self.resume_view(id, "dormancy-ended");
                 self.dormant.remove(&id);
                 self.refresh_missed_styles(id);
             }
@@ -1408,6 +1408,22 @@ impl EngineHost {
         );
         for (view, key, _) in votes {
             crate::platform::imp::set_background_suspension(&view.view, groups[&key]);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn resume_view(&self, id: ItemId, _reason: &'static str) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let hidden = crate::platform::imp::resume(view, || {
+            #[cfg(all(debug_assertions, feature = "measure"))]
+            view.last_show.set(Some(_reason));
+        });
+        if let Some(hidden) = hidden {
+            for stage in self.stages.values() {
+                stage.after_wake(id, hidden);
+            }
         }
     }
 
@@ -1485,44 +1501,49 @@ impl EngineHost {
         if attempt.started.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let current = safe
-            && !attempt.expired.load(std::sync::atomic::Ordering::Acquire)
-            && std::time::Instant::now() < attempt.deadline
-            && self.desired_dormant.contains(&id)
-            && self.hidden.contains(&id)
-            && self.views.get(&id).is_some_and(|view| {
-                discard_probe_identity_matches(
-                    &view.event_permit,
-                    &view.navigation,
-                    &attempt.permit,
-                    &attempt.navigation,
-                    attempt.epoch,
-                )
-            })
-            && self.native_owned_state_allows_discard(id)
-            && self.windows_audio_idle(id);
-        if !current {
+        let wanted_hidden = || {
+            !attempt.expired.load(Ordering::Acquire)
+                && std::time::Instant::now() < attempt.deadline
+                && self.desired_dormant.contains(&id)
+                && self.hidden.contains(&id)
+                && self.stages.values().all(|stage| stage.allows_suspend(id))
+                && self.suspend_attempt_matches(id, &attempt)
+                && self.views.get(&id).is_some_and(|view| {
+                    !view.results_capture.as_ref().is_some_and(|c| c.is_open())
+                        && discard_probe_identity_matches(
+                            &view.event_permit,
+                            &view.navigation,
+                            &attempt.permit,
+                            &attempt.navigation,
+                            attempt.epoch,
+                        )
+                })
+                && self.native_owned_state_allows_discard(id)
+        };
+        if !safe || !wanted_hidden() || !self.windows_audio_idle(id) {
             self.on_guarded_suspend_result(id, attempt, false);
             return;
         }
-        if attempt
-            .started
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
+        let Some((core, _shown)) = self
+            .views
+            .get(&id)
+            .and_then(|view| crate::platform::imp::prepare_suspend(view, wanted_hidden))
+        else {
+            self.on_guarded_suspend_result(id, attempt, false);
+            return;
+        };
+        if attempt.started.swap(true, Ordering::AcqRel) {
             return;
         }
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        attempt.was_visible.store(_shown, Ordering::Release);
         let weak = std::sync::Arc::downgrade(&attempt);
-        let started = self.views.get(&id).is_some_and(|view| {
-            crate::platform::imp::try_suspend(view, move |suspended| {
-                if let Some(attempt) = weak.upgrade() {
-                    // Best effort: WebView2 resumes a suspended view itself
-                    // when it becomes visible, so a refused completion (queue
-                    // overload or shutdown) cannot strand a frozen page.
-                    let _ = with_suspend_result(id, move |host| {
-                        host.on_guarded_suspend_result(id, attempt, suspended)
-                    });
-                }
-            })
+        let started = crate::platform::imp::try_suspend(core, move |suspended| {
+            if let Some(attempt) = weak.upgrade() {
+                let _ = with_suspend_result(id, move |host| {
+                    host.on_guarded_suspend_result(id, attempt, suspended)
+                });
+            }
         });
         if !started {
             self.on_guarded_suspend_result(id, attempt, false);
@@ -1556,6 +1577,13 @@ impl EngineHost {
         self.suspending.remove(&id);
         self.suspend_uncertain.remove(&id);
         let timer = if let Some(view) = self.views.get_mut(&id) {
+            #[cfg(all(debug_assertions, feature = "measure"))]
+            if attempt.started.load(Ordering::Acquire) {
+                view.last_suspend.set(Some((
+                    attempt.was_visible.load(Ordering::Acquire),
+                    suspended,
+                )));
+            }
             view.suspend_attempt = None;
             view.suspend_deadline.take()
         } else {
@@ -1569,9 +1597,7 @@ impl EngineHost {
             if suspended {
                 // Even a late successful callback only belongs to this exact
                 // native view. Resume it if focus, document or desired state moved.
-                if let Some(view) = self.views.get(&id) {
-                    crate::platform::imp::resume(view);
-                }
+                self.resume_view(id, "late-suspend");
                 self.dormant.remove(&id);
             }
             if self.desired_dormant.contains(&id) && self.attempt_is_current(id, &attempt) {
@@ -1699,6 +1725,8 @@ impl EngineHost {
                 navigation: view.navigation.clone(),
                 epoch,
                 started: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                was_visible: std::sync::atomic::AtomicBool::new(false),
                 expired: std::sync::atomic::AtomicBool::new(false),
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
                 cycle: self.dormant_cycles.get(&id).copied().unwrap_or_default(),

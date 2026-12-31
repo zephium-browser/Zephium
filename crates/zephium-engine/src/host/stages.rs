@@ -157,7 +157,14 @@ impl EngineHost {
             // A page built after its layout arrived was made under the main
             // window; a mini window's stage takes it under its own first.
             if !stage.has_view(id) && self.move_view_to_stage(window, id, view, &stage) {
-                stage.insert_view(id, view, generation.clone(), presentation_permit.clone());
+                stage.insert_view(
+                    id,
+                    view,
+                    generation.clone(),
+                    presentation_permit.clone(),
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    view.last_show.clone(),
+                );
             }
             if !stage.has_view(id) {
                 reconciled = false;
@@ -433,7 +440,14 @@ impl EngineHost {
                     if !self.move_view_to_stage(window, *id, view, &stage) {
                         return false;
                     }
-                    if !stage.insert_view(*id, view, generation, view.presentation_permit.clone()) {
+                    if !stage.insert_view(
+                        *id,
+                        view,
+                        generation,
+                        view.presentation_permit.clone(),
+                        #[cfg(all(debug_assertions, feature = "measure"))]
+                        view.last_show.clone(),
+                    ) {
                         return false;
                     }
                     inserted = true;

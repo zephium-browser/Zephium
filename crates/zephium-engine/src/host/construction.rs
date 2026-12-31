@@ -3725,6 +3725,10 @@ impl EngineHost {
             suspend_deadline: None,
             #[cfg(target_os = "windows")]
             suspend_attempt: None,
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_show: Rc::default(),
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_suspend: Cell::new(None),
             #[cfg(target_os = "windows")]
             results_capture: None,
             site_scope,

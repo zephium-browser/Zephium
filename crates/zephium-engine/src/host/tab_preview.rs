@@ -191,6 +191,10 @@ impl crate::WebviewEngine {
             {
                 view.results_capture =
                     crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                if view.results_capture.is_some() {
+                    view.last_show.set(Some("results-picture"));
+                }
             }
             #[cfg(not(windows))]
             crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
