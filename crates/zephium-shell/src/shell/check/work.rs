@@ -134,7 +134,7 @@ impl<H: Capture> Check<'_, H> {
             occupied.extend(
                 s.cards()
                     .iter()
-                    .filter(|c| s.store.subject(c.id).is_none())
+                    .filter(|c| s.laid(c) && s.store.subject(c.id).is_none())
                     // A search of a run is words on the sheet, not a card.
                     .filter(|c| {
                         let of_run = s.run_cards().get(&c.id);
