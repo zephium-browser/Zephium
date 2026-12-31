@@ -78,7 +78,7 @@ colours! {
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, launcher, plate,
         rest, hover, pressed, on,
-        paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
+        paper, field_foot, field_fade, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
     /// The main button: the strongest thing in its place, in ink.
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
@@ -808,7 +808,10 @@ numbers! {
         place: Pixels,
         ask: Pixels,
         face: Pixels,
+        capsule_face: Pixels,
+        voice: Pixels,
         field_open: Pixels,
+        field_rest: Pixels,
         field_bar: Pixels,
         field_narrow: Pixels,
         field_least: Pixels,
@@ -832,7 +835,6 @@ numbers! {
         launcher_lead: Pixels,
         launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
-        thinking: Pixels,
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
@@ -869,6 +871,7 @@ numbers! {
         peek: Duration,
         near: Duration,
         near_page: Duration,
+        points: Duration,
         near_edge: Duration,
         near_along: Duration,
         card_stays: Duration,

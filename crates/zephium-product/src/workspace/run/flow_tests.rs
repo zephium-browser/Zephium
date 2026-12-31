@@ -288,6 +288,9 @@ async fn run(
         }),
     );
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Best kettle under $60".into(),
         typed: false,
         selected: vec![],
@@ -442,6 +445,9 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "Which one is quieter?".into(),
                 typed: false,
                 selected: vec![Selection {
@@ -1237,7 +1243,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
     drop(run);
 
     // Until there is another, the one they had stands.
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     assert!(!run.state.status.closed() && *run.answer().blocks() == *first);
     run.command(Command::Pause).await.unwrap();
     run.save().await.unwrap();
@@ -1247,7 +1256,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
 
     let second = said("Your short talk", "Good morning.", "");
     script.0.lock().unwrap().push(second);
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     through(&mut run, &lead).await;
     assert!(run.state.card == card && *run.answer().blocks() != *first);
     let told = {
@@ -1307,7 +1319,10 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
         panic!("missing note")
     };
     drop(run);
-    let mut revision = service.reply(key, "Make it shorter".into()).await.unwrap();
+    let mut revision = service
+        .reply(key, reply("Make it shorter", None))
+        .await
+        .unwrap();
     revision
         .show("# Talk\n\n```note Kettle talk\nHi.\n```")
         .await
@@ -1328,6 +1343,13 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
     };
     assert!(document.plain_text().contains("Good morning."));
     service.product.close().await.unwrap();
+}
+
+fn reply(words: &str, to: Option<Asks>) -> crate::workspace::Reply {
+    crate::workspace::Reply {
+        words: words.into(),
+        to,
+    }
 }
 
 #[tokio::test]
@@ -1360,7 +1382,17 @@ async fn what_only_they_know_is_asked_first_and_nothing_runs_until_they_say_it()
     // It is still asked after a restart, and goes on with what they say.
     let talk = service.talk(key).await.unwrap();
     assert_eq!(talk.asks.unwrap().question, asked.question);
-    let mut run = service.reply(key, "The sea".into()).await.unwrap();
+    // An answer to another question, or to none, is not taken for this one's.
+    let other = Asks {
+        question: "Where do you live?".into(),
+        ..asked.clone()
+    };
+    for to in [Some(other), None] {
+        let told = service.reply(key, reply("The sea", to)).await;
+        assert!(matches!(told, Err(Error::Stale)));
+    }
+    let answer = reply("The sea", Some(asked.clone()));
+    let mut run = service.reply(key, answer).await.unwrap();
     assert!(!run.waits() && !run.may_ask());
     through(&mut run, &lead).await;
     assert_eq!(run.state.status, TaskState::Done);
@@ -1386,6 +1418,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
         talks.contains(&run)
     };
     let request = |words: &str| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1413,6 +1448,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
 
 fn talk(words: &str) -> Request {
     Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1919,6 +1957,9 @@ async fn what_was_too_long_is_tried_once_more_shorter() {
 #[test]
 fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
     let asked = |words: String| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words,
         selected: vec![],
         beside: false,
@@ -2211,6 +2252,9 @@ async fn go_on(service: &RunService<Web>, run: &Run<Web>, words: &str) -> Run<We
     let answer = run.state.card.unwrap().0;
     let changed = card(&service.product, scope, answer).await.unwrap().changed;
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![Selection {

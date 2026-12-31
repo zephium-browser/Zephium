@@ -166,6 +166,7 @@ pub(super) async fn run(product: &Product, scope: Scope, work: &Work) -> Result<
             turn: turn.clone(),
             seq,
             rev: 0,
+            parent: None,
             status: ItemStatus::Done,
             body,
         }));

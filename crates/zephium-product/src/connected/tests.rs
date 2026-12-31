@@ -1,4 +1,4 @@
-use super::visit::{overlap, WORDS};
+use super::visit::overlap;
 use super::*;
 use crate::tests::setup;
 use catalog::Name;
@@ -586,6 +586,7 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
                 vec![],
                 zephium_agents::Provider::Codex,
                 None,
+                None,
             )
         })
         .await
@@ -1051,9 +1052,15 @@ async fn granted_workspace_replay() {
     }
 }
 
+/// Starts every coding agent that is installed here, on the person's own plan,
+/// and so only where `ZEPHIUM_REAL_AGENTS=1` asks for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "uses the person's installed agents and plan"]
 async fn installed_workspace_turns() {
+    if std::env::var_os("ZEPHIUM_REAL_AGENTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: ZEPHIUM_REAL_AGENTS=1 is not set");
+        return;
+    }
     use zephium_agents as a;
     let agents = a::installed(&a::NativeConfig::default());
     assert!(!agents.is_empty(), "No installed agents");
@@ -1226,7 +1233,14 @@ async fn workspace_turn(
     let peer = f
         .product
         .on_worker(move |w| {
-            w.open_session(s, "Review partner".into(), vec![], a::Provider::Codex, None)
+            w.open_session(
+                s,
+                "Review partner".into(),
+                vec![],
+                a::Provider::Codex,
+                None,
+                None,
+            )
         })
         .await
         .unwrap();
@@ -1262,6 +1276,7 @@ async fn workspace_turn(
                     change: true,
                     pages: false,
                     workflows: vec![],
+                    needed: true,
                 }),
             )
             .await
@@ -1587,8 +1602,8 @@ async fn what_a_program_says_it_does_is_one_piece_of_work() {
     let work = canvas.cards.iter().find(works).unwrap();
     assert_eq!(work.title, "Comparing the lamps");
     let page = canvas.cards.iter().find(|c| c.title.contains("shop1"));
-    assert!(page.unwrap().bounds.x >= work.bounds.x + WORDS);
-    let others = canvas.cards.iter().filter(|c| c.id != work.id);
+    assert!(!overlap(&page.unwrap().bounds, &work.bounds));
+    let others = canvas.cards.iter();
     for (a, b) in others
         .clone()
         .flat_map(|a| others.clone().map(move |b| (a, b)))

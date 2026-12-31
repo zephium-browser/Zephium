@@ -97,6 +97,9 @@ pub(super) struct Earlier {
     /// Pages and results that were seen until then, with what they are called:
     /// each may be opened, whatever else was looked at.
     pub seen: Vec<(String, String)>,
+    /// What the person typed themselves earlier in this talk.
+    #[serde(default)]
+    theirs: Vec<String>,
     /// What was looked at of theirs until then.
     #[serde(skip)]
     known: hands::Known,
@@ -106,6 +109,7 @@ pub(super) struct Earlier {
 const MAX_EARLIER: usize = 40 * 1024;
 const MAX_EARLIER_WORDS: usize = 8 * 1024;
 const MAX_EARLIER_SEEN: usize = 160;
+const MOST_THEIRS: usize = 16;
 
 /// So often a run begins anew where another changed the same meanwhile.
 const MOST_ANEW: usize = 3;
@@ -161,6 +165,26 @@ impl State {
             || !self.request.workflows.is_empty()
             || !self.recalled.is_empty()
             || guides.any(|name| skills::guide(&[], name).is_none())
+    }
+    /// Whether `value` stands letter for letter in what the person typed in
+    /// this talk.
+    pub(super) fn typed(&self, value: &str) -> bool {
+        let typed = self.request.typed.then_some(&self.request.words);
+        let typed = typed.into_iter().chain(&self.earlier.theirs);
+        let mut typed = typed.chain(&self.corrections);
+        typed.any(|text| stands_in(text, value))
+    }
+    /// The same in a thing of theirs that goes along. Never a page, an answer
+    /// or a search.
+    pub(super) fn in_theirs(&self, value: &str) -> bool {
+        let own = |s: &&Source| {
+            matches!(
+                s.kind,
+                CardKind::Note(_) | CardKind::Task(_) | CardKind::File(_)
+            ) && self.request.selected.iter().any(|c| c.card == s.card)
+        };
+        let mut things = self.sources.iter().filter(own);
+        things.any(|s| stands_in(&s.text, value))
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
@@ -354,39 +378,60 @@ impl State {
     }
 }
 
+/// `value` stands in `text` as written, not cut out of a longer word or number.
+fn stands_in(text: &str, value: &str) -> bool {
+    let joins = |a: Option<char>, b: Option<char>| {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric())
+    };
+    !value.trim().is_empty()
+        && text.match_indices(value).any(|(at, _)| {
+            !joins(text[..at].chars().next_back(), value.chars().next())
+                && !joins(
+                    value.chars().next_back(),
+                    text[at + value.len()..].chars().next(),
+                )
+        })
+}
+
 impl Request {
     /// What comes of it stands on the canvas, and not in a talk.
     pub(super) fn builds(&self) -> bool {
         !self.beside && !self.aside
     }
 
-    // Only the person's own imperative can enable offers. The usual effect
-    // policy and the document-bound host token still decide each action.
+    // Only the person's own imperative counts. The usual effect policy and the
+    // document-bound host token still decide each action.
     pub(super) fn asks_to_act(&self) -> bool {
         let lower = self.words.trim().to_lowercase();
         let words = ["please ", "can you ", "could you "]
             .iter()
             .find_map(|p| lower.strip_prefix(p))
             .unwrap_or(&lower);
-        matches!(
-            words.split_whitespace().next(),
-            Some(
-                "fill"
-                    | "type"
-                    | "enter"
-                    | "open"
-                    | "click"
-                    | "press"
-                    | "check"
-                    | "uncheck"
-                    | "scroll"
-                    | "send"
-                    | "submit"
-                    | "select"
+        (self.typed || self.spoken)
+            && matches!(
+                words.split_whitespace().next(),
+                Some(
+                    "fill"
+                        | "type"
+                        | "enter"
+                        | "open"
+                        | "click"
+                        | "press"
+                        | "check"
+                        | "uncheck"
+                        | "scroll"
+                        | "send"
+                        | "submit"
+                        | "select"
+                )
             )
-        )
     }
-
+    /// Whether they asked for the page in front to be worked on or changed.
+    /// Without that, whatever would be done there waits for their yes.
+    pub(super) fn may_act(&self) -> bool {
+        self.does || self.asks_to_act()
+    }
     pub(super) fn validate(&self) -> Result<()> {
         require(
             safe(&self.words, MOST_WORDS)
@@ -395,7 +440,13 @@ impl Request {
                 && self.selected.len() <= MAX_CONTEXT_ITEMS
                 && self.workflows.len() <= 16
                 && self.before.len() <= MAX_CONTEXT_ITEMS
-                && self.before.iter().all(|line| safe(line, 1024)),
+                && self.before.iter().all(|line| safe(line, 1024))
+                && self.picked.as_ref().is_none_or(|p| {
+                    self.beside
+                        && safe(&p.selector, 2048)
+                        && p.words.chars().count() <= 600
+                        && (p.words.is_empty() || safe(&p.words, 2400))
+                }),
         )?;
         for (i, s) in self.selected.iter().enumerate() {
             require(
@@ -848,6 +899,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 words.push_str(&line);
             }
         }
+        let asked = state.request.typed.then_some(&state.request.words);
+        let typed = state.earlier.theirs.iter().chain(asked);
+        earlier
+            .theirs
+            .extend(typed.chain(&state.corrections).cloned());
+        let extra = earlier.theirs.len().saturating_sub(MOST_THEIRS);
+        earlier.theirs.drain(..extra);
         earlier.known.carries(state.chat.known.clone(), &words);
         if !safe(&words, MAX_EARLIER_WORDS) {
             return Ok(());
@@ -925,12 +983,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
 
     /// Goes on with what it asked before it began, or with a finished answer
     /// that they changed something about. That one changes where it stands.
-    pub async fn reply(&self, key: Key, words: String) -> Result<Run<H>> {
-        require(safe(&words, 2048) && !words.trim().is_empty())?;
-        self.wake(key, Some(words)).await
+    pub async fn reply(&self, key: Key, reply: Reply) -> Result<Run<H>> {
+        require(safe(&reply.words, 2048) && !reply.words.trim().is_empty())?;
+        self.wake(key, Some(reply)).await
     }
 
-    async fn wake(&self, key: Key, reply: Option<String>) -> Result<Run<H>> {
+    async fn wake(&self, key: Key, reply: Option<Reply>) -> Result<Run<H>> {
         let scope = key.scope();
         // Recovery can have paused the task after the last checkpoint. Take
         // the base before validation so concurrent changes still conflict.
@@ -974,7 +1032,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         if !run.state.plan.is_empty() {
             run.events.push(Event::Plan(run.state.plan.clone()));
         }
-        let waits = run.state.asks.as_ref().is_some_and(Asks::waits);
+        let waits = run.state.asks.clone().filter(Asks::waits);
+        // It may have asked something else since they looked.
+        if reply.as_ref().is_some_and(|reply| reply.to != waits) {
+            return Err(Error::Stale);
+        }
+        let waits = waits.is_some();
+        let reply = reply.map(|reply| reply.words);
         if let Some(words) = reply.as_ref().filter(|_| waits) {
             // Their answer to what it asked before it began.
             require(!task.state.closed() && !run.state.status.closed())?;
@@ -1018,13 +1082,14 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 }
 
-/// Whether what is kept here is a question that waits for the person.
-pub fn asks(kept: &[u8]) -> bool {
+/// What a run that is kept here waits for the person to say.
+pub fn asked(kept: &[u8]) -> Option<Asks> {
     #[derive(Deserialize)]
     struct Kept {
         asks: Option<Asks>,
     }
-    serde_json::from_slice::<Kept>(kept).is_ok_and(|k| k.asks.is_some_and(|a| a.waits()))
+    let kept = serde_json::from_slice::<Kept>(kept).ok()?;
+    kept.asks.filter(Asks::waits)
 }
 
 /// What the person asks of work under way.
@@ -1789,3 +1854,15 @@ impl State {
     }
 }
 mod guest;
+
+#[cfg(test)]
+#[test]
+fn only_whole_words_of_theirs_are_typed() {
+    let words = "Fill in Ada Lovelace, ada@example.com, born 1815. Ich heiße Jürgen";
+    for value in ["Ada Lovelace", "ada@example.com", "1815", "Jürgen"] {
+        assert!(stands_in(words, value), "{value}");
+    }
+    for value in ["Ada Byron", "ada lovelace", "181", "love", "", " "] {
+        assert!(!stands_in(words, value), "{value}");
+    }
+}

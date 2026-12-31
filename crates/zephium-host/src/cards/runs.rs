@@ -3,6 +3,7 @@ mod owner;
 pub(crate) use owner::Book;
 pub(super) use owner::{recover, AtWork};
 pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
+mod beside;
 mod browser;
 pub mod desk;
 mod guest;
@@ -48,8 +49,8 @@ pub use zephium_product::workspace::blocks;
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
-    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Said,
-    Selection, Source,
+    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Picked, Reply, Request, Result,
+    Said, Selection, Source,
 };
 pub use zephium_product::workspace::{
     spoken, taken, Basis, By, Chapter, Cost, Costs, Day, Drawn, Hand, Item, Known, Layout, Leg,
@@ -370,7 +371,7 @@ impl Runs {
     async fn continue_run(
         &self,
         key: Key,
-        reply: Option<String>,
+        reply: Option<Reply>,
     ) -> std::result::Result<Session, StartError> {
         self.allowed()?;
         self.check(key)?;
@@ -489,7 +490,7 @@ impl Runs {
     }
     async fn launch(
         &self,
-        input: std::result::Result<(Request, p::Revision), (Key, Option<String>)>,
+        input: std::result::Result<(Request, p::Revision), (Key, Option<Reply>)>,
         model: LeadModel,
         selected: HashMap<CardId, Page>,
     ) -> Result<Session> {

@@ -115,7 +115,7 @@ impl Shell {
         self.hear_run(run.as_ref(), cx);
         self.running = match (self.running.take(), run) {
             (_, None) => {
-                self.island.open = false;
+                self.capsule.open = false;
                 None
             }
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
@@ -165,7 +165,7 @@ impl Shell {
             .map(|c| (c.id, c.bounds.rect()))
             .collect();
         let held = self.answer_layer.read(cx).place();
-        self.island.result = view.as_ref().map(AnswerView::name);
+        self.capsule.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
             // It stands at the end of the way that leads to it.
             let at = self.answer_layer.read(cx).at_its_end(&v);
@@ -188,6 +188,7 @@ impl Shell {
         let empty = empty
             && self.place == crate::shell::Place::Canvas
             && !self.has_answers()
+            && self.session_layer.read(cx).is_empty()
             && self.answer_layer.read(cx).whole().is_none();
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
     }

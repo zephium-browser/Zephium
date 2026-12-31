@@ -110,6 +110,10 @@ pressed = "grey 18"
 on = "grey 48"
 # The ground of an empty check and of a field being typed in.
 paper = "black 0.28"
+# The ground of the field's lower part, on the window's material: it lies
+# under the line, whose shade runs out over it.
+field_foot = "black 0.4"
+field_fade = "black 0.12"
 # The floor of a groove: a switch, a slider, a choice.
 groove = "white 0.1"
 # The piece that slides in a groove.
@@ -249,6 +253,8 @@ hover = "grey 255"
 pressed = "grey 238"
 on = "grey 232"
 paper = "white 1"
+field_foot = "black 0.08"
+field_fade = "black 0.02"
 groove = "black 0.15"
 slab = "grey 255"
 slab_hover = "grey 255"
@@ -524,15 +530,20 @@ place = 760
 ask = 420
 # A person's picture where it is chosen.
 face = 64
-# The field's line, wide and high, how wide it is while there is little room
-# for what stands on it, and the piece that comes out beneath it: usually, and
-# where there is only one thing on it.
-field_open = 640
+# The one that does the work, where it listens beside a page or the canvas.
+capsule_face = 40
+voice = 300
+# The field's line, open and at rest, and how high it is, how wide it is while
+# there is little room for what stands on it, and the piece that comes out
+# beneath it: usually, and where there is only one thing on it. At rest only
+# as much of the piece is out as the two one can turn to need.
+field_open = 580
+field_rest = 440
 field_bar = 40
 field_narrow = 440
 # Closed, it is only shorter than this where nothing else can give way to it.
 field_least = 240
-field_piece = [560, 42]
+field_piece = [500, 42]
 field_alone = 200
 # The menu of what can be added to a search.
 field_sources = 372
@@ -566,7 +577,6 @@ launcher_day = [40, 52]
 # A key that is being given to something.
 launcher_key = 52
 # The dots that say how hard a model thinks.
-thinking = 38
 grid = 24
 # How far the pointer goes before it carries a card.
 drag = 3
@@ -644,6 +654,8 @@ peek = 500
 # shorter at the edge of the window, where nothing else can be meant.
 near = 70
 near_page = 260
+# How long the hand rests on something while they speak, until it is pointed at.
+points = 280
 near_edge = 45
 # Who moves along the line for so long is looking for something on it.
 near_along = 300

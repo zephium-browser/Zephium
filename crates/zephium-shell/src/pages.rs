@@ -436,6 +436,29 @@ impl Surfaces {
             link.stop_pointing(&main.borrow(), id)
         }
     }
+    /// What is under their pointer on this page.
+    pub fn under(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<zephium_host::contract::PagePointed>>> {
+        link.task_under(&self.main.as_ref()?.borrow(), id, None)
+    }
+    pub fn ring(&self, link: &Link, id: CardId, selector: String, n: u8, still: bool) {
+        if let Some(main) = &self.main {
+            link.task_ring(&main.borrow(), id, selector, n, still);
+        }
+    }
+    pub fn unring(&self, link: &Link, id: CardId) {
+        if let Some(main) = &self.main {
+            link.unring(&main.borrow(), id, None);
+        }
+    }
+    pub fn mark(&self, link: &Link, id: CardId, quotes: Vec<String>) {
+        if let Some(main) = &self.main {
+            link.task_mark(&main.borrow(), id, quotes);
+        }
+    }
     pub fn task_spot(
         &self,
         link: &Link,

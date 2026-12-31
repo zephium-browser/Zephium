@@ -465,10 +465,51 @@
       // Keep only the native-supplied identity, not a second copy of the CSS
       // text alongside the browser's parsed stylesheet in every document.
       slots.set(slot, { sheet, fingerprint, generation });
+      if (slot === "page-style") spareDarkPages(css);
       if (slot === "personal") { clearStyle("preview"); restorePicked(); enforceInline(slot); }
       if (slot === "preview") enforceInline(slot);
       return true;
     } catch (_) { return false; }
+  }
+
+  // A dark look must leave a page that is dark already as it is. What the page
+  // paints is only known once its styles are in, so it is asked more than once.
+  const mark = "data-zephium-dark";
+  function opaque(element) {
+    for (let at = element; at; at = at.parentElement) {
+      const parts = getComputedStyle(at).backgroundColor.match(/[\d.]+/g);
+      if (parts && parts.length >= 3 && (parts.length < 4 || Number(parts[3]) > 0.5)) return parts;
+    }
+    return null;
+  }
+  function alreadyDark() {
+    const root = document.documentElement;
+    const body = document.body;
+    if (!root || !body) return false;
+    // Ask with our own rules out of the way.
+    root.setAttribute(mark, "");
+    const paint = opaque(body) ?? opaque(document.elementFromPoint(innerWidth / 2, innerHeight / 2));
+    if (paint) return 0.2126 * paint[0] + 0.7152 * paint[1] + 0.0722 * paint[2] < 90;
+    const ink = getComputedStyle(body).color.match(/[\d.]+/g);
+    return !!ink && 0.2126 * ink[0] + 0.7152 * ink[1] + 0.0722 * ink[2] > 165;
+  }
+  let judging = false;
+  function judge() {
+    const root = document.documentElement;
+    if (!root) return;
+    if (!judging) root.removeAttribute(mark);
+    else if (alreadyDark()) root.setAttribute(mark, "");
+    else root.removeAttribute(mark);
+  }
+  function spareDarkPages(css) {
+    const wanted = css.includes(mark);
+    const first = wanted && !judging;
+    judging = wanted;
+    judge();
+    if (!first) return;
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", judge, { once: true });
+    if (document.readyState !== "complete") globalThis.addEventListener("load", judge, { once: true });
+    setTimeout(judge, 700);
   }
 
   function restoreInline(slot) {
@@ -527,6 +568,7 @@
   }
 
   function clearStyle(slot) {
+    if (slot === "page-style") spareDarkPages("");
     restoreInline(slot);
     const old = slots.get(slot);
     if (!old) return;

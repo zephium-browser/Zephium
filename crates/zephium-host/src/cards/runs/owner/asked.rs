@@ -730,6 +730,9 @@ impl Person {
         };
         let service = self.profile.product().runs(self.host.clone());
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.into(),
             typed: false,
             selected: before_it.into_iter().collect(),
@@ -795,7 +798,12 @@ impl Person {
                 asked = Some(ms);
                 story.push(format!("{ms} THEY SAY: {says}"));
                 drop(run);
-                run = service.reply(key, says.into()).await.unwrap();
+                let to = service.talk(key).await.unwrap().asks;
+                let says = says.into();
+                run = service
+                    .reply(key, w::Reply { words: says, to })
+                    .await
+                    .unwrap();
                 self.host.2.begins(key, words, run.control());
                 before.remove("9 asks");
                 continue;
@@ -816,7 +824,16 @@ impl Person {
                     "answer": stands(&row).iter().map(|(at, is)| format!("{at}: {is}")).collect::<Vec<_>>()}));
                 story.push(format!("{ms} THEY CHANGE: {change}"));
                 drop(run);
-                run = service.reply(key, change).await.unwrap();
+                run = service
+                    .reply(
+                        key,
+                        w::Reply {
+                            words: change,
+                            to: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
                 self.host.2.begins(key, words, run.control());
                 continue;
             }

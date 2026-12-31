@@ -6,7 +6,8 @@ pub(super) type Numbers = Vec<(CardId, Revision)>;
 pub(super) struct Snapshot {
     /// In the order they are numbered for whoever names them.
     pub cards: Numbers,
-    pointed: Option<CardId>,
+    /// In the order they were pointed at.
+    pointed: Vec<CardId>,
     found: Vec<(String, String)>,
     pub serial: u64,
     pub heard: String,
@@ -26,6 +27,15 @@ fn name(s: &str) -> String {
     value
 }
 
+/// The card that lies on top there.
+pub(super) fn under(s: &Shell, at: Point) -> Option<CardId> {
+    let on = |c: &&Arc<m::Card>| {
+        let r = c.bounds.rect();
+        at.x >= r.origin.x && at.y >= r.origin.y && at.x < r.end().x && at.y < r.end().y
+    };
+    s.cards().iter().rev().find(on).map(|c| c.id)
+}
+
 impl Snapshot {
     pub fn new(
         s: &Shell,
@@ -33,19 +43,9 @@ impl Snapshot {
         point: Option<Point>,
         found: Vec<(String, String)>,
     ) -> Self {
-        let pointed = point.and_then(|at| {
-            s.cards()
-                .iter()
-                .rev()
-                .find(|c| {
-                    let r = c.bounds.rect();
-                    at.x >= r.origin.x && at.y >= r.origin.y && at.x < r.end().x && at.y < r.end().y
-                })
-                .map(|c| c.id)
-        });
+        let pointed: Vec<_> = point.and_then(|at| under(s, at)).into_iter().collect();
         let mut cards = Vec::new();
-        for id in pointed
-            .into_iter()
+        for id in (pointed.iter().copied())
             .chain(selected.iter().map(|x| x.card))
             .chain(s.visible.iter().copied())
             .chain(s.cards().iter().map(|c| c.id))
@@ -75,7 +75,7 @@ impl Snapshot {
         // then restore spatial order without renumbering references.
         let mut order: Vec<_> = self.cards.iter().enumerate().collect();
         order.sort_by_key(|(_, (id, _))| {
-            if Some(*id) == s.front_card() || Some(*id) == self.pointed {
+            if Some(*id) == s.front_card() || self.pointed.contains(id) {
                 0
             } else if selected.iter().any(|x| x.card == *id) {
                 1
@@ -98,7 +98,7 @@ impl Snapshot {
                 name: name(&card.title),
                 site,
                 front: Some(*id) == s.front_card(),
-                pointed: Some(*id) == self.pointed,
+                pointed: self.pointed.iter().position(|p| p == id).map(|n| n + 1),
                 selected: selected.iter().any(|x| x.card == *id),
             })
         });
@@ -121,6 +121,11 @@ impl Snapshot {
                 waiting: r.permission.is_some() || r.needs_page.is_some(),
             })
             .collect();
+        let things = s.voice.live.iter().flat_map(|a| &a.points.things);
+        let things = things.enumerate().map(|(n, thing)| voice::Pointed {
+            reference: format!("#{}", n + 1),
+            kind: points::kind(thing.kind),
+        });
         voice::describe(
             name(&s.workspace_name()),
             jiff::Zoned::now().datetime().to_string(),
@@ -134,14 +139,31 @@ impl Snapshot {
                     site: name(site),
                 }),
             agents,
+            things.collect(),
             s.flow.stop.is_some() || !s.outside.is_empty() || !s.asking.is_empty(),
         )
+    }
+
+    /// Whether they point at another card than before.
+    pub fn points(&mut self, card: CardId) -> bool {
+        let new = self.pointed.last() != Some(&card);
+        let known = self.cards.iter().any(|(id, _)| *id == card);
+        if !new || !known || self.pointed.len() == 4 {
+            return false;
+        }
+        self.pointed.retain(|id| *id != card);
+        self.pointed.push(card);
+        true
+    }
+
+    pub fn is_pointed(&self, card: CardId) -> bool {
+        self.pointed.contains(&card)
     }
 
     pub fn get(&self, s: &Shell, reference: &str, selected: &[Selection]) -> Option<CardId> {
         let reference = reference.trim();
         let id = match reference {
-            "this" => self.pointed.or(match selected {
+            "this" => self.pointed.last().copied().or(match selected {
                 [x] => Some(x.card),
                 _ => None,
             })?,

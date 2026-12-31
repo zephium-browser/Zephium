@@ -110,6 +110,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Set(_)
         | Ask::ResetSiteZoom(_)
         | Ask::Site(_)
+        | Ask::Look(_)
         | Ask::Extension(_)
         | Ask::Download(_)
         | Ask::CheckUpdates => true,
@@ -135,6 +136,13 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Run(RunAsk::Keep(said)) => said.scope.profile == c.scope.profile,
         Ask::Run(RunAsk::Answer(card, url, _)) => {
             c.bindings.pages.contains(card) && page_reader::public_target(url)
+        }
+        // What a run asked them can be answered from wherever they are.
+        Ask::Run(RunAsk::Reply(k, reply))
+            if (frame.attention.asked.get(&k.run))
+                .is_some_and(|(key, asks)| key == k && reply.to.as_ref() == Some(asks)) =>
+        {
+            true
         }
         Ask::Run(cmd) => cmd.key().is_none_or(|k| {
             k.scope() == c.scope

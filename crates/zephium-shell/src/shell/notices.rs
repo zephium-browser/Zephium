@@ -150,7 +150,7 @@ impl Shell {
             && (self.working.chosen.is_some() || self.working.new.is_some())
         {
             // What is said to an agent stands there, and stays to be read.
-            space::s16() + self.island.settled() + space::s8()
+            space::s16() + zephium_ui::parts::island::Island::foot() + space::s8()
         } else {
             space::s16()
         };

@@ -544,27 +544,26 @@ impl Shell {
                 ));
             }
         }
-        let levels = state.models.iter().find(|m| m.id == selected);
-        if let Some(levels) = levels.map(|m| &m.levels).filter(|l| !l.is_empty()) {
-            let mut modes = vec![("Automatic", "auto")];
-            modes.extend(levels.iter().map(|l| {
-                let id = zephium_host::settings::account::level(*l);
-                (crate::shell::field::models::level(id).0, id)
-            }));
+        let of = state.models.iter().find(|m| m.id == selected);
+        let steps = match of {
+            None if !selected.is_empty() => vec![],
+            of => crate::shell::field::models::steps(of.map(|m| &m.levels[..])),
+        };
+        if steps.len() > 1 {
             let choice = self.word(P::Thinking, "auto");
+            let modes = steps.iter().map(|id| {
+                let name = crate::shell::field::models::level(id).0;
+                (self.tr(name).into(), V::Text((*id).into()))
+            });
             rows.push((
-                "effort reasoning thinking think harder".into(),
+                "how thorough effort reasoning thinking think harder quick".into(),
                 self.choice(
                     P::Thinking,
-                    "Thinking",
-                    "Higher can be slower and use more credits.".into(),
-                    modes
-                        .iter()
-                        .map(|(label, id)| (self.tr(label).into(), V::Text((*id).into())))
-                        .collect(),
-                    modes
-                        .iter()
-                        .position(|(_, id)| *id == choice)
+                    "How thorough",
+                    "The longer it thinks, the more credits it uses.".into(),
+                    modes.collect(),
+                    (steps.iter().position(|id| *id == choice))
+                        .or_else(|| steps.iter().position(|id| *id == "auto"))
                         .unwrap_or_default(),
                     cx,
                 ),
@@ -986,6 +985,19 @@ impl Shell {
             rows.push(row(
                 "outside local agents connection access command line",
                 line,
+            ));
+        }
+        if self.work.coders.iter().flatten().next().is_some() {
+            rows.push((
+                "coding agents canvas workspace pages cards tools".into(),
+                self.switch(
+                    P::SessionTools,
+                    "Show coding agents the workspace they work in",
+                    self.is_on(P::SessionTools, true),
+                    "They can read its pages, search, and put cards on it. A page you are \
+                     signed in to still needs your yes.",
+                    cx,
+                ),
             ));
         }
         // Each program of the person keeps what they set up for it to itself.

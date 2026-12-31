@@ -339,6 +339,9 @@ pub fn budget(to: i64) -> w::Hand {
 async fn compare(runs: Runs) -> Result<()> {
     let script = Arc::new(Script(AtomicUsize::new(0), Replay::Complete));
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD.".into(),
         typed: false,
         selected: vec![],

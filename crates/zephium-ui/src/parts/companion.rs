@@ -14,7 +14,7 @@ use gpui::{
 
 use super::answer::Scale;
 use super::found::{Pane, Still, Taken};
-use super::{Button, Handler, Held, Pointer, Touch, Typed as _};
+use super::{Button, Handler, Held, Lead, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Edge, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth};
@@ -596,18 +596,86 @@ impl RenderOnce for Marks {
     }
 }
 
-/// Words somebody could say and has not said.
+/// How something stands, in a sentence that leads there: what it is about in
+/// ink, and the rest of it quieter.
 #[derive(IntoElement)]
-pub struct Unsaid {
+pub struct Says {
     id: ElementId,
+    of: SharedString,
+    is: SharedString,
+    press: Option<Handler>,
+}
+
+impl Says {
+    pub fn new(
+        id: impl Into<ElementId>,
+        of: impl Into<SharedString>,
+        is: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            of: of.into(),
+            is: is.into(),
+            press: None,
+        }
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for Says {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
+        let words = format!("{} {}", self.of, self.is);
+        let rest = match self.press.is_some() {
+            true => warm.tone(look.ink.tertiary, look.ink.secondary, look.ink.primary),
+            false => look.ink.tertiary,
+        };
+        // The inks are one colour at several strengths, and a colour laid over
+        // another keeps the strength of what lies below.
+        let quiet = gpui::HighlightStyle {
+            fade_out: Some(1. - rest.a / look.ink.primary.a),
+            ..Default::default()
+        };
+        let styled = gpui::StyledText::new(words.clone())
+            .with_highlights([(self.of.len()..words.len(), quiet)]);
+        let el = div()
+            .id(self.id)
+            .aria_label(words)
+            .relative()
+            .step(text::heading())
+            .text_color(look.ink.primary)
+            .child(styled)
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(radius::row(), &look))
+            });
+        match self.press {
+            Some(press) => touch
+                .wire(el.role(Role::Button).cursor_pointer(), Some(press))
+                .into_any_element(),
+            None => el.into_any_element(),
+        }
+    }
+}
+
+/// Something it could do, or words somebody could say and has not said.
+#[derive(IntoElement)]
+pub struct Offer {
+    id: ElementId,
+    lead: Lead,
     words: SharedString,
     press: Option<Handler>,
 }
 
-impl Unsaid {
-    pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
+impl Offer {
+    pub fn new(id: impl Into<ElementId>, lead: Lead, words: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            lead,
             words: words.into(),
             press: None,
         }
@@ -618,17 +686,13 @@ impl Unsaid {
     }
 }
 
-impl RenderOnce for Unsaid {
+impl RenderOnce for Offer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let warm = touch.warm(window, cx);
-        let away = touch.pointer(cx) == Pointer::Away;
         let corner = radius::row();
-        let ink = match away {
-            true => look.ink.tertiary,
-            false => look.ink.secondary,
-        };
+        let sign = warm.tone(look.ink.tertiary, look.ink.secondary, look.ink.primary);
         let el = div()
             .id(self.id)
             .role(Role::Button)
@@ -636,11 +700,12 @@ impl RenderOnce for Unsaid {
             .relative()
             .flex()
             .items_center()
-            .gap(space::s8())
-            .min_h(size::control_m())
-            // Its words stand under the others, and its ground reaches past.
+            .gap(space::s12())
+            .min_h(size::menu_tall())
+            // Its sign stands under the words above, and its ground reaches past.
             .mx(-space::s8())
             .px(space::s8())
+            .py(space::s6())
             .rounded(corner)
             .cursor_pointer()
             .bg(warm.tone(
@@ -648,15 +713,16 @@ impl RenderOnce for Unsaid {
                 look.fill.quiet,
                 look.fill.quiet_pressed,
             ))
+            .child(self.lead.draw(sign, &look))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .step(text::reading())
+                    .lines(2)
+                    .step(text::body())
                     .text_color(warm.tone(look.ink.secondary, look.ink.primary, look.ink.primary))
                     .child(self.words),
             )
-            .child(Glyph::new(Sign::Next).size(size::icon_s()).color(ink))
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(corner, &look))
             });

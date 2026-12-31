@@ -57,11 +57,6 @@ fn pointing(words: &str) -> Option<Vec<String>> {
     (points && said.len() <= 4).then_some(said)
 }
 
-/// Whether these words say nothing that the name of the work does not.
-pub(super) fn only_points(words: &str) -> bool {
-    pointing(words).is_some()
-}
-
 /// A name for the work. Words that only point at what was given say nothing
 /// alone, so it is called by that: by `about` first, then by a page.
 pub(super) fn title(
@@ -89,22 +84,6 @@ pub(super) fn title(
         _ => first.to_owned(),
     };
     (title, true)
-}
-
-/// What was said beyond the sentence the work is called by.
-pub(super) fn beyond<'a>(words: &'a str, title: &str) -> &'a str {
-    let (words, title) = (words.trim(), title.trim());
-    let same = |(a, b): (char, char)| a.to_lowercase().eq(b.to_lowercase());
-    let known = words.chars().zip(title.chars()).take_while(|p| same(*p));
-    if title.is_empty() || known.count() < title.chars().count() {
-        return words;
-    }
-    let rest = words.char_indices().nth(title.chars().count());
-    let rest = rest.map_or("", |(at, _)| &words[at..]);
-    if rest.starts_with(char::is_alphanumeric) {
-        return words;
-    }
-    rest.trim_start_matches(|c: char| c.is_whitespace() || ".,:;!?".contains(c))
 }
 
 /// A page about something that is wrong or wanted.
@@ -203,7 +182,7 @@ impl Shell {
     }
 
     /// Where these lie, if they lie here.
-    fn around(&self, given: &[Given]) -> Option<Rect> {
+    pub(super) fn around(&self, given: &[Given]) -> Option<Rect> {
         let mut all: Option<Rect> = None;
         for g in given {
             let Given::Card { card, .. } = g else {
@@ -215,6 +194,24 @@ impl Shell {
             all = Some(all.map_or(at, |all| around(all, at)));
         }
         all
+    }
+
+    /// The subject of the first thing it was given, as the store has it too.
+    pub(super) fn row_given(&self, given: &[Given]) -> Option<crate::model::GroupId> {
+        let cards = given.iter().filter_map(|g| match g {
+            Given::Card { card, .. } | Given::Spot { page: card, .. } => self.card(*card),
+            Given::File(_) => None,
+        });
+        cards.map(|card| card.group).next()
+    }
+
+    /// The row of the last piece of work in the same folder.
+    pub(super) fn row_in(&self, folder: &std::path::Path) -> Option<crate::model::GroupId> {
+        let live = self.working.live.values();
+        let here = live.filter(|l| l.home.as_deref() == Some(folder));
+        let here =
+            here.filter_map(|l| Some((l.key.run.bytes(), self.run_cards().get(&l.key.card)?)));
+        here.max_by_key(|(run, _)| *run).map(|(_, card)| card.group)
     }
 
     /// What it was given and the work are seen as one from the beginning.
@@ -235,15 +232,24 @@ impl Shell {
         far: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(at) = self.session_layer.read(cx).bounds(card) {
+            self.view_to(at, with, far, cx);
+        }
+    }
+
+    pub(super) fn view_to(
+        &mut self,
+        at: Rect,
+        with: Option<Rect>,
+        far: bool,
+        cx: &mut Context<Self>,
+    ) {
         /// Smaller than this it is only told of, and so in a few words.
         const READ: f32 = 0.68;
         /// From this far off those words have a size of their own.
         const TOLD: f32 = 0.58;
         /// Smaller than this nothing else is known again.
         const KNOWN: f32 = 0.4;
-        let Some(at) = self.session_layer.read(cx).bounds(card) else {
-            return;
-        };
         let both = with.map_or(at, |with| around(at, with));
         let area = self.area();
         let free = area.free;
@@ -266,7 +272,7 @@ impl Shell {
         };
         if most == 0. {
             if camera.zoom() < READ || !seen(at) {
-                self.show_session(card, cx);
+                self.read_at(at, cx);
             }
             return;
         }
@@ -313,16 +319,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_the_name_says_is_not_said_again() {
-        let words = "Make an opening. The sun sinks.";
-        assert_eq!(beyond(words, "Make an opening"), "The sun sinks.");
-        assert_eq!(beyond("make an opening", "Make an opening"), "");
-        assert_eq!(beyond(words, "Make an open"), words);
-        assert_eq!(beyond(words, "Make an…"), words);
-        assert_eq!(beyond("Slower", "Make an opening"), "Slower");
-    }
 
     fn card(n: u128, title: &str, page: bool) -> Given {
         Given::Card {

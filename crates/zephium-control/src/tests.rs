@@ -166,6 +166,21 @@ fn what_does_not_fit_is_refused_with_the_next_step() {
         ),
         (Name::Task, json!({"title":"A","time":"09:30"}), "add due"),
         (Name::Look, json!({"at":"inbox"}), "unknown variant"),
+        (
+            Name::Put,
+            json!({"text":"New","id":"7k2q","pages":["9fbm"]}),
+            "id rewrites a note",
+        ),
+        (
+            Name::Arrange,
+            json!({"do":"place","ids":["7k2q"]}),
+            "beside is empty",
+        ),
+        (
+            Name::Arrange,
+            json!({"do":"place","ids":["7k2q"],"beside":"9fbm","width":9}),
+            "240 to 1600",
+        ),
         (Name::Use, json!({"id":"7k2q","press":-1}), "invalid value"),
     ] {
         let said = words(name, params);

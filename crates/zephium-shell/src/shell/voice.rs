@@ -2,7 +2,7 @@
 //! level and words but cannot queue up frames or submit a request itself.
 use super::*;
 
-use island::Voice;
+use capsule::Voice;
 use std::{sync::Arc, time::Instant};
 use zephium_host::cards::runs as core;
 use zephium_host::voice::{Control, Conversation, Fault, Stop};
@@ -26,6 +26,8 @@ pub(super) struct VoiceState {
     pub(super) wave: Option<Entity<conversation::heard::Wave>>,
     /// It is said into something else than the chat, though that is open.
     pub(super) away: bool,
+    /// What the words now said to the agent point at.
+    pub(super) meant: live::points::Meant,
     keys: Option<Subscription>,
     /// What was put into the talk.
     #[cfg(test)]
@@ -81,7 +83,7 @@ impl Shell {
         self.voice.held = key.map(|k| (k, at));
         self.toggle_voice(w, cx);
         #[cfg(windows)]
-        if matches!(self.island.voice, Some(Voice::Listening(_))) {
+        if matches!(self.capsule.voice, Some(Voice::Listening(_))) {
             self.watch_release(at, cx);
         } else {
             self.release_voice_key();
@@ -141,13 +143,13 @@ impl Shell {
     }
 
     pub(super) fn toggle_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.island.voice, Some(Voice::Listening(_))) {
+        if matches!(self.capsule.voice, Some(Voice::Listening(_))) {
             return self.finish_voice(cx);
         }
         self.listen_voice(false, w, cx)
     }
     pub(super) fn finish_voice(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.island.voice, Some(Voice::Listening(_)))
+        if matches!(self.capsule.voice, Some(Voice::Listening(_)))
             && let Some(job) = &self.voice.job
         {
             #[cfg(all(windows, debug_assertions, feature = "check-app"))]
@@ -162,7 +164,7 @@ impl Shell {
     }
     pub(super) fn stop_live(&mut self, cx: &mut Context<Self>) {
         if matches!(
-            self.island.voice,
+            self.capsule.voice,
             Some(Voice::Live(..) | Voice::Disconnected(..))
         ) {
             self.cancel_voice(cx)
@@ -173,13 +175,14 @@ impl Shell {
         self.clear_voice_input();
         // Closing it loses nothing of what was said.
         self.keep_said(false, cx);
+        self.let_go_points(cx);
         self.voice.live = None;
         self.voice.job = None;
         self.voice.keys = None;
         self.voice.reply = None;
         self.voice.wave = None;
         self.voice.away = false;
-        if self.island.voice.is_some() {
+        if self.capsule.voice.is_some() {
             self.show_voice(None, cx)
         }
     }
@@ -192,7 +195,7 @@ impl Shell {
                     return;
                 }
                 let escape = e.keystroke.key == "escape";
-                if escape || matches!(s.island.voice, Some(Voice::Says(..))) {
+                if escape || matches!(s.capsule.voice, Some(Voice::Says(..))) {
                     s.cancel_voice(cx);
                     if escape {
                         cx.stop_propagation()
@@ -226,7 +229,7 @@ impl Shell {
     }
 
     pub(super) fn listen_voice(&mut self, online: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.starting() || matches!(self.island.voice, Some(Voice::Finishing)) {
+        if self.starting() || matches!(self.capsule.voice, Some(Voice::Finishing)) {
             return;
         }
         self.cancel_voice(cx);
@@ -392,6 +395,7 @@ impl Shell {
             return;
         };
         self.speak_words(id, words, cx);
+        self.mark_said(view);
     }
 
     /// Says it aloud where that is waited for.
@@ -516,7 +520,7 @@ mod tests {
             w.dispatch_keystroke(down, cx);
         })?;
         b.update(|s, _, _| {
-            assert!(matches!(s.island.voice, Some(Voice::Listening(_))));
+            assert!(matches!(s.capsule.voice, Some(Voice::Listening(_))));
             let (_, time) = s.voice.held.as_mut().expect("held shortcut");
             *time -= zephium_host::voice::HOLD;
         })
@@ -543,7 +547,7 @@ mod tests {
 
     fn check_once(b: &mut bench::Bench) -> anyhow::Result<()> {
         assert!(b.read(|s| s.voice.held.is_none()));
-        b.settle(|s| s.running.is_none(), |s| s.island.voice.is_none())?;
+        b.settle(|s| s.running.is_none(), |s| s.capsule.voice.is_none())?;
         assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
         Ok(())
     }
@@ -563,7 +567,7 @@ mod tests {
             let question = "Was bedeutet das?";
             hold(b, Script(question, "de-DE"))?;
             release(b, true)?;
-            b.settle(|s| s.open_page_id() == page, |s| s.island.voice.is_none())?;
+            b.settle(|s| s.open_page_id() == page, |s| s.capsule.voice.is_none())?;
             b.update(|s, w, cx| {
                 let input = &s.front.talk.as_ref().unwrap().input;
                 assert!(s.talking_here());
@@ -587,7 +591,7 @@ mod tests {
                 hold(b, Script("lighter than that?", "en-US"))?;
                 assert!(b.read(|s| s.voice_here()));
                 release(b, true)?;
-                b.settle(|_| true, |s| s.island.voice.is_none())?;
+                b.settle(|_| true, |s| s.capsule.voice.is_none())?;
                 b.update(|s, _, cx| {
                     let asked = !s.connected.agent.words.is_empty();
                     match draft {
@@ -617,7 +621,7 @@ mod tests {
                 s.page_key_up(at, at + hold - tick, cx);
                 s.page_key_up(at, at + hold, cx);
                 assert!(s.voice.held.is_none());
-                assert!(matches!(s.island.voice, Some(Voice::Listening(_))));
+                assert!(matches!(s.capsule.voice, Some(Voice::Listening(_))));
                 s.finish_voice(cx);
             })?;
             check_once(b)
@@ -633,7 +637,7 @@ mod tests {
                 let control = s.voice.job.as_ref().unwrap().control.clone();
                 s.page_key_up(at, at + windows::LIMIT, cx);
                 assert!(control.wait(Duration::ZERO) == Some(Stop::Interrupt));
-                assert!(s.voice.held.is_none() && s.island.voice.is_none());
+                assert!(s.voice.held.is_none() && s.capsule.voice.is_none());
             })?;
             b.cx.run_until_parked();
             assert!(b.update(|s, _, cx| s.field.text(cx).is_empty())?);
@@ -647,7 +651,7 @@ mod tests {
             b.update(|s, _, cx| {
                 let at = s.voice.held.as_ref().unwrap().1;
                 s.page_key_up(at, at + zephium_host::voice::HOLD, cx);
-                assert!(matches!(s.island.voice, Some(Voice::Finishing)));
+                assert!(matches!(s.capsule.voice, Some(Voice::Finishing)));
             })?;
             check_once(b)
         })
@@ -689,7 +693,7 @@ mod tests {
             b.cx.run_until_parked();
             assert!(control.wait(Duration::ZERO) == Some(Stop::Interrupt));
             assert!(b.read(|s| s.voice.held.is_none()
-                && s.island.voice.is_none()
+                && s.capsule.voice.is_none()
                 && s.running.is_none()));
             assert!(b.update(|s, _, cx| s.field.text(cx).is_empty())?);
             Ok(())
@@ -714,7 +718,7 @@ mod tests {
                 s.focus_canvas(w, cx);
                 s.finish_voice(cx);
             })?;
-            b.settle(|s| s.running.is_none(), |s| s.island.voice.is_none())?;
+            b.settle(|s| s.running.is_none(), |s| s.capsule.voice.is_none())?;
             assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
             b.update(|s, w, cx| s.field.focus(w, cx))?;
             let escape = Keystroke::parse("escape")?;
@@ -724,10 +728,10 @@ mod tests {
                 w.dispatch_keystroke(down, cx);
                 w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: up }), cx);
             })?;
-            assert!(b.read(|s| matches!(s.island.voice, Some(Voice::Listening(_)))));
+            assert!(b.read(|s| matches!(s.capsule.voice, Some(Voice::Listening(_)))));
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(escape, cx))?;
             b.cx.run_until_parked();
-            assert!(b.read(|s| s.island.voice.is_none() && s.running.is_none()));
+            assert!(b.read(|s| s.capsule.voice.is_none() && s.running.is_none()));
             assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
             Ok(())
         })

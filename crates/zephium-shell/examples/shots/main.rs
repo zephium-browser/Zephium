@@ -1787,7 +1787,7 @@ fn render(
             };
             act(&mut cx, &|s, w, cx| {
                 use answer::{Now, Remedy};
-                use zephium_shell::island::Voice;
+                use zephium_shell::capsule::Voice;
                 let works = Now::Working("Reading 3 pages about espresso machines".into());
                 let now = match ISLANDS[kind as usize] {
                     "works" | "opened" | "asks" => Some(works),

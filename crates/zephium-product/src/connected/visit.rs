@@ -636,7 +636,7 @@ impl Worker<'_> {
         if self.records.sessions.len() >= 256 {
             self.forget_oldest_visit(scope);
         }
-        let session = self.open_session(scope, title, vec![], provider(&label), None)?;
+        let session = self.open_session(scope, title, vec![], provider(&label), None, None)?;
         self.settle_down(&session, &[])?;
         Ok(session)
     }
@@ -735,8 +735,7 @@ impl Worker<'_> {
                 }
         })
     }
-    /// What it opens and leaves lies in rows at the right of its words, or
-    /// past what it did, where the person started it here.
+    /// What it opens and leaves lies in rows at its right.
     pub(super) fn lay_out(
         &mut self,
         visit: &outside::Session,
@@ -747,11 +746,6 @@ impl Worker<'_> {
         /// Two rows of two are read from nearer than one of four.
         const ROW: i32 = 2;
         let scope = visit.scope;
-        let guest = self
-            .records
-            .sessions
-            .get(&visit.run)
-            .is_some_and(outside::SessionRecord::visiting);
         let snapshot = self.snapshot(scope)?;
         let canvas = snapshot.canvas.as_ref().ok_or(Error::Missing)?;
         let of = |id| {
@@ -762,11 +756,7 @@ impl Worker<'_> {
                 .ok_or(Error::Missing)
         };
         let (session, item) = (of(visit.card)?, of(card)?);
-        let from = session.bounds.x
-            + match guest {
-                true => WORDS,
-                false => i32::from(WORK.0) + APART,
-            };
+        let from = session.bounds.x + i32::from(session.bounds.width.max(WORK.0)) + APART;
         let (width, height) = match item.kind {
             CardKind::Page(_) => PAGE,
             _ => (item.bounds.width, item.bounds.height),
@@ -803,9 +793,8 @@ impl Worker<'_> {
     }
 }
 
-/// How large a piece of work is on the canvas, and where in it its words end.
-const WORK: (u16, u16) = (800, 460);
-pub(super) const WORDS: i32 = 408;
+/// How large a piece of work is on the canvas.
+const WORK: (u16, u16) = (640, 760);
 const APART: i32 = 96;
 
 pub(super) fn overlap(a: &Bounds, b: &Bounds) -> bool {

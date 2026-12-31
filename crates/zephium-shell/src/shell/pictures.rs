@@ -21,6 +21,7 @@ mod blank;
 pub(super) mod blocks;
 mod chat;
 mod coders;
+mod companion;
 mod devices;
 mod documents;
 mod evening;
@@ -46,6 +47,9 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("life", life::screens),
+    ("companion", companion::scenes),
+    ("companion-field", companion::field),
+    ("companion-voice", companion::voice),
     ("returns", life::returns),
     ("far", life::far),
     ("home-life", life::home),

@@ -1277,7 +1277,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
@@ -3619,7 +3619,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
         b.update(|s, _, cx| s.face_answer(cx))?;
@@ -4188,8 +4188,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                inside.map(|r| r.key).collect::<Vec<_>>()
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
+                });
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
@@ -4415,6 +4420,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {

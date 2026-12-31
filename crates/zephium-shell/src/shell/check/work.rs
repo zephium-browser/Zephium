@@ -109,12 +109,12 @@ impl<H: Capture> Check<'_, H> {
             .await?;
         self.picture("23-island-working", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = true;
+            s.capsule.open = true;
             cx.notify();
         })?;
         self.picture("23-island-run", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = false;
+            s.capsule.open = false;
             if let Some(run) = s.running.as_mut() {
                 run.view.now = was;
             }

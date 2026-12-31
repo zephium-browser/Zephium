@@ -1,11 +1,14 @@
-//! Names a file of the project while the words are typed: `@` and a part of
-//! its name.
+//! What can be put into the words by a part of its name: a file of the project
+//! after `@`, and what the agent itself offers after a `/` in front.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize};
-use zephium_ui::tokens::{size, space};
+use zephium_host::cards::outside::protocol as agent;
+use zephium_ui::maker::Maker;
+use zephium_ui::parts::ListRow;
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{size, space, ActiveLook as _};
 
 use super::*;
 
@@ -96,9 +99,62 @@ fn fitting<'a>(all: &'a [String], typed: &str) -> Vec<&'a String> {
     found.into_iter().map(|(.., path)| path).collect()
 }
 
+/// Something that fits what is typed.
+#[derive(Clone)]
+struct Fits {
+    sign: Sign,
+    name: SharedString,
+    about: SharedString,
+    /// What takes the place of what was typed.
+    puts: String,
+}
+
+impl Fits {
+    fn file(path: &str) -> Self {
+        let (within, name) = path.rsplit_once('/').unwrap_or(("", path));
+        Self {
+            sign: Sign::File,
+            name: name.to_owned().into(),
+            about: within.to_owned().into(),
+            puts: path.to_owned(),
+        }
+    }
+    fn offered(offer: &agent::Offer, maker: Maker) -> Self {
+        let before = match maker {
+            Maker::OpenAi => '$',
+            _ => '/',
+        };
+        Self {
+            sign: Sign::Code,
+            name: offer.name.clone().into(),
+            about: offer.about.clone().into(),
+            puts: format!("{before}{}", offer.name),
+        }
+    }
+}
+
+/// What it offers that fits, what begins so first.
+fn offered<'a>(all: &'a [agent::Offer], typed: &str) -> Vec<&'a agent::Offer> {
+    let typed = typed.to_lowercase();
+    let mut found: Vec<_> = all
+        .iter()
+        .filter_map(|offer| {
+            let name = offer.name.to_lowercase();
+            let at = name.find(&typed)?;
+            Some((at > 0, offer))
+        })
+        .collect();
+    found.sort_by_key(|(within, _)| *within);
+    found.truncate(OFFERED);
+    found.into_iter().map(|(_, offer)| offer).collect()
+}
+
 /// Where the name that is being typed begins, and what there is of it.
 fn begun(words: &str, cursor: usize) -> Option<(usize, &str)> {
     let before = words.get(..cursor)?;
+    if let Some(typed) = before.strip_prefix('/') {
+        return (!typed.contains(char::is_whitespace) && typed.len() < 128).then_some((0, typed));
+    }
     let from = before.rfind('@')?;
     let typed = &before[from + 1..];
     let alone = before[..from]
@@ -117,8 +173,24 @@ impl Shell {
         }
     }
 
-    /// The files that fit what is typed, while a name is being typed.
-    fn offered_files(&self, cx: &gpui::App) -> Vec<String> {
+    /// Who is spoken to, and what they said they can be told. Before the first
+    /// word that is known from another one of the same maker.
+    fn session_offers(&self, cx: &gpui::App) -> Option<(Maker, Vec<agent::Offer>)> {
+        let layer = self.session_layer.read(cx);
+        let own = self.working.chosen.filter(|_| self.working.new.is_none());
+        let own = own.and_then(|card| layer.work(card));
+        let maker = match (&self.working.new, own) {
+            (Some(new), _) => super::known(&new.provider).0,
+            (None, own) => own?.maker,
+        };
+        let others = layer.works.iter().filter(|w| w.maker == maker);
+        let mut all = own.into_iter().chain(others);
+        let offers = all.find(|w| !w.facts.offers.is_empty())?;
+        Some((maker, offers.facts.offers.clone()))
+    }
+
+    /// What fits what is typed, while a name is being typed.
+    fn fits_typed(&self, cx: &gpui::App) -> Vec<Fits> {
         let Some(field) = &self.working.field else {
             return vec![];
         };
@@ -130,15 +202,23 @@ impl Shell {
         if self.working.names.shut.as_deref() == Some(typed) {
             return vec![];
         }
-        let fit = fitting(&self.working.names.all, typed);
-        fit.into_iter().cloned().collect()
+        if words.starts_with('/') {
+            let Some((maker, all)) = self.session_offers(cx) else {
+                return vec![];
+            };
+            let fit = offered(&all, typed).into_iter();
+            return fit.map(|o| Fits::offered(o, maker)).collect();
+        }
+        let fit = fitting(&self.working.names.all, typed).into_iter();
+        fit.map(|path| Fits::file(path)).collect()
     }
 
     /// Reads the names once somebody begins to type one.
     pub(super) fn look_for_names(&mut self, cx: &mut Context<Self>) {
         let typing = self.working.field.as_ref().is_some_and(|f| {
             let input = f.input.read(cx);
-            begun(&input.value(), input.cursor()).is_some()
+            let words = input.value();
+            begun(&words, input.cursor()).is_some() && !words.starts_with('/')
         });
         self.working.names.at = 0;
         let Some(folder) = self.session_folder().filter(|_| typing) else {
@@ -173,7 +253,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let offered = self.offered_files(cx);
+        let offered = self.fits_typed(cx);
         if offered.is_empty() {
             return false;
         }
@@ -183,7 +263,7 @@ impl Shell {
             "up" => names.at = (names.at + offered.len() - 1) % offered.len(),
             "enter" | "tab" => {
                 let at = names.at.min(offered.len() - 1);
-                self.put_name(&offered[at], window, cx);
+                self.put_name(&offered[at].puts, window, cx);
             }
             "escape" => {
                 let field = self.working.field.as_ref();
@@ -199,7 +279,7 @@ impl Shell {
         true
     }
 
-    fn put_name(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn put_name(&mut self, puts: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = &self.working.field else {
             return;
         };
@@ -211,31 +291,34 @@ impl Shell {
             return;
         };
         let rest = words[cursor..].trim_start();
-        self.set_field(format!("{}{path} {rest}", &words[..from]), window, cx);
+        let before = format!("{}{puts} ", &words[..from]);
+        self.set_field_at(format!("{before}{rest}"), before.len(), window, cx);
     }
 
     pub(super) fn names_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let offered = self.offered_files(cx);
+        let offered = self.fits_typed(cx);
         if offered.is_empty() {
             return None;
         }
+        let look = cx.look();
         let at = self.working.names.at.min(offered.len() - 1);
-        let rows = offered.into_iter().enumerate().map(|(i, path)| {
-            let name = SharedString::from(path.clone());
-            Button::new(("session-name", i), name)
-                .sign(zephium_ui::sign::Sign::File)
-                .size(ButtonSize::Small)
-                .kind(ButtonKind::Bare)
-                .on(i == at)
-                .on_press(self.on_shell(cx, move |s, w, cx| s.put_name(&path, w, cx)))
+        let rows = offered.into_iter().enumerate().map(|(i, fits)| {
+            let sign = Glyph::new(fits.sign).size(size::icon_m());
+            let row = ListRow::new(("session-name", i), fits.name)
+                .lead(sign.color(look.ink.secondary))
+                .slim(true)
+                .chosen(i == at)
+                .on_press(self.on_shell(cx, move |s, w, cx| s.put_name(&fits.puts, w, cx)));
+            match fits.about.is_empty() {
+                true => row,
+                false => row.detail(fits.about),
+            }
         });
         Some(
             div()
                 .flex()
                 .flex_col()
-                .items_start()
-                .gap(space::s2())
-                .pl(size::control_m() + space::s2())
+                .pb(space::s4())
                 .children(rows)
                 .into_any_element(),
         )
@@ -252,8 +335,23 @@ mod tests {
         assert_eq!(begun("@", 1), Some((0, "")));
         assert_eq!(begun("ada@example", 11), None);
         assert_eq!(begun("@list and", 9), None);
+        assert_eq!(begun("/rev", 4), Some((0, "rev")));
+        assert_eq!(begun("/review it", 10), None);
+        assert_eq!(begun("in /src", 7), None);
         // Not within a letter.
         assert_eq!(begun("@ü", 2), None);
+    }
+
+    #[test]
+    fn what_begins_so_is_offered_first() {
+        let offer = |name: &str| agent::Offer {
+            name: name.into(),
+            about: String::new(),
+            skill: false,
+        };
+        let all = [offer("pr-review"), offer("Review"), offer("init")];
+        let fit: Vec<_> = offered(&all, "re").iter().map(|o| o.name.clone()).collect();
+        assert_eq!(fit, ["Review", "pr-review"]);
     }
 
     #[test]

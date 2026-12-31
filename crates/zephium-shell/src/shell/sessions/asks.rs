@@ -551,9 +551,7 @@ mod tests {
             let open = SessionIntent::Open(card());
             assert_eq!(after_yes(b, open, |_, _, _| ())?, stays);
             let unfolds = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
-                s.session_layer.update(cx, |l, _| {
-                    l.whole.as_mut().expect("it is open").unfold(1);
-                });
+                s.session_layer.update(cx, |l, cx| l.unfold(card(), 1, cx));
             };
             assert_eq!(after_yes(b, look(), unfolds)?, stays);
             let writes = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {

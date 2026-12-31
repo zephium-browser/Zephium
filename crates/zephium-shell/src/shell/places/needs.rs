@@ -58,6 +58,11 @@ pub(in crate::shell) enum Act {
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
     Got(SharedString),
+    /// Their answer to what a run asked, wherever that is.
+    Reply(
+        zephium_host::cards::runs::Key,
+        zephium_host::cards::runs::Reply,
+    ),
     Notification(u64, crate::shell::page_notices::Response),
 }
 
@@ -146,8 +151,19 @@ impl Need {
     }
 }
 
+/// Tells one question of a run from the next.
+fn number(asked: &zephium_host::cards::runs::Asks) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut number = std::hash::DefaultHasher::new();
+    (&asked.question, &asked.answers).hash(&mut number);
+    number.finish()
+}
+
 /// What it belongs to, after the space it is in where that is another one.
-fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedString {
+pub(in crate::shell) fn named(
+    name: Option<SharedString>,
+    space: Option<SharedString>,
+) -> SharedString {
     let parts = [space, name].into_iter().flatten();
     let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(" · ").into()
@@ -433,6 +449,10 @@ impl Shell {
                 }
                 continue;
             }
+            if let Some((key, asked)) = self.store.state.attention.asked.get(&task.id) {
+                needs.push(self.run_asks(task, *key, asked));
+                continue;
+            }
             let failed = task.state == TaskState::Failed;
             if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
@@ -442,7 +462,9 @@ impl Shell {
                 continue;
             }
             let job = self.job_of(task.id).filter(|job| job.at == At::Asks);
-            let asked = job.as_ref().map(|job| job.line.clone());
+            let wants = self.store.state.attention.wants.get(&task.id);
+            let wants = wants.map(|wants| SharedString::from(wants.clone()));
+            let asked = wants.or_else(|| job.as_ref().map(|job| job.line.clone()));
             let asked = asked.filter(|line| !line.is_empty()).or_else(|| {
                 let run = self.store.state.runs.entries.get(&task.id)?;
                 agent::asks(run)
@@ -567,6 +589,74 @@ impl Shell {
         needs
     }
 
+    /// A question of a run, with the answers it offers.
+    fn run_asks(
+        &self,
+        task: &super::TaskRow,
+        key: zephium_host::cards::runs::Key,
+        asked: &zephium_host::cards::runs::Asks,
+    ) -> Need {
+        // The first of them stands first.
+        let answers = asked.answers.iter().rev().map(|answer| {
+            let reply = zephium_host::cards::runs::Reply {
+                words: answer.clone(),
+                to: Some(asked.clone()),
+            };
+            (
+                answer.clone().into(),
+                ButtonKind::Usual,
+                Act::Reply(key, reply),
+            )
+        });
+        Need {
+            place: Some(key.workspace),
+            tone: Tone::Wait,
+            by: Some(RunState::Waiting),
+            run: Some(task.id),
+            over: task.title.clone(),
+            about: named(
+                task.workspace.as_ref().map(|(_, name)| name.clone()),
+                task.space.clone(),
+            ),
+            answers: answers.collect(),
+            waits: self.places.replying.contains(&key.run),
+            opens: Some(Act::Open(task.id)),
+            // Another question is another line, so an answer that was meant
+            // for this one finds nothing there.
+            ..Need::new(
+                format!("asks-{}-{:x}", task.id, number(asked)),
+                Sign::Agent,
+                asked.question.clone(),
+            )
+        }
+    }
+
+    /// Hands on what they said to a run that waits for it. They stay where
+    /// they are.
+    fn answer_run(
+        &mut self,
+        key: zephium_host::cards::runs::Key,
+        reply: zephium_host::cards::runs::Reply,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connected.agent.key == Some(key) {
+            return self.reply_to(key, reply, window, cx);
+        }
+        let ask = zephium_host::cards::runs::RunAsk::Reply(key, reply);
+        let asked = self.store.link.ask(Ask::Run(ask));
+        self.places.replying.insert(key.run);
+        let heard = move |s: &mut Self, done: Option<_>, _: &mut _, cx: &mut Context<Self>| {
+            s.places.replying.remove(&key.run);
+            if done.is_none() {
+                s.notice("That did not get through. Open it to answer there.", cx);
+            }
+            cx.notify();
+        };
+        self.track(asked, true, Some(Box::new(heard)));
+        cx.notify();
+    }
+
     pub(in crate::shell) fn need_act(
         &mut self,
         act: &Act,
@@ -617,6 +707,7 @@ impl Shell {
                 self.respond_notice(*serial, *response, window, cx)
             }
             Act::Got(id) => self.got_seen(id, cx),
+            Act::Reply(key, reply) => self.answer_run(*key, reply.clone(), window, cx),
         }
     }
 }

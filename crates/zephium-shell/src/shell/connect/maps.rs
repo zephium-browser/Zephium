@@ -389,7 +389,10 @@ impl Shell {
                     this.connected.map.answered = Some(found);
                     this.leave_card(true, window, cx);
                     #[cfg(windows)]
-                    if this.connected.map.task.is_some() {
+                    if this
+                        .stander(&this.search)
+                        .is_some_and(|s| s.looks.is_some())
+                    {
                         this.connected.map.session = session;
                     }
                 }

@@ -221,6 +221,34 @@ pub struct PagePick {
     pub selector: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PagePointedKind {
+    Link,
+    Button,
+    Field,
+    Picture,
+    Text,
+}
+
+/// What is under the person's pointer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PagePointed {
+    /// A short name for it, at most 64 characters.
+    pub label: String,
+    /// Its visible words, at most 600 characters; none of a field, and none
+    /// of a protected one.
+    pub text: String,
+    /// A selector that finds it and nothing else.
+    pub selector: Option<String>,
+    /// Left, top, width and height in the page's view, in its CSS pixels.
+    pub rect: [i32; 4],
+    /// How wide and high that view is, to scale `rect` by.
+    pub view: [i32; 2],
+    pub kind: PagePointedKind,
+    /// A password or payment field.
+    pub protected: bool,
+}
+
 /// Why a pick did not happen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PagePickFailure {
