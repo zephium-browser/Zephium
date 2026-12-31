@@ -719,6 +719,33 @@ impl Search {
     pub fn atlas(&self) -> Option<Arc<zephium_atlas::Atlas>> {
         self.atlas.clone()
     }
+    /// Where pictures of something are that only has a name, as the person's
+    /// own engine finds them. One is asked for after the other.
+    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<String>> {
+        const MOST: usize = 3;
+        /// Smaller ones are not looked at large.
+        const WIDE: u32 = 500;
+        static TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        if self.private || !self.can_map() {
+            return None;
+        }
+        let _turn = TURN.acquire().await.ok()?;
+        let page = HiddenPage {
+            reader: self,
+            engine: self.engine_choice(),
+        };
+        let found = page.pictures(name).await.ok()?;
+        let is_of = |piece: &&zephium_search::Piece| {
+            piece.wide.is_none_or(|wide| wide >= WIDE)
+                && zephium_product::workspace::blocks::about(&piece.title, name)
+        };
+        let shown = found.iter().filter(is_of).filter_map(|piece| {
+            let small = piece.picture.as_ref().map(|p| &p.url);
+            Some(piece.full.as_ref().or(small)?.to_string())
+        });
+        let shown: Vec<_> = shown.take(MOST).collect();
+        (!shown.is_empty()).then_some(shown)
+    }
     /// Whose session its pages are read in.
     pub(super) fn partition(&self) -> Partition {
         self.partition

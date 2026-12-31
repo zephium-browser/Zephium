@@ -16,6 +16,9 @@ pub enum Want {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         near: String,
     },
+    /// How a thing looks that none of those who know of it, and no page that
+    /// was read, has a picture of.
+    Picture { name: String },
     /// The weather of a place from one day to another.
     Weather {
         place: String,
@@ -30,6 +33,8 @@ pub enum Want {
 pub enum Got {
     Thing(Box<Thing>),
     Weather(Box<Weather>),
+    /// Where its pictures are, the one to show first.
+    Seen(Vec<String>),
     /// Nobody knows of it, or nobody answered in time.
     Nothing,
 }
@@ -48,6 +53,7 @@ impl Want {
         let named = |s: &str| safe(s, NAME) && !s.contains(['\n', '@', '/', '\\']);
         match self {
             Self::Thing { name, near, .. } => named(name) && (near.is_empty() || named(near)),
+            Self::Picture { name } => named(name),
             Self::Weather { place, from, to } => {
                 let days = days_between(from, to);
                 named(place) && days.is_some_and(|days| days <= DAYS)
@@ -59,6 +65,7 @@ impl Want {
     pub fn told(&self) -> String {
         match self {
             Self::Thing { name, near, .. } => format!("{name} {near}").trim().to_owned(),
+            Self::Picture { name } => name.clone(),
             Self::Weather { place, .. } => place.clone(),
         }
     }
@@ -112,4 +119,40 @@ impl Made {
         }
         out
     }
+}
+
+/// Whether these words name this thing.
+pub fn about(title: &str, name: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        let parts = text.split(|c: char| !c.is_alphanumeric());
+        let parts = parts.filter(|w| !w.is_empty());
+        parts
+            .map(|w| w.to_lowercase().chars().map(bare).collect())
+            .collect()
+    };
+    let (title, name) = (words(title), words(name));
+    let there = name.iter().filter(|w| title.contains(w)).count();
+    !name.is_empty() && there * 3 >= name.len() * 2
+}
+
+/// A letter without its accent: the same place is written both ways.
+fn bare(letter: char) -> char {
+    const ALL: [(&str, char); 14] = [
+        ("áàâäãåą", 'a'),
+        ("çćč", 'c'),
+        ("ď", 'd'),
+        ("éèêëęě", 'e'),
+        ("ğ", 'g'),
+        ("íìîïı", 'i'),
+        ("ł", 'l'),
+        ("ñńň", 'n'),
+        ("óòôöõøő", 'o'),
+        ("ř", 'r'),
+        ("śšş", 's'),
+        ("ť", 't'),
+        ("úùûüůű", 'u'),
+        ("źżž", 'z'),
+    ];
+    let of = ALL.iter().find(|(marked, _)| marked.contains(letter));
+    of.map_or(letter, |(_, bare)| *bare)
 }

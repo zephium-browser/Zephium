@@ -68,13 +68,18 @@ impl Choice {
     }
 
     /// The room for the words beside a picture that is there, or will be.
-    fn room(pick: &Pick) -> f32 {
-        let seen = if pick.picture.is_none() { 0. } else { SEEN };
+    fn room(&self) -> f32 {
+        let seen = if self.is_bare() { 0. } else { SEEN };
         WIDE - EDGE - seen - 2. * IN
     }
 
-    fn words(pick: &Pick, cx: &App) -> f32 {
-        let room = Self::room(pick);
+    /// Whether none of them is there to be looked at.
+    fn is_bare(&self) -> bool {
+        self.all.iter().all(|p| p.picture.is_none())
+    }
+
+    fn words(&self, pick: &Pick, cx: &App) -> f32 {
+        let room = self.room();
         let role = match pick.role.is_empty() && pick.rating == Val::None {
             true => 0.,
             false => high(text::body(), 1) + 6.,
@@ -90,9 +95,8 @@ impl Choice {
     /// As high as the one that says the most, so that nothing moves when
     /// another is taken.
     fn first(&self, cx: &App) -> f32 {
-        let bare = self.all.iter().all(|p| p.picture.is_none());
-        let least = if bare { 0. } else { LEAST };
-        let words = self.all.iter().map(|p| Self::words(p, cx));
+        let least = if self.is_bare() { 0. } else { LEAST };
+        let words = self.all.iter().map(|p| self.words(p, cx));
         words.fold(least, f32::max)
     }
 
@@ -104,7 +108,7 @@ impl Choice {
     /// The one that is taken.
     fn large(&self, at: usize, pick: &Pick, look: &Look, cx: &App) -> gpui::AnyElement {
         let s = self.scale;
-        let room = Self::room(pick);
+        let room = self.room();
         let corner = s.of(radius::card());
         let high = self.first(cx);
         let name = {
@@ -160,7 +164,7 @@ impl Choice {
         let shown = div()
             .size_full()
             .flex()
-            .when(!pick.picture.is_none(), |el| {
+            .when(!self.is_bare(), |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -321,10 +325,11 @@ impl RenderOnce for Choice {
         let others: Vec<_> = (0..self.all.len()).filter(|n| *n != taken).collect();
         let columns = Self::columns(others.len()) as f32;
         let wide = ((WIDE - GAP * (columns - 1.)) / columns).floor();
-        let others: Vec<_> = others
-            .into_iter()
-            .map(|at| self.small(at, wide, &look, cx))
-            .collect();
+        let rows = others.chunks(columns as usize).map(|row| {
+            let row = row.iter().map(|at| self.small(*at, wide, &look, cx));
+            div().flex().gap(s.at(GAP)).children(row)
+        });
+        let rows: Vec<_> = rows.collect();
         let large = self
             .all
             .get(taken)
@@ -333,15 +338,6 @@ impl RenderOnce for Choice {
             .w(s.at(WIDE))
             .children(name_of(&self.name, &look, s))
             .children(large)
-            .when(!others.is_empty(), |el| {
-                el.child(
-                    div()
-                        .mt(s.at(GAP))
-                        .flex()
-                        .flex_wrap()
-                        .gap(s.at(GAP))
-                        .children(others),
-                )
-            })
+            .children(rows.into_iter().map(|row| row.mt(s.at(GAP))))
     }
 }

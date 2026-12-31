@@ -268,6 +268,14 @@ impl HiddenPage<'_> {
         found
     }
 
+    /// Pictures of something by its name alone, with no search before them.
+    pub async fn pictures(&self, name: &str) -> Result<Vec<crate::Piece>> {
+        let mut tab = Request::new(name, crate::Mode::Everything);
+        tab.system_languages();
+        tab.parts = vec![Kind::Image];
+        Ok(self.load(&tab, true).await?.pieces)
+    }
+
     pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {
         self.read_tab(original, kind).await?.extend(original)
     }

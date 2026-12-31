@@ -328,7 +328,7 @@ impl w::Host for Asked {
         Err(Error::Invalid)
     }
     async fn know(&self, _: Key, wants: Vec<w::blocks::Want>) -> Vec<w::blocks::Got> {
-        super::super::known::ask(&self.1.known, &wants).await
+        super::super::known::ask(&self.1.known, None, &wants).await
     }
     fn reads_results(&self) -> bool {
         true

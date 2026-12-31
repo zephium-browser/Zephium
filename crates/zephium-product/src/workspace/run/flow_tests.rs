@@ -2,6 +2,7 @@
 //! what is kept, and what a word from the person changes.
 use super::flow::Landed;
 use super::*;
+use crate::workspace::blocks::{Got, Want};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -39,6 +40,14 @@ impl Checkpoints for Web {
 }
 
 impl Host for Web {
+    /// Nobody knows of anything, and everything can be looked for.
+    async fn know(&self, _: Key, wants: Vec<Want>) -> Vec<Got> {
+        let know = |want: Want| match want {
+            Want::Picture { name } => Got::Seen(vec![format!("https://seen.example/{name}")]),
+            _ => Got::Nothing,
+        };
+        wants.into_iter().map(know).collect()
+    }
     fn at_work(&self, _: Key) -> Vec<(ResourceId, String)> {
         let works = self.works.lock().unwrap();
         works
@@ -2700,6 +2709,30 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
     let card = run.answer_card().unwrap().0;
     let document = service.document(run.key().scope(), card).await.unwrap();
     assert_eq!(document.answer.made().len(), 2);
+}
+
+/// What nobody who knows of it can show is looked for by its name, and what
+/// only stands in a sum is not.
+#[tokio::test]
+async fn a_thing_nobody_has_a_picture_of_is_looked_for() {
+    let pick = json!({"id":"kettle","title":"Kettles","items":[
+        {"name":"Harbour Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"}]});
+    let costs = json!({"id":"sum","title":"In all","items":[
+        {"name":"Coffee","price":"€9"},{"name":"Filters","price":"€4"}]});
+    let first = vec![("choose", pick), ("costs", costs)];
+    let end = vec![("say", json!("# Take the one that pours slowly"))];
+    let (_dir, _service, mut run, lead, _script) = run(vec![(0, first), (0, end)]).await;
+    through(&mut run, &lead).await;
+    let seen = run
+        .answer()
+        .got()
+        .iter()
+        .filter_map(|(want, got)| match got {
+            Got::Seen(_) => Some(want.told()),
+            _ => None,
+        });
+    let seen: Vec<_> = seen.collect();
+    assert_eq!(seen, ["Harbour Kettle", "Tide Kettle"]);
 }
 
 #[tokio::test]
