@@ -28,6 +28,11 @@ const MAX_MASK_PIXELS: i64 = 16_777_216;
 type Stack = [Option<Shape>; SLOTS];
 const EMPTY: Stack = [None; SLOTS];
 
+#[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+thread_local! {
+    static DAY: std::cell::Cell<Option<(bool, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 thread_local! {
     // A newly bound or recovered page needs the cut even when the owner
     // of the card is a cached GPUI view and is not rendering this frame.
@@ -60,6 +65,8 @@ pub(super) struct Shape {
     x: i32,
     y: i32,
     size: Size,
+    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+    field: bool,
 }
 
 impl Shape {
@@ -94,6 +101,8 @@ impl Shape {
         Ok(Self {
             x,
             y,
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+            field: false,
             size: Size {
                 width,
                 height,
@@ -206,6 +215,21 @@ pub struct MaterialCard {
 }
 
 impl MaterialCard {
+    /// Count intersections with the field. Keep the original stack for hit testing.
+    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+    pub fn measure_field(enabled: Option<bool>) {
+        DAY.set(enabled.map(|on| (on, 0)));
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+    pub fn field_intersections() -> u64 {
+        let Some((on, count)) = DAY.get() else {
+            return 0;
+        };
+        DAY.set(Some((on, 0)));
+        count
+    }
+
     /// Fails if this HWND has no system material. Leave the choice of a
     /// solid alternative to the caller rather than manufacturing a tint.
     pub fn new(window: &Window, cx: &App) -> Result<Self> {
@@ -327,6 +351,11 @@ impl MaterialCard {
                 continue;
             };
             let shape = Shape::hanging(bounds, radius, window.scale_factor(), z == 1)?;
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+            let shape = Shape {
+                field: z == 0 && DAY.get().is_some(),
+                ..shape
+            };
             pixels += shape.pixels();
             ensure!(pixels <= MAX_MASK_PIXELS, "frame exceeds pixel budget");
             stack[z] = Some(shape);
@@ -825,6 +854,19 @@ impl Target {
 
     pub(super) fn apply_card(&mut self, stack: Stack, p: Placement, dpi: f64) -> Result<()> {
         let stack = local(stack, p, dpi);
+        #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+        let stack = {
+            let mut visual = stack;
+            if let Some((on, count)) = DAY.get()
+                && stack[0].is_some_and(|shape| shape.field)
+            {
+                DAY.set(Some((on, count + 1)));
+                if !on {
+                    visual[0] = None;
+                }
+            }
+            visual
+        };
         if stack == EMPTY {
             return self.restore();
         }

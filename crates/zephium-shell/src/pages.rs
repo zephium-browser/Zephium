@@ -535,6 +535,16 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().capture(id))
     }
+    #[cfg(all(
+        debug_assertions,
+        feature = "check-app",
+        feature = "measure",
+        target_os = "macos"
+    ))]
+    pub fn day_renderers(&self) -> Vec<i32> {
+        self.measured_renderers()
+    }
+
     #[cfg(all(feature = "measure", target_os = "macos"))]
     pub(crate) fn measured_renderers(&self) -> Vec<i32> {
         self.surfaces
