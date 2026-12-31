@@ -20,6 +20,7 @@ fn item(n: u64, turn: usize, status: ItemStatus, body: ItemBody) -> SessionEvent
         rev: 0,
         status,
         body,
+        parent: None,
     })
 }
 

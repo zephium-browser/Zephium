@@ -1051,9 +1051,15 @@ async fn granted_workspace_replay() {
     }
 }
 
+/// Starts every coding agent that is installed here, on the person's own plan,
+/// and so only where `ZEPHIUM_REAL_AGENTS=1` asks for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "uses the person's installed agents and plan"]
 async fn installed_workspace_turns() {
+    if std::env::var_os("ZEPHIUM_REAL_AGENTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: ZEPHIUM_REAL_AGENTS=1 is not set");
+        return;
+    }
     use zephium_agents as a;
     let agents = a::installed(&a::NativeConfig::default());
     assert!(!agents.is_empty(), "No installed agents");
@@ -1262,6 +1268,7 @@ async fn workspace_turn(
                     change: true,
                     pages: false,
                     workflows: vec![],
+                    needed: true,
                 }),
             )
             .await

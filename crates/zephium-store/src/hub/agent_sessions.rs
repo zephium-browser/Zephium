@@ -544,6 +544,7 @@ mod tests {
             rev: 1,
             status: ItemStatus::Done,
             body: ItemBody::Agent { markdown: text },
+            parent: None,
         }
     }
     #[test]

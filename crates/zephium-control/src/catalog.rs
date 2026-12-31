@@ -5,6 +5,22 @@ use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// How an answer may be written so that it is drawn as the person's own are.
+pub const FORMS: &str = r##"An answer (put with pages) is Markdown and is drawn on the canvas. Begin with "# " and the outcome in one sentence. Tables, lists, quotes and code are drawn as such, and so are these fenced blocks:
+```facts            lines "label: value [1]"
+```chart unit       lines "label: number [1]"; ```line unit for a course over time
+```days             "Friday 12 March: note [1]", under it stops "17:00 [name](address) @ place: why"
+```day 2026-12-22   lines "09:00-10:30 what"
+```costs €900       lines "what: 2 x €119 [1]"; the sum is worked out
+```diagram Title    lines "Yeast -> Gas: breathes out"
+```each             per thing "**Name** [1]", under it "for: " and "against: "
+```parts            "0:20-1:10 | name | [1]", under it "said: " and "seen: "
+```note Name        words they keep, whole
+```message          "To:", "Subject:", a blank line, the text
+"##;
+// FINISHED BLOCKS (weather, comparison, map, tickets and so on) are listed here,
+// and nowhere else, as they come to be: add their lines to FORMS above.
+
 macro_rules! commands {
     ($( $name:ident, $wire:literal, [$($reach:ident)+], $words:literal, $back:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -73,8 +89,8 @@ commands! {
     Read, "read", [Reads AsThem], "Read by id. Signed-in pages need site permission.", "Use find for passages, from for more.";
     Use, "use", [Changes Leaves], "List controls on your page or press a number. Supply value to fill.", "Commitments and uncertain presses need approval.";
     Look, "look", [Reads], "List cards or other things in this space.", "Use the ids in other commands.";
-    Put, "put", [Changes], "Leave a note, suggest knowledge with keep, or give pages for a Markdown answer.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages.";
-    Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, move or remove yours.", "Returns what changed.";
+    Put, "put", [Changes], "Leave a note, rewrite one with id, suggest knowledge with keep, or give pages for a Markdown answer that is drawn: tables, charts, days, diagrams.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages. The server instructions list the fenced forms.";
+    Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, place, move or remove yours.", "Returns what changed.";
     Plan, "plan", [Reads], "Read the accepted workspace plan.", "Only tasks offered to you can be taken.";
     Take, "take", [Changes], "Take an offered task by id.", "Use the returned run id to report progress.";
     Report, "report", [Changes], "Report working, needs, ready or failed. Start with working without a run.", "Renew working within five minutes. Needs asks the person using line and up to four choices. Keep the question id for collect. No renewal while waiting.";
@@ -164,6 +180,9 @@ fields!(Put {
     /// The card it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside: Option<String>,
+    /// A note you made, to write anew in place of adding another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     /// Suggest this as something to remember. Needs beside: where you learned it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep: bool,
@@ -181,6 +200,8 @@ pub enum Do {
     Connect,
     Move,
     Remove,
+    /// Put one card of yours beside another.
+    Place,
 }
 fields!(Arrange {
     r#do: Do,
@@ -193,6 +214,14 @@ fields!(Arrange {
     /// The workspace to move to, by id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     to: Option<String>,
+    /// For place: the card to stand beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<String>,
+    /// For place: how large, 240 to 1600. Left as it is when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u16>,
     /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
@@ -399,6 +428,15 @@ impl Action {
             }
             Self::Look(_) => Ok(()),
             Self::Put(p) => {
+                if let Some(id) = &p.id {
+                    if p.keep || p.beside.is_some() || p.pages.is_some() {
+                        return Err(Error::say(
+                            "id rewrites a note: give no pages, beside or keep with it.",
+                        ));
+                    }
+                    text("id", id, 64)?;
+                    return text("The note", &p.text, 65_536);
+                }
                 if let Some(pages) = &p.pages {
                     if p.keep || p.beside.is_some() || pages.is_empty() || pages.len() > 8 {
                         return Err(Error::say(
@@ -434,6 +472,15 @@ impl Action {
                         p.ids.len() > 1,
                         "connect takes the first card and at least one other in ids.",
                     ),
+                    Do::Place => {
+                        need(p.ids.len() == 1, "place takes one card in ids.")?;
+                        let sizes = [p.width, p.height];
+                        need(
+                            sizes.iter().flatten().all(|n| (240..=1600).contains(n)),
+                            "A width or height is 240 to 1600.",
+                        )?;
+                        text("beside", p.beside.as_deref().unwrap_or_default(), 64)
+                    }
                     Do::Move => {
                         need(!p.ids.is_empty(), "Say which cards with ids.")?;
                         text("to", p.to.as_deref().unwrap_or_default(), 200)

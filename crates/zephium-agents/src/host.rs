@@ -33,6 +33,7 @@ impl Session {
             rev,
             status: ItemStatus::Done,
             body,
+            parent: None,
         };
         let bytes = item.id.0.len() + turn.0.len() + text_len;
         self.items.push_back((item.clone(), bytes));
@@ -74,6 +75,7 @@ impl Session {
             SessionEvent::Item(Item {
                 status: ItemStatus::Running,
                 rev: 1,
+                parent: None,
                 body: ItemBody::Agent {
                     markdown: String::new(),
                 },
@@ -471,6 +473,14 @@ impl AgentHost {
             return rt.answer(id, _request, _answer);
         }
         self.unsupported(id)
+    }
+
+    /// `None` where the program is asked itself and no message is sent.
+    pub fn compact(&self, id: &SessionId) -> Result<Option<SendDisposition>, SessionRefusal> {
+        match &self.native {
+            Some(rt) => rt.compact(id),
+            None => self.unsupported(id).map(|()| None),
+        }
     }
 
     pub fn configure(&self, id: &SessionId, _change: ConfigChange) -> Result<(), SessionRefusal> {

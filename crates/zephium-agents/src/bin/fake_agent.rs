@@ -93,11 +93,22 @@ fn main() {
             prefix.push('{');
         }
         if let Some(expect) = op.get("read") {
-            if input.read_line(&mut prefix).unwrap() == 0 {
-                return;
+            loop {
+                if input.read_line(&mut prefix).unwrap() == 0 {
+                    return;
+                }
+                last = serde_json::from_str(&prefix).unwrap();
+                prefix.clear();
+                // What is asked for and can be done without goes unanswered
+                // unless a script waits for it.
+                let method = last["method"].as_str().unwrap_or_default();
+                if ["account/rateLimits/read", "skills/list"].contains(&method)
+                    && expect["/method"].as_str() != Some(method)
+                {
+                    continue;
+                }
+                break;
             }
-            last = serde_json::from_str(&prefix).unwrap();
-            prefix.clear();
             for (ptr, v) in expect.as_object().unwrap() {
                 assert_eq!(last.pointer(ptr), Some(v), "input field {ptr}")
             }

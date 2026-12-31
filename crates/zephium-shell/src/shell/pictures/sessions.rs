@@ -80,6 +80,7 @@ impl Teller {
             rev: 0,
             status,
             body,
+            parent: None,
         }));
         self
     }

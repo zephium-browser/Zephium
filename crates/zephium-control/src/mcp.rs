@@ -193,7 +193,7 @@ impl ServerHandler for Handler {
             .enable_tools()
             .enable_tool_list_changed()
             .build();
-        cfg.instructions = Some(HOW.into());
+        cfg.instructions = Some(format!("{HOW}\n\n{}", crate::catalog::FORMS));
         cfg
     }
     async fn initialize(

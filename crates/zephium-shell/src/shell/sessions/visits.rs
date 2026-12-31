@@ -91,6 +91,7 @@ impl Visit {
                 rev: 1,
                 status,
                 body,
+                parent: None,
             });
         };
         let line = |words: &str| ItemBody::Agent {

@@ -113,12 +113,54 @@ pub(in crate::shell) struct Work {
     pub visitor: bool,
     pub began: Option<Instant>,
     pub used: Option<(u64, u64)>,
+    /// What it says about itself beside the talk.
+    pub(super) facts: Facts,
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
     /// What was read of each message, and how much of it is on the screen.
     said: HashMap<agent::ItemId, Telling>,
     /// Counts up with everything that is told.
     pub count: u64,
+}
+
+/// What a program says about itself beside the talk.
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The windows of the person's own plan with its maker.
+    pub limits: Vec<agent::Limit>,
+    /// What it can be told with a slash.
+    pub offers: Vec<agent::Offer>,
+    pub branch: Option<SharedString>,
+    pub pictures: HashMap<agent::ItemId, Vec<agent::Picture>>,
+    /// Where the talk stood after each turn, to go back to.
+    pub points: Vec<(TurnId, String)>,
+    /// So many tokens the last turn took, and how long.
+    pub spent: Option<(u64, Option<u64>)>,
+}
+
+impl Facts {
+    fn take(&mut self, known: &agent::Known) {
+        use agent::Known as K;
+        match known {
+            K::Spent {
+                input,
+                output,
+                duration_ms,
+                ..
+            } => self.spent = Some((input + output, *duration_ms)),
+            K::Limits(limits) => self.limits = limits.clone(),
+            K::Offered(offers) => self.offers = offers.clone(),
+            K::Folder { branch, .. } => self.branch = branch.clone().map(Into::into),
+            K::Pictures { item, pictures } => {
+                self.pictures.insert(item.clone(), pictures.clone());
+            }
+            K::Point { turn, point } => {
+                self.points.retain(|(known, _)| known != turn);
+                self.points.push((turn.clone(), point.clone()));
+            }
+            K::Compacted => {}
+        }
+    }
 }
 
 /// Where the changes of one stand that works in a copy of its own.
@@ -545,6 +587,7 @@ impl Work {
             visitor: false,
             began: None,
             used: None,
+            facts: Facts::default(),
             since: HashMap::new(),
             said: HashMap::new(),
             count: 0,
@@ -720,6 +763,13 @@ impl Work {
                 if let (Some(used), Some(window)) = (context_used, context_window) {
                     self.used = Some((*used, *window));
                 }
+            }
+            SessionEvent::Known(known) => {
+                // How full it is, it says anew with its next turn.
+                if matches!(known, agent::Known::Compacted) {
+                    self.used = None;
+                }
+                self.facts.take(known);
             }
             SessionEvent::LinkedInput { .. } | SessionEvent::TurnDiff { .. } => {}
         }
@@ -1301,6 +1351,7 @@ mod tests {
                     rev: 0,
                     status,
                     body,
+                    parent: None,
                 })
                 .collect();
             work.checked()

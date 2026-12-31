@@ -1,3 +1,5 @@
+//! Starts the Codex that is installed here. It runs only where somebody asks
+//! for that by name, with `ZEPHIUM_REAL_AGENTS=1`, and never by accident.
 #![cfg(any(target_os = "macos", windows))]
 
 use std::{fs, path::PathBuf, process::Command, time::Duration};
@@ -6,6 +8,10 @@ use zephium_agents::*;
 
 #[test]
 fn installed_codex_handshake() {
+    if std::env::var_os("ZEPHIUM_REAL_AGENTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: ZEPHIUM_REAL_AGENTS=1 is not set");
+        return;
+    }
     if !installed(&NativeConfig::default()).contains(&Provider::Codex) {
         eprintln!("skipped: Codex is not installed");
         return;
@@ -88,7 +94,10 @@ wire_api = "responses"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "invoked by installed_codex_handshake with isolated credentials"]
 async fn isolated_handshake() {
-    let root = PathBuf::from(std::env::var_os("ZEPHIUM_HANDSHAKE_ROOT").unwrap());
+    let Some(root) = std::env::var_os("ZEPHIUM_HANDSHAKE_ROOT").map(PathBuf::from) else {
+        eprintln!("skipped: only installed_codex_handshake begins this");
+        return;
+    };
     let folder = root.join("task");
     let folder = fs::canonicalize(folder).unwrap();
     #[cfg(target_os = "macos")]

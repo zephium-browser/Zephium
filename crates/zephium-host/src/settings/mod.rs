@@ -47,7 +47,7 @@ impl Settings {
                 }
                 SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
                 | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
-                | KeepPasswords | PageWords => {
+                | KeepPasswords | PageWords | SessionTools => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
