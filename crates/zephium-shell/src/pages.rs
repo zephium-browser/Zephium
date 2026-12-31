@@ -508,6 +508,11 @@ impl Surfaces {
     pub fn lies_under(&self, at: Bounds<Pixels>) -> bool {
         self.surfaces.values().any(|(_, s)| s.lies_under(rect(at)))
     }
+    /// Whether there is any live page, which may be on the screen with this
+    /// very frame.
+    pub fn any_live(&self) -> bool {
+        !self.surfaces.is_empty()
+    }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
         #[cfg(test)]
