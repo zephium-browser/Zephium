@@ -162,6 +162,77 @@ fn a_makers_name_is_read_out_of_its_markup() {
 }
 
 #[tokio::test]
+async fn a_place_no_page_is_named_after_is_the_one_in_town_that_shares_its_name() {
+    for (name, near, search, told) in [
+        (
+            "Clérigos Tower",
+            "Porto",
+            recorded!("clerigos-search.json"),
+            Some("Clérigos Church"),
+        ),
+        (
+            "Livraria Lello e Irmão",
+            "Porto",
+            recorded!("lello-search.json"),
+            Some("Livraria Lello"),
+        ),
+        // Its names hold the one asked for; its title holds none of it.
+        (
+            "Golden Pavilion",
+            "Kyoto",
+            recorded!("pavilion-search.json"),
+            Some("Kinkaku-ji"),
+        ),
+        // The market has no page; the stop named after it is not the market.
+        (
+            "Mercado do Bolhão",
+            "Porto",
+            recorded!("bolhao-search.json"),
+            None,
+        ),
+        // The church is not in this town.
+        (
+            "Clérigos Tower",
+            "Lisbon",
+            recorded!("clerigos-search.json"),
+            None,
+        ),
+    ] {
+        let known = known(vec![(&["gsrsearch="], search)]);
+        let thing = known.thing(name, Kind::Place, near, "en").await;
+        assert_eq!(thing.map(|t| t.name).as_deref(), told, "{name}, {near}");
+    }
+}
+
+#[test]
+fn a_stop_is_taken_only_where_a_stop_is_asked_for() {
+    use crate::words::alike;
+    let stop = |asked| {
+        let what = "Light rail station in Porto";
+        alike(
+            asked,
+            "Porto",
+            "Bolhão station",
+            what,
+            "Bolhão is a station.",
+        )
+    };
+    assert!(stop("Bolhão metro station"));
+    assert!(!stop("Mercado do Bolhão"));
+    // Words that many places share set none apart.
+    assert!(!alike(
+        "Old Town Market",
+        "Porto",
+        "Fish Market",
+        "",
+        "It is one."
+    ));
+    // A name told after the verb is a neighbour's, not the subject's.
+    let opening = "Casa Azul is a house beside the Golden Pavilion.";
+    assert!(!alike("Golden Pavilion", "Kyoto", "Casa Azul", "", opening));
+}
+
+#[tokio::test]
 async fn a_library_is_not_the_city_of_its_name() {
     let known = known(vec![
         (&["titles=tokio"], recorded!("tokio-title.json")),
@@ -369,17 +440,19 @@ async fn a_source_that_asks_to_wait_is_not_waited_for() {
 
 #[tokio::test]
 async fn only_a_few_names_are_searched_for_one_by_one() {
-    let names = ["One", "Two", "Three", "Four", "Five"];
+    let names = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+    ];
     let known = known(Vec::new());
     assert!(known
         .things(&in_porto(&names), "en")
         .await
         .iter()
         .all(Option::is_none));
-    assert_eq!(asked(&known).len(), 4);
+    assert_eq!(asked(&known).len(), 7);
     // The two that were not searched for are asked for again.
     known.things(&in_porto(&names), "en").await;
-    assert_eq!(asked(&known).len(), 7);
+    assert_eq!(asked(&known).len(), 10);
 }
 
 #[tokio::test]

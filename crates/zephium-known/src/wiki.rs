@@ -198,8 +198,14 @@ fn spellings(wanted: &Wanted) -> Vec<String> {
     spellings
 }
 
-/// What a search for the name finds.
-pub(crate) async fn search(net: &Net, language: &str, wanted: &Wanted) -> Result<Look, Failed> {
+/// What a search for the name finds. In the `last` language asked, a place in
+/// the town may be taken though no page carries its name.
+pub(crate) async fn search(
+    net: &Net,
+    language: &str,
+    wanted: &Wanted,
+    last: bool,
+) -> Result<Look, Failed> {
     let words = match wanted.near.as_str() {
         "" => match hint(wanted.kind, language) {
             "" => wanted.name.clone(),
@@ -227,7 +233,41 @@ pub(crate) async fn search(net: &Net, language: &str, wanted: &Wanted) -> Result
             break;
         }
     }
+    let town = wanted.around.filter(|_| last && wanted.kind == Kind::Place);
+    if let Some(town) = town
+        && look.candidates.iter().all(|c| c.doubtful)
+    {
+        let near = pages
+            .iter()
+            .find_map(|page| nearby(wanted, page, language, town));
+        look.candidates.extend(near);
+    }
     Ok(look)
+}
+
+/// Where nothing has the very name, a hit of the search in or about the town
+/// that shares what sets the name apart: the tower that is told of in the
+/// article on its church.
+fn nearby(wanted: &Wanted, page: &Page, language: &str, town: (f64, f64)) -> Option<Candidate> {
+    if page.missing || page.invalid || page.pageprops.disambiguation.is_some() {
+        return None;
+    }
+    let close = places::kilometres(town, position(page)?) < IN_TOWN_KM;
+    let alike = words::alike(
+        &wanted.name,
+        &wanted.near,
+        &page.title,
+        &page.description,
+        &page.extract,
+    );
+    (close && alike && !words::excluded(wanted.kind, &page.description, language)).then(|| {
+        candidate(
+            wanted.kind,
+            page,
+            page.pageprops.wikibase_item.clone(),
+            false,
+        )
+    })
 }
 
 /// The page as what was asked for, unless it is certainly or likely not that.
@@ -277,17 +317,22 @@ fn judge(
         }
         doubtful = true;
     }
+    Some(candidate(kind, page, item, doubtful))
+}
+
+/// What a page says, as what may be meant.
+fn candidate(kind: Kind, page: &Page, item: Option<String>, doubtful: bool) -> Candidate {
     let thing = thing(kind, page);
     let file = thing
         .pictures
         .first()
         .and_then(|picture| File::of(picture, &page.pageimage));
-    Some(Candidate {
+    Candidate {
         thing,
         item,
         doubtful,
         file,
-    })
+    }
 }
 
 /// One request, read on while the source says there is more of the same.

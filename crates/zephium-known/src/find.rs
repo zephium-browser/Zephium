@@ -1,7 +1,7 @@
 //! How things are looked for. The encyclopedia is asked for all the names in
 //! one request and searched for the few it has no page for, then the database
-//! for the facts of everything found. It is made to live within ten requests a
-//! minute, and to say at once what it has when a source asks to wait.
+//! for the facts of everything found. It is made to ask little, and to say at
+//! once what it has when a source asks to wait.
 
 use futures_util::future::join_all;
 use tokio::time::{timeout_at, Instant};
@@ -17,7 +17,9 @@ use crate::{
 
 /// Names looked up in one call; more are left for the next.
 const MAX_NAMES: usize = 20;
-/// Names searched for one by one in one call.
+/// Names searched for one by one, in each language asked.
+const PAGE_SEARCHES: usize = 6;
+/// Names asked of the other sources in one call.
 const SEARCHES: usize = 3;
 /// Facts give up this long before the whole answer does, so that the rest of
 /// it still arrives.
@@ -55,7 +57,6 @@ pub(crate) async fn all(
     for state in states.iter_mut().skip(MAX_NAMES) {
         state.skipped = true;
     }
-    let mut searches = SEARCHES;
     let mut closed = false;
     let languages = if language == "en" {
         vec!["en"]
@@ -63,6 +64,7 @@ pub(crate) async fn all(
         vec![language, "en"]
     };
     'rounds: for language in languages {
+        let mut searches = PAGE_SEARCHES;
         for searching in [false, true] {
             let mut open: Vec<usize> = (0..wanted.len().min(MAX_NAMES))
                 .filter(|&i| !states[i].settled)
@@ -81,7 +83,7 @@ pub(crate) async fn all(
                 open.truncate(searches);
                 searches -= open.len();
                 join_all(open.into_iter().map(|i| async move {
-                    let search = wiki::search(net, language, &wanted[i]);
+                    let search = wiki::search(net, language, &wanted[i], language == "en");
                     (i, timeout_at(deadline, search).await.unwrap_or(Err(Failed)))
                 }))
                 .await

@@ -40,6 +40,156 @@ pub(crate) fn bare(title: &str) -> &str {
     }
 }
 
+/// Words of a place's name that many places share: they set none apart.
+const COMMON: &[&str] = &[
+    "the",
+    "and",
+    "old",
+    "new",
+    "town",
+    "city",
+    "great",
+    "royal",
+    "national",
+    "saint",
+    "san",
+    "santa",
+    "sao",
+    "des",
+    "dos",
+    "das",
+    "del",
+    "tower",
+    "church",
+    "market",
+    "castle",
+    "temple",
+    "shrine",
+    "pavilion",
+    "bridge",
+    "square",
+    "museum",
+    "park",
+    "cathedral",
+    "palace",
+    "garden",
+    "gardens",
+    "hall",
+    "gate",
+    "house",
+    "library",
+    "bookshop",
+    "bookstore",
+    "shop",
+    "theatre",
+    "theater",
+    "cafe",
+    "restaurant",
+    "hotel",
+    "street",
+    "avenue",
+    "fort",
+    "monastery",
+    "abbey",
+    "basilica",
+    "chapel",
+    "mosque",
+    "synagogue",
+    "university",
+    "statue",
+    "monument",
+    "beach",
+    "river",
+    "lake",
+    "mount",
+    "island",
+    "mercado",
+    "livraria",
+    "igreja",
+    "torre",
+    "ponte",
+    "praca",
+    "rua",
+    "palacio",
+    "jardim",
+    "museu",
+    "castelo",
+    "capela",
+    "convento",
+    "mosteiro",
+    "teatro",
+    "cais",
+    "largo",
+    "kosciol",
+    "zamek",
+    "wieza",
+    "rynek",
+    "plac",
+    "muzeum",
+    "most",
+    "ulica",
+];
+/// What a stop is called, in a description or a title of it.
+const STOPS: &str =
+    "station|airport|stop|line|stacja|przystanek|lotnisko|linia|*bahnhof|haltestelle|flughafen";
+/// The words of a name that show a stop is what is asked for.
+const STOP_ASKED: &[&str] = &[
+    "station",
+    "airport",
+    "stop",
+    "estacao",
+    "gare",
+    "aeroporto",
+    "stacja",
+    "dworzec",
+    "lotnisko",
+    "bahnhof",
+    "flughafen",
+];
+/// What ends the names an article gives its subject and starts what it says
+/// of it.
+const VERBS: [&str; 7] = [" is ", " was ", " are ", " to ", " jest ", " ist ", " war "];
+
+/// Whether a page about a place in the same town may be taken for a name that
+/// no page carries: its title has at least half of the words that set the name
+/// apart, or its opening gives the whole name as one of the subject's own. A
+/// stop named after its neighbour is not the neighbour.
+pub(crate) fn alike(
+    asked: &str,
+    near: &str,
+    title: &str,
+    description: &str,
+    opening: &str,
+) -> bool {
+    let name = words(asked);
+    let stop = |text: &str| has(&split(&text.to_lowercase()), STOPS);
+    if (stop(title) || stop(description)) && !name.iter().any(|w| STOP_ASKED.contains(&w.as_str()))
+    {
+        return false;
+    }
+    let town = words(near);
+    let apart: Vec<&String> = name
+        .iter()
+        .filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()) && !town.contains(w))
+        .collect();
+    let title = words(title);
+    let shared = apart.iter().filter(|w| title.contains(w)).count();
+    if !apart.is_empty() && shared * 2 >= apart.len() {
+        return true;
+    }
+    let name = match name.split_first() {
+        Some((first, rest)) if first == "the" => rest,
+        _ => &name[..],
+    };
+    let Some(end) = VERBS.iter().filter_map(|verb| opening.find(verb)).min() else {
+        return false;
+    };
+    name.len() > 1
+        && words(&opening[..end])
+            .windows(name.len())
+            .any(|window| window == name)
+}
+
 /// Words that say what sort of thing is meant and are no part of its name.
 const SORTS: &[&str] = &[
     "app", "software", "library", "film", "movie", "book", "novel", "game", "album", "song",
