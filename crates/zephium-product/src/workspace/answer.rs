@@ -674,6 +674,13 @@ impl Answer {
         }
     }
 
+    /// Settles on another of those there are to choose from.
+    pub(super) fn take(&mut self, id: &str, at: usize) {
+        if let Some(made) = self.made.iter_mut().find(|made| made.id == id) {
+            made.turn(&blocks::Turn::Take(at));
+        }
+    }
+
     pub(super) fn take_in(&mut self, want: Want, got: Got) {
         const MOST: usize = 96;
         if self.got.len() < MOST && !self.got.iter().any(|(w, _)| *w == want) {

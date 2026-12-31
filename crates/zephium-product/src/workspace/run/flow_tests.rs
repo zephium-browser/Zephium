@@ -2,7 +2,7 @@
 //! what is kept, and what a word from the person changes.
 use super::flow::Landed;
 use super::*;
-use crate::workspace::blocks::{Got, Want};
+use crate::workspace::blocks::{self, Got, Want};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -40,10 +40,12 @@ impl Checkpoints for Web {
 }
 
 impl Host for Web {
-    /// Nobody knows of anything, and everything can be looked for.
+    /// Nobody knows of anything, and all but what is hidden can be looked for.
     async fn know(&self, _: Key, wants: Vec<Want>) -> Vec<Got> {
         let know = |want: Want| match want {
-            Want::Picture { name } => Got::Seen(vec![format!("https://seen.example/{name}")]),
+            Want::Picture { name } if !name.starts_with("Hidden") => {
+                Got::Seen(vec![format!("https://seen.example/{name}")])
+            }
             _ => Got::Nothing,
         };
         wants.into_iter().map(know).collect()
@@ -2665,6 +2667,26 @@ async fn what_was_said_aloud_is_kept_as_it_was() {
     assert!(kept.card.is_none() && kept.status == TaskState::Cancelled);
     assert!(script.1.lock().unwrap().is_empty());
     service.product.close().await.unwrap();
+}
+
+/// What nobody can show makes room for one that can be seen, but never
+/// against the sentence over them.
+#[tokio::test]
+async fn what_can_be_seen_stands_large() {
+    for (says, taken) in [
+        ("# Take the one that pours slowly", 1),
+        ("# Take the Hidden Kettle for its slow pour", 0),
+    ] {
+        let pick = json!({"id":"kettle","title":"Kettles","items":[
+            {"name":"Hidden Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"}]});
+        let replies = vec![(0, vec![("choose", pick)]), (0, vec![("say", json!(says))])];
+        let (_dir, _service, mut run, lead, _script) = run(replies).await;
+        through(&mut run, &lead).await;
+        let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+            panic!()
+        };
+        assert_eq!(choose.taken, taken, "{says}");
+    }
 }
 
 /// What stands on the canvas is made of blocks, and the words over them are
