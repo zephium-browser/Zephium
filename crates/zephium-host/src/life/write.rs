@@ -189,6 +189,13 @@ fn plan(size: Size) -> Plan {
         }
     }
     plan.0.sort_by_key(|(ms, _)| *ms);
+    // The app breaks a tie by id, and an id is random within its moment. No two
+    // things happen in the same one, so that every writing orders them alike.
+    let mut last = i64::MIN;
+    for (ms, _) in &mut plan.0 {
+        *ms = (*ms).max(last.saturating_add(2_000));
+        last = *ms;
+    }
     plan
 }
 
@@ -358,8 +365,9 @@ fn tasks(plan: &mut Plan, size: Size) {
     let lists: Vec<TaskProject> = words::LISTS
         .iter()
         .zip(LISTS_INKS)
-        .map(|((title, notes, headings), ink)| TaskProject {
-            id: ResourceId::generate(),
+        .enumerate()
+        .map(|(n, ((title, notes, headings), ink))| TaskProject {
+            id: made_at(at(days - 1, 7, 50), n),
             title: (*title).into(),
             notes: (*notes).into(),
             headings: headings.iter().map(|h| (*h).into()).collect(),
@@ -414,8 +422,9 @@ fn tasks(plan: &mut Plan, size: Size) {
                 }
             }
         }
-        let id = task.id;
         let morning = at(written, 8, 5 + n as u32 % 50);
+        task.id = made_at(morning, 100 + n);
+        let id = task.id;
         plan.at(morning, Act::Task(Box::new(task)));
         if let Ok(ago) = done.parse::<u32>() {
             let ms = at(past(ago), 10, n as u32 % 40).max(morning + 60_000);
@@ -435,6 +444,7 @@ fn tasks(plan: &mut Plan, size: Size) {
         let ago = 1 + (n * (days as usize - 1) / (rounds * words::DONE.len())) as u32;
         let ago = past(ago);
         let mut task = blank(words::DONE[(n * 7) % words::DONE.len()]);
+        task.id = made_at(at(ago, 8, 20), 1000 + n);
         task.due = date(-(ago as i32));
         task.project = lists.get(5 + n % 2).map(|l| l.id);
         let id = task.id;
@@ -444,6 +454,12 @@ fn tasks(plan: &mut Plan, size: Size) {
             Act::Change(id, TaskChange::Complete),
         );
     }
+}
+
+/// An id as one made then would be, the same at every writing: the app orders
+/// by id where nothing else tells two apart.
+fn made_at(ms: i64, n: usize) -> ResourceId {
+    ResourceId::from(((ms as u128) << 80) | n as u128)
 }
 
 fn every(every: u16, unit: zephium_core::tasks::RepeatUnit) -> Option<zephium_core::tasks::Repeat> {
