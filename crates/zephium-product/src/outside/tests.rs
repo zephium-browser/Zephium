@@ -27,6 +27,8 @@ fn an_address_is_kept_without_what_else_it_carries() {
 #[test]
 fn only_a_page_shown_from_a_folder_counts_as_one() {
     assert!(made_here("http://127.0.0.1:4100/made-ab12/index.html"));
+    let file = made_file("http://127.0.0.1:4100/made-ab12/a%20b/tea.html?from=1#top");
+    assert_eq!(file, Some("a%20b/tea.html"));
     for other in [
         "http://127.0.0.1:3000/booking",
         "http://127.0.0.1:3000/a/made-ab12/",

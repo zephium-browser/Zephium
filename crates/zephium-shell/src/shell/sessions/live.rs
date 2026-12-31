@@ -428,7 +428,7 @@ impl Shell {
             self.look_for_pages(card, cx);
         }
         // What it wrote can be seen as soon as it is there.
-        let (mut files, mut ran) = (false, false);
+        let (mut files, mut ran, mut ends) = (false, false, false);
         for event in events {
             match &**event {
                 SessionEvent::Item(item) if item.status != agent::ItemStatus::Running => {
@@ -437,11 +437,12 @@ impl Shell {
                     // One that failed may have written before it did.
                     ran |= matches!(item.body, agent::ItemBody::Command { .. });
                 }
-                SessionEvent::TurnEnded { .. } => ran = true,
+                SessionEvent::TurnEnded { .. } => (ran, ends) = (true, true),
                 _ => {}
             }
         }
-        if files {
+        let waits = self.working.live.get(&card).is_some_and(|l| l.made.waits);
+        if files || ends && waits {
             self.look_made(card, false, cx);
         } else if ran {
             self.look_written(card, cx);
