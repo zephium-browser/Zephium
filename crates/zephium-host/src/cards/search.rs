@@ -17,8 +17,6 @@ use zephium_core::{
     product::{self, Change, FieldEntry, FieldTarget, Intent, Open, Origin, Scope},
     search::{remote_query_allowed, SearchEngine},
 };
-#[cfg(all(windows, feature = "pages-check"))]
-use zephium_engine::wall_check::{Page as CheckedPage, Stores};
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
     come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
@@ -298,8 +296,6 @@ impl Search {
             let given = given.and_then(|given| given.lock().ok()?.take());
             if let Some(page) = given.filter(|page| same_tab(&page.url, &url)) {
                 zephium_search::check_results_url(engine, &page.url, &query)?;
-                #[cfg(all(windows, feature = "pages-check"))]
-                eprintln!("SEEN wall step=read source=main status=visible-snapshot");
                 return Ok((page, vec![]));
             }
             // A search typed into the first frame can precede both native
@@ -331,32 +327,9 @@ impl Search {
                 .flatten();
             #[cfg(not(debug_assertions))]
             let fixture: Option<String> = None;
-            #[cfg(all(windows, feature = "pages-check"))]
-            let wall = continuation && zephium_search::tile_limit(engine, &url, true) == 6;
-            #[cfg(all(windows, feature = "pages-check"))]
-            if wall {
-                eprintln!("SEEN wall step=create source=hidden status=start count=0 ms=0");
-            }
             let (lease, send, recv) =
                 Read::begin(&this, fixture.as_deref().unwrap_or(url.as_str()), of, turn).await?;
-            #[cfg(all(windows, feature = "pages-check"))]
-            if wall {
-                eprintln!(
-                    "SEEN wall step=create source=hidden status=scheduled count=0 ms={}",
-                    started.elapsed().as_millis()
-                );
-            }
             let id = lease.id;
-            #[cfg(all(windows, feature = "pages-check"))]
-            if engine == SearchEngine::Google && fixture.is_none() && of != For::Agent {
-                if continuation {
-                    this.stores
-                        .check(&this.engine, id, CheckedPage::Wall, || {});
-                } else {
-                    this.stores
-                        .check(&this.engine, id, CheckedPage::Main, || {});
-                }
-            }
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
@@ -372,12 +345,7 @@ impl Search {
                 let polling = || started.elapsed() < Duration::from_secs(budget);
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
                 loop {
-                    let event = recv.recv().await.map_err(|_| PageFailure::Unavailable)?;
-                    #[cfg(all(windows, feature = "pages-check"))]
-                    if wall {
-                        wall_event(&event, attempt, started.elapsed());
-                    }
-                    match event {
+                    match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
                         EngineEvent::PresentationPending { .. }
                         | EngineEvent::LoadingChanged { .. }
                             if attempt == 0 => {}
@@ -461,20 +429,6 @@ impl Search {
                             // Give a committed but empty document a few frames to hydrate.
                             // Never reload it or keep polling a settled, unknown layout.
                             if !inspection.pending || !polling() || attempt >= 32 || partial {
-                                #[cfg(all(windows, feature = "pages-check"))]
-                                if wall {
-                                    let status = if partial {
-                                        "partial"
-                                    } else if !inspection.pending {
-                                        "settled"
-                                    } else {
-                                        "budget"
-                                    };
-                                    eprintln!(
-                                        "SEEN wall step=inspect source=tiles status={status} count={} ms={} attempt={attempt}",
-                                        inspection.tiles.len(), started.elapsed().as_millis()
-                                    );
-                                }
                                 if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
                                     let capture = tiles::capture(
                                         lease,
@@ -514,60 +468,17 @@ impl Search {
                         this.engine.read_document(id, read)
                     };
                     if dispatch != NativeDispatch::Scheduled {
-                        #[cfg(all(windows, feature = "pages-check"))]
-                        if wall {
-                            eprintln!(
-                                "SEEN wall step=read source=hidden error=dispatch count=0 ms={}",
-                                started.elapsed().as_millis()
-                            );
-                        }
                         return Err(PageFailure::Unavailable);
                     }
                 }
             };
             tokio::select! {
                 biased;
-                _ = send.closed() => {
-                    #[cfg(all(windows, feature = "pages-check"))]
-                    if wall {
-                        eprintln!("SEEN wall step=read source=hidden error=closed count=0 ms={}", started.elapsed().as_millis());
-                    }
-                    Err(PageFailure::Unavailable)
-                },
+                _ = send.closed() => Err(PageFailure::Unavailable),
                 result = read => result,
             }
         })
     }
-}
-
-#[cfg(all(windows, feature = "pages-check"))]
-fn wall_event(event: &EngineEvent, attempt: u64, elapsed: Duration) {
-    use EngineEvent::*;
-    let ms = elapsed.as_millis();
-    let error = match event {
-        PresentationPending { .. } | LoadingChanged { .. } => {
-            if attempt == 0 {
-                let status = if matches!(event, PresentationPending { .. }) {
-                    "pending"
-                } else {
-                    "loaded"
-                };
-                eprintln!("SEEN wall step=navigate source=hidden status={status} count=0 ms={ms}");
-            }
-            return;
-        }
-        DocumentRead { result: Ok(_), .. } => return,
-        DocumentRead {
-            result: Err(reason),
-            ..
-        } => format!("{reason:?}"),
-        NavigationFailureReported { reason, .. } => format!("{reason:?}"),
-        NavigationBlocked { reason, .. } => format!("{reason:?}"),
-        ViewCreationFailed { .. } => "creation".into(),
-        Crashed { .. } => "crash".into(),
-        _ => "unexpected".into(),
-    };
-    eprintln!("SEEN wall step=event source=hidden error={error} count=0 ms={ms} attempt={attempt}");
 }
 
 /// Both are the engine's first page, or both the same one of its others.
@@ -717,8 +628,6 @@ pub struct Search {
     partition: Partition,
     private: bool,
     hidden: HiddenReads,
-    #[cfg(all(windows, feature = "pages-check"))]
-    stores: Stores,
     /// The engine's page for one search, read already.
     given: Option<Arc<Mutex<Option<ResultsPage>>>>,
     engine: Arc<WebviewEngine>,
@@ -750,8 +659,6 @@ impl Search {
             partition: profile.partition,
             private: profile.private,
             hidden,
-            #[cfg(all(windows, feature = "pages-check"))]
-            stores: Stores::default(),
             given: None,
             visible,
             engine,
@@ -1257,10 +1164,6 @@ impl WorkspaceSearch {
             || self.scope.profile != self.search.partition.profile()
             || !self.search.can_map()
         {
-            #[cfg(all(windows, feature = "pages-check"))]
-            if kind == zephium_search::Kind::Image {
-                eprintln!("SEEN wall step=admit source=workspace error=refused count=0 ms=0");
-            }
             return Err(zephium_search::Error::Refused);
         }
         let page = HiddenPage {
@@ -1297,17 +1200,6 @@ impl WorkspaceSearch {
             .ok()?
     }
 
-    #[cfg(all(windows, feature = "pages-check"))]
-    pub fn check_open_store(&self, item: ItemId) {
-        let search = &self.search;
-        if search.engine_choice() == SearchEngine::Google && search.visible.active_scope(self.scope)
-        {
-            search
-                .stores
-                .check(&search.engine, item, CheckedPage::Visible, || {});
-        }
-    }
-
     /// What the engine shows on its own page, which the person has open to
     /// answer a question it had. None for as long as it still asks, and where
     /// nothing on it is known here.
@@ -1333,29 +1225,11 @@ impl WorkspaceSearch {
             let (page, come) = shows.await.ok()?;
             let since = *rows.get_or_insert_with(tokio::time::Instant::now);
             match come {
-                Come::Filling if since.elapsed() < FILLING => {
-                    tokio::time::sleep(Duration::from_millis(190)).await;
-                    continue;
-                }
-                Come::Whole | Come::Filling => {}
+                Come::Whole => return Some(page),
+                Come::Filling if since.elapsed() >= FILLING => return Some(page),
+                Come::Filling => tokio::time::sleep(Duration::from_millis(190)).await,
                 Come::Nothing | Come::Unknown => return None,
             }
-            #[cfg(all(windows, feature = "pages-check"))]
-            if engine == SearchEngine::Google {
-                let (done, seen) = async_channel::bounded(1);
-                search
-                    .stores
-                    .check(&search.engine, item, CheckedPage::Answered, move || {
-                        let _ = done.try_send(());
-                    });
-                if tokio::time::timeout(Duration::from_millis(250), seen.recv())
-                    .await
-                    .is_err()
-                {
-                    eprintln!("SEEN wall step=store source=answered error=timeout");
-                }
-            }
-            return Some(page);
         }
     }
 

@@ -175,9 +175,7 @@ impl HiddenPage<'_> {
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
         let media = media_tab(engine, &url);
-        #[cfg(all(windows, feature = "check-pages"))]
-        let wall = (continuation && media == Some(Kind::Image)).then(std::time::Instant::now);
-        let response = tokio::time::timeout(
+        let (page, tiles) = tokio::time::timeout(
             if media.is_some() {
                 TAB_TIMEOUT
             } else if engine == SearchEngine::Google {
@@ -187,31 +185,9 @@ impl HiddenPage<'_> {
             },
             self.reader.illustrated(url, continuation),
         )
-        .await;
-        #[cfg(all(windows, feature = "check-pages"))]
-        if let Some(started) = wall {
-            let ms = started.elapsed().as_millis();
-            match &response {
-                Err(_) => {
-                    eprintln!("SEEN wall step=load source=hidden error=timeout count=0 ms={ms}")
-                }
-                Ok(Err(reason)) => {
-                    eprintln!("SEEN wall step=load source=hidden error={reason:?} count=0 ms={ms}")
-                }
-                Ok(Ok((page, tiles))) => {
-                    let status = if media == media_tab(engine, &page.url) {
-                        "received"
-                    } else {
-                        "wrong-tab"
-                    };
-                    eprintln!(
-                        "SEEN wall step=load source=tiles status={status} count={} ms={ms}",
-                        tiles.len()
-                    );
-                }
-            }
-        }
-        let (page, tiles) = response.map_err(|_| Error::Unavailable)?.map_err(failure)?;
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(failure)?;
         check_results_url(engine, &page.url, &query).map_err(failure)?;
         if media.is_some() && media != media_tab(engine, &page.url) {
             return Err(Error::Refused);
@@ -259,19 +235,6 @@ impl HiddenPage<'_> {
                 }
                 read => read,
             };
-            #[cfg(all(windows, feature = "check-pages"))]
-            if let Some(started) = wall {
-                let ms = started.elapsed().as_millis();
-                match &found {
-                    Ok((layer, _)) => eprintln!(
-                        "SEEN wall step=parse source=rows status=ok count={} ms={ms}",
-                        layer.images.len()
-                    ),
-                    Err(reason) => eprintln!(
-                        "SEEN wall step=parse source=rows error={reason:?} count=0 ms={ms}"
-                    ),
-                }
-            }
             let found = found.map(|(mut layer, shown)| {
                 super::languages::prefer(&mut layer, &language);
                 Loaded {
@@ -306,21 +269,11 @@ impl HiddenPage<'_> {
         let mut found = tab.extend(&original)?;
         found.request = asked;
         if pieces.is_empty() {
-            #[cfg(all(windows, feature = "check-pages"))]
-            let started = std::time::Instant::now();
             let sheet = crate::Sheet::new(&found);
             pieces = match kind {
                 Kind::Image => sheet.shots.iter().map(crate::Piece::of_shot).collect(),
                 _ => sheet.clips.iter().map(crate::Piece::of_clip).collect(),
             };
-            #[cfg(all(windows, feature = "check-pages"))]
-            if kind == Kind::Image {
-                eprintln!(
-                    "SEEN wall step=fallback source=sheet status=read count={} ms={}",
-                    pieces.len(),
-                    started.elapsed().as_millis()
-                );
-            }
         }
         if pieces.is_empty() {
             return Err(Error::Unavailable);
@@ -342,14 +295,6 @@ impl HiddenPage<'_> {
             || original.folded()
             || !matches!(kind, Kind::Image | Kind::Video)
         {
-            #[cfg(all(windows, feature = "check-pages"))]
-            if kind == Kind::Image {
-                eprintln!(
-                    "SEEN wall step=admit source=tab error=refused count=0 ms=0 same={} engine={} general={} empty={} folded={}",
-                    original.engine() == Some(self.engine), original.request.depth == Depth::Engine,
-                    original.request.parts.is_empty(), original.hits().is_empty(), original.folded()
-                );
-            }
             return Err(Error::Refused);
         }
         let mut tab = original.request.clone();

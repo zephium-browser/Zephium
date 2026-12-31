@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 notice-check = []
-pages-check = ["zephium-engine/wall-check"]
+pages-check = []
 measure = ["zephium-product/measure"]
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]

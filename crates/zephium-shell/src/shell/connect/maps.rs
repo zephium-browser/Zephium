@@ -331,22 +331,9 @@ impl Shell {
         if self.connected.map.unanswered.is_none() {
             return;
         }
-        #[cfg(all(windows, feature = "check-app"))]
-        let mut checked = None;
         let looks = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(crate::motion::LOOKS).await;
-            let Ok(Some(look)) = this.update(cx, |this, _| {
-                #[cfg(all(windows, feature = "check-app"))]
-                if this.waits_on(page)
-                    && let Some(item) = this.pages.borrow().item(page)
-                    && checked != Some(item)
-                    && let Some(host) = this.search_source()
-                {
-                    checked = Some(item);
-                    host.check_open_store(item);
-                }
-                this.engine_page_now(page)
-            }) else {
+            let Ok(Some(look)) = this.update(cx, |this, _| this.engine_page_now(page)) else {
                 return;
             };
             let Some((item, host, request)) = look else {
@@ -689,29 +676,11 @@ impl Shell {
         };
         let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);
         self.connected.map.spreads = Some(cx.spawn(async move |this, cx| {
-            #[cfg(all(windows, feature = "check-app"))]
-            let started = std::time::Instant::now();
             let found = match host {
-                Some(host) => Some(host.spread(&subject, kind).await),
-                None => None,
+                Some(host) => host.spread(&subject, kind).await,
+                None => Err(zephium_search::Error::Unavailable),
             };
-            #[cfg(all(windows, feature = "check-app"))]
-            if kind == zephium_search::Kind::Image {
-                let ms = started.elapsed().as_millis();
-                match &found {
-                    Some(Ok((spread, _))) => eprintln!(
-                        "SEEN wall step=spread source=images status=ok count={} ms={ms}",
-                        spread.pieces.len()
-                    ),
-                    Some(Err(error)) => eprintln!(
-                        "SEEN wall step=spread source=images error={error:?} count=0 ms={ms}"
-                    ),
-                    None => {
-                        eprintln!("SEEN wall step=spread source=none error=no-host count=0 ms={ms}")
-                    }
-                }
-            }
-            let found = match found.unwrap_or(Err(zephium_search::Error::Unavailable)) {
+            let found = match found {
                 Ok((spread, subject)) => {
                     let prepare = async move { (spread.pieces, Prepared::new(subject)) };
                     Ok(cx.background_executor().spawn(prepare).await)

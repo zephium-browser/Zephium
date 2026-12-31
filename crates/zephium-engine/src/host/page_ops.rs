@@ -57,27 +57,6 @@ impl crate::WebviewEngine {
     }
 }
 
-#[cfg(all(windows, feature = "wall-check"))]
-fn wall_counts(html: &mut String) -> Option<[u16; 6]> {
-    let end = html.as_bytes().iter().take(32).position(|&b| b == b';')?;
-    let mut fields = html[..end].strip_prefix("wall/")?.split('/');
-    let mut counts = [0; 6];
-    for (count, limit) in counts.iter_mut().zip([599, 7, 3, 100, 100, 100]) {
-        *count = fields.next()?.parse::<u16>().ok().filter(|n| *n <= limit)?;
-    }
-    let [status, _, _, images, pending, lazy] = counts;
-    if fields.next().is_some()
-        || end + 1 == html.len()
-        || (1..100).contains(&status)
-        || lazy > pending
-        || pending > images
-    {
-        return None;
-    }
-    html.drain(..=end);
-    Some(counts)
-}
-
 struct HtmlReply<F: FnOnce(HtmlRead)>(Mutex<Option<F>>);
 
 impl<F: FnOnce(HtmlRead)> HtmlReply<F> {
@@ -361,28 +340,12 @@ impl EngineHost {
         let script = EXTRACT_HTML_JS.replace("__MAX__", &args);
         let done = Arc::new(HtmlReply(Mutex::new(Some(done))));
         let on_result = done.clone();
-        #[cfg(all(windows, feature = "wall-check"))]
-        let requested = std::time::Instant::now();
         let started = view.evaluate_script_with_callback(&script, move |result| {
             let read = if navigation.shareable() == Some(epoch) {
                 decode_html(&result)
             } else {
                 Err(DocumentReadRefusal::DocumentChanged)
             };
-            #[cfg(all(windows, feature = "wall-check"))]
-            let read = read.map(|(mut html, truncated)| {
-                if tile_limit == 6 && engine.is_some()
-                    && let Some([status, flags, state, images, pending, lazy]) = wall_counts(&mut html)
-                {
-                    let grid = ["skipped", "exception", "missing", "found"][state as usize];
-                    let question = html == "<main><p>Before you continue</p></main>";
-                    eprintln!(
-                        "SEEN wall step=dom source=hidden status={status} count={images} ms={} hidden={} sized={} complete={} grid={grid} pending={pending} lazy={lazy} question={question}",
-                        requested.elapsed().as_millis(), flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
-                    );
-                }
-                (html, truncated)
-            });
             on_result.finish(read);
         });
         if started.is_err() {
@@ -702,23 +665,6 @@ mod tests {
             evaluation.finish(Ok(("late".into(), false)));
         }
         assert_eq!(answers, [Err(DocumentReadRefusal::Evaluation)]);
-    }
-
-    #[cfg(all(windows, feature = "wall-check"))]
-    #[test]
-    fn wall_check_accepts_only_bounded_counts() {
-        let mut html = "wall/403/7/2/12/4/3;<main></main>".to_owned();
-        assert_eq!(wall_counts(&mut html), Some([403, 7, 2, 12, 4, 3]));
-        assert_eq!(html, "<main></main>");
-        for bad in [
-            "wall/200/7/4/1/1/0;<main>",
-            "wall/200/7/2/1/1/2;<main>",
-            "wall/200/7/2/1/1/text;<main>",
-            "wall/200/7/2/1/1/1/0;<main>",
-            "wall/200/7/2/1/1/1;",
-        ] {
-            assert_eq!(wall_counts(&mut bad.to_owned()), None);
-        }
     }
 
     #[test]

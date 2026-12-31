@@ -804,16 +804,7 @@ pub(super) const DISCARD_BOOTSTRAP_TOP_QUERY_JS: &str =
 #[cfg(target_os = "windows")]
 pub(super) const SUSPEND_ACTIVITY_QUERY_JS: &str = "(()=>{try{const mask=globalThis.__zephium_discard_safety_v1__();return typeof mask==='number'?((mask&(16|32|64))?mask:1):256}catch(_){return 256}})()";
 
-#[cfg(all(windows, feature = "check-app", feature = "wall-check"))]
-macro_rules! result_reader {
-    () => {
-        concat!(
-            include_str!("results_outline.js"),
-            include_str!("wall_check.js")
-        )
-    };
-}
-#[cfg(all(feature = "check-app", not(all(windows, feature = "wall-check"))))]
+#[cfg(feature = "check-app")]
 macro_rules! result_reader {
     () => {
         include_str!("results_outline.js")
