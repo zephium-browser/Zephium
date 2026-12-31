@@ -17,13 +17,17 @@ pub struct Able {
 }
 
 /// Asks the program on this computer. It works in an empty folder and is
-/// gone with the answer.
+/// gone with the answer. One that nobody is signed in to is not asked, so
+/// that it never begins a sign-in because of this.
 pub async fn able(config: &NativeConfig, provider: &Provider) -> Result<Able, Failure> {
     let asked = async {
         let loc = locate::inspect(config, provider).await;
         let loc = loc.ok_or(Failure::NotInstalled)?;
         if loc.below_floor {
             return Err(Failure::BelowFloor);
+        }
+        if !matches!(loc.signed_in, SignedIn::Yes(_)) {
+            return Err(Failure::SignedOut);
         }
         let empty = tempfile::tempdir().map_err(|_| Failure::Storage)?;
         let folder = empty.path().canonicalize().map_err(|_| Failure::Storage)?;

@@ -2,7 +2,7 @@
 //! the window: its models, and how the last one of it was set.
 
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
-use zephium_host::cards::outside::kept::{self, Kept};
+use zephium_host::cards::outside::kept::{self, Kept, Said};
 
 use super::*;
 
@@ -51,7 +51,12 @@ impl Working {
 
     /// Takes what a program said it can do. A model that is gone is not
     /// chosen any more.
-    pub(in crate::shell) fn can_now(&mut self, who: &protocol::Provider, told: protocol::Able) {
+    pub(in crate::shell) fn can_now(
+        &mut self,
+        who: &protocol::Provider,
+        told: protocol::Able,
+        said: Option<Said>,
+    ) {
         let has = |id: &String| told.can.models.iter().any(|m| m.id == *id);
         let mut set = self.set(who);
         if set.model.as_ref().is_some_and(|id| !has(id)) {
@@ -62,6 +67,7 @@ impl Working {
         let ways = Ways {
             can: told.can,
             model: told.model,
+            said,
         };
         self.ways.retain(|(of, _)| of != who);
         self.ways.push((who.clone(), ways));
@@ -88,44 +94,52 @@ impl Shell {
         }
     }
 
-    /// Asks those on this computer which models they have, once while it
-    /// runs and `first` before the others. Nothing is said to any of them.
-    pub(super) fn ask_able(&mut self, first: &protocol::Provider, cx: &mut Context<Self>) {
-        if self.connected.outside.is_none() {
+    /// Asks one of them which models it has, where a person has turned to
+    /// it: once while the window runs, and only where another build of it is
+    /// here or a day has gone since it said. Nothing is said to it.
+    pub(super) fn ask_able(&mut self, who: &protocol::Provider, cx: &mut Context<Self>) {
+        let common = matches!(who, protocol::Provider::Acp { .. });
+        let asked = matches!(self.working.asked(who), Some(Asked::Now | Asked::Told));
+        if self.connected.outside.is_none() || common || asked {
             return;
         }
-        let says = |who: &protocol::Provider| !matches!(who, protocol::Provider::Acp { .. });
-        let others = self.working.installed.iter().filter(|who| *who != first);
-        let all = std::iter::once(first).chain(others);
-        let all = all.filter(|who| says(who)).cloned();
-        let new = |who: &protocol::Provider| {
-            !matches!(self.working.asked(who), Some(Asked::Now | Asked::Told))
-        };
-        let all: Vec<_> = all.filter(new).collect();
-        if all.is_empty() {
-            return;
-        }
-        for who in &all {
-            self.working.asks(who, Asked::Now);
-        }
+        self.working.asks(who, Asked::Now);
+        let (who, before) = (who.clone(), self.working.ways(who).said);
         cx.spawn(async move |this, cx| {
-            for who in all {
-                let told = protocol::able(&Default::default(), &who).await;
-                let _ = this.update(cx, |s, cx| {
-                    let now = match told {
-                        Ok(told) => {
-                            s.working.can_now(&who, told);
-                            s.keep_coders(cx);
-                            Asked::Told
-                        }
-                        Err(_) => Asked::Silent,
-                    };
-                    s.working.asks(&who, now);
-                    cx.notify();
-                });
-            }
+            let of = who.clone();
+            let now = tokio::task::spawn_blocking(move || Said::now(&of)).await;
+            let now = now.ok().flatten();
+            let holds = before
+                .zip(now.as_ref())
+                .is_some_and(|(said, now)| said.holds(now));
+            let told = match (&now, holds) {
+                (Some(_), false) => protocol::able(&Default::default(), &who).await.ok(),
+                _ => None,
+            };
+            let _ = this.update(cx, |s, cx| {
+                let known = holds || told.is_some();
+                if let Some(told) = told {
+                    s.working.can_now(&who, told, now);
+                    s.keep_coders(cx);
+                }
+                let now = match known {
+                    true => Asked::Told,
+                    false => Asked::Silent,
+                };
+                s.working.asks(&who, now);
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Asks all of them, once the list of their models is opened.
+    pub(super) fn ask_all_able(&mut self, cx: &mut Context<Self>) {
+        for who in self.working.installed.clone() {
+            if self.working.asked(&who).is_none() {
+                self.ask_able(&who, cx);
+            }
+        }
     }
 }
 
@@ -154,7 +168,7 @@ mod tests {
                 model: None,
             };
             b.update(|s, _, cx| {
-                s.working.can_now(&who, has(&["one", "two"]));
+                s.working.can_now(&who, has(&["one", "two"]), None);
                 (s.working).keep_set(&who, &ConfigChange::Model("two".into()));
                 (s.working).keep_set(&who, &ConfigChange::Mode(ModeId("ask".into())));
                 s.keep_coders(cx);
@@ -170,7 +184,7 @@ mod tests {
                 assert_eq!(set.model.as_deref(), Some("two"));
                 assert_eq!(set.mode, Some(ModeId("ask".into())));
                 // One that is gone is not started with.
-                s.working.can_now(&who, has(&["one"]));
+                s.working.can_now(&who, has(&["one"]), None);
                 let set = s.working.set(&who);
                 assert_eq!((set.model, set.mode), (None, Some(ModeId("ask".into()))));
             })?;

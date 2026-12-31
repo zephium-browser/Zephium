@@ -99,6 +99,12 @@ fn main() -> Result<()> {
         !checking || cfg!(all(debug_assertions, feature = "check-app")),
         "check build required"
     );
+    if checking || flags().any(|a| a == "--measure") {
+        // Nothing a check does can start a coding agent of the person's own.
+        let stand_ins = std::env::var_os("ZEPHIUM_CHECK_AGENTS").unwrap_or_default();
+        let stand_ins = std::env::split_paths(&stand_ins).collect();
+        zephium_host::cards::outside::protocol::only_in(stand_ins);
+    }
     let probe = std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--temporary")

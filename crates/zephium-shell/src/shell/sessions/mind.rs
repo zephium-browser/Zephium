@@ -109,7 +109,7 @@ impl Shell {
     /// How the next one will be set, as far as that is known.
     pub(super) fn before_it_begins(&self, new: &New) -> Settings {
         let set = self.working.set_for(&new.provider);
-        let Ways { mut can, model } = self.working.ways(&new.provider);
+        let Ways { mut can, model, .. } = self.working.ways(&new.provider);
         let model = set.model.or(model);
         fits(&mut can, model.as_ref());
         let modes = new.modes().into_iter();
@@ -252,6 +252,8 @@ impl Shell {
         if !flyout.read(cx).is_open() {
             let chosen = groups.iter().flat_map(|g| &g.minds).position(|m| m.chosen);
             (choice.at, choice.by_keys) = (chosen.unwrap_or(0), false);
+        } else if self.working.new.is_some() {
+            self.ask_all_able(cx);
         }
         let choice = &self.working.choice;
         let shell = cx.weak_entity();
@@ -359,7 +361,8 @@ impl Shell {
             && new.provider != to
         {
             new.mode = new.mode.take().and_then(|said| said_to(&to, said));
-            new.provider = to;
+            new.provider = to.clone();
+            self.ask_able(&to, cx);
             self.look_begins(cx);
         }
         if let Some(model) = model {

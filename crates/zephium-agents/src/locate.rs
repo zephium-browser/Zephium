@@ -70,7 +70,19 @@ pub(crate) fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
 }
+static ONLY: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// From now on programs are looked for in these folders and nowhere else. A
+/// check names the ones its stand-ins lie in, so that nothing it does can
+/// start what the person has. It is said once and stays.
+pub fn only_in(folders: Vec<PathBuf>) {
+    let _ = ONLY.set(folders);
+}
+
 fn folders() -> Vec<PathBuf> {
+    if let Some(only) = ONLY.get() {
+        return only.clone();
+    }
     let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| crate::process::local(p))
         .collect();
@@ -189,7 +201,9 @@ fn installed_in(config: &NativeConfig, dirs: &[PathBuf], npm: Option<&Path>) -> 
 fn npm_folder() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        Some(PathBuf::from(env::var_os("APPDATA")?).join("npm"))
+        let named = ONLY.get().is_none();
+        let folder = env::var_os("APPDATA").filter(|_| named)?;
+        Some(PathBuf::from(folder).join("npm"))
     }
     #[cfg(not(windows))]
     {
@@ -198,7 +212,25 @@ fn npm_folder() -> Option<PathBuf> {
 }
 
 pub(crate) fn resolve(config: &NativeConfig, provider: &Provider) -> Option<Located> {
-    resolve_in(config, provider, &folders(), npm_folder().as_deref())
+    let mut found = resolve_in(config, provider, &folders(), npm_folder().as_deref())?;
+    // A stand-in is often a script, and needs what those need.
+    if ONLY.get().is_some() {
+        found.path = env::var_os("PATH").unwrap_or_default();
+    }
+    Some(found)
+}
+
+/// Which build of a program this is, as its file says it. Another version is
+/// another file. It is only looked at and never started.
+pub fn build(config: &NativeConfig, provider: &Provider) -> Option<String> {
+    let found = resolve(config, provider)?;
+    // Where a script is run, that is the program.
+    let script = found.args.first().map(PathBuf::from);
+    let file = script.filter(|p| p.is_file()).unwrap_or(found.program);
+    let meta = file.metadata().ok()?;
+    let at = meta.modified().ok()?;
+    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    Some(format!("{} {} {at}", file.display(), meta.len()))
 }
 
 fn resolve_in(

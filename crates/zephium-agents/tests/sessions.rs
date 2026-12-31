@@ -1978,3 +1978,19 @@ async fn a_program_says_its_models_before_anything_is_said_to_it() {
     assert_eq!(named(&told), all);
     assert_eq!(told.model.as_deref(), Some("default"));
 }
+
+#[tokio::test]
+async fn one_that_nobody_is_signed_in_to_is_not_asked() {
+    for provider in [Provider::Codex, Provider::Claude] {
+        // It has no script, so it could not even begin.
+        let f = Fixture::new(provider.clone(), "");
+        fs::remove_file(f.program.with_extension("jsonl")).unwrap();
+        fs::write(f.program.with_extension("out"), "").unwrap();
+        let config = NativeConfig {
+            codex: Some(f.program.clone()),
+            claude: Some(f.program.clone()),
+            ..Default::default()
+        };
+        assert_eq!(able(&config, &provider).await, Err(Failure::SignedOut));
+    }
+}

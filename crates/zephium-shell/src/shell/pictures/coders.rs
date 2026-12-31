@@ -345,8 +345,8 @@ fn minds(shots: &mut Shots) -> anyhow::Result<()> {
         shots.bench.update(|s, w, cx| {
             s.working.forgets(&[ours_is.clone(), theirs_is.clone()]);
             if let Some((ours, theirs)) = known {
-                s.working.can_now(&ours_is, ours);
-                s.working.can_now(&theirs_is, theirs);
+                s.working.can_now(&ours_is, ours, None);
+                s.working.can_now(&theirs_is, theirs, None);
             }
             s.begin_session(ours_is.clone(), w, cx);
         })?;

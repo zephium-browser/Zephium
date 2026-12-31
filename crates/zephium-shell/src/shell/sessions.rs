@@ -209,7 +209,14 @@ impl Working {
         model: &str,
     ) {
         let model = Some(model.into());
-        self.ways.push((provider, Ways { can, model }));
+        self.ways.push((
+            provider,
+            Ways {
+                can,
+                model,
+                said: None,
+            },
+        ));
     }
 
     fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {
