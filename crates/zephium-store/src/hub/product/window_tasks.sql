@@ -16,7 +16,8 @@ WITH finished AS (
 ), past AS (
     -- The latest that were looked at, with what came of them.
     SELECT id,finished,result FROM runs
-    WHERE review=0 AND state<>'needs_you' AND state='done' ORDER BY id DESC LIMIT 60
+    WHERE review=0 AND state<>'needs_you' AND state='done' AND context ->> '$.aside' IS NULL
+    ORDER BY id DESC LIMIT 60
 ), planned AS (
     SELECT id FROM user_resources INDEXED BY planner_today WHERE kind='task' AND task_unreadable=0 AND trashed=0
         AND completed=0 AND day_due IS NOT NULL ORDER BY today_order,day_due,id LIMIT 24
