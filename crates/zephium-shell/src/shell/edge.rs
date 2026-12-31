@@ -1,6 +1,6 @@
 //! The names of the rows that began further to the left, at the left edge of
-//! the canvas. However far one went to the right in one, it is known whose row
-//! it is, and what stands over and under it.
+//! the canvas. Each stands in the free room over its row and nowhere else: it
+//! never lies on what one reads, and goes with that room out of sight.
 
 use gpui::{
     div, px, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -17,9 +17,6 @@ use super::{Place, Shell};
 
 /// A beginning is so wide at the most, and out of sight with half of that.
 const BEGINS: f32 = 480.;
-/// From further away than this every subject has its own name.
-const NEAR: f32 = 0.35;
-
 /// A row whose beginning is out of sight.
 struct Begun {
     id: Id,
@@ -82,31 +79,44 @@ impl Render for EdgeLayer {
 
 impl Shell {
     fn begun_before(&self, camera: Camera, cx: &gpui::App) -> Vec<Begun> {
-        if self.place != Place::Canvas || camera.zoom() < NEAR || self.whole.read(cx).is_seen() {
+        if self.place != Place::Canvas || self.whole.read(cx).is_seen() {
             return Vec::new();
         }
         let area = self.area();
         let (from, end) = (area.free.origin, area.free.end());
         let high = f32::from(size::control_s());
         let air = f32::from(space::s8());
+        // Further away there is no room for a name between two rows.
+        let room = APART * camera.zoom();
+        if room < high + air * 2. {
+            return Vec::new();
+        }
+        let (left, wide) = (from.x + air, f32::from(size::peek()));
+        let placed = self.rows.order.iter().filter(|row| row.put.is_some());
+        let placed = placed.flat_map(|row| &row.things);
+        let placed: Vec<_> = placed
+            .filter_map(|thing| self.rows.laid.things.get(&thing.id))
+            .map(|at| camera.project(*at, area.view))
+            .collect();
         let rows = self.rows.order.iter().filter(|row| row.put.is_none());
         let begun = rows.filter_map(|row| {
             let all = camera.project(self.rows.laid.row(row.id)?.rect, area.view);
-            if all.end().y - high < from.y || all.origin.y > end.y {
+            let top = all.origin.y - (room + high) / 2.;
+            if top < from.y || top > end.y {
+                return None;
+            }
+            let own = Rect::new(left, top, wide, high);
+            if placed.iter().any(|at| at.overlaps(own)) {
                 return None;
             }
             let first = self.rows.laid.things.get(&row.things.first()?.id)?;
             let first = camera.project(*first, area.view);
             let out = (from.x - first.origin.x) / (first.size.x.min(BEGINS) * 0.5);
             // It comes with the last of the beginning that goes.
-            let seen = ((out - 0.8) / 0.2).clamp(0., 1.);
+            let seen = ((out - 0.8) / 0.2).clamp(0., 1.) * ((top - from.y) / air).min(1.);
             if seen <= 0. {
                 return None;
             }
-            // In the room between two rows, and at the top as long as some of
-            // the row is there.
-            let over = all.origin.y - (APART * camera.zoom() + high) / 2.;
-            let top = over.max(from.y + air).min(all.end().y - high);
             let name = self.row_called(row, cx)?;
             Some(Begun {
                 id: row.id,
@@ -159,7 +169,7 @@ mod tests {
             b.update(|s, _, cx| {
                 s.canvas.update(cx, |c, cx| {
                     let mut to = c.heading();
-                    to.pan(Point::new(-900., 0.));
+                    to.pan(Point::new(-900., APART));
                     c.set_camera(to, cx);
                 });
             })?;

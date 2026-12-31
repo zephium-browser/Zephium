@@ -59,13 +59,23 @@ impl Shell {
         match self.workspace_lead(w, name) {
             Lead::Sign(sign) => cover.sign = Some(sign),
             lead => {
-                cover.picture = self.side.covers.get(&w.id).cloned();
+                let kept = || self.side.covers.get(&w.id).cloned();
+                cover.picture = self.came_of(w.id).or_else(kept);
                 if let Lead::Picture(mark) = lead {
                     cover.mark = Some(mark);
                 }
             }
         }
         cover
+    }
+
+    /// The picture of what came of the last work there.
+    fn came_of(&self, id: WorkspaceId) -> Option<Arc<gpui::RenderImage>> {
+        let tasks = self.places.tasks.tasks.iter();
+        let here = tasks.filter(|t| t.workspace.as_ref().is_some_and(|w| w.0 == id));
+        let came = here.filter_map(|t| t.outcome.as_ref());
+        let last = came.max_by_key(|of| of.ended_ms)?;
+        last.picture.clone()
     }
 
     /// The one thing that matters most in a workspace now, in its own words:
@@ -102,8 +112,16 @@ impl Shell {
                         None => (Matters::Due, format!("Today: {}", t.title).into()),
                     }
                 }
+                // What came of it. The name over this line says what was asked.
                 TaskState::Done if t.fresh && ended(t) => {
-                    (Matters::Finished, format!("Finished: {}", t.title).into())
+                    let came = t.outcome.as_ref().map(|of| &of.line);
+                    let is_said = |line: &&SharedString| {
+                        let line = line.trim().to_lowercase();
+                        !line.is_empty() && line != t.title.trim().to_lowercase()
+                    };
+                    let came = came.filter(is_said).cloned();
+                    let done = || self.tr("Finished").into();
+                    (Matters::Finished, came.unwrap_or_else(done))
                 }
                 _ => return None,
             })
