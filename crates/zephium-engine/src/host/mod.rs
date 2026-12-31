@@ -815,7 +815,7 @@ pub(crate) struct EngineHost {
     suspending: std::collections::HashSet<ItemId>,
     #[cfg(target_os = "windows")]
     suspend_failed: std::collections::HashSet<ItemId>,
-    // A refused view's one retry.
+    // At most one retry timer per hidden view.
     #[cfg(target_os = "windows")]
     suspend_retries: HashMap<ItemId, discard::SuspendRetry>,
     #[cfg(target_os = "windows")]

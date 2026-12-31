@@ -2044,8 +2044,7 @@ pub enum EngineEvent {
         profile: ProfileId,
         probe: DiscardProbeId,
     },
-    /// A hidden page the shell asked to suspend refused, also on its retry,
-    /// and keeps running until it is shown or no longer meant to sleep.
+    /// A hidden page could not suspend and no retry could be scheduled.
     DormancyRefused {
         id: ItemId,
         profile: ProfileId,

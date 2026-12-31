@@ -216,24 +216,43 @@ impl FinalDiscard {
 
 #[cfg(target_os = "windows")]
 const MAX_CONCURRENT_SUSPENDS: usize = 8;
-/// How long a page whose suspension was refused runs before it is asked once
-/// more. A busy page settles, or the pause shows it is genuinely in use.
-#[cfg(target_os = "windows")]
-const SUSPEND_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(target_os = "windows")]
 static SUSPEND_RETRY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// A refused view's one retry: its timer while waiting, none once used.
+/// Keep the pause while the next attempt is in flight.
 #[cfg(target_os = "windows")]
 pub(super) struct SuspendRetry {
     generation: u64,
+    epoch: Option<NavigationEpoch>,
+    pause: std::time::Duration,
     timer: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(all(debug_assertions, feature = "measure"))]
     native_refusal: bool,
 }
 
+#[cfg(target_os = "windows")]
+impl SuspendRetry {
+    fn take_timer(&mut self, generation: u64) -> bool {
+        self.generation == generation && self.timer.take().is_some()
+    }
+
+    fn next_pause(previous: Option<&Self>, epoch: Option<NavigationEpoch>) -> std::time::Duration {
+        use std::time::Duration;
+
+        match previous {
+            Some(retry) if retry.epoch == epoch => (retry.pause * 2).min(Duration::from_secs(300)),
+            _ => Duration::from_secs(30),
+        }
+    }
+}
+
 #[cfg(all(windows, debug_assertions, feature = "measure"))]
 impl EngineHost {
+    pub(super) fn measured_retry(&self, id: ItemId) -> Option<u64> {
+        let retry = self.suspend_retries.get(&id)?;
+        retry.timer.as_ref().map(|_| retry.pause.as_secs())
+    }
+
     pub(super) fn measured_sleep(&self, id: ItemId) -> &'static str {
         if !self.hidden.contains(&id) {
             "shown"
@@ -1544,6 +1563,7 @@ impl EngineHost {
         };
         drop(timer);
         if suspended && still_desired {
+            self.suspend_retries.remove(&id);
             self.dormant.insert(id);
         } else {
             if suspended {
@@ -1573,75 +1593,76 @@ impl EngineHost {
         self.dormant_cycles.get(&id) == Some(&attempt.cycle)
     }
 
-    /// A refused suspension is asked once more after a pause; refused again,
-    /// the page runs until it is shown or no longer meant to sleep.
+    /// One timer per refused view. A late answer can arrive during the pause.
     #[cfg(target_os = "windows")]
     fn suspend_refused(&mut self, id: ItemId) {
         self.suspend_failed.insert(id);
-        match self
-            .suspend_retries
-            .get(&id)
-            .map(|retry| retry.timer.is_some())
-        {
-            None => {
-                let generation = SUSPEND_RETRY_GENERATION.fetch_add(1, Ordering::Relaxed);
-                let timer =
-                    crate::platform::imp::schedule_browser_timeout(SUSPEND_RETRY, move || {
-                        let _ =
-                            with_suspend_retry(id, move |host| host.retry_suspend(id, generation));
-                    });
-                self.suspend_retries.insert(
-                    id,
-                    SuspendRetry {
-                        generation,
-                        timer,
-                        #[cfg(all(debug_assertions, feature = "measure"))]
-                        native_refusal: false,
-                    },
-                );
-            }
-            Some(true) => {}
-            Some(false) => {
-                eprintln!("suspend: refused after its retry; the page stays awake");
-                // The shell then stops asking, so its desired set says what
-                // is really suspended.
-                if let (Some(view), Some(partition)) =
-                    (self.views.get(&id), self.partitions.get(&id))
-                {
-                    view.event_permit.emit(
-                        &self.sink,
-                        EngineEvent::DormancyRefused {
-                            id,
-                            profile: partition.profile(),
-                            request: self.dormant_request,
-                        },
-                    );
-                }
-            }
+        let previous = self.suspend_retries.get(&id);
+        if previous.is_some_and(|retry| retry.timer.is_some()) {
+            return;
         }
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let epoch = view.navigation.current();
+        let pause = SuspendRetry::next_pause(previous, epoch);
+        let generation = SUSPEND_RETRY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let timer = crate::platform::imp::schedule_browser_timeout(pause, move || {
+            let _ = with_suspend_retry(id, move |host| host.retry_suspend(id, generation));
+        });
+        if timer.is_none()
+            && let Some(partition) = self.partitions.get(&id)
+        {
+            view.event_permit.emit(
+                &self.sink,
+                EngineEvent::DormancyRefused {
+                    id,
+                    profile: partition.profile(),
+                    request: self.dormant_request,
+                },
+            );
+        }
+        self.suspend_retries.insert(
+            id,
+            SuspendRetry {
+                generation,
+                epoch,
+                pause,
+                timer,
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                native_refusal: false,
+            },
+        );
     }
 
     #[cfg(target_os = "windows")]
     fn retry_suspend(&mut self, id: ItemId, generation: u64) {
         // A retry queued before the page was shown and refused anew is not
         // the one now waiting, and must not spend it.
-        if self
-            .suspend_retries
-            .get(&id)
-            .is_none_or(|retry| retry.generation != generation)
-        {
-            return;
-        }
-        // A timed-out attempt may still answer, and nothing starts over it:
-        // the retry is not spent without asking; that answer schedules it anew.
-        if self.suspend_uncertain.contains(&id) {
-            self.suspend_retries.remove(&id);
-            return;
-        }
         let Some(retry) = self.suspend_retries.get_mut(&id) else {
             return;
         };
-        retry.timer = None;
+        if !retry.take_timer(generation) {
+            return;
+        }
+        // Only the outstanding callback may start another pause.
+        if self.suspend_uncertain.contains(&id) {
+            return;
+        }
+        if !self.hidden.contains(&id) || !self.desired_dormant.contains(&id) {
+            self.suspend_retries.remove(&id);
+            self.suspend_failed.remove(&id);
+            return;
+        }
+        if self
+            .views
+            .get(&id)
+            .is_none_or(|view| view.navigation.current() != retry.epoch)
+        {
+            // A new document gets its own pause and preflight.
+            self.suspend_refused(id);
+            return;
+        }
         #[cfg(all(debug_assertions, feature = "measure"))]
         {
             retry.native_refusal = false;
@@ -1793,6 +1814,48 @@ mod tests {
 
     use super::super::scripts::DISCARD_SAFETY_BOOTSTRAP_JS;
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_queued_retry_cannot_spend_a_later_timer_or_fire_twice() {
+        let pause = std::time::Duration::from_secs(30);
+        let mut retry = SuspendRetry {
+            generation: 2,
+            epoch: None,
+            pause,
+            timer: crate::platform::imp::schedule_browser_timeout(pause, || {}),
+            #[cfg(all(debug_assertions, feature = "measure"))]
+            native_refusal: false,
+        };
+        assert!(!retry.take_timer(1));
+        assert!(retry.take_timer(2));
+        assert!(!retry.take_timer(2));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn refusals_back_off_only_for_the_same_document() {
+        let navigation = NavigationEpochTracker::new();
+        let first = navigation.begin("https://first.example/").unwrap();
+        let mut previous = None;
+        for seconds in [30, 60, 120, 240, 300, 300, 300] {
+            let pause = SuspendRetry::next_pause(previous.as_ref(), Some(first));
+            assert_eq!(pause, std::time::Duration::from_secs(seconds));
+            previous = Some(SuspendRetry {
+                generation: 1,
+                epoch: Some(first),
+                pause,
+                timer: None,
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                native_refusal: false,
+            });
+        }
+        let next = navigation.begin("https://second.example/").unwrap();
+        assert_eq!(
+            SuspendRetry::next_pause(previous.as_ref(), Some(next)),
+            std::time::Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn a_page_owns_its_share_of_every_renderer_it_uses() {

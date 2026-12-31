@@ -497,6 +497,7 @@ impl EngineHost {
                     self.hidden.remove(id);
                     self.dormant.remove(id);
                     self.desired_dormant.remove(id);
+                    self.dormant_cycles.remove(id);
                     // Keep the in-flight slot until its exact callback settles.
                     // A rapid show/hide must not issue overlapping TrySuspend
                     // operations against the same native view.

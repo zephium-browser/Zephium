@@ -387,6 +387,8 @@ struct PendingChild {
     early: Vec<EngineEvent>,
 }
 
+const CAPTURE_BYTES: usize = 12 << 20;
+
 pub struct MainThread {
     reading: HashMap<CardId, (u64, tokio::task::JoinHandle<()>)>,
     ready: HashMap<CardId, crate::documents::Opened>,
@@ -458,7 +460,7 @@ impl MainThread {
             request: 0,
             refresh: false,
             pictures,
-            picture_bytes: Arc::new(tokio::sync::Semaphore::new(12 << 20)),
+            picture_bytes: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BYTES)),
         }
     }
 
@@ -488,6 +490,13 @@ impl MainThread {
         self.pages.contains_key(&id)
     }
     #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_captures(&self) -> (usize, usize) {
+        (
+            self.pictures.len(),
+            CAPTURE_BYTES - self.picture_bytes.available_permits(),
+        )
+    }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
     pub fn measured_renderers(
         &self,
         cards: &[CardId],
@@ -509,7 +518,7 @@ impl MainThread {
             .measured_renderers(self.scope().profile, &pages, done)
     }
     #[cfg(all(windows, debug_assertions, feature = "measure"))]
-    pub fn measured_sleep(&self, id: CardId) -> Option<(&'static str, Option<bool>)> {
+    pub fn measured_sleep(&self, id: CardId) -> Option<(&'static str, Option<bool>, Option<u64>)> {
         let page = self.pages.get(&id)?;
         if self.sealed || self.core.anonymous(id) || page.scope.profile != self.scope().profile {
             return None;

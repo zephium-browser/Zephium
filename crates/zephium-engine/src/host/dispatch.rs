@@ -618,15 +618,27 @@ pub(crate) fn surface_busy() -> bool {
 
 #[cfg(all(windows, debug_assertions, feature = "measure"))]
 impl crate::WebviewEngine {
-    pub fn measured_resources(&self) -> Option<(usize, usize, bool)> {
+    pub fn measured_resources(&self) -> Option<[(&'static str, usize); 8]> {
         HOST.with(|slot| {
             let host = slot.try_borrow().ok()?;
             let host = host.as_ref()?;
-            Some((
-                host.views.len(),
-                host.environments.len(),
-                host.spare.is_some(),
-            ))
+            let (queued, capacity) = PENDING.with(|slot| {
+                let queue = slot.try_borrow().ok()?;
+                Some((queue.len(), queue.capacity() * size_of::<QueuedHostTask>()))
+            })?;
+            Some([
+                ("views", host.views.len()),
+                ("environments", host.environments.len()),
+                ("spare", usize::from(host.spare.is_some())),
+                (
+                    "browser_observers",
+                    host.browser_process_exit_observers.len(),
+                ),
+                ("unproven_environments", host.unproven_environments.len()),
+                ("engine_tasks", queued),
+                ("engine_queue_bytes", capacity),
+                ("suspend_retries", host.suspend_retries.len()),
+            ])
         })
     }
 
@@ -677,7 +689,7 @@ impl crate::WebviewEngine {
         })
     }
 
-    pub fn measured_sleep(&self, id: ItemId) -> Option<(&'static str, Option<bool>)> {
+    pub fn measured_sleep(&self, id: ItemId) -> Option<(&'static str, Option<bool>, Option<u64>)> {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
         use windows_core::Interface;
         use wry::WebViewExtWindows;
@@ -685,12 +697,16 @@ impl crate::WebviewEngine {
         if HOST_SEALED.get() || HOST_INSTALLING.get() {
             return None;
         }
-        let (state, controller) = HOST.with(|slot| {
+        let (state, pause, controller) = HOST.with(|slot| {
             let host = slot.try_borrow().ok()?;
             let host = host.as_ref()?;
             let view = host.views.get(&id)?;
             view.event_permit.active_token()?;
-            Some((host.measured_sleep(id), view.view.controller()))
+            Some((
+                host.measured_sleep(id),
+                host.measured_retry(id),
+                view.view.controller(),
+            ))
         })?;
         // Read the native bit without running script in a sleeping page.
         let mut suspended = windows_core::BOOL::default();
@@ -699,7 +715,7 @@ impl crate::WebviewEngine {
             .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })
             .ok()
             .map(|()| suspended.as_bool());
-        Some((state, actual))
+        Some((state, actual, pause))
     }
 }
 
