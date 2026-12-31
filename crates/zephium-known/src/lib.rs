@@ -2,12 +2,15 @@
 //! weather of a place. Everything they say is data: it is shown with the name
 //! of who said it, and nothing in it is followed.
 
+mod about;
 mod facts;
 mod find;
 mod kept;
 mod net;
+mod now;
 mod others;
 mod places;
+mod say;
 mod weather;
 mod whose;
 mod wiki;
@@ -20,9 +23,10 @@ use std::{path::PathBuf, time::Duration};
 
 use jiff::civil::Date;
 use tokio::time::{timeout_at, Instant};
-use zephium_core::thing::{Kind, Thing, Weather};
+use zephium_core::thing::{Fact, Kind, Thing, Weather};
 use zephium_public_fetch::RouteSource;
 
+pub use about::{about, About};
 pub use places::{place, Place};
 
 use kept::{Flight, Flights, Join, Kept, Once};
@@ -49,6 +53,7 @@ pub struct Known {
     kept: Kept,
     things: Flights<Option<Thing>>,
     weathers: Once<Option<Weather>>,
+    told: Once<Option<Fact>>,
     /// Whether the forecast is asked: [`weather::FORECAST_ON`].
     forecast: bool,
     #[cfg(test)]
@@ -68,6 +73,7 @@ impl Known {
             kept: Kept::new(folder),
             things: Flights::default(),
             weathers: Once::default(),
+            told: Once::default(),
             forecast: weather::FORECAST_ON,
             #[cfg(test)]
             clock: None,

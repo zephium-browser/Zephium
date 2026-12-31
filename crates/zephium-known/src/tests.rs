@@ -71,9 +71,9 @@ impl Recorded {
 }
 
 /// The last day of 2026, at three in the afternoon in London.
-const NOW: i64 = 1_798_729_200;
+pub(crate) const NOW: i64 = 1_798_729_200;
 
-fn known(answers: Vec<(&'static [&'static str], &'static str)>) -> Known {
+pub(crate) fn known(answers: Vec<(&'static [&'static str], &'static str)>) -> Known {
     let recorded = Recorded {
         answers,
         ..Recorded::default()
@@ -83,7 +83,7 @@ fn known(answers: Vec<(&'static [&'static str], &'static str)>) -> Known {
     known
 }
 
-fn asked(known: &Known) -> Vec<String> {
+pub(crate) fn asked(known: &Known) -> Vec<String> {
     match &known.net {
         Net::Recorded(recorded) => recorded.asked.lock().unwrap().clone(),
         Net::Live(_) => Vec::new(),

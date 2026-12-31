@@ -1088,6 +1088,9 @@ impl RunView {
         if row.waits_for().is_some() {
             row.state = TaskState::NeedsYou;
         }
+        row.error = (talk.broke)
+            .filter(|_| !row.live && task.state == TaskState::Waiting)
+            .map(w::Broke::error);
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row

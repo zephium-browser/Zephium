@@ -21,6 +21,39 @@ impl Credit {
     }
 }
 
+/// Something that is so just now, from whoever keeps count of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fact {
+    /// "Winter holidays in Mazowieckie".
+    pub name: String,
+    /// The answer itself, as one says it: "1 to 14 February 2027".
+    pub is: String,
+    /// One more line, or empty: "in 32 days".
+    pub also: String,
+    /// What stands under it, a label and its value; at most 8.
+    pub rows: Vec<(String, String)>,
+    /// A date ("2027-02-01", or "from/to") and its name; at most 12.
+    pub days: Vec<(String, String)>,
+    /// An answered question in code, piece by piece; at most 12.
+    pub steps: Vec<Said>,
+    /// Where one reads more.
+    pub url: String,
+    pub picture: String,
+    /// Everybody who says so, with the licence where it has to be named.
+    pub from: Vec<Credit>,
+    /// When it was asked, in seconds since 1970.
+    pub asked: i64,
+}
+
+/// One piece of an answer: words, or code to be shown as written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Said {
+    pub text: String,
+    pub code: bool,
+}
+
 /// How something is seen. It decides only what stands first and which shape
 /// its picture has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

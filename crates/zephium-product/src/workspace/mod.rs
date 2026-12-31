@@ -57,6 +57,64 @@ pub enum Error {
     Unknown,
     Model(WorkModelError),
 }
+/// Why a run stopped by itself, kept so that it says the same after a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Broke {
+    Network,
+    SignIn,
+    Busy,
+    Limits,
+    Unusable,
+    TooLong,
+    Full,
+    Gone,
+}
+
+impl Broke {
+    fn of(error: &Error) -> Self {
+        use WorkModelError as M;
+        match error {
+            Error::Model(M::Network) => Self::Network,
+            Error::Model(M::Unauthorized | M::MissingKey) => Self::SignIn,
+            Error::Model(M::RateLimited { .. } | M::Overloaded) => Self::Busy,
+            Error::Model(M::OverBudget | M::PlanLimit | M::Hosted { .. }) => Self::Limits,
+            Error::Model(M::ContextTooLong) => Self::TooLong,
+            Error::Model(_) => Self::Unusable,
+            Error::Capacity => Self::Full,
+            _ => Self::Gone,
+        }
+    }
+
+    pub fn error(self) -> Error {
+        use WorkModelError as M;
+        match self {
+            Self::Network => Error::Model(M::Network),
+            Self::SignIn => Error::Model(M::Unauthorized),
+            Self::Busy => Error::Model(M::Overloaded),
+            Self::Limits => Error::Model(M::OverBudget),
+            Self::Unusable => Error::Model(M::Protocol),
+            Self::TooLong => Error::Model(M::ContextTooLong),
+            Self::Full => Error::Capacity,
+            Self::Gone => Error::Unavailable,
+        }
+    }
+
+    /// One line on it, for a list of what is at work.
+    pub fn told(self) -> &'static str {
+        match self {
+            Self::Network => "The connection was lost",
+            Self::SignIn => "Sign in to continue",
+            Self::Busy => "The service was busy",
+            Self::Limits => "The limit of the account was reached",
+            Self::Unusable => "The service gave no usable answer",
+            Self::TooLong => "Too long to read at once",
+            Self::Full => "It reached its limit",
+            Self::Gone => "It stopped before it was finished",
+        }
+    }
+}
+
 impl From<crate::Error> for Error {
     fn from(e: crate::Error) -> Self {
         use crate::Error as E;
@@ -668,6 +726,8 @@ pub struct Talk {
     pub did: Vec<hands::Receipt>,
     /// The answer as it was written.
     pub page: String,
+    /// Why it stopped by itself, if it did.
+    pub broke: Option<Broke>,
 }
 
 pub enum Event {

@@ -1,0 +1,175 @@
+//! Living answers, from recorded ones only, but for the last.
+
+use jiff::civil::date;
+use zephium_core::thing::Fact;
+
+use crate::{
+    about::{about, About},
+    tests::{asked, known, NOW},
+    Known,
+};
+
+macro_rules! recorded {
+    ($name:literal) => {
+        include_str!(concat!("../../tests/data/", $name))
+    };
+}
+
+fn rows(fact: &Fact) -> Vec<(&str, &str)> {
+    fact.rows
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect()
+}
+
+fn days_off(country: &str, year: Option<i16>) -> About {
+    About::Holidays {
+        country: country.into(),
+        region: String::new(),
+        year,
+    }
+}
+
+#[tokio::test]
+async fn the_next_day_off_is_told_and_kept() {
+    let known = known(vec![(
+        &["openholidaysapi.org/PublicHolidays", "countryIsoCode=PL"],
+        recorded!("holidays-pl.json"),
+    )]);
+    let question = about("dni wolne od pracy", "pl", "pl").unwrap();
+    assert_eq!(question, days_off("PL", None));
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(fact.name, "Nowy Rok, Polska");
+    assert_eq!(fact.is, "1 stycznia 2027");
+    assert_eq!(fact.also, "jutro");
+    assert_eq!(fact.days[0], ("2027-01-01".into(), "Nowy Rok".into()));
+    assert!(fact.days.len() <= 12);
+    assert_eq!(rows(&fact)[0].0, "Sklepy");
+    assert_eq!(fact.from[0].name, "OpenHolidays API, ODbL");
+    assert_eq!(fact.asked, NOW);
+    assert_eq!(known.fact(&question, "pl").await.unwrap(), fact);
+    assert_eq!(asked(&known).len(), 1);
+}
+
+#[tokio::test]
+async fn a_year_that_was_asked_for_is_told_whole() {
+    let known = known(vec![(
+        &["openholidaysapi.org/PublicHolidays"],
+        recorded!("holidays-pl.json"),
+    )]);
+    let fact = known.fact(&days_off("PL", Some(2027)), "en").await.unwrap();
+    assert_eq!(fact.name, "Public holidays in Poland 2027");
+    assert_eq!(fact.is, "14 days off");
+    // The ones on a Sunday give way, and are still named.
+    assert!(fact.days.len() <= 12);
+    assert_eq!(rows(&fact)[0].0, "On Sundays");
+}
+
+#[tokio::test]
+async fn bank_holidays_of_the_kingdom_come_from_its_government() {
+    let known = known(vec![(
+        &["www.gov.uk/bank-holidays.json"],
+        recorded!("holidays-gb.json"),
+    )]);
+    let question = about("bank holidays scotland 2027", "PL", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "Public holidays in Scotland 2027");
+    assert!(fact.days.iter().any(|(_, name)| name.contains("Andrew")));
+    assert!(fact.from[0].name.contains("Open Government Licence"));
+}
+
+#[tokio::test]
+async fn school_holidays_are_told_as_one_says_them() {
+    let known = known(vec![(
+        &[
+            "openholidaysapi.org/SchoolHolidays",
+            "subdivisionCode=PL-MZ",
+        ],
+        recorded!("school-mz.json"),
+    )]);
+    let question = about("ferie zimowe mazowieckie", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "Winter Holidays in Mazowieckie");
+    assert_eq!(fact.is, "1 to 14 February 2027");
+    assert_eq!(fact.also, "in 32 days");
+    assert_eq!(fact.days[0].0, "2027-02-01/2027-02-14");
+}
+
+#[tokio::test]
+async fn trading_sundays_need_nobody_to_be_asked() {
+    let known = known(Vec::new());
+    let question = about("czy w niedzielę sklepy otwarte", "PL", "pl").unwrap();
+    let fact = known.fact(&question, "pl").await.unwrap();
+    assert_eq!(fact.name, "Najbliższa niedziela handlowa");
+    assert_eq!(fact.is, "31 stycznia 2027");
+    assert_eq!(fact.also, "za 31 dni");
+    assert!(asked(&known).is_empty());
+    // As the government lists them for 2026.
+    let listed = [
+        (1, 25),
+        (3, 29),
+        (4, 26),
+        (6, 28),
+        (8, 30),
+        (12, 6),
+        (12, 13),
+        (12, 20),
+    ];
+    let ours = super::shops::trading(2026);
+    assert_eq!(ours, listed.map(|(m, d)| date(2026, m, d)));
+    assert_eq!(super::shops::easter(2027), Some(date(2027, 3, 28)));
+}
+
+#[tokio::test]
+async fn what_must_not_leave_is_not_asked_about() {
+    let known = known(Vec::new());
+    for words in [
+        "jan.kowalski@example.com",
+        "600 100 200",
+        "ul. Długa 5 Kraków",
+        "00-950 Warszawa",
+        "https://example.com/a",
+    ] {
+        assert_eq!(about(words, "PL", "pl"), None, "{words}");
+        let question = About::Word {
+            word: words.into(),
+            language: "en".into(),
+        };
+        assert_eq!(known.fact(&question, "en").await, None, "{words}");
+    }
+    assert!(asked(&known).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real sources"]
+async fn live() {
+    let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let known = Known::new(routes, None);
+    for (words, language) in LIVE {
+        let question = about(words, "PL", language);
+        let started = std::time::Instant::now();
+        let fact = match &question {
+            Some(question) => known.fact(question, language).await,
+            None => None,
+        };
+        println!("\n{words} {question:?} in {:?}", started.elapsed());
+        if let Some(fact) = fact {
+            println!("  {} | {} | {}", fact.name, fact.is, fact.also);
+            println!("  rows {:?}", fact.rows);
+            println!("  days {:?}", fact.days.iter().take(3).collect::<Vec<_>>());
+            println!("  steps {}  url {}", fact.steps.len(), fact.url);
+            println!(
+                "  from {:?}",
+                fact.from.iter().map(|c| &c.name).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+const LIVE: &[(&str, &str)] = &[
+    ("dni wolne od pracy", "pl"),
+    ("bank holidays uk 2027", "en"),
+    ("ferie zimowe mazowieckie", "pl"),
+    ("niedziele handlowe", "pl"),
+];

@@ -2,7 +2,7 @@
 //! no host asked more than it would like.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Read,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime},
@@ -29,6 +29,30 @@ const SLOW_GAP: Duration = Duration::from_secs(1);
 const MAX_CLOSED: Duration = Duration::from_secs(24 * 60 * 60);
 /// Where a source says wait and not how long.
 const CLOSED: Duration = Duration::from_secs(5);
+/// How long a host with a budget is left alone after it failed, was not
+/// reached, or refused.
+const AFTER_ERROR: Duration = Duration::from_secs(60);
+const AFTER_SILENCE: Duration = Duration::from_secs(30);
+const AFTER_REFUSAL: Duration = Duration::from_secs(60 * 60);
+/// The one host that writes its JSON as plain text.
+const AS_TEXT: &str = "raw.githubusercontent.com";
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The most requests a host is sent in how long, for those that are asked for
+/// facts. Well under what each allows one who asks without a key.
+fn budget(host: &str) -> Option<(usize, Duration)> {
+    Some(match host {
+        "openholidaysapi.org" | "www.gov.uk" => (30, MINUTE),
+        "api.stackexchange.com" => (20, MINUTE),
+        "world.openfoodfacts.org" | "search.openfoodfacts.org" => (10, MINUTE),
+        "endoflife.date" | "api.osv.dev" => (30, MINUTE),
+        "api.github.com" => (40, 60 * MINUTE),
+        "luftdaten.umweltbundesamt.de" | "api.gios.gov.pl" => (20, MINUTE),
+        "api.openligadb.de" | "raw.githubusercontent.com" => (20, MINUTE),
+        _ => return None,
+    })
+}
 
 /// No answer, or one that cannot be used. Says nothing about what was asked.
 #[derive(Clone, Copy, Debug)]
@@ -114,9 +138,34 @@ struct Host {
     /// The least time between two requests, and when the next may leave.
     gap: Duration,
     next: tokio::sync::Mutex<Instant>,
+    budget: Option<(usize, Duration)>,
+    /// When the requests that still count against the budget left.
+    sent: Mutex<VecDeque<Instant>>,
 }
 
 impl Host {
+    /// Counts one request, or refuses it where the budget is spent.
+    fn spend(&self) -> Result<(), Failed> {
+        let Some((most, per)) = self.budget else {
+            return Ok(());
+        };
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        while sent.front().is_some_and(|at| at.elapsed() >= per) {
+            sent.pop_front();
+        }
+        if sent.len() >= most {
+            return Err(Failed);
+        }
+        sent.push_back(Instant::now());
+        Ok(())
+    }
+
+    fn close(&self, wait: Duration) {
+        let until = Instant::now() + wait.min(MAX_CLOSED);
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = (*closed).max(Some(until));
+    }
+
     fn open(&self) -> Result<(), Failed> {
         let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
         match *closed {
@@ -159,11 +208,13 @@ impl Live {
     /// The encyclopedia's languages and its pictures are one host: they are
     /// counted together.
     fn host(&self, name: &str) -> Arc<Host> {
-        let name = if name.ends_with(".wikipedia.org") || name == "commons.wikimedia.org" {
-            "wikipedia.org"
-        } else {
-            name
-        };
+        let wikimedia = [".wikipedia.org", ".wiktionary.org", ".wikivoyage.org"];
+        let name =
+            if wikimedia.iter().any(|end| name.ends_with(end)) || name == "commons.wikimedia.org" {
+                "wikipedia.org"
+            } else {
+                name
+            };
         self.hosts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -179,6 +230,8 @@ impl Live {
                     closed: Mutex::default(),
                     gap,
                     next: tokio::sync::Mutex::new(Instant::now()),
+                    budget: budget(name),
+                    sent: Mutex::default(),
                 })
             })
             .clone()
@@ -195,6 +248,7 @@ impl Live {
             *next = Instant::now() + host.gap;
         }
         host.open()?;
+        host.spend()?;
         let mut request = self
             .client()
             .await?
@@ -203,7 +257,12 @@ impl Live {
         if let Some(since) = since {
             request = request.header(header::IF_MODIFIED_SINCE, since);
         }
-        let mut response = request.send().await.map_err(|_| Failed)?;
+        let mut response = request.send().await.map_err(|_| {
+            if host.budget.is_some() {
+                host.close(AFTER_SILENCE);
+            }
+            Failed
+        })?;
         let status = response.status().as_u16();
         let text = |name: header::HeaderName| {
             response
@@ -212,11 +271,30 @@ impl Live {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
         };
+        let counted = |name: &str| {
+            let value = response.headers().get(name)?.to_str().ok()?;
+            value.parse::<u64>().ok()
+        };
+        // A host that counts for us says when its count starts again.
+        if counted("x-ratelimit-remaining") == Some(0)
+            && let Some(reset) = counted("x-ratelimit-reset")
+        {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let now = now.map_or(0, |since| since.as_secs());
+            host.close(Duration::from_secs(reset.saturating_sub(now)));
+        }
         if matches!(status, 429 | 503) {
             let wait = text(header::RETRY_AFTER).and_then(|v| retry_after(&v));
-            *host.closed.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(Instant::now() + wait.unwrap_or(CLOSED).min(MAX_CLOSED));
+            host.close(wait.unwrap_or(CLOSED));
             return Err(Failed);
+        }
+        if host.budget.is_some() && !matches!(status, 200 | 203 | 304 | 404) {
+            let wait = if matches!(status, 401 | 403) {
+                AFTER_REFUSAL
+            } else {
+                AFTER_ERROR
+            };
+            host.close(wait);
         }
         let mut answer = Answer {
             status: if status == 203 { 200 } else { status },
@@ -231,7 +309,13 @@ impl Live {
         }
         let kind = text(header::CONTENT_TYPE).unwrap_or_default();
         let kind = kind.split(';').next().unwrap_or_default().trim();
-        if !(kind.eq_ignore_ascii_case("application/json") || kind.ends_with("+json")) {
+        let json = kind.eq_ignore_ascii_case("application/json") || kind.ends_with("+json");
+        let as_text = name == AS_TEXT && kind.eq_ignore_ascii_case("text/plain");
+        if !(json || as_text) {
+            // A page where data was asked for is a check for robots or a wall.
+            if host.budget.is_some() {
+                host.close(AFTER_REFUSAL);
+            }
             return Err(Failed);
         }
         let packed = match text(header::CONTENT_ENCODING).as_deref() {

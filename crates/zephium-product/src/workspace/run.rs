@@ -40,6 +40,8 @@ pub(super) struct State {
     pub sources: Vec<Source>,
     pub record: Vec<Activity>,
     pub learned: Vec<Learned>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    broke: Option<Broke>,
     queue: Vec<Selection>,
     /// Search results to read without opening them: search card, address.
     #[serde(default)]
@@ -774,6 +776,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asks: saved.asks,
             did: saved.did,
             page: saved.chat.page,
+            broke: saved.broke,
         })
     }
 
@@ -1285,6 +1288,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(op)
     }
     async fn status(&mut self, state: TaskState) -> Result<()> {
+        if state != TaskState::Waiting {
+            self.state.broke = None;
+        }
+        let broke = self.state.broke.map(|broke| ResultBoard {
+            summary: broke.told().into(),
+            picture: None,
+            pieces: vec![],
+        });
         let result = (state == TaskState::Done).then(|| {
             let blocks = self.answer().blocks();
             let outputs = self.outputs().ok();
@@ -1360,7 +1371,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.submit(Intent::SetRun {
             run: self.key().run,
             state,
-            result,
+            result: result.or(broke),
         })
         .await?;
         self.state.status = state;
@@ -1486,6 +1497,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.close_early(true).await;
                 }
                 self.log(Activity::Paused);
+                self.state.broke = Some(Broke::of(&e));
                 self.save().await?;
                 self.status(TaskState::Waiting).await?;
                 self.save().await?;
@@ -1747,6 +1759,7 @@ impl State {
             _asked: Default::default(),
             asks: None,
             learned: vec![],
+            broke: None,
             status: TaskState::Running,
             dispatching: false,
             revision,

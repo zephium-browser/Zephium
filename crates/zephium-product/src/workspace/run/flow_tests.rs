@@ -2641,3 +2641,39 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
     )));
     assert!(!said.is_empty());
 }
+
+#[tokio::test]
+async fn one_that_failed_says_so_after_a_restart() {
+    let long = (0, vec![("too_long", Value::Null)]);
+    let (_dir, service, mut run, lead, _script) =
+        run(vec![long.clone(), long.clone(), long.clone(), long]).await;
+    let key = run.key();
+    let error = loop {
+        match tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+        {
+            Ok(_) => {}
+            Err(error) => break error,
+        }
+    };
+    drop(run);
+    let talk = service.talk(key).await.unwrap();
+    let broke = talk.broke.expect("it says why");
+    assert_eq!(broke.error(), error);
+    let failed = |rows: Vec<crate::WindowTask>| {
+        let row = rows.into_iter().find(|r| r.task.id == key.run).unwrap();
+        (row.task.state, row.failed)
+    };
+    let product = service.product.clone();
+    let rows = |product: ProductService| async move {
+        let read = product.read(key.scope(), Query::WindowTasks).await;
+        let View::WindowTasks(rows) = read.unwrap() else {
+            unreachable!()
+        };
+        rows
+    };
+    let is = failed(rows(product.clone()).await);
+    assert_eq!(is, (TaskState::Waiting, Some(broke.told().into())));
+    product.close().await.unwrap();
+}

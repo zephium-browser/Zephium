@@ -686,6 +686,8 @@ pub struct WindowTask {
     pub workspace: Option<(WorkspaceId, String)>,
     pub space: Option<(SpaceId, String)>,
     pub outcome: Option<RunOutcome>,
+    /// Why a run stopped by itself. One that was paused has none.
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
