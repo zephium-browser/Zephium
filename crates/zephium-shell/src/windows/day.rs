@@ -638,9 +638,18 @@ impl Day {
         let mut sleep = Vec::new();
         for (index, &id) in self.cards.iter().enumerate() {
             if host.has_page(id) {
-                let (state, actual, pause) =
-                    host.measured_sleep(id).unwrap_or(("unknown", None, None));
-                sleep.push((index, state, actual, pause));
+                let sample = host.measured_sleep(id);
+                let s = sample.as_ref();
+                sleep.push((
+                    index,
+                    s.map_or("unknown", |s| s.state),
+                    s.and_then(|s| s.suspended),
+                    s.and_then(|s| s.retry_seconds),
+                    s.and_then(|s| s.visible),
+                    s.and_then(|s| s.visible_before_try),
+                    s.and_then(|s| s.last_try),
+                    s.and_then(|s| s.last_show),
+                ));
             }
         }
         let live = self.cards.iter().filter(|&&id| pages.presented(id)).count();

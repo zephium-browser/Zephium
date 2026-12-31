@@ -518,7 +518,7 @@ impl MainThread {
             .measured_renderers(self.scope().profile, &pages, done)
     }
     #[cfg(all(windows, debug_assertions, feature = "measure"))]
-    pub fn measured_sleep(&self, id: CardId) -> Option<(&'static str, Option<bool>, Option<u64>)> {
+    pub fn measured_sleep(&self, id: CardId) -> Option<zephium_engine::MeasuredSleep> {
         let page = self.pages.get(&id)?;
         if self.sealed || self.core.anonymous(id) || page.scope.profile != self.scope().profile {
             return None;

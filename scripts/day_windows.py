@@ -29,7 +29,9 @@ NOTES = (
     "Windows job members. Working sets can share pages. Memory is in bytes.",
     "Rest rows end at elapsed_s. Counts and private bytes are live at the sample. "
     "CPU and switches include exits since the preceding sample. The last row may be shorter.",
-    "Sleep lists [zero-based page, engine decision, native suspended, scheduled pause in seconds]. "
+    "Sleep lists [zero-based page, engine decision, native suspended, scheduled pause in seconds, "
+    "native visible, visible before the last try, last try succeeded, last show reason, "
+    "page kind, CSS animation]. Visibility before the try is sampled before any repair. "
     "A null pause means no timer. Other nulls mean unavailable. "
     "Pages 30 and 31 were live on the canvas. Page 38 is the muted video.",
     "Retry means a timer is pending. Refused means no further retry is scheduled. "

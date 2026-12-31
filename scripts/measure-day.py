@@ -68,16 +68,23 @@ setInterval(() => document.body.style.paddingLeft = (tick % 20) + "px", 750);
 </script>"""
 
 
+PAGE_CONTENT = dict(text=body, pictures=PICTURES, animation=ANIMATION, timers=TIMERS, video=VIDEO)
+
+
+def page_kind(n):
+    return ("text", "pictures", "animation", "timers", "text")[n % 5] if n < 38 else "video"
+
+
 def page(n):
-    kind = n % 5
-    content = (body, PICTURES, ANIMATION, TIMERS, body)[kind] if n < 38 else VIDEO
-    if sys.platform == "win32" and n < 38 and kind == 1:
+    kind = page_kind(n)
+    content = PAGE_CONTENT[kind]
+    if sys.platform == "win32" and kind == "pictures":
         content += """<script>onload = () => {
             const count = [...document.images].filter(img => img.naturalWidth).length;
             if (document.images.length === 60 && count === 60) ready();
             else document.title = "Pictures " + count;
         }</script>"""
-    elif n < 38 and kind not in (2, 3):
+    elif kind in ("text", "pictures"):
         content += """<script>onload = () => {
             if ([...document.images].every(img => img.naturalWidth)) ready();
         }</script>"""
@@ -456,6 +463,13 @@ class Day:
             self.send("")
             self.action = "rest"
             state = self.wait(5, word="rest")
+            for row in state["sleep"]:
+                require(isinstance(row, list) and len(row) in (3, 4, 8)
+                        and type(row[0]) is int and 0 <= row[0] < 39, "sleep row")
+                # Older check builds lack the native visibility readings.
+                row.extend([None] * (8 - len(row)))
+                kind = page_kind(row[0])
+                row.extend((kind, kind == "animation"))
         else:
             state = self.step("state")
         self.action = "idle"
