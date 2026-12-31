@@ -171,7 +171,8 @@
     const result = Reflect.apply(native, this, args);
     return result?.then ? result.then(stamp) : stamp(result);
   };
-  if (typeof tabs.get === 'function') tabs.get = stampReads(tabs.get, stampGroup);
+  const origGet = tabs.get;
+  if (typeof origGet === 'function') tabs.get = stampReads(origGet, stampGroup);
   const origQuery = tabs.query;
   if (typeof origQuery === 'function')
     tabs.query = stampReads(origQuery, list => Array.isArray(list) ? list.map(stampGroup) : list);
@@ -398,28 +399,32 @@
   });
   windows.create = function (properties, callback) {
     const promise = (async () => {
-      // Await a native tab created by windows.create via the shared onCreated queue.
-      let pendingTab = null, resolveTab;
+      const urls = [properties?.url].flat().map(normalizeUrl).filter(Boolean);
+      let resolveTab, timer;
       const tabSeen = new Promise(resolve => resolveTab = resolve);
-      const listener = tab => { pendingTab = tab; resolveTab(tab); };
+      const listener = tab => {
+        if (!Number.isInteger(tab?.windowId) || !Number.isInteger(tab.id)) return;
+        const url = normalizeUrl(tab.pendingUrl || tab.url);
+        if (urls.length && !urls.includes(url)) return;
+        resolveTab(tab);
+      };
       tabs.onCreated.addListener(listener);
       const cleanup = () => tabs.onCreated.removeListener(listener);
       try {
         const created = await callNative(nativeCreate, this, [properties]);
         if (created && Array.isArray(created.tabs) && created.tabs.length)
           return complete(created, created.tabs[0]);
-        const fromEvent = await Promise.race([tabSeen, new Promise(r => setTimeout(() => r(null), 3000))]);
-        const tab = fromEvent || pendingTab;
-        if (tab) return complete({id: tab.windowId, ...(created || {})}, tab);
-        // Fall back to the newest tab matching the requested URL.
-        const url = normalizeUrl(properties?.url);
-        let all = [];
-        try { all = await tabs.query({}); } catch { all = []; }
-        const match = (url && all.find(t => normalizeUrl(t.pendingUrl || t.url) === url)) || all[all.length - 1];
-        if (match) return complete(created, match);
-        if (created) return complete(created, null);
-        throw new Error('Native window creation timed out');
-      } finally { cleanup(); }
+        // Only a native window ID can scope a query. A URL alone can
+        // also identify a tab the user already had open.
+        if (Number.isInteger(created?.id)) return complete(created, null);
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); });
+        const tab = await Promise.race([tabSeen, timeout]);
+        if (!tab) throw new Error('Native window creation timed out');
+        return complete({...created, id: tab.windowId}, tab);
+      } finally {
+        clearTimeout(timer);
+        cleanup();
+      }
     })();
     if (typeof callback !== 'function') return promise;
     promise.then(value => callback(value), error => {

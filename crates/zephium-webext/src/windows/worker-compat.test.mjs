@@ -10,10 +10,11 @@ function event() {
     emit: (...args) => [...listeners].map(fn => fn(...args))};
 }
 const rescueQuery = {value: async () => []};
-function fixture(sendMessage, withoutGroups = false) {
+function fixture(sendMessage, withoutGroups = false, debuggerApi) {
   const calls = [], timers = new Set();
   rescueQuery.value = async () => [{id: 42, windowId: 7, url: 'https://example.com/', active: true}, {id: 99, windowId: 7, url: 'https://example.com/'}];
   const chrome = {
+    debugger: debuggerApi,
     runtime: {sendMessage, getManifest: () => ({permissions: ['tabs', 'tabGroups']}), id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
     tabs: {onCreated: event(), create: (properties, callback) => calls.push({properties, callback}),
       get: (id, cb) => {
@@ -395,4 +396,37 @@ test('two pending creates cannot both rescue the same tab', async () => {
   const outcomes = await Promise.allSettled([first, second]);
   assert.equal(outcomes[0].value.id, 88);
   assert.match(outcomes[1].reason.message, /timed out/);
+});
+
+test('a debugger target identifies the controller without a window hint', async () => {
+  const ops = [];
+  const {chrome} = fixture(async msg => {
+    ops.push(msg.op);
+    return {target: 'T', owner: 34};
+  }, false, {getTargets: async () => [{id: 'T', tabId: 42}]});
+  rescueQuery.value = async () => [];
+  const tab = await chrome.tabs.create({active: false});
+  assert.equal(tab.id, 42);
+  assert.deepEqual(ops, ['create']);
+});
+
+test('a missing window reply cannot claim existing tabs even at the requested URL', async () => {
+  for (const url of ['https://example.com/', 'https://other.example/']) {
+    const {chrome, calls, timers} = fixture();
+    const result = chrome.windows.create({url});
+    calls[0].callback();
+    await new Promise(resolve => setImmediate(resolve));
+    for (const timer of [...timers]) timer();
+    await assert.rejects(result, /timed out/);
+    assert.equal(chrome.tabs.onCreated.listeners.size, 1);
+  }
+});
+
+test('the native window id takes precedence over unrelated creation events', async () => {
+  const {chrome, calls} = fixture();
+  const result = chrome.windows.create({});
+  chrome.tabs.onCreated.emit({id: 50, windowId: 8});
+  calls[0].callback({id: 7});
+  const win = await result;
+  assert.deepEqual(Array.from(win.tabs, t => t.id), [42, 99]);
 });
