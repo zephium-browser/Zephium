@@ -288,13 +288,16 @@ impl Shell {
         let area = self.area();
         let to = match layer.asked_alone() {
             Some(asked) => {
-                let room = area.free.size.scaled(1. / NEAR);
+                // As near as all of it can be seen.
+                let most = area.free.size.x / (asked.size.x + 2. * OPEN);
+                let near = NEAR.min(most).max(LEAST);
+                let room = area.free.size.scaled(1. / near);
                 let over = Point::new(
                     ((room.x - asked.size.x) / 2.).max(0.),
                     (room.y * ABOVE).max(0.),
                 );
-                let off = (area.view.center() - area.free.origin).scaled(1. / NEAR);
-                Camera::new(asked.origin - over + off, NEAR)
+                let off = (area.view.center() - area.free.origin).scaled(1. / near);
+                Camera::new(asked.origin - over + off, near)
             }
             None => {
                 let ahead = AnswerLayer::way_ahead(at);

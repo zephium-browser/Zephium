@@ -4,6 +4,7 @@
 //! the work is. All of it stays where it came, and the answer stands at its
 //! end.
 
+use zephium_host::cards::runs::Asks;
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::answer::Scale;
 use zephium_ui::parts::card;
@@ -32,6 +33,9 @@ const NAMED: (f32, f32) = (18., 8.);
 /// From a page to what was taken from it, and from there to the next name.
 const UNDER: f32 = 10.;
 const NEXT: f32 = 28.;
+/// How high what it asks is, with the answers to choose from and the line for
+/// their own.
+const ASKS: f32 = 170.;
 /// So much of a page is seen under the next that was opened for the same.
 const PILE: f32 = 5.;
 /// Pages stand in no more places than this, one below the other.
@@ -292,7 +296,23 @@ impl AnswerLayer {
     pub(in crate::shell) fn asked_alone(&self) -> Option<Rect> {
         let q = self.question.as_ref()?;
         let alone = strands(q, &self.reads).is_empty();
-        alone.then(|| Rect::new(q.at.x, q.at.y, ASKED, LINE_AT * 2.))
+        let (wide, high) = match self.waits_for_them() {
+            true => (self.room_to_ask(), LINE_AT + ASKS),
+            false => (ASKED, LINE_AT * 2.),
+        };
+        alone.then(|| Rect::new(q.at.x, q.at.y, wide, high))
+    }
+
+    /// Whether it goes on only once they have said what it asks.
+    pub(in crate::shell) fn waits_for_them(&self) -> bool {
+        let q = self.question.as_ref().filter(|q| !q.done);
+        q.and_then(|q| q.asks.as_ref()).is_some_and(Asks::waits)
+    }
+
+    /// With nothing to read yet there is more room for what it asks, as far as
+    /// the window has it.
+    fn room_to_ask(&self) -> f32 {
+        (ASKED + BESIDE).min(self.room).max(ASKED)
     }
 
     /// The room for all of a way that has just begun.
@@ -396,12 +416,10 @@ impl AnswerLayer {
         let told = layout.as_ref().is_some_and(|(_, l)| l.told.is_some());
         // Once they said it, that stands under the question.
         let asks = q.asks.clone().filter(|_| !q.done && !told);
-        // With nothing to read yet there is room for what it asks.
         let waits = asks.as_ref().is_some_and(|asks| asks.waits());
-        let room = if waits && alone {
-            ASKED + BESIDE
-        } else {
-            ASKED
+        let room = match waits && alone {
+            true => self.room_to_ask(),
+            false => ASKED,
         };
         let asks = asks.map(|asks| self.asks_first(&asks, sight, cx).into_any_element());
         let state = self.state(q, sight).map(IntoElement::into_any_element);
@@ -611,8 +629,14 @@ impl AnswerLayer {
         if strands.is_empty() {
             let (turn, end) = to.unwrap_or((trunk, Point::new(trunk, from.y)));
             let way = [from, Point::new(turn, from.y), Point::new(turn, end.y), end];
-            let part = self.came("branch");
-            cables_.push((false, grown(&way, part)));
+            // It leads nowhere before they have said what it needs to know,
+            // and sets out again from there.
+            let part = match q.asks.as_ref().filter(|_| !q.done).map(Asks::waits) {
+                Some(true) => 1. - self.came("waits"),
+                Some(false) => self.came("goes on"),
+                None => self.came("branch"),
+            };
+            cables_.extend((part > 0.).then(|| (false, grown(&way, part))));
         }
         let who = self.who_works(q, strands, &levels, (trunk, from.y), to, sight);
         // The bright ones lie over the rest.

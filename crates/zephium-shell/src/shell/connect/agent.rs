@@ -1347,13 +1347,12 @@ impl Shell {
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             done: agent.done,
         };
-        // Close to the question first, and back once when its pages come.
+        // Close to the question first, farther off for what it asks them, and
+        // back once when its pages come.
         let alone = |this: &Self, cx: &gpui::App| {
             let layer = this.answer_layer.read(cx);
-            layer
-                .question
-                .is_some()
-                .then(|| layer.asked_alone().is_some())
+            let waits = layer.waits_for_them();
+            (layer.question.is_some()).then(|| layer.asked_alone().map(|_| waits))
         };
         let (was, at) = (alone(self, cx), question.at);
         let reader = self.pages.borrow().search_pictures();
@@ -1363,13 +1362,14 @@ impl Shell {
         });
         // Once the run is at a page, that is what there is to see.
         if was != alone(self, cx)
-            && was != Some(false)
+            && was != Some(None)
             && !self.canvas.read(cx).touched()
             && self.answer_layer.read(cx).doc.is_none()
             && self.place == Place::Canvas
             && {
                 let agent = &self.connected.agent;
-                agent.live && agent.shown.is_none() && agent.of_pages.is_empty()
+                let asks = self.answer_layer.read(cx).waits_for_them();
+                (agent.live || asks) && agent.shown.is_none() && agent.of_pages.is_empty()
             }
         {
             self.face_question(at, cx);

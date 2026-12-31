@@ -641,9 +641,11 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
                 .update(|s, w, cx| put(s, &mut kept, at, w, cx))?;
             shots.bench.settle(|_| true, |_| true)?;
             shots.rest()?;
-            if at != At::Asks {
-                shots.bench.update(|s, _, cx| s.face_answer(cx))?;
-            }
+            // The side has folded away by now where the window is narrow.
+            shots.bench.update(|s, _, cx| match at {
+                At::Asks | At::Begins => s.face_question(Point::new(0., 0.), cx),
+                _ => s.face_answer(cx),
+            })?;
             // The agent's place is opened beside it, as a person does.
             if std::env::var_os("ZEPHIUM_ASIDE").is_some() {
                 shots.rest()?;
