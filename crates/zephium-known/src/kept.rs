@@ -11,7 +11,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::OnceCell;
+use tokio::sync::{watch, OnceCell};
 
 /// Of all answers together; the oldest leave first.
 const BOUND: u64 = 8 * 1024 * 1024;
@@ -137,6 +137,61 @@ fn prune(folder: &Path, bound: u64) -> u64 {
         }
     }
     size
+}
+
+/// Questions on their way, for those who ask the same while they are.
+pub(crate) struct Flights<T>(Mutex<HashMap<String, watch::Receiver<Option<T>>>>);
+
+impl<T> Default for Flights<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+pub(crate) enum Join<'a, T> {
+    /// Nobody is asking it: ask, and tell the answer.
+    Mine(Flight<'a, T>),
+    /// Somebody is: wait for theirs. It closes empty if they give up.
+    Theirs(watch::Receiver<Option<T>>),
+}
+
+pub(crate) struct Flight<'a, T> {
+    flights: &'a Flights<T>,
+    pub key: &'a str,
+    answer: watch::Sender<Option<T>>,
+}
+
+impl<T> Flights<T> {
+    pub fn join<'a>(&'a self, key: &'a str) -> Join<'a, T> {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(other) = asked.get(key) {
+            return Join::Theirs(other.clone());
+        }
+        let (answer, others) = watch::channel(None);
+        asked.insert(key.to_owned(), others);
+        Join::Mine(Flight {
+            flights: self,
+            key,
+            answer,
+        })
+    }
+}
+
+impl<T> Flight<'_, T> {
+    pub fn land(self, answer: T) {
+        self.answer.send_replace(Some(answer));
+    }
+}
+
+impl<T> Drop for Flight<'_, T> {
+    fn drop(&mut self) {
+        let mut asked = self
+            .flights
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        asked.remove(self.key);
+    }
 }
 
 /// The same question asked at the same time is asked once.

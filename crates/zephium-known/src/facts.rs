@@ -13,15 +13,14 @@ use crate::{
 pub(crate) const MOST: usize = 6;
 const SHORT: usize = 80;
 
-/// Every property that is asked for, whatever the kind.
-const ASKED: &str = "31 856 571 569 570 577 50 57 170 178 176 112 159 17 175 123 2047 2048 \
-                     2043 2044 2046 2067 1082 1104 1619 348 275 106 27 400 136 495";
+/// Rows of one answer, for all the things together.
+const ROWS: usize = 2000;
 
+#[derive(Default)]
 pub(crate) struct Facts {
     /// What it is an instance of, in English.
     classes: Vec<String>,
-    home: String,
-    facts: Vec<(String, String)>,
+    claims: Claims,
 }
 
 impl Facts {
@@ -31,12 +30,30 @@ impl Facts {
             .any(|class| words::fits(kind, class, "en"))
     }
 
-    pub fn tell(self, item: &str, thing: &mut Thing) {
-        if self.facts.is_empty() && self.home.is_empty() {
+    /// Writes into the thing what is told of one of its kind.
+    pub fn tell(&self, item: &str, thing: &mut Thing) {
+        let mut facts: Vec<(String, String)> = Vec::new();
+        for (name, how) in chosen(thing.kind) {
+            // A name listed twice has a second place to be read from.
+            if facts.len() < MOST
+                && !facts.iter().any(|(known, _)| known == name)
+                && let Some(value) = self.claims.say(*how)
+            {
+                facts.push(((*name).to_owned(), value));
+            }
+        }
+        let home = self
+            .claims
+            .all("856")
+            .map(|c| c.value.as_str())
+            .find(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .map(|url| url.chars().take(500).collect::<String>())
+            .unwrap_or_default();
+        if facts.is_empty() && home.is_empty() {
             return;
         }
-        thing.facts = self.facts;
-        thing.home = self.home;
+        thing.facts = facts;
+        thing.home = home;
         thing.from.push(Credit::new(
             "Wikidata",
             format!("https://www.wikidata.org/wiki/{item}"),
@@ -67,24 +84,42 @@ struct Claim {
     when: String,
 }
 
-pub(crate) async fn of(net: &Net, item: &str, kind: Kind) -> Result<Facts, Failed> {
-    let number = item.strip_prefix('Q').ok_or(Failed)?;
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Failed);
+/// The facts of all these things from one request: only what their kinds
+/// show is asked for.
+pub(crate) async fn of(
+    net: &Net,
+    wanted: &[(&str, Kind)],
+) -> Result<HashMap<String, Facts>, Failed> {
+    let number = |item: &str| {
+        item.strip_prefix('Q')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut items: Vec<&str> = wanted.iter().map(|(item, _)| *item).collect();
+    items.sort_unstable();
+    items.dedup();
+    items.retain(|item| number(item));
+    if items.is_empty() {
+        return Ok(HashMap::new());
     }
-    let properties: Vec<String> = ASKED
-        .split_whitespace()
-        .map(|p| format!("wd:P{p}"))
-        .collect();
+    let mut properties = vec!["31", "856"];
+    for (_, kind) in wanted {
+        properties.extend(chosen(*kind).iter().filter_map(|(_, how)| how.property()));
+    }
+    properties.sort_unstable();
+    properties.dedup();
+    let items: Vec<String> = items.iter().map(|item| format!("wd:{item}")).collect();
+    let properties: Vec<String> = properties.iter().map(|p| format!("wd:P{p}")).collect();
     let query = format!(
-        "SELECT ?p ?v ?vLabel ?unit ?unitLabel ?prec ?when WHERE {{ VALUES ?p {{ {} }} \
+        "SELECT ?item ?p ?v ?vLabel ?unit ?unitLabel ?prec ?when WHERE {{ \
+         VALUES ?item {{ {} }} VALUES ?p {{ {} }} \
          ?p wikibase:claim ?c; wikibase:statementProperty ?ps. \
-         wd:{item} ?c ?st. ?st a wikibase:BestRank; ?ps ?v. \
+         ?item ?c ?st. ?st a wikibase:BestRank; ?ps ?v. \
          OPTIONAL {{ ?p wikibase:statementValue ?psv. ?st ?psv ?n. \
          OPTIONAL {{ ?n wikibase:quantityUnit ?unit }} \
          OPTIONAL {{ ?n wikibase:timePrecision ?prec }} }} \
          OPTIONAL {{ ?st pq:P585|pq:P577 ?when }} \
-         SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en,mul\". }} }} LIMIT 300",
+         SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en,mul\". }} }} LIMIT {ROWS}",
+        items.join(" "),
         properties.join(" ")
     );
     let url = net::url(
@@ -92,48 +127,39 @@ pub(crate) async fn of(net: &Net, item: &str, kind: Kind) -> Result<Facts, Faile
         &[("format", "json"), ("query", &query)],
     )?;
     let reply: Reply = net.json(&url).await?.ok_or(Failed)?;
-    Ok(read(kind, reply.results.bindings))
+    Ok(read(reply.results.bindings))
 }
 
-fn read(kind: Kind, rows: Vec<HashMap<String, Value>>) -> Facts {
-    let mut claims: HashMap<String, Vec<Claim>> = HashMap::new();
+fn read(rows: Vec<HashMap<String, Value>>) -> HashMap<String, Facts> {
+    let mut things: HashMap<String, Facts> = HashMap::new();
     for mut row in rows {
         let mut take = |name: &str| row.remove(name).map(|v| v.value).unwrap_or_default();
-        let property = take("p");
-        let Some(property) = property.rsplit("/P").next() else {
+        let (item, property) = (take("item"), take("p"));
+        let (Some(item), Some(property)) = (
+            item.rsplit('/').next().filter(|item| !item.is_empty()),
+            property.rsplit("/P").next(),
+        ) else {
             continue;
         };
-        claims.entry(property.to_owned()).or_default().push(Claim {
+        let claim = Claim {
             value: take("v"),
             label: take("vLabel"),
             unit: take("unitLabel"),
             precision: take("prec").parse().unwrap_or(0),
             when: take("when"),
-        });
-    }
-    let claims = Claims(claims);
-    let classes = claims.all("31").map(|c| c.label.clone()).collect();
-    let home = claims
-        .all("856")
-        .map(|c| c.value.as_str())
-        .find(|url| url.starts_with("https://") || url.starts_with("http://"))
-        .map(|url| url.chars().take(500).collect())
-        .unwrap_or_default();
-    let mut facts: Vec<(String, String)> = Vec::new();
-    for (name, how) in chosen(kind) {
-        // A name listed twice has a second place to be read from.
-        if facts.len() < MOST
-            && !facts.iter().any(|(known, _)| known == name)
-            && let Some(value) = claims.say(*how)
-        {
-            facts.push(((*name).to_owned(), value));
+        };
+        let facts = things.entry(item.to_owned()).or_default();
+        if property == "31" {
+            facts.classes.push(claim.label.clone());
         }
+        facts
+            .claims
+            .0
+            .entry(property.to_owned())
+            .or_default()
+            .push(claim);
     }
-    Facts {
-        classes,
-        home,
-        facts,
-    }
+    things
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +173,16 @@ enum How {
     /// The newest version, or the day it came out.
     Version,
     Released,
+}
+
+impl How {
+    fn property(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Names(p, _) | Self::Date(p) | Self::Year(p) | Self::Amount(p) => p,
+            Self::People => "1082",
+            Self::Version | Self::Released => "348",
+        })
+    }
 }
 
 fn chosen(kind: Kind) -> &'static [(&'static str, How)] {
@@ -233,6 +269,7 @@ fn chosen(kind: Kind) -> &'static [(&'static str, How)] {
     }
 }
 
+#[derive(Default)]
 struct Claims(HashMap<String, Vec<Claim>>);
 
 impl Claims {

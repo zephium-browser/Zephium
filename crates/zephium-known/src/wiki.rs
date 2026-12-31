@@ -1,11 +1,15 @@
-//! The open encyclopedia: first the page of that very name, then a search.
+//! The open encyclopedia: the pages of the very names, many in one request,
+//! and a search for a name that has no page of its own.
+
+use std::collections::HashMap;
 
 use serde::Deserialize;
+use serde_json::Value;
 use zephium_core::thing::{Credit, Kind, Thing};
 
 use crate::{
-    facts::{self, Facts},
     net::{self, Failed, Net},
+    places,
     words::{self, Match},
 };
 
@@ -13,37 +17,65 @@ const MAX_WORDS: usize = 600;
 const SHORT: usize = 160;
 /// Widest original that is taken where the source offers no smaller one.
 const WIDE: u32 = 1280;
-/// How many search hits may be looked up by their class.
-const LOOKED_UP: usize = 2;
+/// The most titles one request takes.
+const MAX_TITLES: usize = 50;
+/// How often a long answer is read on.
+const MORE: usize = 2;
+/// A search offers this many whose class has to be looked up, at most.
+const DOUBTFUL: usize = 2;
+/// A place farther than this from the town it is said to be near is another,
+/// and one closer than the second is in or about it, whatever it is called.
+const NEAR_KM: f64 = 200.0;
+const IN_TOWN_KM: f64 = 30.0;
+/// Marks a title cannot hold; a search can.
+const NO_TITLE: [char; 7] = ['#', '<', '>', '[', ']', '{', '}'];
 
-pub(crate) struct Hit {
+pub(crate) struct Wanted {
+    pub name: String,
+    pub kind: Kind,
+    pub near: String,
+    /// Where the town is that `near` names, if it names one.
+    pub around: Option<(f64, f64)>,
+}
+
+pub(crate) struct Candidate {
     pub thing: Thing,
     /// Its number where facts are kept; None where facts would be another's.
     pub item: Option<String>,
-    /// Facts that were already read to tell its kind.
-    pub facts: Option<Facts>,
-    /// Nothing that was asked on the way to it failed.
-    pub whole: bool,
+    /// Only its class can tell whether it is of the kind asked for.
+    pub doubtful: bool,
+}
+
+/// What may be meant by one name, the likeliest first.
+#[derive(Default)]
+pub(crate) struct Look {
+    pub candidates: Vec<Candidate>,
+    /// The name is of several things.
+    pub several: bool,
 }
 
 #[derive(Deserialize)]
 struct Reply {
     #[serde(default)]
     query: Query,
+    #[serde(default, rename = "continue")]
+    more: HashMap<String, Value>,
     #[serde(default)]
-    error: Option<serde_json::Value>,
+    error: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Query {
     pages: Vec<Page>,
+    normalized: Vec<Redirect>,
     redirects: Vec<Redirect>,
 }
 
 #[derive(Deserialize)]
 struct Redirect {
     from: String,
+    to: String,
     #[serde(default)]
     tofragment: Option<String>,
 }
@@ -85,115 +117,173 @@ struct Props {
     disambiguation: Option<serde_json::Value>,
 }
 
-pub(crate) async fn find(
+/// The pages of these names, one look for each, from one request.
+pub(crate) async fn titles(
     net: &Net,
-    name: &str,
-    kind: Kind,
-    near: &str,
     language: &str,
-) -> Result<Option<Hit>, Failed> {
-    let mut failed = false;
-    let mut looked = 0;
-    let languages = if language == "en" {
-        vec!["en"]
-    } else {
-        vec![language, "en"]
-    };
-    // Kinds whose own word says which of several is meant.
-    let told = matches!(
-        kind,
-        Kind::Film | Kind::Book | Kind::Music | Kind::Game | Kind::Program
-    );
-    for language in languages {
-        let mut several = false;
-        for search in [false, true] {
-            // A name of several things, and nothing to say which.
-            if search && several && near.is_empty() && !told {
-                return Ok(None);
-            }
-            // A title cannot hold these; a search can.
-            if !search && name.contains(['#', '<', '>', '[', ']', '{', '}']) {
-                continue;
-            }
-            let query = match ask(net, name, kind, near, language, search).await {
-                Ok(query) => query,
-                Err(Failed) => {
-                    failed = true;
-                    continue;
-                }
-            };
-            let redirect = (!search).then(|| query.redirects.first()).flatten();
-            let from = redirect.map(|r| r.from.as_str());
-            let part = redirect.is_some_and(|r| r.tofragment.is_some());
-            let mut pages = query.pages;
-            pages.sort_by_key(|page| page.index);
-            for page in pages {
-                several |= !search && page.pageprops.disambiguation.is_some();
-                if page.missing || page.invalid || page.pageprops.disambiguation.is_some() {
-                    continue;
-                }
-                let family = match words::certain(name, &page.title, from, part) {
-                    Match::No => continue,
-                    Match::Family => true,
-                    Match::Same => false,
-                };
-                if words::another(kind, &page.description, language) {
-                    continue;
-                }
-                if family {
-                    return Ok(Some(Hit {
-                        whole: !failed,
-                        ..broader(name, kind, page)
-                    }));
-                }
-                let item = page.pageprops.wikibase_item.clone();
-                let mut facts = None;
-                let placed = kind == Kind::Place && !page.coordinates.is_empty();
-                if words::must_fit(kind)
-                    && !words::fits(kind, &page.description, language)
-                    && !(placed && page.description.is_empty())
-                {
-                    // A film or a book says what it is in its description;
-                    // its class is asked only where that cannot be read.
-                    let told = !page.description.is_empty() && words::reads(kind, language);
-                    let Some(item) = item.as_deref().filter(|_| !told && looked < LOOKED_UP) else {
-                        continue;
-                    };
-                    looked += 1;
-                    match facts::of(net, item, kind).await {
-                        Ok(read) if read.fits(kind) => facts = Some(read),
-                        Ok(_) => continue,
-                        Err(Failed) => {
-                            failed = true;
-                            continue;
-                        }
-                    }
-                }
-                return Ok(Some(Hit {
-                    thing: thing(kind, page),
-                    item,
-                    facts,
-                    whole: !failed,
-                }));
+    wanted: &[&Wanted],
+) -> Result<Vec<Look>, Failed> {
+    // Each name's own title first, so that the others are what is left out.
+    let spellings: Vec<Vec<String>> = wanted.iter().map(|w| spellings(w)).collect();
+    let mut titles: Vec<&str> = Vec::new();
+    for round in 0..3 {
+        for title in spellings.iter().filter_map(|of| of.get(round)) {
+            if titles.len() < MAX_TITLES && !titles.contains(&title.as_str()) {
+                titles.push(title);
             }
         }
     }
-    if failed {
-        Err(Failed)
-    } else {
-        Ok(None)
+    let asked = titles.join("|");
+    if asked.is_empty() {
+        return Ok(wanted.iter().map(|_| Look::default()).collect());
     }
+    let query = ask(net, language, &[("titles", &asked)]).await?;
+    let steps = |list: &[Redirect]| -> HashMap<String, (String, bool)> {
+        list.iter()
+            .map(|r| (r.from.clone(), (r.to.clone(), r.tofragment.is_some())))
+            .collect()
+    };
+    let (normalized, redirects) = (steps(&query.normalized), steps(&query.redirects));
+    let pages: HashMap<&str, &Page> = query
+        .pages
+        .iter()
+        .map(|page| (page.title.as_str(), page))
+        .collect();
+    let looks = wanted.iter().zip(&spellings).map(|(wanted, spellings)| {
+        let mut look = Look::default();
+        let mut seen: Vec<&str> = Vec::new();
+        // The name with where it is, before the name alone.
+        for spelling in spellings.iter().skip(1).chain(spellings.first()) {
+            let written = normalized.get(spelling).map_or(spelling, |(to, _)| to);
+            let (mut title, mut from, mut part) = (written, None, false);
+            for _ in 0..3 {
+                let Some((to, fragment)) = redirects.get(title) else {
+                    break;
+                };
+                (title, from, part) = (to, Some(written.as_str()), part || *fragment);
+            }
+            let Some(page) = pages.get(title.as_str()) else {
+                continue;
+            };
+            if seen.contains(&page.title.as_str()) {
+                continue;
+            }
+            seen.push(&page.title);
+            let plain = Some(spelling) == spellings.first();
+            look.several |= plain && page.pageprops.disambiguation.is_some();
+            look.candidates
+                .extend(judge(wanted, page, language, from, part));
+        }
+        look
+    });
+    Ok(looks.collect())
 }
 
-async fn ask(
-    net: &Net,
-    name: &str,
-    kind: Kind,
-    near: &str,
+/// A name's title, and with where it is in the two ways such titles are
+/// written.
+fn spellings(wanted: &Wanted) -> Vec<String> {
+    let name = &wanted.name;
+    if name.contains(NO_TITLE) {
+        return Vec::new();
+    }
+    let mut spellings = vec![name.clone()];
+    let near = wanted.near.split(',').next().unwrap_or_default().trim();
+    if wanted.kind == Kind::Place && !near.is_empty() && !near.contains(NO_TITLE) {
+        spellings.push(format!("{name} ({near})"));
+        spellings.push(format!("{name}, {near}"));
+    }
+    spellings
+}
+
+/// What a search for the name finds.
+pub(crate) async fn search(net: &Net, language: &str, wanted: &Wanted) -> Result<Look, Failed> {
+    let words = match wanted.near.as_str() {
+        "" => match hint(wanted.kind, language) {
+            "" => wanted.name.clone(),
+            hint => format!("{} {hint}", wanted.name),
+        },
+        near => format!("{} {near}", wanted.name),
+    };
+    let generator = [
+        ("generator", "search"),
+        ("gsrsearch", &words),
+        ("gsrlimit", "5"),
+    ];
+    let mut pages = ask(net, language, &generator).await?.pages;
+    pages.sort_by_key(|page| page.index);
+    let mut look = Look::default();
+    for page in &pages {
+        let Some(candidate) = judge(wanted, page, language, None, false) else {
+            continue;
+        };
+        let sure = !candidate.doubtful;
+        if sure || look.candidates.len() < DOUBTFUL {
+            look.candidates.push(candidate);
+        }
+        if sure {
+            break;
+        }
+    }
+    Ok(look)
+}
+
+/// The page as what was asked for, unless it is certainly or likely not that.
+fn judge(
+    wanted: &Wanted,
+    page: &Page,
     language: &str,
-    search: bool,
-) -> Result<Query, Failed> {
-    let mut query = vec![
+    from: Option<&str>,
+    part: bool,
+) -> Option<Candidate> {
+    let kind = wanted.kind;
+    if page.missing || page.invalid || page.pageprops.disambiguation.is_some() {
+        return None;
+    }
+    let family = match words::certain(&wanted.name, &page.title, from, part) {
+        Match::No => return None,
+        Match::Family => true,
+        Match::Same => false,
+    };
+    if words::another(kind, &page.description, language) {
+        return None;
+    }
+    if family {
+        return Some(broader(wanted, page));
+    }
+    let at = position(page);
+    let away = wanted
+        .around
+        .zip(at)
+        .filter(|_| kind == Kind::Place)
+        .map(|(town, at)| places::kilometres(town, at));
+    if away.is_some_and(|away| away > NEAR_KM) {
+        return None;
+    }
+    let item = page.pageprops.wikibase_item.clone();
+    let mut doubtful = false;
+    let excluded = words::excluded(kind, &page.description, language);
+    let placed = kind == Kind::Place
+        && at.is_some()
+        && (page.description.is_empty() || away.is_some_and(|away| away < IN_TOWN_KM) && !excluded);
+    if words::must_fit(kind) && !words::fits(kind, &page.description, language) && !placed {
+        // A film or a book says what it is in its description; its class is
+        // asked only where that cannot be read.
+        let told = !page.description.is_empty() && words::reads(kind, language);
+        if told || excluded || item.is_none() {
+            return None;
+        }
+        doubtful = true;
+    }
+    Some(Candidate {
+        thing: thing(kind, page),
+        item,
+        doubtful,
+    })
+}
+
+/// One request, read on while the source says there is more of the same.
+async fn ask(net: &Net, language: &str, what: &[(&str, &str)]) -> Result<Query, Failed> {
+    let base = [
         ("action", "query"),
         ("format", "json"),
         ("formatversion", "2"),
@@ -206,36 +296,72 @@ async fn ask(
         ("exintro", "1"),
         ("explaintext", "1"),
         ("exsentences", "3"),
+        ("exlimit", "max"),
         ("piprop", "thumbnail|original|name"),
         ("pithumbsize", "500"),
+        ("pilimit", "max"),
+        ("colimit", "max"),
         ("ppprop", "wikibase_item|disambiguation"),
     ];
-    let words = match near {
-        "" => match hint(kind, language) {
-            "" => name.to_owned(),
-            hint => format!("{name} {hint}"),
-        },
-        near => format!("{name} {near}"),
-    };
-    if search {
-        query.extend([
-            ("generator", "search"),
-            ("gsrsearch", words.as_str()),
-            ("gsrlimit", "5"),
-            ("exlimit", "5"),
-            ("pilimit", "5"),
-            ("colimit", "5"),
-        ]);
-    } else {
-        query.push(("titles", name));
+    let address = format!("https://{language}.wikipedia.org/w/api.php");
+    let mut all = Query::default();
+    let mut more: HashMap<String, Value> = HashMap::new();
+    for _ in 0..=MORE {
+        let further: Vec<(&str, String)> = more
+            .iter()
+            .map(|(name, value)| match value.as_str() {
+                Some(value) => (name.as_str(), value.to_owned()),
+                None => (name.as_str(), value.to_string()),
+            })
+            .collect();
+        let query: Vec<(&str, &str)> = base
+            .iter()
+            .chain(what)
+            .copied()
+            .chain(further.iter().map(|(name, value)| (*name, value.as_str())))
+            .collect();
+        let reply: Option<Reply> = net.json(&net::url(&address, &query)?).await?;
+        let reply = reply.filter(|reply| reply.error.is_none()).ok_or(Failed)?;
+        for page in reply.query.pages {
+            match all.pages.iter_mut().find(|p| p.title == page.title) {
+                Some(known) => known.fill(page),
+                None => all.pages.push(page),
+            }
+        }
+        all.normalized.extend(reply.query.normalized);
+        all.redirects.extend(reply.query.redirects);
+        more = reply.more;
+        // Only what was asked for and not yet told is read on, never further
+        // hits of a search.
+        if more.is_empty() || more.contains_key("gsroffset") {
+            break;
+        }
     }
-    let url = net::url(
-        &format!("https://{language}.wikipedia.org/w/api.php"),
-        &query,
-    )?;
-    let reply: Option<Reply> = net.json(&url).await?;
-    let reply = reply.filter(|reply| reply.error.is_none());
-    Ok(reply.ok_or(Failed)?.query)
+    Ok(all)
+}
+
+impl Page {
+    /// What a later part of a long answer says of the same page.
+    fn fill(&mut self, more: Self) {
+        if self.extract.is_empty() {
+            self.extract = more.extract;
+        }
+        if self.thumbnail.is_none() {
+            self.thumbnail = more.thumbnail;
+        }
+        if self.original.is_none() {
+            self.original = more.original;
+        }
+        if self.pageimage.is_empty() {
+            self.pageimage = more.pageimage;
+        }
+        if self.coordinates.is_empty() {
+            self.coordinates = more.coordinates;
+        }
+        if self.description.is_empty() {
+            self.description = more.description;
+        }
+    }
 }
 
 /// What is added to a search when nothing near the name says what is meant.
@@ -255,36 +381,38 @@ fn hint(kind: Kind, language: &str) -> &'static str {
     }
 }
 
-fn thing(kind: Kind, page: Page) -> Thing {
+fn position(page: &Page) -> Option<(f64, f64)> {
+    page.coordinates
+        .first()
+        .map(|at| (at.lat, at.lon))
+        .filter(|(lat, lon)| lat.abs() <= 90.0 && lon.abs() <= 180.0)
+}
+
+fn thing(kind: Kind, page: &Page) -> Thing {
     Thing {
         kind,
         name: clip(words::bare(&page.title), SHORT),
         what: clip(&page.description, SHORT),
         words: clip(&page.extract, MAX_WORDS),
-        pictures: picture(&page).into_iter().collect(),
-        at: page
-            .coordinates
-            .first()
-            .map(|at| (at.lat, at.lon))
-            .filter(|(lat, lon)| lat.abs() <= 90.0 && lon.abs() <= 180.0),
-        from: vec![credit(&page)],
+        pictures: picture(page).into_iter().collect(),
+        at: position(page),
+        from: vec![credit(page)],
         ..Thing::default()
     }
 }
 
 /// One model of a family: the family says what it is and nothing more.
-fn broader(name: &str, kind: Kind, page: Page) -> Hit {
-    Hit {
+fn broader(wanted: &Wanted, page: &Page) -> Candidate {
+    Candidate {
         thing: Thing {
-            kind,
-            name: name.to_owned(),
+            kind: wanted.kind,
+            name: wanted.name.clone(),
             what: clip(&page.description, SHORT),
-            from: vec![credit(&page)],
+            from: vec![credit(page)],
             ..Thing::default()
         },
         item: None,
-        facts: None,
-        whole: true,
+        doubtful: false,
     }
 }
 

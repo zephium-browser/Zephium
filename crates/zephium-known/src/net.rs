@@ -27,6 +27,8 @@ const MAX_ANSWER: u64 = 1024 * 1024;
 const PER_HOST: usize = 2;
 const WIKI_GAP: Duration = Duration::from_millis(100);
 const MAX_CLOSED: Duration = Duration::from_secs(24 * 60 * 60);
+/// Where a source says wait and not how long.
+const CLOSED: Duration = Duration::from_secs(5);
 
 /// No answer, or one that cannot be used. Says nothing about what was asked.
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +65,15 @@ impl Net {
             Self::Live(live) => live.get(url, since).await,
             #[cfg(test)]
             Self::Recorded(recorded) => recorded.get(url, since),
+        }
+    }
+
+    /// Whether this host asked to be left alone for now.
+    pub fn closed(&self, host: &str) -> bool {
+        match self {
+            Self::Live(live) => live.host(host).open().is_err(),
+            #[cfg(test)]
+            Self::Recorded(recorded) => recorded.closed(),
         }
     }
 
@@ -140,18 +151,19 @@ impl Live {
                     .user_agent(user_agent())
                     .connect_timeout(Duration::from_secs(4))
                     .timeout(Duration::from_secs(6));
-                self.routes
-                    .service_client(builder)
-                    .await
-                    .map_err(|_| Failed)
+                self.routes.client(builder).await.map_err(|_| Failed)
             })
             .await
     }
 
-    async fn get(&self, url: &Url, since: Option<&str>) -> Result<Answer, Failed> {
-        let name = url.host_str().ok_or(Failed)?;
-        let host = self
-            .hosts
+    /// The encyclopedia's languages are one host: it counts them together.
+    fn host(&self, name: &str) -> Arc<Host> {
+        let name = if name.ends_with(".wikipedia.org") {
+            "wikipedia.org"
+        } else {
+            name
+        };
+        self.hosts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(name.to_owned())
@@ -161,7 +173,12 @@ impl Live {
                     closed: Mutex::default(),
                 })
             })
-            .clone();
+            .clone()
+    }
+
+    async fn get(&self, url: &Url, since: Option<&str>) -> Result<Answer, Failed> {
+        let name = url.host_str().ok_or(Failed)?;
+        let host = self.host(name);
         host.open()?;
         let _slot = host.slots.acquire().await.map_err(|_| Failed)?;
         if name.ends_with(".wikipedia.org") {
@@ -188,10 +205,9 @@ impl Live {
                 .map(str::to_owned)
         };
         if matches!(status, 429 | 503) {
-            if let Some(wait) = text(header::RETRY_AFTER).and_then(|v| retry_after(&v)) {
-                *host.closed.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(Instant::now() + wait.min(MAX_CLOSED));
-            }
+            let wait = text(header::RETRY_AFTER).and_then(|v| retry_after(&v));
+            *host.closed.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Instant::now() + wait.unwrap_or(CLOSED).min(MAX_CLOSED));
             return Err(Failed);
         }
         let mut answer = Answer {

@@ -16,7 +16,9 @@ first, so the first match is the largest one:
 Spellings are stored folded (lower case, no accents), as the crate folds what
 is asked. Other spellings in Latin and Ukrainian letters are kept for towns of
 50,000 people and more, and for every town in Ukraine; the source does not say
-which language a spelling is in.
+which language a spelling is in. It also holds odd ones, so a spelling that is
+another town's own name is dropped unless this town is ten times its size:
+"Porto" is Porto, not Bordeaux.
 """
 
 import sys
@@ -52,6 +54,11 @@ def main(cities, countries, output):
     with open(countries, encoding="utf-8") as file:
         names = [line.rstrip("\n").split("\t")[:2] for line in file if line[0] != "#"]
     lines = ["\t".join(zones), "\t".join(f"{code}:{name}" for code, name in names)]
+    # The size of the largest town that has each name as its own.
+    own = {}
+    for r in rows:
+        for text in (r[1], r[2]):
+            own[fold(text)] = max(own.get(fold(text), 0), int(r[14] or 0))
     for r in rows:
         name, country = r[1], r[8]
         others = r[3].split(",") if int(r[14] or 0) >= 50_000 or country == "UA" else []
@@ -60,7 +67,8 @@ def main(cities, countries, output):
         spellings = []
         for text in [name, r[2], *others]:
             folded = fold(text) if text in (name, r[2]) else spelling(text)
-            if folded and folded not in seen:
+            taken = text not in (name, r[2]) and own.get(folded, -1) * 10 >= int(r[14] or 0)
+            if folded and folded not in seen and not taken:
                 seen.add(folded)
                 spellings.append(folded)
         lines.append("\t".join([name, "|".join(spellings), country, r[10],

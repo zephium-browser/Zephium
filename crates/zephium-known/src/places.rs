@@ -75,6 +75,30 @@ pub fn place(name: &str) -> Option<Place> {
     None
 }
 
+/// Whether the words name a country.
+pub(crate) fn is_country(words: &str) -> bool {
+    let mut lines = BufReader::new(flate2::read::ZlibDecoder::new(TOWNS))
+        .lines()
+        .map_while(Result::ok);
+    let Some(countries) = lines.nth(1) else {
+        return false;
+    };
+    let countries: Vec<(&str, &str)> = countries
+        .split('\t')
+        .filter_map(|pair| pair.split_once(':'))
+        .collect();
+    let words = fold(words.trim());
+    words.len() > 2 && Within::read(&words, &countries).is_some_and(|w| !w.countries.is_empty())
+}
+
+/// The distance over the earth between two positions.
+pub(crate) fn kilometres(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (lat, lon) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let half = (lat / 2.0).sin().powi(2)
+        + a.0.to_radians().cos() * b.0.to_radians().cos() * (lon / 2.0).sin().powi(2);
+    12_742.0 * half.clamp(0.0, 1.0).sqrt().asin()
+}
+
 /// What may follow the comma, beside a country's English name and code.
 const ALSO: &[(&str, &str)] = &[
     ("usa", "US"),

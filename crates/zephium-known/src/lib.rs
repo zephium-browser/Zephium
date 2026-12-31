@@ -3,6 +3,7 @@
 //! of who said it, and nothing in it is followed.
 
 mod facts;
+mod find;
 mod kept;
 mod net;
 mod others;
@@ -23,24 +24,29 @@ use zephium_public_fetch::RouteSource;
 
 pub use places::{place, Place};
 
-use kept::{Kept, Once};
-use net::{Failed, Net};
+use kept::{Flight, Flights, Join, Kept, Once};
+use net::Net;
+use wiki::Wanted;
 
 const DAY: i64 = 24 * 60 * 60;
 const THING_WAIT: Duration = Duration::from_secs(3);
 const WEATHER_WAIT: Duration = Duration::from_secs(5);
-/// Facts give up this long before the whole answer does, so that the rest of
-/// it still arrives.
-const MARGIN: Duration = Duration::from_millis(150);
-const THING_KEPT: i64 = 14 * DAY;
-const NOTHING_KEPT: i64 = DAY;
 const MAX_ASKED: usize = 200;
 const LANGUAGES: [&str; 10] = ["en", "pl", "de", "fr", "es", "it", "pt", "nl", "uk", "cs"];
+
+/// One thing that is asked for: its name, how it is seen, and what else is
+/// known of it, as "Porto" or "rust".
+#[derive(Clone, Copy, Debug)]
+pub struct Ask<'a> {
+    pub name: &'a str,
+    pub kind: Kind,
+    pub near: &'a str,
+}
 
 pub struct Known {
     net: Net,
     kept: Kept,
-    things: Once<Option<Thing>>,
+    things: Flights<Option<Thing>>,
     weathers: Once<Option<Weather>>,
     #[cfg(test)]
     clock: Option<i64>,
@@ -57,7 +63,7 @@ impl Known {
         Self {
             net,
             kept: Kept::new(folder),
-            things: Once::default(),
+            things: Flights::default(),
             weathers: Once::default(),
             #[cfg(test)]
             clock: None,
@@ -75,109 +81,81 @@ impl Known {
     /// `language` is a two-letter code. None: nobody knows it, it is not
     /// certain which one is meant, or it took too long.
     pub async fn thing(&self, name: &str, kind: Kind, near: &str, language: &str) -> Option<Thing> {
-        let name = asked(name);
-        if name.is_empty() {
-            return None;
-        }
-        let near = asked(near);
+        let ask = Ask { name, kind, near };
+        self.things(&[ask], language).await.pop().flatten()
+    }
+
+    /// Several things at once, answered in the order asked, for the price of
+    /// little more than one.
+    pub async fn things(&self, asks: &[Ask<'_>], language: &str) -> Vec<Option<Thing>> {
         let language = LANGUAGES
             .into_iter()
             .find(|known| known.eq_ignore_ascii_case(language))
             .unwrap_or("en");
-        let key = kept::key(&(
-            "thing",
-            words::fold(&name),
-            kind,
-            words::fold(&near),
-            language,
-        ));
-        self.things
-            .run(&key, async {
-                let now = self.now();
-                if let Some((kept, true)) = self.kept.get::<Option<Thing>>(&key, now) {
-                    return kept;
-                }
-                let deadline = Instant::now() + THING_WAIT;
-                let ask = self.ask(&name, kind, &near, language, deadline);
-                // A source that failed or was too slow is asked again.
-                let (mut thing, whole) = timeout_at(deadline, ask).await.ok()?.ok()?;
-                if let Some(thing) = &mut thing {
-                    thing.asked = now;
-                }
-                let life = if thing.is_some() && whole {
-                    THING_KEPT
-                } else {
-                    NOTHING_KEPT
-                };
-                self.kept.put(&key, &thing, now + life);
-                thing
+        let asks: Vec<(String, String, Kind)> = asks
+            .iter()
+            .map(|ask| (asked(ask.name), asked(ask.near), ask.kind))
+            .collect();
+        let keys: Vec<String> = asks
+            .iter()
+            .map(|(name, near, kind)| {
+                let (name, near) = (words::fold(name), words::fold(near));
+                kept::key(&("thing", name, kind, near, language))
             })
-            .await
-    }
-
-    /// The thing, and whether everything that was to be asked about it answered.
-    async fn ask(
-        &self,
-        name: &str,
-        kind: Kind,
-        near: &str,
-        language: &str,
-        deadline: Instant,
-    ) -> Result<(Option<Thing>, bool), Failed> {
-        let found = wiki::find(&self.net, name, kind, near, language).await;
-        let hit = match found {
-            Ok(hit) => hit,
-            Err(failed) => {
-                return match others::find(&self.net, name, kind, near).await {
-                    Ok(Some(thing)) => Ok((Some(thing), false)),
-                    _ => Err(failed),
-                };
-            }
-        };
-        let Some(hit) = hit else {
-            let other = others::find(&self.net, name, kind, near).await?;
-            return Ok((other, true));
-        };
-        let (mut thing, mut whole) = (hit.thing, hit.whole);
-        let facts = async {
-            match (&hit.item, hit.facts) {
-                (Some(_), Some(facts)) => Some(Ok(facts)),
-                (Some(item), None) => {
-                    let asked = facts::of(&self.net, item, kind);
-                    Some(
-                        timeout_at(deadline - MARGIN, asked)
-                            .await
-                            .unwrap_or(Err(Failed)),
-                    )
+            .collect();
+        let mut things = vec![None; asks.len()];
+        let mut open: Vec<usize> = (0..asks.len()).filter(|&i| !asks[i].0.is_empty()).collect();
+        let deadline = Instant::now() + THING_WAIT;
+        // Twice: whoever was asking for us may have given up.
+        for _ in 0..2 {
+            let now = self.now();
+            let mut mine: Vec<(Flight<'_, Option<Thing>>, Vec<usize>)> = Vec::new();
+            let mut theirs = Vec::new();
+            for i in std::mem::take(&mut open) {
+                if let Some((kept, true)) = self.kept.get::<Option<Thing>>(&keys[i], now) {
+                    things[i] = kept;
+                } else if let Some((_, same)) = mine.iter_mut().find(|(f, _)| f.key == keys[i]) {
+                    same.push(i);
+                } else {
+                    match self.things.join(&keys[i]) {
+                        Join::Mine(flight) => mine.push((flight, vec![i])),
+                        Join::Theirs(other) => theirs.push((i, other)),
+                    }
                 }
-                (None, _) => None,
             }
-        };
-        // Both at once: the guide to series does not wait for the facts.
-        let series = async {
-            if hit.item.is_none() || kind != Kind::Film || !words::series(&thing.what) {
-                return Ok(None);
+            if !mine.is_empty() {
+                let wanted: Vec<Wanted> = mine
+                    .iter()
+                    .map(|(_, same)| wanted(&asks[same[0]]))
+                    .collect();
+                let answers = find::all(&self.net, &wanted, language, deadline).await;
+                for ((flight, same), mut answer) in mine.into_iter().zip(answers) {
+                    if let Some(thing) = &mut answer.thing {
+                        thing.asked = now;
+                    }
+                    if let Some(life) = answer.kept {
+                        self.kept.put(flight.key, &answer.thing, now + life);
+                    }
+                    for i in same {
+                        things[i].clone_from(&answer.thing);
+                    }
+                    flight.land(answer.thing);
+                }
             }
-            let asked = others::series(&self.net, name, Some(&thing));
-            timeout_at(deadline - MARGIN, asked)
-                .await
-                .unwrap_or(Err(Failed))
-        };
-        let (facts, series) = tokio::join!(facts, series);
-        match (facts, &hit.item) {
-            (Some(Ok(facts)), Some(item)) => facts.tell(item, &mut thing),
-            (Some(Err(Failed)), _) => whole = false,
-            _ => {}
+            // Ours are told before theirs are waited for, so nobody waits in
+            // a ring.
+            for (i, mut other) in theirs {
+                match timeout_at(deadline, other.wait_for(Option::is_some)).await {
+                    Ok(Ok(thing)) => things[i] = thing.clone().flatten(),
+                    Ok(Err(_)) => open.push(i),
+                    Err(_) => {}
+                }
+            }
+            if open.is_empty() {
+                break;
+            }
         }
-        match series {
-            Ok(Some(more)) => {
-                thing.learn(more);
-                thing.facts.truncate(facts::MOST);
-            }
-            Ok(None) => {}
-            Err(Failed) => whole = false,
-        }
-        Ok((Some(thing), whole))
+        things
     }
 
     /// Dates are jiff::civil::Date, at most 16 days.
@@ -210,6 +188,19 @@ impl Known {
                 timeout_at(deadline, ask).await.ok().flatten()
             })
             .await
+    }
+}
+
+fn wanted((name, near, kind): &(String, String, Kind)) -> Wanted {
+    let town = *kind == Kind::Place && !near.is_empty() && !places::is_country(near);
+    Wanted {
+        name: name.clone(),
+        kind: *kind,
+        near: near.clone(),
+        around: town
+            .then(|| places::place(near))
+            .flatten()
+            .map(|town| (town.lat, town.lon)),
     }
 }
 

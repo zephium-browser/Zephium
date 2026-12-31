@@ -161,15 +161,15 @@ fn signs(kind: Kind, language: &str) -> (&'static str, &'static str) {
             "*film|*album|*serie|*band|universität|*preis|*krieg|*dynastie",
         ),
         (Kind::Place, "en") => (
-            "city|town|village|river|mountain|lake|island|country|state|capital|museum|park|castle|tower|bridge|building|region|station|church|square|district|neighbourhood|neighborhood|landmark|monument|beach|palace|cathedral|airport|hotel|restaurant|county|province|valley|sea|peninsula|municipality",
-            "film|album|song|band|club|shooting",
+            "city|town|village|river|mountain|lake|island|country|state|capital|museum|park|castle|tower|bridge|building|region|station|church|square|district|neighbourhood|neighborhood|landmark|monument|beach|palace|cathedral|airport|hotel|restaurant|county|province|valley|sea|peninsula|municipality|bookshop|bookstore|shop|market|library|theatre|theater|garden|zoo|stadium|gallery|cemetery|fountain|gate|fort|fortress|convent|monastery|abbey|basilica|chapel|temple|mosque|synagogue|university|statue|parish|street|avenue|quarter|harbour|cellar|café|cafe|aquarium|waterfall|cave|forest|volcano|hill|bay",
+            "film|album|song|band|club|shooting|company|team|festival",
         ),
         (Kind::Place, "pl") => (
-            "miasto|wieś|rzeka|góra|szczyt|jezioro|wyspa|państwo|stolica|zamek|wieża|muzeum|park|most|budynek|region|dzielnica|plac|kościół|katedra|pałac|gmina|województwo|dworzec|lotnisko|plaża|zabytek",
+            "miasto|wieś|rzeka|góra|szczyt|jezioro|wyspa|państwo|stolica|zamek|wieża|muzeum|park|most|budynek|region|dzielnica|plac|kościół|katedra|pałac|gmina|województwo|dworzec|lotnisko|plaża|zabytek|księgarnia|sklep|targ|teatr|ogród|stadion|galeria|cmentarz|klasztor|bazylika|kaplica|synagoga|uniwersytet|pomnik|ulica|kawiarnia|wodospad|jaskinia|las",
             "film|album|piosenka|zespół|klub",
         ),
         (Kind::Place, "de") => (
-            "*stadt|*dorf|*fluss|*berg|*see|insel|*staat|*schloss|*burg|*turm|*museum|*park|*brücke|*gebäude|region|*bauwerk|stadtteil|platz|*kirche|dom|palast|gemeinde|bahnhof|flughafen|strand",
+            "*stadt|*dorf|*fluss|*berg|*see|insel|*staat|*schloss|*burg|*turm|*museum|*park|*brücke|*gebäude|region|*bauwerk|stadtteil|platz|*kirche|dom|palast|gemeinde|bahnhof|flughafen|strand|*buchhandlung|*markt|*theater|*garten|*stadion|*galerie|*friedhof|*kloster|abtei|*kapelle|*straße|*denkmal|*café|*höhle|wasserfall",
             "*film|*album|*lied|*band|*verein",
         ),
         (Kind::Program, "en") => (
@@ -229,6 +229,27 @@ pub(crate) fn fits(kind: Kind, description: &str, language: &str) -> bool {
     let words = split(&lower);
     let (is, is_not) = signs(kind, language);
     ((kind == Kind::Person && years(&lower)) || has(&words, is)) && !has(&words, is_not)
+}
+
+/// Whether the description names something this kind is certainly not.
+pub(crate) fn excluded(kind: Kind, description: &str, language: &str) -> bool {
+    has(&split(&description.to_lowercase()), signs(kind, language).1)
+}
+
+/// Kinds whose own word says which of several of one name is meant.
+pub(crate) fn tells_apart(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Film | Kind::Book | Kind::Music | Kind::Game | Kind::Program
+    )
+}
+
+/// Whether a description says it is a town.
+pub(crate) fn town(description: &str) -> bool {
+    has(
+        &split(&description.to_lowercase()),
+        "city|town|village|capital|municipality|miasto|wieś|stolica|*stadt|*dorf|gemeinde",
+    )
 }
 
 /// Kinds that are only taken when the source says they are of them.

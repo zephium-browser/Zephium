@@ -10363,6 +10363,7 @@ name = "zephium-known"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "futures-util",
  "httpdate",
  "jiff 0.2.39",
  "reqwest",

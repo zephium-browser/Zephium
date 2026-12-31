@@ -1,6 +1,9 @@
 //! From recorded answers only, but for the last, which is run by hand.
 
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use jiff::civil::{date, Date};
 use url::Url;
@@ -9,7 +12,7 @@ use zephium_core::thing::{Kind, Sky, Thing, Weather};
 use crate::{
     kept::Kept,
     net::{Answer, Failed, Net},
-    Known,
+    Ask, Known,
 };
 
 macro_rules! recorded {
@@ -24,7 +27,11 @@ macro_rules! recorded {
 pub(crate) struct Recorded {
     answers: Vec<(&'static [&'static str], &'static str)>,
     asked: Mutex<Vec<String>>,
+    wait: AtomicBool,
 }
+
+/// The source asks to wait, where this stands for an answer.
+const WAIT: &str = "429";
 
 impl Recorded {
     pub fn get(&self, url: &Url, _since: Option<&str>) -> Result<Answer, Failed> {
@@ -42,6 +49,10 @@ impl Recorded {
             .iter()
             .find(|(marks, _)| marks.iter().all(|mark| address.contains(mark)));
         self.asked.lock().unwrap().push(address);
+        if found.is_some_and(|(_, body)| *body == WAIT) {
+            self.wait.store(true, Ordering::Relaxed);
+            return Err(Failed);
+        }
         let (status, body) = match found {
             Some((_, body)) => (200, *body),
             None if url.host_str().is_some_and(|h| h.ends_with("wikipedia.org")) => (200, "{}"),
@@ -52,6 +63,10 @@ impl Recorded {
             body: body.as_bytes().to_vec(),
             ..Answer::default()
         })
+    }
+
+    pub fn closed(&self) -> bool {
+        self.wait.load(Ordering::Relaxed)
     }
 }
 
@@ -196,6 +211,78 @@ async fn a_program_is_not_the_stone_it_is_named_after() {
     assert_eq!(thing.what, "Knowledge base and note-taking software");
 }
 
+const IN_PORTO: [&str; 4] = [
+    "Church of São Francisco",
+    "Livraria Lello",
+    "Dom Luís I Bridge",
+    "Porto",
+];
+
+fn in_porto(names: &[&'static str]) -> Vec<Ask<'static>> {
+    let ask = |name| Ask {
+        name,
+        kind: Kind::Place,
+        near: "Porto",
+    };
+    names.iter().copied().map(ask).collect()
+}
+
+#[tokio::test]
+async fn several_things_cost_one_request_and_one_for_their_facts() {
+    let known = known(vec![
+        (&["titles=Church"], recorded!("porto-titles.json")),
+        (&["wikidata"], recorded!("porto-facts.json")),
+    ]);
+    let things = known.things(&in_porto(&IN_PORTO), "en").await;
+    let told: Vec<&Thing> = things.iter().flatten().collect();
+    assert_eq!(told.len(), 4);
+    assert_eq!(told[0].what, "Church in Porto, Portugal");
+    assert!(facts(told[2]).contains(&("Opened", "1886")));
+    // The town stands where the list of towns says.
+    assert_eq!(told[3].at, Some((41.15, -8.61)));
+    let requests = asked(&known);
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("Church of São Francisco, Porto"));
+    assert!(requests[1].contains("VALUES ?item {"));
+    // Each is kept on its own.
+    assert!(known.things(&in_porto(&["Livraria Lello"]), "en").await[0].is_some());
+    assert_eq!(asked(&known).len(), 2);
+}
+
+#[tokio::test]
+async fn a_source_that_asks_to_wait_is_not_waited_for() {
+    let known = known(vec![
+        (&["titles=Marie Curie"], recorded!("curie.json")),
+        (&["wikidata"], recorded!("curie-facts.json")),
+        (&["titles=Church"], WAIT),
+    ]);
+    let ask = || known.thing("Marie Curie", Kind::Person, "", "en");
+    assert!(ask().await.is_some());
+    let things = known.things(&in_porto(&IN_PORTO), "en").await;
+    assert!(things.iter().all(Option::is_none));
+    let requests = asked(&known).len();
+    // What is kept is still told, the rest is not asked for, and nothing of it
+    // was taken to be unknown.
+    assert!(ask().await.is_some());
+    assert!(known.things(&in_porto(&IN_PORTO), "en").await[0].is_none());
+    assert_eq!(asked(&known).len(), requests);
+}
+
+#[tokio::test]
+async fn only_a_few_names_are_searched_for_one_by_one() {
+    let names = ["One", "Two", "Three", "Four", "Five"];
+    let known = known(Vec::new());
+    assert!(known
+        .things(&in_porto(&names), "en")
+        .await
+        .iter()
+        .all(Option::is_none));
+    assert_eq!(asked(&known).len(), 4);
+    // The two that were not searched for are asked for again.
+    known.things(&in_porto(&names), "en").await;
+    assert_eq!(asked(&known).len(), 7);
+}
+
 #[tokio::test]
 async fn what_is_not_certain_is_not_told() {
     use crate::words::{another, certain, fits, Match};
@@ -307,10 +394,14 @@ fn towns_are_found_by_their_spellings_and_the_largest_wins() {
     found("Paris, Texas", "Paris", "United States");
     found("paris,  TX", "Paris", "United States");
     found("Porto, Portugal", "Porto", "Portugal");
+    // Another spelling of a larger town does not take a town's own name.
+    found("Porto", "Porto", "Portugal");
+    found("Venice", "Venice", "Italy");
     for spelling in ["Kraków", "Krakow", "Cracow"] {
         found(spelling, "Kraków", "Poland");
     }
     found("Warszawa", "Warsaw", "Poland");
+    found("Київ", "Kyiv", "Ukraine");
     for spelling in ["Lwów", "Lviv", "Львів"] {
         found(spelling, "Lviv", "Ukraine");
     }
@@ -390,6 +481,30 @@ async fn live() {
             ),
         }
         pause.await;
+    }
+    let started = std::time::Instant::now();
+    let names = [
+        "Church of São Francisco",
+        "Livraria Lello",
+        "Clérigos Church",
+        "Dom Luís I Bridge",
+        "Porto Cathedral",
+        "Porto",
+    ];
+    let together = known.things(&in_porto(&names), "en").await;
+    println!("\nsix in Porto at once in {:?}", started.elapsed());
+    for (name, thing) in names.iter().zip(together) {
+        match thing {
+            None => println!("  {name}: nothing"),
+            Some(t) => println!(
+                "  {name}: {} | {} | at {:?} | {} picture | {} facts",
+                t.name,
+                t.what,
+                t.at,
+                t.pictures.len(),
+                t.facts.len()
+            ),
+        }
     }
     let today: Date = jiff::Zoned::now().date();
     let on = |days: i64| today.checked_add(jiff::Span::new().days(days)).unwrap();
