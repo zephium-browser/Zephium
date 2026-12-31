@@ -116,6 +116,19 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"items":list(&thing(&[])),"by":list(&measure),"take":string}),
         "items by take",
     );
+    let rating = (
+        "rating",
+        json!({"type":["string","number"],"description":"What guests or buyers say, as the page writes it: \"9.1\""}),
+    );
+    add(
+        "choose",
+        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Seen with their pictures, rating, price and place. The first is the one you would take; they take another themselves, and id.price in a sum is the one that is taken.",
+        json!({"items":list(&thing(&[rating, (
+            "role",
+            json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
+        )])),"per":{"type":"string","description":"What the price is for: \"a night\""}}),
+        "items",
+    );
     let bar = object(
         json!({"name":string,"value":value,"page":integer}),
         "name value",
@@ -131,6 +144,12 @@ pub fn tools() -> Vec<ToolSpec> {
         "Something only they know or may want otherwise, that others hang on: people, nights, memory, km a year. Every sum with its id in it follows when they move it. Put it up before what uses it. choices instead of min and max for two to five ways, counted from 0.",
         json!({"says":string,"unit":string,"min":number,"max":number,"step":number,"value":number,"choices":list(&string)}),
         "says value",
+    );
+    add(
+        "map",
+        "Where things are, on a map: all places of the blocks in shows, and more in items. Only where where it is matters.",
+        json!({"shows":{"type":"array","items":string,"description":"Ids of days and choose blocks"},"items":list(&thing(&[]))}),
+        "",
     );
     let day = json!({"type":"string","description":"YYYY-MM-DD"});
     add(
@@ -203,20 +222,37 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"questions":list(&question),"ends":list(&end)}),
         "questions ends",
     );
+    let step = object(
+        json!({"does":{"type":"string","description":"What to do, up to ten words"},"how":{"type":"string","description":"How, or what to watch, one or two sentences"},"code":{"type":"string","description":"What they type or paste, exactly"},"page":integer}),
+        "does",
+    );
+    add(
+        "steps",
+        "How to do something, two to nine steps in their order: a repair, a dish, a setting, a fix in code. Only for what they do with their hands or at a keyboard.",
+        json!({"steps":list(&step)}),
+        "steps",
+    );
     add(
         "letter",
-        "A letter, a mail or a message they asked for, whole and ready to send. What only they know stands as [what belongs there].",
-        json!({"to":string,"subject":string,"body":string}),
-        "body",
+        "A text they asked you to write: a letter, a mail, a message, a speech, a script. Whole and ready to use. What only they know stands as [what belongs there]. Never to explain or report something.",
+        json!({"asked":{"type":"string","description":"The words with which they asked for a text, copied from what they said"},"to":string,"subject":string,"body":string}),
+        "asked body",
     );
     out
+}
+
+/// Whether a function of this name puts something up.
+pub fn is_block(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<Vec<&str>> =
+        std::sync::LazyLock::new(|| tools().iter().map(|t| t.name).collect());
+    NAMES.contains(&name)
 }
 
 /// Takes a call apart, holds what it says against what was read, and says
 /// what of it does not stand. What is wrong altogether comes back as words
 /// for whoever called.
 pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told, String> {
-    if !tools().iter().any(|t| t.name == name) {
+    if !is_block(name) {
         return Err(format!("there is no block called {name}"));
     }
     let mut args = args.clone();
@@ -229,6 +265,18 @@ pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told
     }
     made.of = made.of.split('.').map(key).collect::<Vec<_>>().join(".");
     made.shape()?;
+    if let What::Letter(letter) = &made.what {
+        let plain = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let asked = plain(&letter.asked);
+        if asked.len() < 3 || !plain(seen.words).contains(&asked) {
+            return Err("They asked for no text. Show it in the other parts, and say the rest in your one sentence.".into());
+        }
+    }
     made.hold(&seen);
     Ok(Told {
         made,
@@ -288,6 +336,15 @@ impl Made {
                 within("items", compare.items.len(), 2, 5)?;
                 within("by", compare.by.len(), 1, 8)?;
                 compare.taken = None;
+            }
+            What::Choose(choose) => {
+                within("items", choose.items.len(), 2, 5)?;
+                line(&mut choose.per);
+                choose.taken = 0;
+            }
+            What::Map(map) => {
+                map.shows.iter_mut().for_each(|id| *id = key(id));
+                within("shows and items", map.shows.len() + map.items.len(), 1, 24)?;
             }
             What::Chart(chart) => within("rows", chart.rows.len(), 1, 24)?,
             What::Control(control) => {
@@ -371,6 +428,10 @@ impl Made {
                     }
                 }
             }
+            What::Steps(steps) => {
+                within("steps", steps.steps.len(), 2, 12)?;
+                steps.steps.iter_mut().for_each(|s| line(&mut s.does));
+            }
             What::Letter(letter) => {
                 if letter.body.trim().is_empty() || letter.body.len() > 16 * 1024 {
                     return Err("a letter needs its words".into());
@@ -391,6 +452,7 @@ impl Made {
                 there(&mut item.page);
                 let (name, page) = (item.name.clone(), item.page);
                 item.price.found(&name, page, seen, aside);
+                item.rating.on_page(&format!("{name}, rating"), page, seen);
                 for (what, value) in &mut item.facts {
                     value.found(&format!("{name}, {what}"), page, seen, aside);
                 }
@@ -425,6 +487,7 @@ impl Made {
             }
             What::Works(works) => works.parts.iter_mut().for_each(|p| there(&mut p.page)),
             What::FindOut(find) => find.ends.iter_mut().for_each(|e| there(&mut e.page)),
+            What::Steps(steps) => steps.steps.iter_mut().for_each(|s| there(&mut s.page)),
             _ => {}
         }
     }

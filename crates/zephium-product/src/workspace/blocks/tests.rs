@@ -167,3 +167,36 @@ fn only_the_name_of_a_thing_is_asked_for() {
     );
     assert_eq!(wants[1].told(), "Livraria Lello Porto");
 }
+
+#[test]
+fn what_is_chosen_and_moved_reaches_everything_that_hangs_on_it() {
+    let sources = [page(
+        "Casa dos Lóios\nRated 9.1\n€118 a night\nMercado do Bolhão rooms\n€94 a night",
+    )];
+    let stay = put(
+        "choose",
+        json!({"id":"stay","per":"a night","items":[
+            {"name":"Casa dos Lóios","page":1,"price":"€118","rating":"9.1"},
+            {"name":"Bolhão rooms","page":1,"price":"€94","rating":"9.9"}
+        ]}),
+        &sources,
+    );
+    assert_eq!(stay.notes.len(), 1, "{:?}", stay.notes);
+    let nights = put(
+        "control",
+        json!({"id":"nights","says":"Staying","unit":"nights","min":1,"max":7,"value":3}),
+        &sources,
+    );
+    let costs = put(
+        "costs",
+        json!({"id":"all","items":[{"name":"Room","price":"= stay.price * nights"}]}),
+        &sources,
+    );
+    assert!(costs.made.hangs_on("nights") && !stay.made.hangs_on("nights"));
+    let mut made = [stay.made, nights.made, costs.made];
+    let total = |made: &[Made]| board(made, &[]).kit(&made[2]).total;
+    assert_eq!(total(&made).text(), Some("€354"));
+    made[0].turn(&Turn::Take(1)).unwrap();
+    made[1].turn(&Turn::Set(2_000_000)).unwrap();
+    assert_eq!(total(&made).text(), Some("€188"));
+}

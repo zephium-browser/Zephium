@@ -34,6 +34,9 @@ pub enum Got {
     Nothing,
 }
 
+/// Every number in it was read from a page, so each equals itself.
+impl Eq for Got {}
+
 /// Longer than any thing is called.
 const NAME: usize = 120;
 /// No forecast and no journey is longer.
@@ -97,13 +100,7 @@ impl Made {
                 }
                 let stops = days.days.iter().flat_map(|d| &d.stops);
                 for stop in stops.filter(|s| s.seen) {
-                    let near = match stop.near.is_empty() {
-                        true => days.place.clone(),
-                        false => stop.near.clone(),
-                    };
-                    let kind = Kind::Place;
-                    let name = stop.name.clone();
-                    add(Want::Thing { name, kind, near });
+                    add(stop.item(&days.place).wants());
                 }
             }
             _ => {}

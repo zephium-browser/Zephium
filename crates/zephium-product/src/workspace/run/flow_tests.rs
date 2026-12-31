@@ -360,7 +360,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(script.1.lock().unwrap()[0]
         .tools
         .iter()
-        .any(|t| t.name == "show_table"));
+        .any(|t| t.name == "compare"));
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -2598,4 +2598,46 @@ async fn what_was_said_aloud_is_kept_as_it_was() {
     assert!(kept.card.is_none() && kept.status == TaskState::Cancelled);
     assert!(script.1.lock().unwrap().is_empty());
     service.product.close().await.unwrap();
+}
+
+/// What stands on the canvas is made of blocks, and the words over them are
+/// one sentence with figures that stand there.
+#[tokio::test]
+async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
+    let costs = json!({"id":"trip","title":"What it comes to","items":[
+        {"name":"Room","price":"= 100 * nights"},{"name":"Food","price":"€40"}]});
+    let nights = json!({"id":"nights","says":"Staying","unit":"nights","min":1,"max":7,"value":3});
+    let first = vec![
+        ("control", nights),
+        ("costs", costs),
+        ("say", json!("# It comes to €999\n\nThree nights.")),
+    ];
+    let long = "# It comes to €40 for food\n\nThree nights at the river. Take the bus.\n\n- a list\n- of things\n\nby: three nights";
+    let second = vec![("say", json!(long))];
+    let (_dir, _service, mut run, lead, script) = run(vec![(0, first), (0, second)]).await;
+    let mut made = 0;
+    for _ in 0..60 {
+        let events = run.advance(&lead).await.unwrap();
+        made += events.iter().filter(|e| matches!(e, Event::Made)).count();
+        if run.state.status == TaskState::Done {
+            break;
+        }
+    }
+    assert_eq!(run.state.status, TaskState::Done);
+    assert!(made >= 2);
+    assert_eq!(run.answer().made().len(), 2);
+    let asked = script.1.lock().unwrap();
+    assert_eq!(
+        asked.len(),
+        2,
+        "a sum that stands nowhere is sent back once"
+    );
+    let said: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
+    assert!(said.iter().all(|p| !matches!(
+        p,
+        Part::Written {
+            section: Section::List { .. }
+        }
+    )));
+    assert!(!said.is_empty());
 }

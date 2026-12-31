@@ -10,10 +10,10 @@ mod tools;
 mod value;
 mod want;
 mod work;
-pub use tools::{call, tools, Told, ToolSpec};
+pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub use value::{figure, key, priced, Number, Value, THEIRS};
 pub use want::{Got, Want};
-pub use work::{Amount, Board, Cell, Held, Kit, Line, Row};
+pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -39,17 +39,20 @@ pub struct Made {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "block", rename_all = "snake_case")]
 pub enum What {
-    Thing(One),
+    Thing(Box<One>),
     Set(Set),
     Costs(Set),
     Compare(Compare),
+    Choose(Choose),
     Chart(Chart),
     Control(Control),
+    Map(Map),
     Weather(Ask),
     Journey(Journey),
     Days(Days),
     Works(Works),
     FindOut(FindOut),
+    Steps(Steps),
     Letter(Letter),
 }
 
@@ -76,6 +79,9 @@ pub struct Item {
     /// How many of it.
     #[serde(skip_serializing_if = "Value::is_empty")]
     pub count: Value,
+    /// What those who had it say, as the page writes it: "9.1", "4.6 (812)".
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub rating: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub near: String,
     #[serde(with = "pairs", skip_serializing_if = "Vec::is_empty")]
@@ -191,6 +197,29 @@ pub struct Compare {
     /// The one they took themselves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taken: Option<usize>,
+}
+
+/// Several of a kind that one looks at to settle on one: where to sleep,
+/// where to eat, which phone. The one that is taken counts in the sums.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choose {
+    pub items: Vec<Item>,
+    /// What a price is for: "a night".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub per: String,
+    #[serde(skip_serializing_if = "is_first")]
+    pub taken: usize,
+}
+
+/// Where things are: those of other blocks, and some of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Map {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Item>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,11 +465,37 @@ pub struct FindOut {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Letter {
+    /// How they asked for a text.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub to: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub subject: String,
     pub body: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub does: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub how: String,
+    /// What they type, word for word.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+/// How to do something.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steps {
+    pub steps: Vec<Step>,
+    /// How many of them are done.
+    #[serde(skip_serializing_if = "is_first")]
+    pub done: usize,
 }
 
 /// What a person changes in a block by hand. Everything that hangs on it
@@ -496,12 +551,31 @@ impl Item {
     }
 }
 
+impl Stop {
+    /// As a thing, which is what one looks for to show it.
+    pub fn item(&self, place: &str) -> Item {
+        let near = match self.near.is_empty() {
+            true => place,
+            false => &self.near,
+        };
+        Item {
+            name: self.name.clone(),
+            kind: Some(Kind::Place),
+            near: near.to_owned(),
+            page: self.page,
+            ..Item::default()
+        }
+    }
+}
+
 impl Made {
     pub fn items(&self) -> &[Item] {
         match &self.what {
             What::Thing(one) => std::slice::from_ref(&one.item),
             What::Set(set) | What::Costs(set) => &set.items,
             What::Compare(compare) => &compare.items,
+            What::Choose(choose) => &choose.items,
+            What::Map(map) => &map.items,
             _ => &[],
         }
     }
@@ -511,8 +585,52 @@ impl Made {
             What::Thing(one) => std::slice::from_mut(&mut one.item),
             What::Set(set) | What::Costs(set) => &mut set.items,
             What::Compare(compare) => &mut compare.items,
+            What::Choose(choose) => &mut choose.items,
+            What::Map(map) => &mut map.items,
             _ => &mut [],
         }
+    }
+
+    /// Every sum and condition in it.
+    fn sums(&self) -> Vec<&str> {
+        fn add<'a>(out: &mut Vec<&'a str>, value: &'a Value) {
+            if let Value::Sum { sum, .. } = value {
+                out.push(sum);
+            }
+        }
+        let mut out = vec![];
+        for item in self.items().iter().flat_map(Item::all) {
+            add(&mut out, &item.price);
+            add(&mut out, &item.count);
+            item.facts.iter().for_each(|(_, v)| add(&mut out, v));
+        }
+        match &self.what {
+            What::Set(set) | What::Costs(set) => {
+                add(&mut out, &set.limit);
+                out.extend(set.checks.iter().map(|c| c.holds.as_str()));
+            }
+            What::Compare(compare) => compare.by.iter().for_each(|m| add(&mut out, &m.value)),
+            What::Chart(chart) => {
+                add(&mut out, &chart.line);
+                chart.rows.iter().for_each(|r| add(&mut out, &r.value));
+            }
+            What::Journey(journey) => journey.ways.iter().for_each(|w| add(&mut out, &w.price)),
+            What::Days(days) => {
+                let stops = days.days.iter().flat_map(|d| &d.stops);
+                stops.for_each(|s| add(&mut out, &s.price));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether something in it is worked out from this.
+    pub fn hangs_on(&self, id: &str) -> bool {
+        let named = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        self.sums().iter().any(|sum| {
+            let mut names = sum.split(|c| !named(c));
+            names.any(|name| name.split('.').next().is_some_and(|name| key(name) == id))
+        })
     }
 
     /// Changes what a person changed. `None` where nothing of it is there.
@@ -526,6 +644,9 @@ impl Made {
             (What::Compare(compare), Turn::Take(at)) => {
                 (*at < compare.items.len()).then(|| compare.taken = Some(*at))?;
             }
+            (What::Choose(choose), Turn::Take(at)) => {
+                (*at < choose.items.len()).then(|| choose.taken = *at)?;
+            }
             (What::Journey(journey), Turn::Take(at)) => {
                 (*at < journey.ways.len()).then(|| journey.taken = *at)?;
             }
@@ -534,6 +655,10 @@ impl Made {
                 (*at < question.answers.len()).then(|| find.said.push(*at))?;
             }
             (What::FindOut(find), Turn::Back(at)) => find.said.truncate(*at),
+            // The step they press is where they are.
+            (What::Steps(steps), Turn::Take(at)) => {
+                (*at <= steps.steps.len()).then(|| steps.done = *at)?;
+            }
             _ => return None,
         }
         Some(())

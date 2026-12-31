@@ -831,35 +831,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .into(),
                     ));
                 }
-                require(validate_public_search_query(&query).is_ok())?;
-                if !super::query::public_query_allowed(
-                    &query,
-                    &self.state.words(),
-                    self.state.given(),
-                ) {
-                    return Err(why(
-                        "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
-                    ));
-                }
-                let known = &self.state.chat.known;
-                let words = self.state.words();
-                let public = (self.led && known.holds()).then(|| self.public());
-                if public.is_some()
-                    && known.is_full()
-                    && !super::query::public_query_allowed(&query, &words, true)
-                {
-                    return Err(why(
-                        "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
-                    ));
-                }
-                if let Err(own) = known.may_search(&query, &words, public.as_deref()) {
-                    let left = known.fit_to_search(&query, &words, public.as_deref());
-                    let left = left.map(|query| format!(", such as “{query}”"));
-                    let left = left.unwrap_or_default();
-                    return Err(why(format!(
-                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
-                    )));
-                }
+                self.may_leave(&query)?;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
@@ -1257,6 +1229,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
+            Tool::PutUp { name, args } => {
+                self.seen_here = Some(self.put_up(&name, &args).await?);
+            }
             Tool::Finish {} => {
                 // A control that moves nothing is not offered to the person.
                 let mut answer = self.answer().clone();
@@ -1267,10 +1242,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.answer()
                     .tried(&self.state.sources, &self.state.request.words)?;
                 require(
-                    self.answer()
-                        .blocks()
-                        .iter()
-                        .any(|b| !matches!(b.part, Part::Control { .. }))
+                    self.answer().shows()
                         || self.state.record.iter().any(|a| {
                             matches!(
                                 a,
@@ -1814,12 +1786,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.show_answer(answer, values, block.id).await
     }
 
-    pub(super) async fn show_answer(
-        &mut self,
-        answer: Answer,
-        mut values: BTreeMap<u16, Output>,
-        changed: u16,
-    ) -> Result<()> {
+    /// Gives the answer its place on the canvas, once.
+    pub(super) async fn stand_card(&mut self) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = answer_resource(&title);
@@ -1847,6 +1815,47 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }
+        Ok(())
+    }
+
+    /// Whether this may be told outside the browser. What is theirs and was
+    /// not said by them stays in it.
+    pub(super) fn may_leave(&self, query: &str) -> Result<()> {
+        require(validate_public_search_query(query).is_ok())?;
+        let words = self.state.words();
+        if !super::query::public_query_allowed(query, &words, self.state.given()) {
+            return Err(why(
+                "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
+            ));
+        }
+        let known = &self.state.chat.known;
+        let public = (self.led && known.holds()).then(|| self.public());
+        if public.is_some()
+            && known.is_full()
+            && !super::query::public_query_allowed(query, &words, true)
+        {
+            return Err(why(
+                "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
+            ));
+        }
+        if let Err(own) = known.may_search(query, &words, public.as_deref()) {
+            let left = known.fit_to_search(query, &words, public.as_deref());
+            let left = left.map(|query| format!(", such as “{query}”"));
+            let left = left.unwrap_or_default();
+            return Err(why(format!(
+                "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn show_answer(
+        &mut self,
+        answer: Answer,
+        mut values: BTreeMap<u16, Output>,
+        changed: u16,
+    ) -> Result<()> {
+        self.stand_card().await?;
         let before = self.outputs()?;
         let old = std::mem::replace(&mut self.state.answer, answer);
         for (i, b) in self.state.answer.blocks().iter().enumerate() {

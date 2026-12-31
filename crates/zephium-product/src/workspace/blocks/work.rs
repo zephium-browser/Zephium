@@ -82,6 +82,47 @@ pub struct Amount {
     pub passes: bool,
 }
 
+/// Something on a map.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    pub item: Item,
+    pub at: Option<(f64, f64)>,
+    pub comes: bool,
+    /// How many stops come before it, for one that has its place in the days.
+    pub number: Option<usize>,
+    /// The block it stands in, and as which of its things.
+    pub block: String,
+    pub nth: usize,
+    pub taken: bool,
+}
+
+/// How far apart two places are, in kilometres, near enough for a map.
+fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let north = (a.0 - b.0) * 111.;
+    let east = (a.1 - b.1) * 111. * ((a.0 + b.0) / 2.).to_radians().cos();
+    north.hypot(east)
+}
+
+/// One far away from all the others is another one of that name.
+fn without_strays(all: &mut [Place]) {
+    let known: Vec<_> = all.iter().filter_map(|p| p.at).collect();
+    if known.len() < 4 {
+        return;
+    }
+    let middle = |of: fn(&(f64, f64)) -> f64| {
+        let mut all: Vec<_> = known.iter().map(of).collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    };
+    let middle = (middle(|p| p.0), middle(|p| p.1));
+    let mut far: Vec<_> = known.iter().map(|p| apart(*p, middle)).collect();
+    far.sort_by(f64::total_cmp);
+    let most = (far[far.len() / 2] * 12.).max(40.);
+    for place in all {
+        place.at = place.at.filter(|at| apart(*at, middle) <= most);
+    }
+}
+
 /// What amounts are held against.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -266,6 +307,10 @@ impl<'a> Board<'a> {
                     let way = journey.ways.get(journey.taken)?;
                     self.number(&way.price, Some(made), None, deep)
                 }
+                (What::Choose(choose), what) => {
+                    let item = choose.items.get(choose.taken)?;
+                    self.of(item, if what.is_empty() { "price" } else { what }, deep)
+                }
                 (What::Compare(_), "" | "price") => {
                     let at = self.taken(made)?;
                     self.costs(made.items().get(at)?, Some(made), deep)
@@ -337,6 +382,50 @@ impl<'a> Board<'a> {
             (left.written(self.language), total.is > limit.is)
         });
         kit
+    }
+
+    /// Everything that is shown on a map, with where it is known to be. What
+    /// the days are made of comes in their order.
+    pub fn places(&self, made: &Made) -> Vec<Place> {
+        let What::Map(map) = &made.what else {
+            return vec![];
+        };
+        let place = |item: &Item, block: &str, nth: usize| Place {
+            at: self.thing(item).and_then(|t| t.at),
+            comes: self.comes(&item.wants()),
+            item: item.clone(),
+            number: None,
+            block: block.to_owned(),
+            nth,
+            taken: false,
+        };
+        let mut out: Vec<Place> = vec![];
+        let mut stops = 0;
+        for id in &map.shows {
+            let Some(made) = self.block(id) else {
+                continue;
+            };
+            if let What::Days(days) = &made.what {
+                let all = days.days.iter().flat_map(|d| &d.stops).enumerate();
+                for (nth, stop) in all.filter(|(_, s)| s.seen) {
+                    out.push(Place {
+                        number: Some(stops),
+                        ..place(&stop.item(&days.place), id, nth)
+                    });
+                    stops += 1;
+                }
+            }
+            for (nth, item) in made.items().iter().enumerate() {
+                out.push(Place {
+                    taken: matches!(&made.what, What::Choose(c) if c.taken == nth),
+                    ..place(item.is(), id, nth)
+                });
+            }
+        }
+        let own = map.items.iter().enumerate();
+        out.extend(own.map(|(nth, item)| place(item, &made.id, nth)));
+        without_strays(&mut out);
+        out
     }
 
     /// Which of several is the one to take, as it stands now.
@@ -459,6 +548,74 @@ impl<'a> Board<'a> {
             },
         });
         (rows.collect(), line)
+    }
+
+    /// What all of it comes to, for whoever put it up.
+    pub fn sum_of(&self, made: &Made) -> Option<String> {
+        let kit = self.kit(made);
+        let total = kit.total.text()?.to_owned();
+        let left = kit.left.map(|(left, over)| match over {
+            true => format!(", {left} over what they have"),
+            false => format!(", {left} left"),
+        });
+        Some(format!("{total}{}", left.unwrap_or_default()))
+    }
+
+    /// The blocks as they were put up and what they come to now, for whoever
+    /// goes on from them.
+    pub fn plain(&self) -> impl Iterator<Item = String> + '_ {
+        self.made.iter().filter_map(|made| {
+            let mut told = serde_json::to_value(made).ok()?;
+            if let Some(sum) = self.sum_of(made) {
+                told["comes_to"] = sum.into();
+            }
+            Some(told.to_string())
+        })
+    }
+
+    /// Every value that stands in the blocks, to hold words about them
+    /// against.
+    pub fn says(&self) -> String {
+        let mut out: Vec<String> = vec![];
+        let mut add = |cell: Cell| out.extend(cell.text().map(str::to_owned));
+        for made in self.made {
+            for item in made.items().iter().flat_map(Item::all) {
+                add(self.price(item));
+                add(self.amount_of(made, item));
+                add(self.value(&item.rating, None, Some(item)));
+                add(self.value(&item.count, Some(made), Some(item)));
+                for (_, value) in &item.facts {
+                    add(self.value(value, Some(made), Some(item)));
+                }
+            }
+            let kit = self.kit(made);
+            add(kit.total);
+            if let Some((left, _)) = kit.left {
+                add(Cell::is(left));
+            }
+            for row in self.rows(made) {
+                row.cells.into_iter().for_each(|cell| add(cell.value));
+            }
+            let (amounts, line) = self.amounts(made);
+            amounts.into_iter().for_each(|a| add(a.value));
+            if let Some(line) = line {
+                add(Cell::is(line.says));
+            }
+            match &made.what {
+                What::Control(control) => add(Cell::is(self.setting(control))),
+                What::Journey(journey) => journey.ways.iter().for_each(|w| {
+                    add(self.value(&w.price, Some(made), None));
+                }),
+                _ => {}
+            }
+        }
+        // What is said of a thing is said in the blocks as well.
+        out.extend(
+            self.made
+                .iter()
+                .filter_map(|m| serde_json::to_string(m).ok()),
+        );
+        out.join("\n")
     }
 
     /// What a control stands at, as one reads it.

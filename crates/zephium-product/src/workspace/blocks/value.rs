@@ -146,6 +146,25 @@ impl Value {
             *guess = true;
         }
     }
+
+    /// The same for what only the page of the thing itself can say, as what
+    /// others think of it. Without that it is taken out.
+    pub(super) fn on_page(&mut self, name: &str, from: Option<Citation>, seen: &Evidence) {
+        let Self::Said { text, page, guess } = self else {
+            return *self = Self::default();
+        };
+        let on = page.or(from).filter(|n| {
+            let source = seen.page(*n);
+            source.is_some_and(|s| comparison::contains_value(&s.text, text))
+        });
+        if on.is_none() && !text.is_empty() {
+            seen.note(format!(
+                "{name}: its page doesn't say {text}, so it is left out"
+            ));
+            text.clear();
+        }
+        (*page, *guess) = (on, false);
+    }
 }
 
 /// A figure and what it counts.

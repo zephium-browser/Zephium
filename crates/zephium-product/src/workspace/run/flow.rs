@@ -4,6 +4,7 @@
 use super::conversation::Reply;
 use super::*;
 use crate::workspace::answer::written;
+use crate::workspace::blocks;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
 use futures_util::future::BoxFuture;
 use std::{collections::HashMap, time::Instant};
@@ -25,6 +26,9 @@ const READS: usize = 3;
 const MAX_OPENED: u8 = 8;
 /// So often it may do something once its time to look is over.
 const MAX_PUTS: u8 = 2;
+/// More words than this nobody reads on a canvas.
+const LONG: usize = 700;
+const TOO_LONG: &str = "They have a canvas before them and read no texts there. Put what you found up in the parts it is made for, all in this turn, and then write your one sentence. If they asked for a text itself, it is a letter.";
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -62,15 +66,19 @@ pub(super) struct Work {
     /// for that either.
     pub(super) fresh: Vec<(CardId, Citation)>,
     glances: JoinSet<Glance>,
+    /// What the app finds out for the blocks, beside all else.
+    pub(super) known: JoinSet<Vec<(blocks::Want, blocks::Got)>>,
 }
 
 impl Work {
     pub(super) fn clear(&mut self) {
         let looks = std::mem::take(&mut self.looks);
         let glances = std::mem::take(&mut self.glances);
+        let known = std::mem::take(&mut self.known);
         let fresh = std::mem::take(&mut self.fresh);
         *self = Self {
             glances,
+            known,
             fresh,
             looks,
             ..Self::default()
@@ -86,6 +94,7 @@ enum Next {
     Landed(Box<Landed>),
     Looked(CardId, Citation, Shown),
     Glanced(Glance),
+    Known(Vec<(blocks::Want, blocks::Got)>),
     Late,
 }
 
@@ -306,6 +315,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Next::Looked(card, n, shown)
                 }
                 Some(Ok(glance)) = self.work.glances.join_next() => Next::Glanced(glance),
+                Some(Ok(known)) = self.work.known.join_next() => Next::Known(known),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -334,6 +344,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Model(usage));
                     self.glanced(card, n, &said);
                 }
+                Ok(())
+            }
+            Next::Known(known) => {
+                self.found_out(known);
                 Ok(())
             }
             Next::Late => self.give_up_waiting().await,
@@ -1438,22 +1452,51 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // Stream deltas preview a turn. A tool call can replace that draft
         // entirely, including when it published the answer itself.
         let text = if text.is_empty() && turn.received == 0 {
-            partial.as_str()
+            partial
         } else {
-            text.as_str()
+            text
         };
+        let text = self.over_blocks(&text);
+        let text = text.as_str();
         // Words beside a search announce it. The answer is what is written
         // once nothing more is asked for.
         let answers = !turn.gathers && !turn.asks && !text.trim().is_empty();
         let silent = !answers && turn.replies.is_empty();
-        let bare =
-            answers && !turn.last && !self.stands && self.unread() && written::composes(text);
+        let bare = answers
+            && !self.has_made()
+            && !turn.last
+            && !self.stands
+            && self.unread()
+            && written::composes(text);
         // Nobody has seen it yet, so it can still be sent back.
         let hidden = !self.stands && !turn.last && !turn.refused && !bare;
         let cut = ended.cut && hidden;
         let mut back = None;
         let mut second = None;
-        if (answers || silent) && !bare && !cut {
+        let long = answers && self.builds() && !self.has_made() && text.len() > LONG;
+        if long && hidden && !std::mem::replace(&mut self.shortened, true) {
+            self.trace(|| "a text on the canvas, told so".into());
+            back = Some(speech::Back::Again(format!(
+                "{TOO_LONG} {}",
+                speech::UNSEEN
+            )));
+        } else if self.has_made() {
+            if answers {
+                let wrong = self.made_up(text);
+                if !wrong.is_empty() && hidden && !self.recounted {
+                    self.recounted = true;
+                    self.trace(|| "figures over it stand nowhere, told so".into());
+                    back = Some(speech::Back::Again(format!(
+                        "{} in your words stands in none of the parts and on no page. What the parts come to now: {}. Write your words again with the figures that stand there. {}",
+                        wrong.join(", "),
+                        self.sums(),
+                        speech::UNSEEN,
+                    )));
+                } else {
+                    self.show(text).await?;
+                }
+            }
+        } else if (answers || silent) && !bare && !cut {
             let draft = self.draft(text)?;
             back = self
                 .sent_back(&draft, text, true)
@@ -1599,6 +1642,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.closing = true;
                 return Ok(());
             }
+            self.all_found_out().await;
             match self.execute(Tool::Finish {}).await {
                 Ok(()) => return Ok(()),
                 Err(Error::Invalid | Error::Capacity) => {}
@@ -1616,10 +1660,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) fn has_answer(&self) -> bool {
-        self.answer()
-            .blocks()
-            .iter()
-            .any(|b| !matches!(b.part, Part::Control { .. }))
+        self.answer().shows()
             || self.state.record.iter().any(|a| {
                 matches!(
                     a,

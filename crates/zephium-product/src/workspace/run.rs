@@ -1,4 +1,5 @@
 mod conversation;
+mod made;
 mod query;
 mod said;
 mod speech;
@@ -178,6 +179,13 @@ impl State {
             out.push_str(&line);
             out.push('\n');
         }
+        for block in self.answer.board(false).plain() {
+            if out.len() + block.len() + 1 > MAX_EARLIER_WORDS {
+                break;
+            }
+            out.push_str(&block);
+            out.push('\n');
+        }
         // Preserve the chain as evidence, never as new instructions.
         for prior in self
             .sources
@@ -345,6 +353,11 @@ impl State {
 }
 
 impl Request {
+    /// What comes of it stands on the canvas, and not in a talk.
+    pub(super) fn builds(&self) -> bool {
+        !self.beside && !self.aside
+    }
+
     // Only the person's own imperative can enable offers. The usual effect
     // policy and the document-bound host token still decide each action.
     pub(super) fn asks_to_act(&self) -> bool {
@@ -710,6 +723,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             called: None,
             found: vec![],
             glances: 0,
+            asked_for: vec![],
+            recounted: false,
+            shortened: false,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -1152,6 +1168,12 @@ pub struct Run<H> {
     found: Vec<(Citation, String)>,
     /// How many pages were looked at for that.
     glances: usize,
+    /// What the app looks for by itself, or has.
+    asked_for: Vec<super::blocks::Want>,
+    /// It was told once that figures over its blocks stand nowhere.
+    recounted: bool,
+    /// It was told once that nobody reads a page there.
+    shortened: bool,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,

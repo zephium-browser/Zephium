@@ -345,6 +345,16 @@ pub trait Host: Send + Sync {
         job: Job,
         cancel: watch::Receiver<bool>,
     ) -> impl Future<Output = Result<String>> + Send;
+    /// What is openly known of these, in their order: a thing by its name, the
+    /// weather of a place. Nothing but the names leaves the browser, and none
+    /// does from a private window.
+    fn know(
+        &self,
+        _key: Key,
+        _wants: Vec<blocks::Want>,
+    ) -> impl Future<Output = Vec<blocks::Got>> + Send {
+        async { vec![] }
+    }
     /// Whether results of the run's own searches can be read without
     /// opening them.
     fn reads_results(&self) -> bool {
@@ -464,6 +474,11 @@ impl Source {
     /// Whether the page names a picture of its own.
     fn pictured(&self) -> bool {
         self.picture.is_some()
+    }
+
+    /// The picture the page names for itself.
+    pub fn picture(&self) -> Option<&str> {
+        self.picture.as_deref()
     }
 
     pub fn summary(&self) -> String {
@@ -674,6 +689,8 @@ pub enum Event {
     Finding(CardId, String, String, String),
     Card(CardId, CardKind),
     Part(Block, Output),
+    /// Something of what stands on the canvas is new or was found out.
+    Made,
     Learned(Learned),
     Permission(Permission),
     Step(Activity),
