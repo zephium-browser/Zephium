@@ -8,6 +8,8 @@ pub mod default_browser;
 pub mod diagnostics;
 mod door;
 pub mod keymap;
+#[cfg(all(debug_assertions, feature = "life-check"))]
+pub mod life;
 pub mod login_item;
 pub mod network;
 #[cfg(windows)]

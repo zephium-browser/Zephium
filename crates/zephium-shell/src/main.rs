@@ -231,7 +231,18 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
+        // A made-up life is written only into a profile that is thrown away.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let life = zephium_host::life::asked().filter(|_| temporary);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if let Some(size) = life {
+            zephium_host::life::begin(size);
+        }
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if let Some(size) = life {
+            zephium_host::life::write(&profile, size).await?;
+        }
         // The first download list is requested while mounting the shell.
         // Name the isolated fixture before that read, including on restart.
         #[cfg(all(windows, debug_assertions, feature = "check-app"))]
