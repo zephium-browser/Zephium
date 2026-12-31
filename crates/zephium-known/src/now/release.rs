@@ -117,7 +117,7 @@ fn told(point: &str) -> String {
     out.push_str(rest);
     let out = out.replace(['*', '`'], "");
     let number = |word: &str| {
-        let word = word.trim_matches(['(', ')', ',', ':', '.']);
+        let word = word.trim_matches(['(', ')', '[', ']', ',', ':', '.']);
         word.strip_prefix('#')
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
