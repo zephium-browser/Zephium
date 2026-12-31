@@ -258,7 +258,7 @@ pub(crate) struct Book {
     pub(in crate::cards) playback: Playback,
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
     /// Reads what a made-up life saved, where nothing can go on with it.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub(crate) reads: OnceLock<Product>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
@@ -402,7 +402,7 @@ impl Book {
         token: Option<ResourceId>,
     ) -> Admission<Option<Key>> {
         use RunAsk::*;
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "life-check"))]
         if let (Inspect(k), Some(product)) = (&ask, self.reads.get()) {
             let row = crate::life::read_back(product, *k).await;
             self.insert(row.map_err(refusal)?, true);
