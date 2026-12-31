@@ -449,7 +449,8 @@ pub(super) fn create(
         ],
     )?;
     if day.is_none() {
-        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(max(sort_order),0)+1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
+        // What was begun last stands first, until the person puts it elsewhere.
+        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(min(sort_order),0)-1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
     }
     Ok(id)
 }

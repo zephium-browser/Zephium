@@ -2,6 +2,7 @@
 use super::*;
 use crate::model::Title as _;
 use crate::shell::places::Panel;
+use std::sync::Arc;
 
 /// The list of downloads comes from the web engine, which scenes do not have.
 #[cfg(debug_assertions)]
@@ -164,7 +165,7 @@ pub(super) fn empties(shots: &mut Shots) -> anyhow::Result<()> {
 /// What the hand meets on the left side: a look into a pinned place and into
 /// a subject, and a subject on its way into another workspace.
 pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
-    use gpui::{point, px, MouseButton, Pixels, PlatformInput, Point};
+    use gpui::{point, MouseButton, Pixels, PlatformInput, Point};
     let hand = |shots: &mut Shots, event: PlatformInput| {
         let window = shots.bench.window;
         shots.bench.cx.update_window(window, |_, w, cx| {
@@ -186,8 +187,23 @@ pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
         }
         s.side.tells = vec![(2, "zephium/zephium: review asked for by Tom", "09:40")];
     })?;
+    // Some of them were left alone for weeks.
+    shots.bench.update(|s, _, cx| {
+        let places = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).places);
+        let mut visits = (*places.visits).clone();
+        let old = ["Lamp", "Balcony", "Running", "A lighter"];
+        for row in &mut places.active {
+            if old.iter().any(|name| row.title().starts_with(name)) {
+                row.opened_ms = Some(0);
+                visits.remove(&row.id);
+            }
+        }
+        places.visits = visits.into();
+        cx.notify();
+    })?;
     shots.rest()?;
-    let (subject, tile) = (point(px(197.), px(251.)), point(px(230.), px(824.)));
+    let subject = point(197., 323.).map(Pixels::from);
+    let tile = point(230., 824.).map(Pixels::from);
     for (step, at) in [("01-subject", subject), ("02-pin", tile)] {
         hand(shots, moves(at, false))?;
         shots.rest()?;
@@ -203,8 +219,8 @@ pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
             ..Default::default()
         }),
     )?;
-    for y in [270., 380., 499.] {
-        hand(shots, moves(point(px(190.), px(y)), true))?;
+    for y in [340., 420., 540.] {
+        hand(shots, moves(point(190., y).map(Pixels::from), true))?;
     }
     shots.rest()?;
     shots.take("03-carried")

@@ -586,7 +586,11 @@ impl RenderOnce for TabRow {
                         div()
                             .one_line()
                             .step(text::small())
-                            .text_color(look.ink.tertiary)
+                            // What waits for the person is seen from afar.
+                            .text_color(match self.run {
+                                Some(RunState::Waiting) => look.status.wait.text,
+                                _ => look.ink.tertiary,
+                            })
                             .child(about),
                     ),
                 ),

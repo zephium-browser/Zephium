@@ -374,7 +374,8 @@ impl Shell {
             .then(|| self.cover(workspace, &name));
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
         if cover.is_some() {
-            row.about = self.going_on(workspace.id).or_else(|| {
+            let going_on = self.going_on(workspace.id);
+            row.about = going_on.map(|(_, said)| said).or_else(|| {
                 let pages = workspace.pages.iter().take(3);
                 let pages: Vec<&str> = pages.map(|page| &**page).collect();
                 (!pages.is_empty()).then(|| pages.join(", ").into())

@@ -12,6 +12,17 @@ const SOME: usize = 3;
 /// The row of those that stepped back. No month has this number.
 const RESTING: u32 = 0;
 
+/// How much something matters in a workspace, the most first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Matters {
+    Waits,
+    Failed,
+    Works,
+    Timed,
+    Due,
+    Finished,
+}
+
 impl Shell {
     /// Reads the pictures of the workspaces that are listed. They were kept
     /// when their pages were last seen.
@@ -58,7 +69,7 @@ impl Shell {
 
     /// The one thing that matters most in a workspace now, in its own words:
     /// what waits for the person, who works there, what is due today.
-    pub(super) fn going_on(&self, id: WorkspaceId) -> Option<SharedString> {
+    pub(super) fn going_on(&self, id: WorkspaceId) -> Option<(Matters, SharedString)> {
         let today = self.today();
         let tasks = self.places.tasks.tasks.iter();
         let here = tasks.filter(|t| t.workspace.as_ref().is_some_and(|w| w.0 == id));
@@ -68,21 +79,24 @@ impl Shell {
         };
         let told = here.filter_map(|t| {
             Some(match t.state {
-                TaskState::Waiting => (0, said(t)),
-                TaskState::Failed if t.run => (1, format!("{}: failed", t.title).into()),
-                TaskState::Running if t.run => (2, said(t)),
+                TaskState::Waiting => (Matters::Waits, said(t)),
+                TaskState::Failed if t.run => {
+                    (Matters::Failed, format!("{}: failed", t.title).into())
+                }
+                TaskState::Running if t.run => (Matters::Works, said(t)),
                 _ if !t.run && t.due == Some(today) && t.state != TaskState::Done => {
                     match &t.time {
-                        Some(time) => (3, format!("{time} {}", t.title).into()),
-                        None => (4, format!("Today: {}", t.title).into()),
+                        Some(time) => (Matters::Timed, format!("{time} {}", t.title).into()),
+                        None => (Matters::Due, format!("Today: {}", t.title).into()),
                     }
                 }
-                TaskState::Done if t.fresh => (5, format!("Finished: {}", t.title).into()),
+                TaskState::Done if t.fresh => {
+                    (Matters::Finished, format!("Finished: {}", t.title).into())
+                }
                 _ => return None,
             })
         });
-        let (_, said): (u8, SharedString) = told.min_by_key(|(rank, _)| *rank)?;
-        Some(said)
+        told.min_by_key(|(matters, _): &(Matters, SharedString)| *matters)
     }
 
     /// Those that nobody was in for weeks and nothing goes on in, in one row
@@ -101,7 +115,9 @@ impl Shell {
             row.moves
                 && row.run.is_none()
                 && Some(id) != self.workspace()
-                && self.going_on(id).is_none()
+                && self
+                    .going_on(id)
+                    .is_none_or(|(matters, _)| matters == Matters::Finished)
                 && been.is_some_and(|been| now - been > LONG)
         };
         if rows.iter().filter(|row| rests(row)).count() < SOME {

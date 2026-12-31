@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, fill, point, px, size as area, AnyElement, App, Bounds, Context, Corners, Div,
     FontWeight, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, Window,
@@ -9,7 +10,7 @@ use gpui::{
 use zephium_canvas::model::Rect;
 use zephium_ui::material::Outline;
 use zephium_ui::parts::card::{close_at, frame, pane, pane_corner, pane_edge, piece_at, Hold};
-use zephium_ui::parts::Typed as _;
+use zephium_ui::parts::{Lead, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near};
 
@@ -24,6 +25,7 @@ pub(in crate::shell) struct PeekCard {
     picture: Option<Arc<RenderImage>>,
     icon: Option<Arc<RenderImage>>,
     title: SharedString,
+    site: SharedString,
     sign: Sign,
 }
 
@@ -51,7 +53,8 @@ impl Shell {
                 rect: card.bounds.rect(),
                 picture: board.media.picture(id),
                 icon: board.icon(id, site.as_deref()),
-                title: SharedString::default(),
+                title: self.card_row(card).name,
+                site: site.unwrap_or_default().into(),
                 sign: if self.is_pdf(id) {
                     Sign::Pdf
                 } else {
@@ -86,6 +89,7 @@ impl Shell {
             rect: card.bounds.rect(),
             picture: board.media.picture(card.id),
             icon: board.icon(card.id, site.as_deref()),
+            site: site.unwrap_or_default().into(),
             title: title
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| card.title.clone().into()),
@@ -166,6 +170,7 @@ impl Shell {
                 picture: Some(picture),
                 icon: None,
                 title: SharedString::default(),
+                site: SharedString::default(),
                 sign: Sign::Page,
             }],
         };
@@ -256,21 +261,80 @@ impl Peek {
     }
 }
 
-/// The quick look beside the sidebar.
+/// The quick look beside the sidebar: the workspace as it lies, or what is in
+/// it by name while most of that was never pictured.
 pub(super) fn quick_look(peek: &Peek, cx: &App) -> AnyElement {
     let look = cx.look();
+    let seen = peek.cards.iter().filter(|card| card.picture.is_some());
+    let tile = if seen.count() * 2 < peek.cards.len() {
+        peek.names(&look)
+    } else {
+        let hold = Hold::default();
+        peek.picture_tile(size::peek(), None, hold, Near::HERE, &look, false)
+    };
     div()
         .pl(space::s12())
         .pb(space::s16())
-        .child(peek.picture_tile(
-            size::peek(),
-            None,
-            Hold::default(),
-            Near::HERE,
-            &look,
-            false,
-        ))
+        .child(tile)
         .into_any_element()
+}
+
+impl Peek {
+    fn names(&self, look: &Look) -> Div {
+        const MOST: usize = 7;
+        let row = |card: &PeekCard| {
+            let lead = match &card.icon {
+                Some(icon) => Lead::Picture(icon.clone()),
+                None => Lead::Sign(card.sign),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(space::s8())
+                .h(size::row())
+                .px(space::s8())
+                .step(text::body())
+                .text_color(look.ink.primary)
+                .child(lead.draw(look.ink.secondary, look))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .child(card.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(size::peek() * 0.4)
+                        .one_line()
+                        .step(text::small())
+                        .text_color(look.ink.tertiary)
+                        .child(card.site.clone()),
+                )
+        };
+        let quiet = |words: SharedString| {
+            div()
+                .flex()
+                .items_center()
+                .h(size::row())
+                .px(space::s8())
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .child(div().min_w_0().one_line().child(words))
+        };
+        let many = self.cards.len();
+        let shown = if many > MOST { MOST - 1 } else { many };
+        let tile = piece_at(Hold::default(), Near::HERE, look)
+            .w(size::peek())
+            .p(frame())
+            .when(many > 1, |el| el.child(quiet(self.name.clone())))
+            .children(self.cards.iter().take(shown).map(row))
+            .when(many > shown, |el| {
+                el.child(quiet(format!("and {} more", many - shown).into()))
+            });
+        close_at(tile, Hold::default(), Near::HERE, look)
+    }
 }
 
 /// One card of a workspace, as small as it is there.
