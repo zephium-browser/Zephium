@@ -92,7 +92,7 @@ impl Drawn {
             Self::Tickets(it) => (it.wide, it.height()),
             Self::Days(it) => (it.wide, it.height(cx)),
             Self::Works(it) => it.size(cx),
-            Self::Choice(it) => (it.wide, it.height(cx)),
+            Self::Choice(it) => (Choice::WIDE, it.height(cx)),
             Self::Places(it) => (it.wide, it.height()),
             Self::Fork(it) => (it.wide, it.height(cx)),
             Self::Letter(it) => (it.wide, it.height(cx)),
@@ -127,7 +127,7 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
     let tiles = |n: usize| (Form::Tiles(n), n as f32 * PICK + (n as f32 - 1.) * 14.);
     let days = 4. * DAY + 3. * DAYS;
     let (form, wide) = match &*planned.block {
-        "choose" => tiles(3),
+        "choose" => (Form::First(3), Choice::WIDE),
         "set" => tiles(4),
         "thing" => tiles(1),
         "days" => (Form::Columns(4), days),
@@ -398,13 +398,11 @@ impl MadeView {
                         picture: still(i),
                     }
                 };
-                let many = choose.items.len() as f32;
                 Drawn::Choice(Choice {
                     name,
                     all: choose.items.iter().enumerate().map(pick).collect(),
                     per: choose.per.clone().into(),
                     taken: choose.taken,
-                    wide: many * PICK + (many - 1.) * 14.,
                     does,
                     scale: s,
                 })

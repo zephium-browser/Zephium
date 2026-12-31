@@ -1,13 +1,14 @@
-//! Several of a kind to settle on one of: where to sleep, where to eat, which
-//! phone. One looks at them first, so the picture is large, and the one that
-//! is taken says so itself.
+//! Several of a kind to settle on one of: where to sleep, which phone. The
+//! one that is taken is what one looks at, large, with what speaks for it.
+//! The others stand under it for changing one's mind, and whichever is taken
+//! comes into the large place.
 
 use super::*;
 use crate::material::{Lit as _, Reach, Relief};
 use crate::parts::found::Pane;
 use crate::sign::{Glyph, Sign};
-use crate::tokens::line;
-use gpui::{px, IntoElement, RenderOnce};
+use crate::tokens::{line, motion};
+use gpui::{px, Animation, AnimationExt as _, IntoElement, RenderOnce};
 
 #[derive(Clone, Default)]
 pub struct Pick {
@@ -29,207 +30,318 @@ pub struct Choice {
     /// What a price is for: "a night".
     pub per: SharedString,
     pub taken: usize,
-    pub wide: f32,
     pub does: Option<Does>,
     pub scale: Scale,
 }
 
-const GAP: f32 = 14.;
+const WIDE: f32 = 880.;
 const EDGE: f32 = 6.;
-const IN: f32 = 16.;
-const SHAPE: f32 = 0.66;
-const TICK: f32 = 24.;
-const FACTS: usize = 3;
-const FACT: f32 = 22.;
-const FOOT: f32 = 40.;
+const GAP: f32 = 12.;
+/// The picture of the one that is taken, and the least its card is high.
+const SEEN: f32 = 424.;
+const LEAST: f32 = 376.;
+const IN: f32 = 28.;
+const FACTS: usize = 4;
+const FACT: f32 = 32.;
+const FOOT: f32 = 48.;
+/// One of the others.
+const OTHER: f32 = 108.;
+const SMALL: f32 = OTHER - 2. * EDGE;
 
 impl Choice {
-    fn tile(&self) -> f32 {
-        let many = self.all.len().max(1) as f32;
-        ((self.wide - GAP * (many - 1.)) / many).floor()
+    pub const WIDE: f32 = WIDE;
+
+    /// As high as it is with so many of them, before they are known.
+    pub(super) fn least(count: usize) -> f32 {
+        LEAST + Self::rows(count.saturating_sub(1)) as f32 * (OTHER + GAP)
     }
 
-    fn seen(&self) -> f32 {
-        ((self.tile() - 2. * EDGE) * SHAPE).round()
+    fn columns(others: usize) -> usize {
+        match others {
+            1 | 2 | 4 => 2,
+            _ => 3,
+        }
     }
 
-    fn words(&self, pick: &Pick, cx: &App) -> f32 {
-        let room = self.tile() - 2. * IN;
+    fn rows(others: usize) -> usize {
+        others.div_ceil(Self::columns(others))
+    }
+
+    /// The room for the words beside a picture that is there, or will be.
+    fn room(pick: &Pick) -> f32 {
+        let seen = if pick.picture.is_none() { 0. } else { SEEN };
+        WIDE - EDGE - seen - 2. * IN
+    }
+
+    fn words(pick: &Pick, cx: &App) -> f32 {
+        let room = Self::room(pick);
         let role = match pick.role.is_empty() && pick.rating == Val::None {
             true => 0.,
-            false => high(text::label(), 1) + 2.,
+            false => high(text::body(), 1) + 6.,
         };
-        let name = match pick.picture.is_none() {
-            true => 0.,
-            false => high(text::title(), lines(&pick.name, text::title(), room, 2, cx)),
-        };
-        let why = lines(&pick.why, text::body(), room, 3, cx);
-        let why = high(text::body(), why) + if why > 0 { 6. } else { 0. };
+        let name = lines(&pick.name, text::heading(), room, 2, cx);
+        let why = lines(&pick.why, text::reading(), room, 4, cx);
+        let why = high(text::reading(), why) + if why > 0 { 10. } else { 0. };
         let facts = pick.facts.len().min(FACTS) as f32 * FACT;
-        let facts = if facts > 0. { facts + 10. } else { 0. };
-        role + name + why + facts
+        let facts = if facts > 0. { facts + 18. } else { 0. };
+        2. * IN + role + high(text::heading(), name) + why + facts + FOOT
+    }
+
+    /// As high as the one that says the most, so that nothing moves when
+    /// another is taken.
+    fn first(&self, cx: &App) -> f32 {
+        let bare = self.all.iter().all(|p| p.picture.is_none());
+        let least = if bare { 0. } else { LEAST };
+        let words = self.all.iter().map(|p| Self::words(p, cx));
+        words.fold(least, f32::max)
     }
 
     pub fn height(&self, cx: &App) -> f32 {
-        let words = self.all.iter().map(|p| self.words(p, cx));
-        let words = words.fold(0., f32::max);
-        name_high(&self.name) + EDGE + self.seen() + 14. + words + FOOT + 14.
+        let rows = Self::rows(self.all.len().saturating_sub(1)) as f32;
+        name_high(&self.name) + self.first(cx) + rows * (OTHER + GAP)
     }
 
-    fn pick(&self, at: usize, pick: &Pick, look: &Look, cx: &App) -> gpui::AnyElement {
+    /// The one that is taken.
+    fn large(&self, at: usize, pick: &Pick, look: &Look, cx: &App) -> gpui::AnyElement {
         let s = self.scale;
-        let wide = self.tile();
-        let room = wide - 2. * IN;
+        let room = Self::room(pick);
         let corner = s.of(radius::card());
-        let is_taken = at == self.taken;
-        // The place stays as large where none could be had.
-        let bare = matches!(pick.picture, Still::None | Still::Away);
-        let picture = match bare {
-            true => named(&pick.name, &pick.of, wide - 2. * EDGE, look, s, cx).into_any_element(),
-            false => Pane {
-                still: pick.picture.clone(),
-                corner: radius::card() - px(EDGE),
-                scale: s,
-            }
-            .whole()
-            .into_any_element(),
+        let high = self.first(cx);
+        let name = {
+            let most = lines(&pick.name, text::heading(), room, 2, cx).max(1);
+            let name = fit(&pick.name, text::heading(), room, 2, cx);
+            say(name, text::heading(), most, look.ink.primary, s)
         };
-        let mark = div()
-            .absolute()
-            .top(s.at(10.))
-            .right(s.at(10.))
-            .size(s.at(TICK))
+        let why = fit(&pick.why, text::reading(), room, 4, cx);
+        let said = !pick.role.is_empty() || pick.rating != Val::None;
+        let over = div()
             .flex()
             .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(look.ink.primary)
-            .child(
-                Glyph::new(Sign::Tick)
-                    .size(s.at(TICK * 0.6))
-                    .color(look.ink.on_ink),
-            );
-        let rating = pick.rating.known().map(|rating| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(s.at(4.))
-                .child(
-                    Glyph::new(Sign::Star)
-                        .size(s.at(12.))
-                        .color(look.ink.secondary),
-                )
-                .child(say(rating.clone(), text::label(), 1, look.ink.primary, s).figures())
-        });
+            .justify_between()
+            .gap(s.at(12.))
+            .mb(s.at(6.))
+            .child(say(
+                pick.role.clone(),
+                text::body(),
+                1,
+                look.ink.tertiary,
+                s,
+            ))
+            .children(rated(&pick.rating, look, s));
         let facts = pick.facts.iter().take(FACTS).map(|(name, value)| {
-            let value = val(value, text::small(), look.ink.primary, 40., look, s);
+            let value = val(value, text::body(), look.ink.primary, 64., look, s);
             div()
                 .h(s.at(FACT))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(s.at(12.))
-                .child(say(name.clone(), text::small(), 1, look.ink.tertiary, s))
-                .children(value.map(|v| v.flex_none()))
+                .gap(s.at(16.))
+                .border_t(line::edge())
+                .border_color(look.guide)
+                .child(say(name.clone(), text::body(), 1, look.ink.tertiary, s).flex_none())
+                .children(value)
         });
         let facts: Vec<_> = facts.collect();
-        let price = val(&pick.price, text::heading(), look.ink.primary, 64., look, s);
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .p(s.at(IN))
+            .when(said, |el| el.child(over))
+            .child(name)
+            .when(!why.is_empty(), |el| {
+                el.child(say(why, text::reading(), 4, look.ink.secondary, s).mt(s.at(10.)))
+            })
+            .when(!facts.is_empty(), |el| {
+                el.child(div().mt(s.at(18.)).children(facts))
+            })
+            .child(self.foot(pick, room, look, cx));
+        let shown = div()
+            .size_full()
+            .flex()
+            .when(!pick.picture.is_none(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .m(s.at(EDGE))
+                        .mr_0()
+                        .w(s.at(SEEN))
+                        .child(seen(pick, 40., look, s)),
+                )
+            })
+            .child(words);
+        // Another one comes into the place in one short breath.
+        let shown = match look.reduce_motion {
+            true => shown.into_any_element(),
+            false => {
+                let comes = Animation::new(motion::menu_seen());
+                let shown = shown.with_animation(("taken", at), comes, |el, t| el.opacity(t));
+                shown.into_any_element()
+            }
+        };
+        let card = div()
+            .w_full()
+            .h(s.at(high))
+            .rounded(corner)
+            .bg(look.fill.card)
+            .lit(corner, look.edge(Relief::Raised, Reach::Control))
+            .child(shown);
+        pressed(("pick", at), card, Deed::Open(at), &self.does)
+    }
+
+    fn foot(&self, pick: &Pick, room: f32, look: &Look, cx: &App) -> Div {
+        let s = self.scale;
+        let price = val(&pick.price, text::large(), look.ink.primary, 96., look, s);
         let per = (pick.price != Val::None && !self.per.is_empty())
-            .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
-        let foot = div()
+            .then(|| say(self.per.clone(), text::body(), 1, look.ink.tertiary, s));
+        div()
             .mt_auto()
             .h(s.at(FOOT))
             .flex()
             .items_end()
             .justify_between()
+            .gap(s.at(12.))
             .child(
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(s.at(6.))
+                    .gap(s.at(8.))
                     .children(price)
                     .children(per),
             )
-            .child(whose(&pick.of, room * 0.4, look, s, cx).pb(s.at(4.)));
-        let name = fit(&pick.name, text::title(), room, 2, cx);
-        let why = fit(&pick.why, text::body(), room, 3, cx);
+            .child(whose(&pick.of, room * 0.45, look, s, cx).pb(s.at(7.)))
+    }
+
+    /// One of the others: enough of it to want it instead.
+    fn small(&self, at: usize, wide: f32, look: &Look, cx: &App) -> gpui::AnyElement {
+        let s = self.scale;
+        let pick = &self.all[at];
+        let corner = s.of(radius::card());
+        let room = wide - OTHER - 2. * 12.;
+        let price = val(&pick.price, text::label(), look.ink.primary, 48., look, s);
+        let per = (pick.price != Val::None && !self.per.is_empty())
+            .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
+        let rating = rated(&pick.rating, look, s);
+        let why = match pick.why.is_empty() {
+            true => &pick.role,
+            false => &pick.why,
+        };
+        let name = fit(&pick.name, text::label(), room, 1, cx);
+        let why = fit(why, text::small(), room, 2, cx);
         let words = div()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
-            .px(s.at(IN))
-            .pt(s.at(14.))
-            .pb(s.at(14.))
-            .when(!pick.role.is_empty() || rating.is_some(), |el| {
-                let role = say(pick.role.clone(), text::small(), 1, look.ink.tertiary, s);
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(s.at(10.))
-                        .mb(s.at(2.))
-                        .child(role)
-                        .children(rating),
-                )
-            })
-            .when(!bare, |el| {
-                el.child(say(name, text::title(), 2, look.ink.primary, s))
-            })
-            .when(!why.is_empty(), |el| {
-                el.child(say(why, text::body(), 3, look.ink.secondary, s).mt(s.at(6.)))
-            })
-            .when(!facts.is_empty(), |el| {
-                el.child(div().mt(s.at(10.)).children(facts))
-            })
-            .child(foot);
-        let tile = div()
-            .relative()
+            .px(s.at(12.))
+            .py(s.at(14.))
+            .child(say(name, text::label(), 1, look.ink.primary, s))
+            .child(say(why, text::small(), 2, look.ink.secondary, s).mt(s.at(2.)))
+            .child(
+                div()
+                    .mt_auto()
+                    .flex()
+                    .items_baseline()
+                    .gap(s.at(6.))
+                    .children(price)
+                    .children(per)
+                    .child(div().flex_1())
+                    .children(rating),
+            );
+        let card = div()
             .w(s.at(wide))
-            .h_full()
+            .h(s.at(OTHER))
             .flex()
-            .flex_col()
             .rounded(corner)
-            .bg(if is_taken {
-                look.fill.on
-            } else {
-                look.fill.card
-            })
+            .bg(look.fill.card)
+            .hover(|el| el.bg(look.fill.on))
             .lit(corner, look.edge(Relief::Raised, Reach::Control))
             .child(
                 div()
                     .flex_none()
                     .m(s.at(EDGE))
-                    .mb_0()
-                    .h(s.at(self.seen()))
-                    .child(picture),
+                    .mr_0()
+                    .size(s.at(SMALL))
+                    .child(seen(pick, 24., look, s)),
             )
-            .child(words)
-            .when(is_taken && self.all.len() > 1, |el| {
-                el.border(line::edge())
-                    .border_color(look.ink.secondary)
-                    .child(mark)
-            });
-        let deed = match is_taken {
-            true => Deed::Open(at),
-            false => Deed::Take(at),
-        };
-        pressed(("pick", at), tile, deed, &self.does)
+            .child(words);
+        pressed(("pick", at), card, Deed::Take(at), &self.does)
     }
+}
+
+/// How it is rated, with its star.
+fn rated(rating: &Val, look: &Look, s: Scale) -> Option<Div> {
+    let rating = rating.known()?.clone();
+    let star = Glyph::new(Sign::Star).size(s.at(12.));
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s.at(4.))
+            .child(star.color(look.ink.secondary))
+            .child(say(rating, text::label(), 1, look.ink.primary, s).figures()),
+    )
+}
+
+/// Its picture. Where none could be had after all, the place stays, with the
+/// mark of whoever makes or sells it.
+fn seen(pick: &Pick, mark: f32, look: &Look, s: Scale) -> gpui::AnyElement {
+    let corner = radius::card() - px(EDGE);
+    if !matches!(pick.picture, Still::None | Still::Away) {
+        let pane = Pane {
+            still: pick.picture.clone(),
+            corner,
+            scale: s,
+        };
+        return pane.whole().into_any_element();
+    }
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(s.of(corner))
+        .bg(look.fill.quiet)
+        .children(
+            pick.of
+                .icon
+                .clone()
+                .map(|icon| site_mark(Some(icon), mark, look, s)),
+        )
+        .into_any_element()
 }
 
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let high = self.height(cx) - name_high(&self.name);
-        let all = self.all.iter().enumerate();
-        let all: Vec<_> = all.map(|(i, p)| self.pick(i, p, &look, cx)).collect();
+        let taken = self.taken.min(self.all.len().saturating_sub(1));
+        let others: Vec<_> = (0..self.all.len()).filter(|n| *n != taken).collect();
+        let columns = Self::columns(others.len()) as f32;
+        let wide = ((WIDE - GAP * (columns - 1.)) / columns).floor();
+        let others: Vec<_> = others
+            .into_iter()
+            .map(|at| self.small(at, wide, &look, cx))
+            .collect();
+        let large = self
+            .all
+            .get(taken)
+            .map(|pick| self.large(taken, pick, &look, cx));
         div()
-            .w(s.at(self.wide))
+            .w(s.at(WIDE))
             .children(name_of(&self.name, &look, s))
-            .child(div().h(s.at(high)).flex().gap(s.at(GAP)).children(all))
+            .children(large)
+            .when(!others.is_empty(), |el| {
+                el.child(
+                    div()
+                        .mt(s.at(GAP))
+                        .flex()
+                        .flex_wrap()
+                        .gap(s.at(GAP))
+                        .children(others),
+                )
+            })
     }
 }
