@@ -212,15 +212,18 @@
       return deliver(broker('navigate', properties.url, owned.get(id)).then(() => tabs.get(id)), callback);
     };
   }
-  tabs.onRemoved?.addListener(id => owned.delete(id));
+  const forgetTab = id => {
+    owned.delete(id);
+    seenTabs.delete(id);
+    awaitingUrl.delete(id);
+    for (const request of pending) request.events.delete(id);
+    groups.get(tabGroup.get(id))?.tabIds.delete(id);
+    tabGroup.delete(id);
+  };
+  tabs.onRemoved?.addListener(forgetTab);
   const origRemove = tabs.remove;
   if (typeof origRemove === 'function') {
     tabs.remove = function (...args) {
-      for (const id of [args[0]].flat().filter(Number.isInteger)) {
-        const gid = tabGroup.get(id);
-        if (gid !== undefined) { groups.get(gid)?.tabIds.delete(id); tabGroup.delete(id); }
-        seenTabs.delete(id);
-      }
       const ids = [args[0]].flat();
       if (ids.length && ids.every(id => owned.has(id))) {
         // Leave capacity for other worker requests while closing a batch.
@@ -228,12 +231,22 @@
         const done = (async () => {
           for (const [id, owner] of owners) {
             await broker('close', undefined, owner);
-            if (owned.get(id) === owner) owned.delete(id);
+            if (owned.get(id) === owner) forgetTab(id);
           }
         })();
         return deliver(done, args[1]);
       }
-      return Reflect.apply(origRemove, this, args);
+      if (tabs.onRemoved) return Reflect.apply(origRemove, this, args);
+      const callback = args[1];
+      if (typeof callback === 'function') {
+        args[1] = () => {
+          if (!runtime.lastError) ids.forEach(forgetTab);
+          callback();
+        };
+        return Reflect.apply(origRemove, this, args);
+      }
+      const result = Reflect.apply(origRemove, this, args);
+      return result?.then ? result.then(() => ids.forEach(forgetTab)) : result;
     };
   }
   tabs.onCreated.addListener(tab => {

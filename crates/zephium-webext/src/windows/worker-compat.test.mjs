@@ -16,7 +16,7 @@ function fixture(sendMessage, withoutGroups = false, debuggerApi) {
   const chrome = {
     debugger: debuggerApi,
     runtime: {sendMessage, getManifest: () => ({permissions: ['tabs', 'tabGroups']}), id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
-    tabs: {onCreated: event(), onUpdated: event(), create: (properties, callback) => calls.push({properties, callback}),
+    tabs: {onCreated: event(), onRemoved: event(), onUpdated: event(), create: (properties, callback) => calls.push({properties, callback}),
       get: (id, cb) => {
         const tab = {id, windowId: 7, url: 'https://example.com/'};
         return cb ? cb(tab) : Promise.resolve(tab);
@@ -275,6 +275,8 @@ test('tabs.group mirror installs when WebView2 exposes no native group', async (
   assert.equal(typeof gid, 'number');
   const tab = await chrome2.tabs.get(99);
   assert.equal(tab.groupId, gid);
+  await chrome2.tabs.remove(99);
+  assert.equal((await chrome2.tabs.get(99)).groupId, undefined);
 });
 
 test('windows.getLastFocused synthesizes a window from the active tab', async () => {
@@ -617,4 +619,26 @@ test('a failed baseline query disables timeout recovery without blocking native 
   rescueQuery.value = async () => [{id: 42, url}];
   for (const timer of [...timers]) timer();
   await assert.rejects(result, /timed out/);
+});
+
+test('a tab closed outside the worker loses its group before ID reuse', async () => {
+  const {chrome} = fixture();
+  const group = await chrome.tabs.group({tabIds: [42, 99]});
+  chrome.tabs.onRemoved.emit(42);
+  assert.equal((await chrome.tabs.get(42)).groupId, undefined);
+  assert.equal((await chrome.tabs.get(99)).groupId, group);
+});
+
+test('a rejected broker close preserves the live tab group', async () => {
+  let created = false;
+  const {chrome} = fixture(async msg => {
+    if (msg.op === 'close') return {error: 'Close denied'};
+    created = true;
+    return {windowId: 7, owner: 9};
+  });
+  rescueQuery.value = async () => created ? [{id: 42, windowId: 7}] : [];
+  const tab = await chrome.tabs.create({active: false});
+  const group = await chrome.tabs.group({tabIds: tab.id});
+  await assert.rejects(chrome.tabs.remove(tab.id), /Close denied/);
+  assert.equal((await chrome.tabs.get(tab.id)).groupId, group);
 });

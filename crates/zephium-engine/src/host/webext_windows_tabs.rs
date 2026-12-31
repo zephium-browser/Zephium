@@ -23,6 +23,10 @@ fn reply_token(value: &Value) -> Option<&str> {
 }
 
 impl Broker {
+    fn forget_tab(&mut self, tab: ItemId) {
+        self.owned.retain(|_, item| *item != tab);
+    }
+
     fn admit(&mut self, profile: ProfileId, value: &Value) -> Option<ExtensionBrowserRequest> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.pending
@@ -67,6 +71,12 @@ fn reply(install: &Install, seq: &str, result: Value) {
 }
 
 impl super::super::EngineHost {
+    pub(crate) fn forget_worker_tab(&mut self, tab: ItemId) {
+        for install in self.windows_extensions.installs.values() {
+            install.action.borrow_mut().tabs.forget_tab(tab);
+        }
+    }
+
     pub(super) fn request_worker_tab(&mut self, runtime: ExtensionRuntimeInstance, value: Value) {
         let profile = runtime.profile();
         let Some(install) = self
@@ -143,12 +153,7 @@ impl super::super::EngineHost {
                     })
                 }
                 (ActionKind::CloseTab { tab }, Settlement::Applied(ResultKind::Complete)) => {
-                    install
-                        .action
-                        .borrow_mut()
-                        .tabs
-                        .owned
-                        .retain(|_, item| *item != tab);
+                    install.action.borrow_mut().tabs.forget_tab(tab);
                     json!({"ok":true})
                 }
                 (ActionKind::LoadTabUrl { .. }, Settlement::Applied(ResultKind::Complete)) => {
@@ -165,6 +170,21 @@ impl super::super::EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_a_logical_tab_releases_only_its_ownership_slots() {
+        let mut broker = Broker::default();
+        let closed = ItemId::generate();
+        let live = ItemId::generate();
+        broker.owned.insert(1, live);
+        for owner in 2..=64 {
+            broker.owned.insert(owner, closed);
+        }
+        broker.forget_tab(closed);
+        broker.forget_tab(closed);
+        assert_eq!(broker.owned.len(), 1);
+        assert_eq!(broker.owned.get(&1), Some(&live));
+    }
+
     #[test]
     fn worker_requests_require_permission_safe_urls_and_local_ownership() {
         let mut broker = Broker::default();

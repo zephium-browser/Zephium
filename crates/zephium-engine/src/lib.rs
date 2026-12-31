@@ -3261,6 +3261,9 @@ impl Engine for WebviewEngine {
         let dispatched = self.run(move || {
             let close_retirement = queued_retirement.clone();
             if !host::try_with_close(id, move |h| {
+                // View recreation also uses host.close. Only retire ownership on logical close.
+                #[cfg(target_os = "windows")]
+                h.forget_worker_tab(id);
                 h.close(id);
                 // The old token was revoked synchronously at `begin_close`,
                 // so releasing the same-id reuse guard needs no delivery
