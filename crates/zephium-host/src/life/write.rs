@@ -1,11 +1,13 @@
 //! What the person did, laid out in time and then done in that order, with the
 //! clock at each moment.
 
-use super::{clock, draw, words, Dice, Size};
+use super::{asked, clock, coding, draw, shelves, words, Dice, Size};
 use crate::cards::Profile;
 use crate::door::Product;
 use anyhow::{anyhow, Context as _, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use zephium_core::{
     ids::ProfileId,
     ports::store::Store as _,
@@ -37,6 +39,14 @@ enum Act {
     Change(ResourceId, TaskChange),
     Note {
         words: String,
+        workspace: Option<usize>,
+    },
+    Code {
+        work: &'static coding::Work,
+        workspace: Option<usize>,
+    },
+    Ask {
+        question: asked::Question,
         workspace: Option<usize>,
     },
 }
@@ -76,16 +86,49 @@ fn date(from: i32) -> Option<Date> {
 
 /// Writes the month into a profile that is thrown away afterwards, and leaves
 /// the clock at its end.
-pub async fn write(profile: &Profile, size: Size) -> Result<()> {
+pub async fn write(profile: &Profile, size: Size, notes: &Path) -> Result<()> {
     anyhow::ensure!(profile.temporary() && !profile.private, "a throwaway only");
     let plan = plan(size);
     let mut hand = Hand::new(profile).await?;
+    hand.notes = notes.to_owned();
+    let mut took = BTreeMap::<&str, (u32, Duration)>::new();
     for (ms, act) in plan.0 {
         clock::set(ms);
+        let (kind, began) = (act.kind(), Instant::now());
         hand.act(ms, act).await?;
+        let of = took.entry(kind).or_default();
+        *of = (of.0 + 1, of.1 + began.elapsed());
     }
     clock::set(clock::end());
+    // Where the time went, door by door.
+    for (kind, (times, all)) in took {
+        println!("life: {kind} x{times} {all:.1?} ({:.1?} each)", all / times);
+    }
+    let began = Instant::now();
+    let mut subjects: Vec<_> = hand.workspaces.iter().collect();
+    subjects.sort_by_key(|(i, _)| **i);
+    let workspaces: Vec<WorkspaceId> = subjects.into_iter().map(|(_, id)| *id).collect();
+    shelves::fill(profile, &hand.product, size, &workspaces).await?;
+    println!("life: shelves {:.1?}", began.elapsed());
     hand.finish().await
+}
+
+impl Act {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Workspace(..) => "workspace",
+            Self::Search { .. } => "search",
+            Self::Pages { .. } => "pages",
+            Self::Visit(..) => "visit",
+            Self::List(..) => "list",
+            Self::Task(..) => "task",
+            Self::Change(..) => "task change",
+            Self::Note { .. } => "note",
+            Self::Ask { .. } => "ask",
+            Self::Code { .. } => "coding",
+        }
+    }
 }
 
 fn plan(size: Size) -> Plan {
@@ -130,7 +173,29 @@ fn plan(size: Size) -> Plan {
     daily(&mut plan, dice, days);
     tasks(&mut plan, size);
     notes(&mut plan, dice, size, &subjects);
+    questions(&mut plan, size, &subjects);
+    let project = subjects.iter().position(|s| s.name.starts_with("Tidepool"));
+    for (n, work) in coding::WORK.iter().enumerate() {
+        if work.ago < days {
+            let ms = at(work.ago, 10, 15 + n as u32);
+            let after = project.map_or(ms, |i| ms.max(at(subjects[i].span.0, 9, 50)));
+            plan.at(
+                after,
+                Act::Code {
+                    work,
+                    workspace: project,
+                },
+            );
+        }
+    }
     plan.0.sort_by_key(|(ms, _)| *ms);
+    // The app breaks a tie by id, and an id is random within its moment. No two
+    // things happen in the same one, so that every writing orders them alike.
+    let mut last = i64::MIN;
+    for (ms, _) in &mut plan.0 {
+        *ms = (*ms).max(last.saturating_add(2_000));
+        last = *ms;
+    }
     plan
 }
 
@@ -300,8 +365,9 @@ fn tasks(plan: &mut Plan, size: Size) {
     let lists: Vec<TaskProject> = words::LISTS
         .iter()
         .zip(LISTS_INKS)
-        .map(|((title, notes, headings), ink)| TaskProject {
-            id: ResourceId::generate(),
+        .enumerate()
+        .map(|(n, ((title, notes, headings), ink))| TaskProject {
+            id: made_at(at(days - 1, 7, 50), n),
             title: (*title).into(),
             notes: (*notes).into(),
             headings: headings.iter().map(|h| (*h).into()).collect(),
@@ -356,8 +422,9 @@ fn tasks(plan: &mut Plan, size: Size) {
                 }
             }
         }
-        let id = task.id;
         let morning = at(written, 8, 5 + n as u32 % 50);
+        task.id = made_at(morning, 100 + n);
+        let id = task.id;
         plan.at(morning, Act::Task(Box::new(task)));
         if let Ok(ago) = done.parse::<u32>() {
             let ms = at(past(ago), 10, n as u32 % 40).max(morning + 60_000);
@@ -377,6 +444,7 @@ fn tasks(plan: &mut Plan, size: Size) {
         let ago = 1 + (n * (days as usize - 1) / (rounds * words::DONE.len())) as u32;
         let ago = past(ago);
         let mut task = blank(words::DONE[(n * 7) % words::DONE.len()]);
+        task.id = made_at(at(ago, 8, 20), 1000 + n);
         task.due = date(-(ago as i32));
         task.project = lists.get(5 + n % 2).map(|l| l.id);
         let id = task.id;
@@ -386,6 +454,12 @@ fn tasks(plan: &mut Plan, size: Size) {
             Act::Change(id, TaskChange::Complete),
         );
     }
+}
+
+/// An id as one made then would be, the same at every writing: the app orders
+/// by id where nothing else tells two apart.
+fn made_at(ms: i64, n: usize) -> ResourceId {
+    ResourceId::from(((ms as u128) << 80) | n as u128)
 }
 
 fn every(every: u16, unit: zephium_core::tasks::RepeatUnit) -> Option<zephium_core::tasks::Repeat> {
@@ -448,8 +522,13 @@ fn notes(plan: &mut Plan, dice: &mut Dice, size: Size, subjects: &[Subject]) {
     let mut all: Vec<String> = words::NOTES.iter().map(|n| (*n).to_owned()).collect();
     let mut interview = words::INTERVIEW_HEAD.to_owned();
     for (n, (asked, said)) in words::INTERVIEW.iter().cycle().take(28).enumerate() {
+        // A question is a heading the first time only.
+        let head = match n < words::INTERVIEW.len() {
+            true => format!("## {asked}"),
+            false => format!("**{asked}**"),
+        };
         interview.push_str(&format!(
-            "\n## {asked}\n`{:02}:{:02}` {said}\n",
+            "\n{head}\n`{:02}:{:02}` {said}\n",
             n * 2,
             n * 37 % 60
         ));
@@ -492,6 +571,48 @@ fn notes(plan: &mut Plan, dice: &mut Dice, size: Size, subjects: &[Subject]) {
         let ms = at(ago, 11 + dice.below(8) as u32, dice.below(60) as u32);
         let workspace = workspace(&words);
         plan.at(ms, Act::Note { words, workspace });
+    }
+}
+
+fn questions(plan: &mut Plan, size: Size, subjects: &[Subject]) {
+    let days = size.days();
+    let everyday: Vec<(String, String)> = lines(words::DAILY).collect();
+    let rows = words::ASKED.lines().filter(|l| l.contains('|'));
+    let asked = rows.enumerate().filter_map(|(n, row)| {
+        let mut parts = row.splitn(5, '|');
+        let left = match parts.next()? {
+            "a" => asked::Left::Answered,
+            "w" => asked::Left::Waiting,
+            "f" => asked::Left::Failed,
+            _ => asked::Left::Running,
+        };
+        let subject = parts.next()?.parse::<usize>().ok();
+        let ago: u32 = parts.next()?.parse().ok()?;
+        Some((n, left, subject, ago, parts.next()?, parts.next()?))
+    });
+    for (n, left, subject, ago, words, says) in asked {
+        // A shorter life has only what was asked in it.
+        if ago >= days {
+            continue;
+        }
+        let workspace = subject.filter(|i| *i < subjects.len());
+        let pages = workspace.map_or(&everyday, |i| &subjects[i].pages);
+        let question = asked::Question {
+            words,
+            left,
+            says,
+            pages: pages.iter().skip(n % 3).take(5).cloned().collect(),
+        };
+        let ms = at(ago, 10, 5 + n as u32);
+        // It came after the workspace was made.
+        let after = workspace.map_or(ms, |i| ms.max(at(subjects[i].span.0, 9, 45)));
+        plan.at(
+            after,
+            Act::Ask {
+                question,
+                workspace,
+            },
+        );
     }
 }
 
@@ -543,10 +664,28 @@ struct Hand<'a> {
     today: Option<WorkspaceId>,
     workspaces: HashMap<usize, WorkspaceId>,
     dice: Dice,
+    /// Where the notes are files.
+    notes: PathBuf,
+    /// A few drawn once: drawing one for every page is what would take long.
+    pictures: Vec<Vec<u8>>,
 }
 
 fn refused<E: std::fmt::Debug>(of: E) -> anyhow::Error {
     anyhow!("{of:?}")
+}
+
+fn files(under: &Path) -> HashSet<PathBuf> {
+    let mut all = HashSet::new();
+    let mut folders = vec![under.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                _ => drop(all.insert(entry.path())),
+            }
+        }
+    }
+    all
 }
 
 /// The card an operation made.
@@ -575,6 +714,11 @@ impl<'a> Hand<'a> {
             today: None,
             workspaces: HashMap::new(),
             dice: Dice::new(0x4C49_4645),
+            notes: PathBuf::new(),
+            pictures: {
+                let dice = &mut Dice::new(0x5041_4745);
+                (0..16).map(|_| draw::page(dice)).collect()
+            },
         };
         hand.submit(Intent::SaveSpace(Space {
             id: scope.space,
@@ -700,7 +844,7 @@ impl<'a> Hand<'a> {
                 };
                 self.edit(place, CanvasEdit::Intent(open)).await?;
                 for (url, _) in group {
-                    let picture = draw::page(&mut self.dice);
+                    let picture = self.pictures[self.dice.below(self.pictures.len())].clone();
                     self.product
                         .keep_picture(url, ms / 1000, picture)
                         .await
@@ -720,7 +864,38 @@ impl<'a> Hand<'a> {
                 let edit = CanvasEdit::Planner(PlannerEdit::Change(vec![id], change));
                 self.edit(self.today, edit).await?;
             }
-            Act::Note { words, workspace } => self.note(words, workspace).await?,
+            Act::Note { words, workspace } => {
+                let before = files(&self.notes);
+                self.note(words, workspace).await?;
+                // A file says when it was written by the clock of the machine.
+                let when = std::time::UNIX_EPOCH + Duration::from_millis(ms as u64);
+                for path in files(&self.notes).difference(&before) {
+                    let file = std::fs::File::options().write(true).open(path)?;
+                    file.set_modified(when)?;
+                }
+            }
+            Act::Code { work, workspace } => {
+                let scope = Scope {
+                    workspace: self.place(workspace),
+                    ..self.scope
+                };
+                coding::run(&self.product, scope, work).await?;
+                let now = self.product.snapshot(scope).await.map_err(refused)?;
+                self.revision = now.revision;
+            }
+            Act::Ask {
+                question,
+                workspace,
+            } => {
+                let scope = Scope {
+                    workspace: self.place(workspace),
+                    ..self.scope
+                };
+                asked::ask(&self.product, scope, question).await?;
+                // It wrote in its own turn.
+                let now = self.product.snapshot(scope).await.map_err(refused)?;
+                self.revision = now.revision;
+            }
         }
         Ok(())
     }

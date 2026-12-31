@@ -1039,6 +1039,18 @@ impl Sessions {
         }
     }
 
+    /// What a scripted session says next, for a made-up life.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub fn told(&self, id: &agent::SessionId, events: Vec<agent::SessionEvent>) -> bool {
+        self.host.told(id, events)
+    }
+
+    /// What the next scripted session answers its first words with.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub fn answers(&self, words: &str) {
+        self.host.answers(words);
+    }
+
     /// Which programs start with the servers, plugins and hooks of the person,
     /// from the next start on.
     pub fn own_setups(&mut self, kinds: HashSet<String>) {

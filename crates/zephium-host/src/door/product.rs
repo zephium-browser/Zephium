@@ -230,6 +230,27 @@ impl Product {
         self.check(key.scope.profile)?;
         self.writer.archive_session(key, archived).await
     }
+    /// Sessions whose program says only what it is told to, for a made-up life.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) fn scripted_sessions(&self) -> outside::Sessions {
+        outside::Sessions::new(self.writer.clone(), zephium_agents::HostConfig::Fake)
+    }
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) async fn lived(
+        &self,
+        workspace: zephium_core::product::WorkspaceId,
+        hours: Vec<zephium_core::time::HourTally>,
+    ) -> Result<(), Error> {
+        self.writer.lived(workspace, hours).await
+    }
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) async fn session_log(
+        &self,
+        key: outside::Session,
+    ) -> Result<Vec<zephium_agents::Item>, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_log(key, None).await
+    }
     pub(crate) fn sessions(&self) -> outside::Sessions {
         #[cfg(all(windows, debug_assertions, feature = "pages-check"))]
         if std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("pages")
