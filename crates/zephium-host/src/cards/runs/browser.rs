@@ -900,9 +900,13 @@ impl w::Host for Host {
                 .cloned(),
             None => None,
         };
-        let found = self.web.words(address, reader, &self.runs).await?;
+        #[cfg(feature = "pages-check")]
+        let began = std::time::Instant::now();
+        let found = self.web.words(address, reader, &self.runs).await;
+        #[cfg(feature = "pages-check")]
+        saved::read(&url, began, false, found.as_ref().ok());
         self.runs.check(key)?;
-        Ok(found)
+        found
     }
     fn opens(&self, url: &str) -> bool {
         self.web.opens(&page_url(url))
@@ -910,9 +914,13 @@ impl w::Host for Host {
     async fn open_result(&self, key: Key, url: String) -> Result<w::Found> {
         self.runs.check(key)?;
         let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
-        let found = self.web.open(key, &address, &self.runs).await?;
+        #[cfg(feature = "pages-check")]
+        let began = std::time::Instant::now();
+        let found = self.web.open(key, &address, &self.runs).await;
+        #[cfg(feature = "pages-check")]
+        saved::read(&url, began, true, found.as_ref().ok());
         self.runs.check(key)?;
-        Ok(found)
+        found
     }
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
@@ -991,6 +999,8 @@ impl w::Host for Host {
                 let View::Search { query, results } = get(Query::Search(id)).await? else {
                     return Err(Error::Missing);
                 };
+                #[cfg(feature = "pages-check")]
+                let (asked, began) = (query.clone(), std::time::Instant::now());
                 let subject = match results {
                     Some(body) => zephium_search::Subject::restore(&query, &body)
                         .map_err(|_| Error::Invalid)?,
@@ -1067,6 +1077,8 @@ impl w::Host for Host {
                     }
                     text.push_str(&line);
                 }
+                #[cfg(feature = "pages-check")]
+                saved::searched(&asked, began, &text);
                 reading(text)
             }
             p::CardKind::Task(id) if mode == ReadMode::Workspace && self.question.is_some() => {

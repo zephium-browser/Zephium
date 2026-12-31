@@ -11,6 +11,8 @@ pub(super) mod known;
 mod pages;
 mod real;
 mod reply;
+#[cfg(any(test, feature = "pages-check"))]
+pub mod saved;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 pub(super) use real::Sites;

@@ -76,11 +76,6 @@ struct Web {
     #[cfg(target_os = "macos")]
     sites: real::Sites,
 }
-fn told(found: Found) -> Value {
-    let passages = found.passages.iter().map(|p| json!([p.heading, p.text]));
-    json!({"title": found.title, "dated": found.dated, "picture": found.picture,
-        "passages": passages.collect::<Vec<_>>()})
-}
 fn found(page: &Value) -> Result<Found> {
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let passages = page["passages"].as_array().ok_or(Error::Unavailable)?;
@@ -141,7 +136,7 @@ impl Web {
             };
             let address = url::Url::parse(url).unwrap();
             match real.read(key, &address, &admits).await {
-                Ok(found) => told(found),
+                Ok(found) => saved::told(&found),
                 Err(why) => {
                     println!("{url}: opened, {why:?}");
                     Value::Null
@@ -155,10 +150,7 @@ impl Web {
         Value::Null
     }
     fn file(&self, kind: &str, of: &str) -> PathBuf {
-        use sha2::Digest;
-        let name = sha2::Sha256::digest(of.as_bytes());
-        let name: String = name.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        self.kept.join(format!("{kind}-{name}.json"))
+        saved::file(&self.kept, kind, of)
     }
     async fn kept<F: Future<Output = Value>>(&self, kind: &str, of: &str, get: F) -> Value {
         let file = self.file(kind, of);
@@ -170,8 +162,7 @@ impl Web {
         }
         let began = Instant::now();
         let is = get.await;
-        let kept = json!({"of": of, "ms": began.elapsed().as_millis() as u64, "is": is});
-        std::fs::write(file, serde_json::to_vec_pretty(&kept).unwrap()).unwrap();
+        saved::keep(&self.kept, kind, of, began, is.clone());
         is
     }
     /// With `ASKED_KEPT` nothing is searched: what was found for the words most
@@ -190,10 +181,13 @@ impl Web {
             // What was found counts too: one asks for it in many words.
             let of = words(kept["of"].as_str()?);
             let is = words(&kept["is"].to_string());
-            let both = 2 * of.intersection(&asked).count() + is.intersection(&asked).count();
-            Some((both, kept))
+            let (of, is) = (
+                of.intersection(&asked).count(),
+                is.intersection(&asked).count(),
+            );
+            // Of something else altogether nothing was found.
+            (2 * of.max(is) >= asked.len()).then_some((2 * of + is, kept))
         });
-        // Of something else altogether nothing was found.
         let best = kept.max_by_key(|(like, _)| *like);
         let Some((3.., best)) = best else {
             println!("{query}: nothing like it");
@@ -252,7 +246,7 @@ impl Web {
                 return Value::Null;
             }
             let found = super::super::pages::found(page);
-            let mut page = told(found);
+            let mut page = saved::told(&found);
             page["opens"] = true.into();
             page
         })
@@ -378,7 +372,21 @@ impl WorkModelClient for Meter {
                 return Err(WorkModelError::OverBudget);
             }
             let at = self.began.elapsed().as_millis() as u64;
-            let reply = of.client.call(request, events).await;
+            let heard = Mutex::new(vec![]);
+            let hear = |event: WorkModelEvent| {
+                let at = self.began.elapsed().as_millis() as u64;
+                let is = match &event {
+                    WorkModelEvent::ToolCall(call) => call.name.clone(),
+                    _ => "words".into(),
+                };
+                let mut heard = heard.lock().unwrap();
+                if heard.len() < 24 {
+                    heard.push(json!([is, at]));
+                }
+                drop(heard);
+                events(event)
+            };
+            let reply = of.client.call(request, &hear).await;
             let price = of.entry.price.as_ref().unwrap();
             let (cost, said) = match &reply {
                 Ok(r) => {
@@ -408,6 +416,7 @@ impl WorkModelClient for Meter {
             self.calls.lock().unwrap().push(json!({
                 "from": at, "to": self.began.elapsed().as_millis() as u64,
                 "stronger": page.is_some(), "cost": cost, "is": said,
+                "heard": heard.into_inner().unwrap(), "wire": format!("{:?}", of.entry.model.wire),
             }));
             reply
         })
@@ -438,7 +447,9 @@ async fn live() -> LeadModel {
     };
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
     let page = resolve(WorkModelRole::Page, defaults.page);
-    if page.entry.id != lead.entry.id {
+    // The quick one for everything, to see what the other is worth.
+    let quick = std::env::var_os("ASKED_QUICK").is_some();
+    if page.entry.id != lead.entry.id && !quick {
         lead.page = Some(Arc::new(page));
     }
     lead
@@ -643,38 +654,7 @@ fn keep(out: &std::path::Path, words: &str, says: &str, asks: Option<&w::Asks>, 
     let blocks = serde_json::to_string(doc.answer.blocks()).unwrap();
     write("answer.json", blocks);
     write("pages.json", serde_json::to_string(&doc.sources).unwrap());
-    write("made.json", drawn(doc).to_string());
-}
-
-/// What stands on the canvas, as the pictures of it are drawn from.
-fn drawn(doc: &Document) -> Value {
-    let mut said = doc.answer.blocks().iter().filter_map(|b| match &b.part {
-        w::Part::Written { section } => {
-            let section = serde_json::to_value(section).ok()?;
-            let text = section.get("text").cloned();
-            text.or_else(|| {
-                let words = section.get("words")?.as_array()?;
-                let words = words
-                    .iter()
-                    .filter_map(|w| w.as_str().or(w["text"].as_str()));
-                Some(words.collect::<String>().into())
-            })
-        }
-        _ => None,
-    });
-    let site = |url: &str| {
-        let url = url::Url::parse(url).ok();
-        url.and_then(|u| {
-            u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_owned())
-        })
-    };
-    let sources = doc.sources.iter().map(|s| {
-        let url = s.page.as_ref().map_or("", |(url, _)| url.as_str());
-        json!({"site": site(url), "host": site(url), "url": url, "picture": s.picture()})
-    });
-    json!({"says": said.next(), "why": said.next(), "sources": sources.collect::<Vec<_>>(),
-        "made": doc.answer.made(), "got": doc.answer.got()})
+    write("made.json", saved::drawn(doc).to_string());
 }
 
 /// Somebody at their canvas, and what they ask there.
@@ -807,6 +787,7 @@ impl Person {
                 *before = now;
                 changes
             };
+        let mut stages = vec![];
         let ended = loop {
             let state = run.status_now();
             let ms = began.elapsed().as_millis() as u64;
@@ -861,7 +842,13 @@ impl Person {
                         let ms = began.elapsed().as_millis();
                         let ids: Vec<_> = doc.answer.made().iter().map(|m| &*m.id).collect();
                         let (known, all) = (doc.answer.got().len(), ids.join(" "));
-                        story.push(format!("{ms} BLOCKS {all}, {known} known of"));
+                        let planned: Vec<_> = doc.answer.planned().iter().map(|p| &*p.id).collect();
+                        let still = planned.join(" ");
+                        story.push(format!(
+                            "{ms} BLOCKS {all}, {known} known of, to come: {still}"
+                        ));
+                        stages.push(json!({"ms": ms as u64, "made": doc.answer.made(),
+                            "got": doc.answer.got(), "planned": doc.answer.planned()}));
                     }
                     row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
                 }
@@ -877,6 +864,8 @@ impl Person {
         if let Some(id) = row.answer.or(run.answer_card().map(|(id, _)| id)) {
             let doc = service.document(scope, id).await.unwrap();
             keep(&out, words, says, row.asks.as_ref(), &doc);
+            let stages = serde_json::to_vec(&stages).unwrap();
+            std::fs::write(out.join("stages.json"), stages).unwrap();
             row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
         }
         look(&row, &mut story, &mut before);
