@@ -2466,10 +2466,23 @@ pub(crate) fn wait_for_browser_process_shutdown(
     obligations: Vec<BrowserProcessShutdownObligation>,
     timeout: std::time::Duration,
     controllers_closed: bool,
-    waiting_for_handles: impl FnOnce(),
+    waiting: impl Fn(crate::ShutdownMilestone),
 ) -> (bool, bool) {
     let start = std::time::Instant::now();
     let deadline = start + timeout;
+    #[cfg(feature = "check-app")]
+    let mut report = {
+        let mut last = None;
+        let waiting = &waiting;
+        move |step: &'static str, left: usize| {
+            if last != Some((step, left)) {
+                waiting(crate::ShutdownMilestone::Waiting { step, left });
+                last = Some((step, left));
+            }
+        }
+    };
+    #[cfg(feature = "check-app")]
+    report("initial child listing", obligations.len());
     let mut watches = leftover_processes::watch_children(&obligations);
     let mut priority = leftover_processes::DrainPriority::new(start, deadline, None);
     if !controllers_closed {
@@ -2477,8 +2490,35 @@ pub(crate) fn wait_for_browser_process_shutdown(
     }
     for (index, obligation) in obligations.iter().enumerate() {
         let proven = obligation.wait_for_group(deadline, || {
+            #[cfg(feature = "check-app")]
+            if priority.next_look() < deadline && std::time::Instant::now() >= priority.next_look()
+            {
+                report("priority scan", obligations.len() - index);
+            }
             priority.refresh(&obligations, &watches);
-            obligation.poll_group(Some(&mut watches[index]))
+            #[cfg(feature = "check-app")]
+            if watches[index].needs_listing() && obligation.process.has_exited() {
+                report("final child listing", 1);
+            }
+            let result = obligation.poll_group(Some(&mut watches[index]));
+            #[cfg(feature = "check-app")]
+            match result {
+                None if !obligation.process.has_exited() => {
+                    let left = obligations[index..]
+                        .iter()
+                        .filter(|o| !o.process.has_exited())
+                        .count();
+                    report("browser process exit", left);
+                }
+                None => match watches[index].remaining() {
+                    None => report("final child listing", 1),
+                    Some(0) => report("browser exit code", 1),
+                    Some(left) => report("child process exit", left),
+                },
+                Some(false) => report("invalid exit event", 1),
+                Some(true) => {}
+            }
+            result
         });
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         cookie_storage_diagnostic::shutdown_wait(
@@ -2491,7 +2531,7 @@ pub(crate) fn wait_for_browser_process_shutdown(
             return (false, false);
         }
     }
-    waiting_for_handles();
+    waiting(crate::ShutdownMilestone::Handles);
     if !priority.wait(&obligations, &watches) {
         return (false, false);
     }
@@ -3062,7 +3102,7 @@ mod process_exit_tests {
                 vec![obligation],
                 std::time::Duration::ZERO,
                 true,
-                || {}
+                |_| {}
             ),
             (false, false)
         );
@@ -3103,7 +3143,7 @@ mod process_exit_tests {
                 vec![shutdown],
                 std::time::Duration::ZERO,
                 true,
-                || {}
+                |_| {}
             ),
             (false, false)
         );

@@ -119,10 +119,36 @@ struct ShutdownSteps {
     failed: Option<ShutdownStep>,
     waiting_since: Option<Instant>,
     waited: Duration,
+    #[cfg(all(windows, feature = "pages-check"))]
+    processes: ProcessTimes,
+}
+
+#[cfg(all(windows, feature = "pages-check"))]
+#[derive(Default)]
+struct ProcessTimes {
+    current: Option<(&'static str, Instant)>,
+    elapsed: std::collections::BTreeMap<&'static str, (Duration, usize)>,
+}
+
+#[cfg(all(windows, feature = "pages-check"))]
+impl ProcessTimes {
+    fn finish(&mut self, now: Instant) {
+        if let Some((step, start)) = self.current.take() {
+            self.elapsed.entry(step).or_default().0 += now.saturating_duration_since(start);
+        }
+    }
+
+    fn waiting(&mut self, step: &'static str, left: usize, now: Instant) {
+        self.finish(now);
+        self.elapsed.entry(step).or_default().1 = left;
+        self.current = Some((step, now));
+    }
 }
 
 impl ShutdownSteps {
     fn enter(&mut self, step: ShutdownStep, now: Instant) {
+        #[cfg(all(windows, feature = "pages-check"))]
+        self.processes.finish(now);
         self.elapsed[self.current as usize] += now.saturating_duration_since(self.entered);
         self.entered = now;
         self.current = step;
@@ -153,6 +179,8 @@ impl ShutdownProgress {
                 failed: None,
                 waiting_since: None,
                 waited: Duration::ZERO,
+                #[cfg(all(windows, feature = "pages-check"))]
+                processes: ProcessTimes::default(),
             }),
             watchdog: Condvar::new(),
             engine: tokio::sync::Notify::new(),
@@ -179,6 +207,8 @@ impl ShutdownProgress {
         let current = steps.current;
         steps.enter(current, now);
         let elapsed = steps.elapsed;
+        #[cfg(all(windows, feature = "pages-check"))]
+        let processes = std::mem::take(&mut steps.processes.elapsed);
         drop(steps);
         let mut line = format!("Browser shutdown total {}ms", total.as_millis());
         for &step in ShutdownStep::ALL {
@@ -189,6 +219,12 @@ impl ShutdownProgress {
                 elapsed[step as usize].as_millis()
             )
             .unwrap();
+        }
+        #[cfg(all(windows, feature = "pages-check"))]
+        if checking {
+            for (step, (time, left)) in processes {
+                write!(line, " [{step} {}ms last pending {left}]", time.as_millis()).unwrap();
+            }
         }
         Some(line)
     }
@@ -240,6 +276,11 @@ impl ShutdownProgress {
         let mut steps = watch.steps.lock().unwrap();
         // A late worker must not reassign storage time or extend a timed-out drain.
         let (step, clean) = match (steps.current, milestone) {
+            #[cfg(all(windows, feature = "pages-check"))]
+            (ShutdownStep::EngineProcesses, ShutdownMilestone::Waiting { step, left }) => {
+                steps.processes.waiting(step, left, Instant::now());
+                return;
+            }
             (ShutdownStep::Controllers, ShutdownMilestone::Processes) => {
                 let now = tokio::time::Instant::now().into_std();
                 if now >= original {
@@ -307,6 +348,26 @@ impl ShutdownProgress {
 mod tests {
     use super::*;
     use tokio::time::{sleep, Instant as Clock};
+
+    #[cfg(all(windows, feature = "pages-check"))]
+    #[test]
+    fn a_live_process_wait_is_counted_once_without_moving_the_deadline() {
+        use zephium_engine::ShutdownMilestone::*;
+        let progress = ShutdownProgress::watch();
+        let original = Instant::now() + SHUTDOWN_WORK;
+        progress.enter(ShutdownStep::Controllers);
+        progress.milestone(original, Processes);
+        let deadline = progress.deadline(original);
+        let step = "child process exit";
+        for left in [3, 1] {
+            progress.milestone(original, Waiting { step, left });
+        }
+        assert_eq!(progress.deadline(original), deadline);
+        let line = progress.take_timing(false, true).unwrap();
+        assert_eq!(line.matches(step).count(), 1);
+        assert!(line.contains("ms last pending 1]"));
+        assert!(progress.take_timing(false, true).is_none());
+    }
 
     #[test]
     fn slow_quit_counts_repeated_steps_and_the_live_step_once() {

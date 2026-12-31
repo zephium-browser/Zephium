@@ -4859,9 +4859,18 @@ impl WebviewEngine {
 /// waits share the process deadline. Cleanup and download receipts are app work.
 pub enum ShutdownMilestone {
     Processes,
+    #[cfg(windows)]
+    Waiting {
+        step: &'static str,
+        left: usize,
+    },
     Handles,
-    Exited { clean: bool },
-    Cleaned { clean: bool },
+    Exited {
+        clean: bool,
+    },
+    Cleaned {
+        clean: bool,
+    },
 }
 
 impl WebviewEngine {

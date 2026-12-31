@@ -381,6 +381,17 @@ pub(super) struct ShutdownChildren {
 }
 
 impl ShutdownChildren {
+    #[cfg(feature = "check-app")]
+    pub(super) fn needs_listing(&self) -> bool {
+        !self.complete
+    }
+
+    #[cfg(feature = "check-app")]
+    pub(super) fn remaining(&self) -> Option<usize> {
+        self.complete
+            .then(|| self.held.values().filter(|h| !exited(h, 0)).count())
+    }
+
     fn observe(&mut self, pid: u32, browser_start: Option<u64>) -> bool {
         if self.held.contains_key(&pid) {
             return true;

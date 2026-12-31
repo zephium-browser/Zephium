@@ -69,7 +69,7 @@ impl DrainPriority {
             .is_some_and(WindowlessWait::cancelled)
     }
 
-    fn next_look(&self) -> Instant {
+    pub(in super::super) fn next_look(&self) -> Instant {
         LOOKS_MS.get(self.next).map_or(self.deadline, |ms| {
             (self.start + Duration::from_millis(*ms)).min(self.deadline)
         })

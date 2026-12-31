@@ -1877,7 +1877,7 @@ pub(crate) fn shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
                             process_provenance_valid,
-                            || waiting(ShutdownMilestone::Handles),
+                            &waiting,
                         );
                     waiting(ShutdownMilestone::Exited {
                         clean: process_provenance_valid && process_exit_proven && process_exit_clean,

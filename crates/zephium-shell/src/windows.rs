@@ -1761,11 +1761,7 @@ impl Desktop {
             if matches!(watch.steps(), Some((ShutdownStep::Recovery, _))) {
                 return;
             }
-            zephium_host::diagnostics::shutdown_timing(
-                &watch,
-                false,
-                flags().any(|a| a == "--check-app"),
-            );
+            zephium_host::diagnostics::shutdown_timing(&watch, false, show_shutdown_timing());
             match watch.steps() {
                 Some((step, Some(first))) => eprintln!(
                     "Browser shutdown timed out during {} (first failure in {})",
@@ -2602,7 +2598,7 @@ impl Session {
             listener.abort();
             let _ = listener.await;
         }
-        if flags().any(|a| a == "--check-app") {
+        if show_shutdown_timing() {
             let missed = self.missed_positions.0.get();
             if missed > 0 {
                 println!("Browser shutdown missed positions {missed}");
@@ -2623,6 +2619,12 @@ impl Session {
         }
         clean
     }
+}
+
+fn show_shutdown_timing() -> bool {
+    flags().any(|a| {
+        a == "--check-app" || cfg!(all(windows, feature = "check-app")) && a == "--temporary"
+    })
 }
 
 fn report_incomplete(progress: &ShutdownProgress) {

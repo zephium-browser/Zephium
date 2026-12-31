@@ -290,8 +290,10 @@ mod tests {
                 vec![obligation],
                 Duration::from_secs(3),
                 true,
-                || {
-                    if matches!(delivery, Delivery::During) {
+                |step| {
+                    if matches!(step, crate::ShutdownMilestone::Handles)
+                        && matches!(delivery, Delivery::During)
+                    {
                         event(&proof, false);
                     }
                 },
@@ -319,7 +321,7 @@ mod tests {
                 let obligation =
                     BrowserProcessShutdownObligation::new(process.clone(), observer.proof())
                         .unwrap();
-                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, true, || {})
+                wait_for_browser_process_shutdown(vec![obligation], Duration::ZERO, true, |_| {})
             };
             assert_eq!(drain(), (false, false), "{delivery} before delivery");
             if invalid {
