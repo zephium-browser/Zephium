@@ -2008,23 +2008,23 @@ impl Shell {
             Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.reload_page(id, false, window, cx);
                 }
             }
             Command::StopLoading => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.pages.borrow_mut().stop(id);
                 }
             }
             Command::SideBySide => self.side_by_side(window, cx),
             Command::Back => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.travel(id, false);
                 }
             }
             Command::Forward => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.travel(id, true);
                 }
             }

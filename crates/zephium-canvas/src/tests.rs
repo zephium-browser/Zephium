@@ -22,6 +22,8 @@ struct Probe {
     takes: bool,
     /// Pages are pictures only.
     small: bool,
+    /// Nobody has clicked into one yet.
+    unused: bool,
 }
 impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
@@ -40,6 +42,9 @@ impl Cards for Probe {
     }
     fn interactive(&self, _: Id) -> bool {
         self.takes
+    }
+    fn in_use(&self, _: Id) -> bool {
+        !self.unused
     }
     fn pages(&mut self, p: &[PagePlacement], _: bool, _: &mut Window, _: &mut App) {
         self.placements.replace(p.to_vec());
@@ -316,6 +321,34 @@ fn pressed_and_dragged(small: bool) -> anyhow::Result<()> {
         vec![button(175., 150., true), drag, button(215., 150., false)],
     )?;
     assert!(presses(&heard).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_page_is_scrolled_only_once_somebody_clicked_into_it() -> anyhow::Result<()> {
+    use gpui::TouchPhase::*;
+    for unused in [true, false] {
+        let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+        let probe = Probe {
+            takes: true,
+            unused,
+            ..Default::default()
+        };
+        let (canvas, _) = one_page(&mut cx, probe.clone())?;
+        // Over the page itself, which lies in the middle.
+        let page = probe.placements.borrow()[0].bounds.center();
+        let over = |phase, y| {
+            let PlatformInput::Scroll(mut e) = fingers(phase, 0., y) else {
+                unreachable!()
+            };
+            e.position = point(px(page.x), px(page.y));
+            PlatformInput::Scroll(e)
+        };
+        let events = vec![over(Started, 0.), over(Moved, -30.), over(Ended, 0.)];
+        send(&mut cx, canvas, events)?;
+        let went = at(&mut cx, canvas)?.y;
+        assert_eq!(went, if unused { 30. } else { 0. });
+    }
     Ok(())
 }
 

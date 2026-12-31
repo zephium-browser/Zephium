@@ -89,6 +89,20 @@ impl Shell {
             .find(|(key, t)| *key == id && t.restored)
             .map_or(native, |(_, t)| t.next(forward).is_some())
     }
+    /// Whether this page has one it came from.
+    pub(super) fn goes_back(&self, id: CardId) -> bool {
+        self.can_travel(id, false, self.page_state(id).is_some_and(|page| page.back))
+    }
+    /// The page that is open, or the one that is used on the canvas.
+    pub(super) fn page_at_hand(&self) -> Option<CardId> {
+        let used = || {
+            self.board
+                .borrow()
+                .in_use
+                .filter(|_| self.place == Place::Canvas)
+        };
+        self.open_page_id().or_else(used)
+    }
     pub(super) fn travel(&mut self, id: CardId, forward: bool) {
         let mut pages = self.pages.borrow_mut();
         if let Some((_, trail)) = self

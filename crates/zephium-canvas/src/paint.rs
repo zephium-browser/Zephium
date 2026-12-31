@@ -387,8 +387,16 @@ impl Canvas {
                     this.first_press = None;
                 }
             }))
-            // A pinch over a page on the canvas is the canvas's.
+            // A page is scrolled once somebody has clicked into it. Before,
+            // the canvas goes on under the fingers, whatever comes to lie
+            // there. A pinch is always the canvas's.
+            .on_scroll(cx.listener(move |this, e, window, cx| {
+                if this.fingers || !this.cards.in_use(id) {
+                    this.scroll(e, window, cx);
+                }
+            }))
             .on_pinch(cx.listener(Self::pinch))
+            .on_mouse_move(cx.listener(Self::point))
             .into_any_element()
     }
 
