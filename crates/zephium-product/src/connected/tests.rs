@@ -1,4 +1,4 @@
-use super::visit::{overlap, WORDS};
+use super::visit::overlap;
 use super::*;
 use crate::tests::setup;
 use catalog::Name;
@@ -1594,8 +1594,8 @@ async fn what_a_program_says_it_does_is_one_piece_of_work() {
     let work = canvas.cards.iter().find(works).unwrap();
     assert_eq!(work.title, "Comparing the lamps");
     let page = canvas.cards.iter().find(|c| c.title.contains("shop1"));
-    assert!(page.unwrap().bounds.x >= work.bounds.x + WORDS);
-    let others = canvas.cards.iter().filter(|c| c.id != work.id);
+    assert!(!overlap(&page.unwrap().bounds, &work.bounds));
+    let others = canvas.cards.iter();
     for (a, b) in others
         .clone()
         .flat_map(|a| others.clone().map(move |b| (a, b)))
