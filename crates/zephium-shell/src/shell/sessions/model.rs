@@ -889,6 +889,7 @@ impl Work {
                 run => Some(run),
             },
             end,
+            plainly: self.plainly(),
         }
     }
 
@@ -1338,6 +1339,19 @@ impl Work {
         let (at, file) = matters.max_by_key(|(_, f)| size(f))?;
         let lines = file.stretch(most);
         (!lines.is_empty()).then_some((at, lines))
+    }
+
+    /// The files that are there since it was asked this.
+    pub fn born(&self, turn: &TurnId) -> HashSet<SharedString> {
+        let own = self.items.iter().filter(|i| i.turn == *turn);
+        let own = own.filter(|i| i.status == ItemStatus::Done);
+        let files = own.filter_map(|i| match &i.body {
+            ItemBody::FileChange { files } => Some(files),
+            _ => None,
+        });
+        let new = files.flatten().filter(|f| f.kind == FileChangeKind::Add);
+        new.map(|f| self.in_project(&f.path).to_owned().into())
+            .collect()
     }
 
     /// The files it changed in all of its turns, each once, the newest last.

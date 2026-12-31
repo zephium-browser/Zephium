@@ -244,7 +244,9 @@ impl AnswerLayer {
             }
             None => {
                 let says = self.further_says();
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder(says));
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(zephium_ui::parts::inline::hint(says))
+                });
                 let sub = cx.subscribe_in(&state, window, |this, state, e, window, cx| {
                     if matches!(e, InputEvent::PressEnter { .. }) {
                         this.submit_further(state, window, cx);

@@ -151,6 +151,49 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
     })
 }
 
+/// The words of the field may take several lines, and still the arrows go
+/// along what is found, as fingers know it.
+#[test]
+fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field("Coastal walk", w, cx);
+        })?;
+        let press = |b: &mut Bench, key: &'static str| -> anyhow::Result<usize> {
+            draw(b)?;
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            Ok(b.read(|s| s.field.highlight))
+        };
+        let rows = b.read(|s| s.field.rows.len());
+        assert_eq!(press(b, "up")?, rows - 1);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 1].pick, Pick::Engine(_))));
+        assert_eq!(press(b, "up")?, rows - 2);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 2].pick, Pick::Note(_))));
+        press(b, "down")?;
+        assert_eq!(press(b, "down")?, 0);
+        // Tab turns to the agent and back, and writes nothing.
+        press(b, "tab")?;
+        assert!(b.read(|s| s.agent_first()));
+        press(b, "tab")?;
+        assert!(b.read(|s| !s.agent_first()));
+        b.update(|s, _, cx| assert_eq!(s.field.text(cx), "Coastal walk"))?;
+        // In several lines for the agent they belong to the words.
+        b.update(|s, w, cx| {
+            s.turn_agent(true, w, cx);
+            s.write_in_field("One line\nand another", w, cx);
+        })?;
+        for _ in 0..3 {
+            draw(b)?;
+        }
+        let at = b.read(|s| s.field.highlight);
+        assert_eq!(press(b, "up")?, at);
+        Ok(())
+    })
+}
+
 #[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;

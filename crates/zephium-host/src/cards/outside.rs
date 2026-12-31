@@ -241,6 +241,7 @@ pub struct Outside {
 
 mod listener;
 mod made;
+pub use made::made_file;
 impl Outside {
     /// Task or run in the current space, including work shown in Today.
     pub async fn question(

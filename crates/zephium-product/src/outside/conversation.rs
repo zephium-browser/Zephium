@@ -511,8 +511,8 @@ impl Sessions {
             .listeners(&self.id(key)?)
             .ok_or(Error::Unavailable)
     }
-    /// The page it made, shown from the folder it works in. It has one, and that
-    /// one goes where the page is now.
+    /// A page it made, shown from the folder it works in. Each has a card of
+    /// its own, which goes where that folder is now.
     pub async fn open_made(
         &self,
         key: Session,
@@ -538,7 +538,7 @@ impl Sessions {
                     else {
                         continue;
                     };
-                    if !made_here(&now) {
+                    if made_file(&now).is_none_or(|file| Some(file) != made_file(&url)) {
                         continue;
                     }
                     if now != url {

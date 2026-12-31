@@ -146,14 +146,11 @@ impl SessionLayer {
     pub(super) fn asked(
         &self,
         work: &Work,
-        whole: bool,
+        most: gpui::Pixels,
         scale: Scale,
         cx: &mut Context<Self>,
     ) -> Option<Asked> {
-        let reading = match whole {
-            true => Reading::Whole,
-            false => Reading::Near,
-        };
+        let reading = Reading::Whole;
         let told = work.tells(reading)?;
         let card = work.card;
         let mut answers = self.answers(work, reading, cx);
@@ -176,7 +173,8 @@ impl SessionLayer {
             who: work.who.clone(),
             claims: told.claims,
             listed: told.listed,
-            tall: whole.then(zephium_ui::tokens::size::peek),
+            tall: zephium_ui::tokens::size::peek(),
+            most,
             answers,
             scale,
         })
@@ -864,7 +862,7 @@ impl SessionLayer {
                 .gap(s.of(space::s16()))
                 // Once it is done, nothing hangs on what it did not read.
                 .children(work.works().then(|| self.unread(work, s, cx)).flatten())
-                .children(self.asked(work, true, s, cx))
+                .children(self.asked(work, talk.room(s), s, cx))
                 .children(self.trouble(work, s, cx))
                 .into_any_element(),
             Row::After => {
@@ -881,11 +879,17 @@ impl SessionLayer {
         // What was asked begins something. The parts of one message know
         // their own room.
         let gap = match (before, row) {
+            (_, Row::Asks) => space::s12(),
             (None, _) => space::s16(),
             (Some(Row::Said(a, _)), Row::Said(b, _)) if a == b => px(0.),
             (_, Row::Asked(_) | Row::Sending) => space::s32(),
             (Some(Row::Did(..) | Row::Helper(_)), Row::Works | Row::Helper(_)) => px(0.),
             _ => space::s16(),
+        };
+        // Where it asks, all the room is for that.
+        let foot = match row {
+            Row::Asks => space::s12(),
+            _ => space::s24(),
         };
         let side = Section::PAD - 5.;
         // What comes after it is said again is not a part of the talk then.
@@ -897,7 +901,7 @@ impl SessionLayer {
                 .when(leaves, |el| el.opacity(LEAVES))
                 .px(s.at(side))
                 .pt(s.of(gap))
-                .when(last, |el| el.pb(s.of(space::s24())))
+                .when(last, |el| el.pb(s.of(foot)))
                 .child(drawn)
                 .into_any_element(),
         )

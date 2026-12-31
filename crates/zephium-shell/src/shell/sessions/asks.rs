@@ -16,6 +16,8 @@ const LINE: usize = 50;
 /// shown, also where the words have less room beside a page.
 const CHANGE: usize = 14;
 const SHORT: usize = 34;
+/// A file with a longer way to it stands over its lines and not in the title.
+const NAMED: usize = 60;
 
 /// From how far it is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,17 @@ pub(in crate::shell) struct Asking {
     questions: Vec<Question>,
     picks: Vec<Pick>,
     since: Instant,
+}
+
+/// One command, whole, with what can be said to it from anywhere.
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) struct Plainly {
+    pub request: agent::RequestId,
+    pub asks: SharedString,
+    pub means: SharedString,
+    /// The name, whether it is the usual one, and its place among what the
+    /// program offers.
+    pub answers: Vec<(SharedString, bool, usize)>,
 }
 
 pub(super) struct Told {
@@ -292,8 +305,21 @@ impl Work {
     pub(super) fn tells(&self, reading: Reading) -> Option<Told> {
         let asking = self.asking.as_ref()?;
         let asks = &asking.asks;
+        // One file is named where it is asked, and its lines stand alone.
+        let one = (asks.about == About::Files)
+            .then(|| asks.exact.split_once("\n\n"))
+            .flatten()
+            .map(|(file, _)| file.to_owned())
+            .filter(|file| !file.contains('\n') && file.chars().count() <= NAMED);
         let title = match (asking.question(), &asks.about) {
             (Some(question), _) => question.words.to_string(),
+            _ if one.is_some() => {
+                format!(
+                    "{} wants to change {}",
+                    self.who,
+                    one.as_deref().unwrap_or("")
+                )
+            }
             (_, About::Command) => format!("{} wants to run this", self.who),
             (_, About::Files) => format!("{} wants to change this", self.who),
             (_, About::Tool(name)) => format!("{} wants to use {name}", self.who),
@@ -326,6 +352,10 @@ impl Work {
                 (out.join("\n"), more.max(1))
             }
         };
+        let exact = match one.and_then(|file| exact.strip_prefix(&format!("{file}\n\n"))) {
+            Some(lines) => lines.to_owned(),
+            None => exact,
+        };
         Some(Told {
             title: title.into(),
             exact: exact.into(),
@@ -336,6 +366,39 @@ impl Work {
             claims: asks.claims.join("\n").into(),
             listed: asks.about == About::Question,
         })
+    }
+
+    /// What it would run and what can be said to that, for where all of that
+    /// is read in one line. None where a person has to look at more first.
+    pub(in crate::shell) fn plainly(&self) -> Option<Plainly> {
+        let asking = self.asking.as_ref()?;
+        let told = self.tells(Reading::Far)?;
+        let runs = asking.asks.about == About::Command && told.more == 0;
+        let usual = self.usual();
+        let answers = self.choices(Reading::Far).into_iter().enumerate();
+        let answers: Vec<_> = answers
+            .map(|(n, choice)| (choice.name, n == 0 && usual, choice.at))
+            .collect();
+        (runs && !answers.is_empty()).then(|| Plainly {
+            request: asking.request.id.clone(),
+            asks: format!("Wants to run {}", told.exact).into(),
+            means: [told.place, told.facts]
+                .into_iter()
+                .filter(|words| !words.is_empty())
+                .map(|words| match words.strip_prefix("in ") {
+                    Some(place) => format!("In {place}."),
+                    None => words.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
+            answers,
+        })
+    }
+
+    /// Whether this is what it asks now.
+    pub(in crate::shell) fn asks_this(&self, request: &agent::RequestId) -> bool {
+        self.request().is_some_and(|r| r.id == *request)
     }
 
     /// The same in a few words, for where it is not shown.
@@ -618,10 +681,10 @@ mod tests {
         };
         let work = asking(&diff);
         let told = work.tells(Reading::Near).unwrap();
-        let shown = format!(
-            "index.html\n\n@@ -42 +42 @@\n-a\n+b\n+{long}\n@@ -50 +50 @@\n-c\n@@ -81 +81 @@\n-d\n+e"
-        );
+        let shown =
+            format!("@@ -42 +42 @@\n-a\n+b\n+{long}\n@@ -50 +50 @@\n-c\n@@ -81 +81 @@\n-d\n+e");
         assert_eq!((&*told.exact, told.more), (shown.as_str(), 0));
+        assert_eq!(told.title, "Codex wants to change index.html");
         assert_eq!(work.choices(Reading::Near)[0].name, "Change it");
         // In full there is all of it.
         let whole = work.tells(Reading::Whole).unwrap().exact;

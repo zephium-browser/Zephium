@@ -230,15 +230,6 @@ impl Shell {
         self.work.spans.iter().find(of).and_then(|s| self.job(s))
     }
 
-    /// Whether it goes on in a program of its own, where it is answered too.
-    pub(super) fn runs_elsewhere(&self, run: ResourceId) -> bool {
-        let mut spans = self.work.spans.iter();
-        spans.any(|span| {
-            span.source == p::Proof::Run(run)
-                && matches!(span.doer, p::Doer::Offered(_) | p::Doer::Session(_))
-        })
-    }
-
     /// The mark of whoever does this run, and of nobody else.
     pub(super) fn run_mark(
         &self,

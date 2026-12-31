@@ -174,7 +174,7 @@ impl Shell {
             TextareaState::new(w, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder(creature::ask())
+                .placeholder(zephium_ui::parts::inline::hint(creature::ask()))
         });
         let sub = cx.subscribe_in(&line, w, |s, _, event: &InputEvent, w, cx| match event {
             InputEvent::PressEnter { .. } => s.converse(None, w, cx),
@@ -212,7 +212,9 @@ impl Shell {
         }
         self.companion.says = says.clone();
         if let Some((line, _)) = &self.companion.line {
-            line.update(cx, |line, cx| line.set_placeholder(says, w, cx));
+            line.update(cx, |line, cx| {
+                line.set_placeholder(zephium_ui::parts::inline::hint(says), w, cx)
+            });
         }
     }
 

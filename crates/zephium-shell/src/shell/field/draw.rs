@@ -11,6 +11,7 @@ use zephium_ui::parts::field::piece::{note, Piece, Return};
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::field::under::{pad, place, under, Glances, Hit, Hits};
 use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Words, Writing};
+use zephium_ui::parts::inline::{MoveDown, MoveUp};
 use zephium_ui::parts::{
     coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Name, Segment, Segmented, Typed as _,
 };
@@ -254,6 +255,16 @@ impl Shell {
                 .size_0()
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
+                // The words may stand in several lines, and would take these
+                // two for themselves.
+                .capture_action(
+                    cx.listener(|this, _: &MoveUp, window, cx| this.field_walk("up", window, cx)),
+                )
+                .capture_action(
+                    cx.listener(|this, _: &MoveDown, window, cx| {
+                        this.field_walk("down", window, cx)
+                    }),
+                )
                 .on_action(
                     cx.listener(|this, _: &TurnField, window, cx| this.field_tab(window, cx)),
                 )
