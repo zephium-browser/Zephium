@@ -9,7 +9,10 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 /// Everything the month is made from. A change to any of them writes it anew.
-const MADE_FROM: [&str; 7] = [
+const MADE_FROM: [&str; 10] = [
+    include_str!("shelves.rs"),
+    include_str!("coding.rs"),
+    include_str!("asked.rs"),
     include_str!("mod.rs"),
     include_str!("words.rs"),
     include_str!("write.rs"),
@@ -55,7 +58,7 @@ async fn make(size: Size, shelf: &Path) -> Result<()> {
     let (directory, temporary) = ProfileDirectory::throwaway()?;
     clock::set(clock::end() - i64::from(size.days()) * 86_400_000);
     let profile = Profile::prepare(directory).await?;
-    write(&profile, size).await?;
+    write(&profile, size, &temporary.path().join("notes")).await?;
     anyhow::ensure!(profile.close().await, "the month was not saved");
     let shelves = shelf.parent().context("no shelf")?;
     std::fs::create_dir_all(shelves)?;

@@ -2,13 +2,17 @@
 //! the doors their own actions would use, so that screens can be judged full.
 //! Only the drawn scenes and the check build have it.
 
+mod asked;
 mod clock;
+mod coding;
 mod draw;
 mod kept;
+mod shelves;
 mod words;
 mod write;
 
 pub use kept::furnish;
+pub use shelves::FETCHED;
 
 /// How much of a life there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

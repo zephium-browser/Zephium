@@ -7,13 +7,14 @@ license.workspace = true
 [features]
 notice-check = []
 # A made-up month in a throwaway profile, for the drawn scenes and the check build.
-life-check = []
+life-check = ["dep:ulid"]
 pages-check = []
 measure = ["zephium-product/measure"]
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 
 [dependencies]
+ulid = { workspace = true, optional = true }
 flate2 = "=1.1.9"
 indexmap = "2"
 ropey = "=2.0.0-beta.1"

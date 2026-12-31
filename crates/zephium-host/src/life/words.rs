@@ -541,3 +541,34 @@ pub const INTERVIEW: &[(&str, &str)] = &[
     ("Who buys them?", "People who come back. A man buys one bowl every December and will not say what he did with the last one."),
     ("Would you do it again?", "I would start at thirty. One year earlier. No more than that."),
 ];
+
+/// What they asked the agent: how it was left (a answered, w waits for them,
+/// f failed, r still at it), the subject or `-`, days ago, their words, and
+/// what it answered or asks. A question is followed by the answers it offers.
+pub const ASKED: &str = "
+a|0|26|Find short films about craft that hold one shot for a long time|Three worth watching. The first holds on the hands for ninety seconds and never cuts to a face. The second uses the sound of the wheel instead of music. The third is the closest to what you described: one window, one morning, no words until minute four.
+a|0|21|Compare wireless microphones I can hide under an apron|The small clip-on pair is the one to take: it weighs thirty grams, records a backup on the transmitter and does not rustle against canvas. The cheaper set drops out behind the kiln wall, which two reviewers mention.
+a|0|12|What frame rate do I need for the kiln opening in slow motion|Shoot at 100 frames a second and play at 25. That is four times slower, which is enough to see the heat move without making the hands look strange. Keep the shutter at 1/200.
+w|0|1|Book the screening room for the premiere|Which evening should I ask about?|Friday 15 January/Saturday 16 January/Either one
+a|1|19|Which districts in Kraków are quiet and under twenty minutes from the centre|Zabłocie, Dębniki and the upper part of Podgórze. Zabłocie has the best trams, Dębniki the most green, and upper Podgórze the lowest rents of the three.
+a|1|8|Read this lease and tell me what to ask before signing|Ask three things: who pays for the yearly boiler check, what happens to the deposit if you leave after twelve months, and whether the rent can be raised more than once a year. The notice period is one month for them and three for you.
+w|1|2|Write to the landlord about the loft|Should I say you can move in from February?|From 1 February/From 1 March/Ask them first
+a|2|11|Why would an mp4 muxer overflow its timestamps after 37 minutes|With a 90 kHz time base a signed 32 bit counter runs out after about six and a half hours, but a microsecond base runs out after 35 minutes and 47 seconds. That matches your crash. Keep timestamps in 64 bits until they are written and switch the box to version 1.
+a|2|6|Is there a known issue in the decoder for files over 4 GB|Yes, an old one, fixed two releases ago: the offsets table was written with 32 bit entries. You are on a newer version, so look at your own seek code first.
+f|2|3|Reproduce the crash from the report on the tracker|
+r|2|0|Go through the open issues and group the ones about export|
+a|3|17|Plan ten days in Japan in April without rushing|Four nights in Tokyo, one in Hakone, three in Kyoto and two in Naoshima. It is three moves in ten days, and the only early train is the one to Naoshima. Book Hakone first: the small inns fill in January.
+a|3|9|Is the rail pass worth it for that route|No. Single tickets come to about a third less than the seven day pass for your three long legs. It would pay off only if you added Hiroshima.
+w|3|2|Find a place to stay in Kyoto for four nights|How much may a night cost?|Up to 400 zł/Up to 700 zł/Whatever is right
+a|4|22|Explain the difference between a LUT and a colour space transform|A transform is arithmetic between two known spaces and can be reversed. A LUT is a table of answers someone computed once, and it guesses between the entries. Use the transform to get into your working space and a LUT only for a look.
+a|5|14|Compare the two small cameras for documentary work|The newer one focuses better in low light and records longer before warming up. The older one costs 2 900 zł less and takes the batteries you own. For the studio, with its one window, the difference in light is what you would notice.
+f|5|7|Watch the price of the camera body and tell me when it drops|
+a|6|13|Ideas for a sixtieth birthday for someone who restores radios|A day at the technology museum with the curator of the radio collection, a proper bench magnifier, or a printed book of the family's old photographs of his workshop. The last one is the one he cannot buy himself.
+w|6|4|Order the cake for Saturday|Which one should I order?|Poppy seed/Cheesecake/Chocolate, as last year
+a|7|18|What can a freelance editor write off for a home studio|The share of rent and electricity that matches the room, equipment over 10 000 zł through depreciation and under it at once, and software as it is paid. Keep the floor plan you used to work out the share.
+a|8|8|Which herbs survive on a north facing balcony in winter|Chives, parsley and winter savory will stand it. Basil will not. Wrap the pots rather than the plants, and water only when it is above freezing.
+a|10|10|How do I get back to running without hurting my knee|Three times a week, a walk and run mix for four weeks, and stop at the first sharp pain rather than the dull one. Add the two hip exercises: they matter more than the shoes.
+f|11|5|Check whether the desk lamp is in stock in Kraków|
+r|-|0|Collect this month's invoices from my mail into one list|
+a|-|24|What is the difference between an umowa o dzieło and a zlecenie|A contract for a work is paid for the finished thing and carries no social contributions. A contract of mandate is paid for the doing, and usually does.
+";
