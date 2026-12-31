@@ -235,8 +235,13 @@
   };
   const debuggerApi = chrome.debugger;
   const createBackground = async url => {
-    const before = new Set((await origQuery.call(tabs, {})).map(t => t.id));
-    const {windowId, target, owner} = await broker('create', url);
+    const before = new Map((await origQuery.call(tabs, {})).map(t => [t.id, t.windowId]));
+    const {windowId, target, owner, adoptedSpare} = await broker('create', url);
+    // A prewarmed WebView2 controller already has a Chromium tab. Only the
+    // engine can attest its adoption by this newly created logical item.
+    const eligible = tab => Number.isInteger(tab?.id) && Number.isInteger(tab.windowId) &&
+      !owned.has(tab.id) && (!before.has(tab.id) ||
+        (adoptedSpare === true && tab.windowId === windowId && before.get(tab.id) === windowId));
     if (!Number.isSafeInteger(owner)) throw new Error('Missing tab ownership');
     try {
       if (!Number.isInteger(windowId) && !target) throw new Error('Created tab has no WebView2 controller');
@@ -245,12 +250,12 @@
       for (let attempt = 0; attempt < 50; attempt++) {
         const list = await origQuery.call(tabs, {});
         let matches = list.filter(t => Number.isInteger(windowId) && t.windowId === windowId);
-        if (target && debuggerApi?.getTargets && (matches.length !== 1 || before.has(matches[0].id))) {
+        if (target && debuggerApi?.getTargets && (matches.length !== 1 || !eligible(matches[0]))) {
           const targets = await debuggerApi.getTargets();
           const id = targets.find(t => t.id === target)?.tabId;
           if (Number.isInteger(id) && !before.has(id)) matches = [await origGet.call(tabs, id)];
         }
-        if (matches.length === 1 && Number.isInteger(matches[0]?.windowId) && Number.isInteger(matches[0].id) && !before.has(matches[0].id)) {
+        if (matches.length === 1 && eligible(matches[0])) {
           const tab = matches[0];
           owned.set(tab.id, owner);
           seenTabs.set(tab.id, {...tab, seenAt: Date.now(), seenVia: 'create'});

@@ -128,7 +128,12 @@ impl super::super::EngineHost {
                         .tabs
                         .owned
                         .insert(request.get(), tab);
-                    json!({"windowId": window, "target": target, "owner": request.get()})
+                    json!({
+                        "windowId": window,
+                        "target": target,
+                        "owner": request.get(),
+                        "adoptedSpare": view.is_some_and(|view| view.from_warm_spare),
+                    })
                 }
                 (ActionKind::CloseTab { tab }, Settlement::Applied(ResultKind::Complete)) => {
                     install

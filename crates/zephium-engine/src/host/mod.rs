@@ -227,6 +227,9 @@ struct ObservedView {
     // asked once instead of on every extension toolbar refresh.
     #[cfg(target_os = "windows")]
     extension_window: Cell<Option<i64>>,
+    // The controller existed before the logical tab adopted it.
+    #[cfg(target_os = "windows")]
+    from_warm_spare: bool,
     #[cfg(target_os = "windows")]
     windows_final_discard: Option<Arc<discard::WindowsFinalDiscard>>,
     #[cfg(target_os = "windows")]

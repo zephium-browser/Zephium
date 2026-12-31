@@ -301,3 +301,26 @@ test('a worker with tabGroups permission can label its created tab without a nat
   await chrome.tabGroups.update(group, {title: 'Alma'});
   assert.equal((await chrome.tabGroups.get((await chrome.tabs.get(tab.id)).groupId)).title, 'Alma');
 });
+
+test('a prewarmed controller retains its native tab id across Shell adoption', async () => {
+  const {chrome} = fixture(async () => ({windowId: 9, owner: 34, adoptedSpare: true}));
+  const spare = {id: 42, windowId: 9, url: 'about:blank'};
+  rescueQuery.value = async () => [{...spare, id: 1, windowId: 7}, spare];
+  const tab = await chrome.tabs.create({active: false, url: 'https://example.com/'});
+  assert.equal(tab.id, 42);
+});
+
+test('pre-existing ids require confirmed adoption and a stable unique window', async () => {
+  for (const [adoptedSpare, priorWindow, count] of [[false, 9, 1], [true, 8, 1], [true, 9, 2]]) {
+    const ops = [];
+    const {chrome, context} = fixture(async msg => {
+      ops.push(msg.op);
+      return {windowId: 9, owner: 34, adoptedSpare};
+    });
+    context.setTimeout = fn => queueMicrotask(fn);
+    rescueQuery.value = async () => Array.from({length: count}, (_, id) =>
+      ({id, windowId: ops.length ? 9 : priorWindow, url: 'about:blank'}));
+    await assert.rejects(chrome.tabs.create({active: false}), /missing from native/);
+    assert.deepEqual(ops, ['create', 'close']);
+  }
+});
