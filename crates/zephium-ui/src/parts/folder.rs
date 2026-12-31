@@ -18,7 +18,7 @@ use gpui::{
 
 use super::place::apart;
 use super::{Handler, Held, Pointer, Touch, Typed as _};
-use crate::material::{edge_layer, focus_ring, mix, Lit as _, Reach, Relief};
+use crate::material::{edge_layer, focus_ring, mix, Reach, Relief};
 use crate::movement::Spring;
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Depth, Look};
@@ -395,18 +395,10 @@ impl RenderOnce for Folder {
                 el.child(
                     div()
                         .absolute()
-                        .bottom(space::s8())
-                        .right(space::s8())
-                        .child(
-                            apart(div())
-                                .flex()
-                                .gap(space::s2())
-                                .p(space::s2())
-                                .bg(look.tone.overlay)
-                                .shadow(look.shadow(Depth::Control))
-                                .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
-                                .children(self.actions),
-                        ),
+                        // Beside how many there are, clear of the name.
+                        .bottom(space::s4())
+                        .right(space::s4())
+                        .child(apart(div()).flex().children(self.actions)),
                 )
             });
         touch.wire(el, self.press)
