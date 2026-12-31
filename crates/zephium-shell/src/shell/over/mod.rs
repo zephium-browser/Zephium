@@ -310,6 +310,9 @@ impl Shell {
             return Task::ready(None);
         }
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.to_owned(),
             typed: true,
             selected: vec![],

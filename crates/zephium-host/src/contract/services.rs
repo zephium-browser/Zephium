@@ -12,6 +12,7 @@ pub(super) struct Services {
     settings: SendAsk<SettingChange>,
     zoom: Weak<crate::page_tools::Zoom>,
     sites: SendAsk<SiteAsk>,
+    looks: SendAsk<crate::looks::LookAsk>,
     extensions: SendAsk<ExtensionAsk>,
     downloads: Weak<downloads::Library>,
     history: HistoryLine,
@@ -28,6 +29,7 @@ impl Services {
             settings: Box::new(profile.settings.weak_ask()),
             zoom: Arc::downgrade(&profile.zoom),
             sites: Box::new(profile.controls.weak_ask()),
+            looks: Box::new(profile.looks.weak_ask()),
             extensions: Box::new(profile.extensions.weak_ask()),
             downloads: Arc::downgrade(&profile.downloads),
             history: profile.history.line(),
@@ -45,6 +47,7 @@ impl Services {
             Ask::Set(_)
                 | Ask::ResetSiteZoom(_)
                 | Ask::Site(_)
+                | Ask::Look(_)
                 | Ask::Extension(_)
                 | Ask::Download(_)
                 | Ask::CheckUpdates
@@ -65,6 +68,7 @@ impl Services {
                 })
             }
             Ask::Site(change) => (self.sites)(change.clone()),
+            Ask::Look(change) => (self.looks)(change.clone()),
             Ask::Extension(change) => (self.extensions)(change.clone()),
             Ask::Download(change) => self
                 .downloads

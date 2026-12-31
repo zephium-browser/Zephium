@@ -124,6 +124,9 @@ fn both_sides_have_each_ability_or_a_reason() {
         stronger: false,
     };
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Buy it".into(),
         selected: vec![],
         beside: false,

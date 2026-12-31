@@ -109,6 +109,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Set(_)
         | Ask::ResetSiteZoom(_)
         | Ask::Site(_)
+        | Ask::Look(_)
         | Ask::Extension(_)
         | Ask::Download(_)
         | Ask::CheckUpdates => true,

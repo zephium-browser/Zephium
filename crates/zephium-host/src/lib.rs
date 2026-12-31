@@ -11,6 +11,7 @@ pub mod keymap;
 #[cfg(all(debug_assertions, feature = "life-check"))]
 pub mod life;
 pub mod login_item;
+pub mod looks;
 pub mod network;
 #[cfg(windows)]
 mod private_windows;

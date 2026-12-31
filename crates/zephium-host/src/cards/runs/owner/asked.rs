@@ -700,6 +700,9 @@ impl Person {
         };
         let service = self.profile.product().runs(self.host.clone());
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.into(),
             typed: false,
             selected: vec![],

@@ -32,17 +32,6 @@ fn cost(effect: Effect, passages: &[PagePassage]) -> Option<String> {
     (effect == Effect::Pay).then(|| w::total(lines()))?
 }
 
-// Values must come verbatim from the person, never from a model or page.
-fn fill_value(question: &str, label: &str) -> Option<String> {
-    let (field, value) = question.trim().split_once(" with ")?;
-    let (_, field) = field.split_once(' ')?;
-    (question.to_ascii_lowercase().starts_with("fill ")
-        && field.eq_ignore_ascii_case(label.trim())
-        && safe(value)
-        && value.len() <= 512)
-        .then(|| value.to_owned())
-}
-
 pub(super) fn safe(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains('\0')
@@ -128,12 +117,19 @@ impl Runs {
 impl Host {
     /// Resolve a guest's value against the original field before asking.
     pub(super) fn bind_value(&self, action: &mut Action, value: Option<String>) -> Result<()> {
+        self.bind(action, value, false)
+    }
+
+    /// `theirs` says the run checked that the person wrote these words, so
+    /// they may go into a page of theirs; a guest's go only into one that is
+    /// nobody's.
+    fn bind(&self, action: &mut Action, value: Option<String>, theirs: bool) -> Result<()> {
         let mut offers = self.offers.lock().map_err(|_| Error::Unavailable)?;
         let offer = offers
             .iter_mut()
             .find(|o| o.token == action.token)
             .ok_or(Error::Stale)?;
-        if offer.step.verb != Verb::Fill {
+        if !matches!(offer.step.verb, Verb::Fill | Verb::Select) {
             return if value.is_none() {
                 Ok(())
             } else {
@@ -143,11 +139,16 @@ impl Host {
         let value = value
             .filter(|v| safe(v) && v.len() <= 1024)
             .ok_or(Error::Invalid)?;
-        if !offer.page.anonymous || offer.step.value.is_some() {
+        if !(theirs || offer.page.anonymous) || offer.step.value.is_some() {
             return Err(Error::Invalid);
         }
         offer.step.value = Some(value);
-        let (resolved, effect) = plan(true, offer.page.item, offer.page.epoch, &offer.step)?;
+        let (resolved, effect) = plan(
+            offer.page.anonymous,
+            offer.page.item,
+            offer.page.epoch,
+            &offer.step,
+        )?;
         offer.effect = effect;
         offer.preview = resolved.resolved.label;
         action.effect = effect;
@@ -411,11 +412,16 @@ impl Host {
                 direction: None,
                 value,
             };
-            let (preview, effect) = if verb == Verb::Fill && step.value.is_none() {
+            let (preview, effect) = if matches!(verb, Verb::Fill | Verb::Select) {
                 let Some(p) = read.passages.iter().find(|p| Some(p.id) == target) else {
                     return;
                 };
-                (format!("Fill “{}” with value", p.text), Effect::Local)
+                let words = if verb == Verb::Fill {
+                    "Fill “{}” with value"
+                } else {
+                    "Choose value in “{}”"
+                };
+                (words.replace("{}", &p.text), Effect::Local)
             } else {
                 let Ok((plan, effect)) = plan(page.anonymous, page.item, page.epoch, &step) else {
                     return;
@@ -458,18 +464,19 @@ impl Host {
                 }
             }
         }
-        if let Some(question) = question {
+        if question.is_some() {
             for p in &read.passages {
                 if !safe(&p.text) {
                     continue;
                 }
-                if let PageRole::Field(kind) = p.role {
-                    if !matches!(kind, page_reader::PageFieldKind::Password)
-                        && let Some(value) = fill_value(question, &p.text)
-                    {
-                        offer(Verb::Fill, Some(p.id), Some(value));
+                match p.role {
+                    PageRole::Field(page_reader::PageFieldKind::Password) => continue,
+                    PageRole::Field(_) => {
+                        offer(Verb::Fill, Some(p.id), None);
+                        continue;
                     }
-                    continue;
+                    PageRole::Select => offer(Verb::Select, Some(p.id), None),
+                    _ => {}
                 }
                 passages.push(w::Passage {
                     heading: matches!(p.role, PageRole::Heading(_)),
@@ -632,7 +639,14 @@ impl Host {
         if o.step.verb != Verb::Scroll {
             let after = self.runs.observe(page).await.map_err(|_| Error::Unknown)?;
             let fresh = page_reader::planned_read(page.item, after.read).ok_or(Error::Unknown)?;
-            let verified = if step.verb == Verb::Fill {
+            let verified = if step.verb == Verb::Select {
+                changed_after(&read, &fresh, &o.step)
+                    || after.passages.iter().any(|p| {
+                        Some(p.id) == step.target
+                            && p.value.as_deref().map(str::to_lowercase)
+                                == step.value.as_deref().map(str::to_lowercase)
+                    })
+            } else if step.verb == Verb::Fill {
                 after.passages.iter().any(|p| {
                     Some(p.id) == step.target
                         && p.value.is_some()
@@ -809,6 +823,24 @@ impl w::Host for Host {
     }
     fn allows_page(&self, url: &str) -> bool {
         self.runs.allowed_site(url)
+    }
+    async fn page_design(&self, key: Key, card: CardId) -> Result<String> {
+        self.design_of(key, card).await
+    }
+    async fn restyle(
+        &self,
+        key: Key,
+        card: CardId,
+        name: String,
+        css: String,
+    ) -> Result<w::hands::Receipt> {
+        self.restyle_front(key, card, name, css).await
+    }
+    async fn mark_quotes(&self, key: Key, card: CardId, quotes: Vec<String>) -> Result<Vec<u8>> {
+        self.mark_front(key, card, quotes).await
+    }
+    fn bind_theirs(&self, action: &mut Action, value: String) -> Result<()> {
+        self.bind(action, Some(value), true)
     }
     fn restrict(&self, effect: Effect, decision: p::authority::Decision) -> p::authority::Decision {
         use crate::settings::rules::Access;

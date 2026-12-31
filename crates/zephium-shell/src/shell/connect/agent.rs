@@ -240,6 +240,9 @@ impl Shell {
         let of_pages = of_pages.filter(|id| !aside && pages.contains(id));
         self.connected.agent.of_pages = of_pages.collect();
         let request = runs::Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.clone(),
             typed,
             selected,

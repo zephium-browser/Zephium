@@ -3,6 +3,7 @@ mod owner;
 pub(crate) use owner::Book;
 pub(super) use owner::{recover, AtWork};
 pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
+mod beside;
 mod browser;
 pub mod desk;
 mod guest;
@@ -44,7 +45,7 @@ use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
-    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Said,
+    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Picked, Request, Result, Said,
     Selection, Source,
 };
 pub use zephium_product::workspace::{

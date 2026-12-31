@@ -1230,7 +1230,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Tool::AskPerson { .. } => {
                 r.body = json!("They were asked. What they say comes next.");
             }
-            Tool::DoHere { .. } => r.did = Some(self.state.did.len()),
+            Tool::DoHere { .. } | Tool::Restyle { .. } => r.did = Some(self.state.did.len()),
             Tool::PutOnCanvas {} => {
                 r.body = json!("Your answer stands on their canvas, and the chat points to it.");
             }

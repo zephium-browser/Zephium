@@ -262,6 +262,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     parts.push(Text(boundary.evidence(entry.to_string())));
                 }
             }
+            // The page's own words and selector, so read as the page is.
+            if let Some(picked) = &self.state.request.picked {
+                let picked = json!({ "picked_piece": picked });
+                parts.push(Text(boundary.evidence(picked.to_string())));
+            }
             // Without its address a page of before can be spoken of and not opened.
             let seen = self.state.earlier.seen.iter();
             let seen = seen.filter(|(title, _)| !title.is_empty()).take(SEEN);

@@ -5,6 +5,7 @@ use super::*;
 use std::pin::Pin;
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+use crate::looks::LookAsk;
 use w::hands::{Do, Every, Receipt, Step};
 use zephium_core::product::{CardKind, Destination, Intent, Open, Origin, PlannerEdit, TaskChange};
 use zephium_core::tasks::{Repeat, RepeatFrom, RepeatUnit};
@@ -24,6 +25,8 @@ pub(super) enum Back {
     History,
     Set(String, String),
     Stop(Key),
+    /// A look put on a site.
+    Look(String, String),
 }
 
 impl Back {
@@ -185,6 +188,34 @@ impl Hands {
         Ok(receipts)
     }
 
+    /// Puts a written look on the site of `url`, to be tried. Its receipt
+    /// takes it back with the rest.
+    pub async fn wear(&self, key: Key, url: String, name: String, css: String) -> Receipt {
+        let id = ResourceId::generate().to_string();
+        let put = LookAsk::Put {
+            url: url.clone(),
+            id: id.clone(),
+            name: name.clone(),
+            css,
+        };
+        let done = match self.looks.ask(put) {
+            Ok(done) => done.await.unwrap_or(Err("The app is closing")),
+            Err(why) => Err(why),
+        };
+        let Some(site) = crate::looks::site(&url).filter(|_| done.is_ok()) else {
+            return Receipt::not(done.err().unwrap_or("Looks can be changed on web pages."));
+        };
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut receipt = Receipt::done(format!("{name}, on {site}"), vec![]);
+        (receipt.does, receipt.back) = (Some(Do::Set), true);
+        if let Ok(mut all) = self.done.lock() {
+            all.push((key, vec![Back::Look(site, id)], 1));
+            let over = all.len().saturating_sub(KEPT);
+            all.drain(..over);
+        }
+        receipt
+    }
+
     /// Whether something it did can still be taken back.
     pub fn holds(&self, run: ResourceId) -> bool {
         let done = self.done.lock();
@@ -273,6 +304,15 @@ impl Hands {
             }
             Back::Bookmark(ask) => self.bookmark(ask).await?,
             Back::History => self.past(crate::history::HistoryAsk::Restore).await?,
+            Back::Look(site, id) => {
+                let remove = LookAsk::Remove { site, id };
+                let done = self.looks.ask(remove)?.await;
+                // Gone already, with the page's site, is as good.
+                match done.map_err(|_| sorry(Error::Unavailable))? {
+                    Err(why) if why != crate::looks::GONE => return Err(why.into()),
+                    _ => {}
+                }
+            }
             Back::Set(id, value) => {
                 let (reply, set) = oneshot::channel();
                 let order = Order::Set(id, value, reply);
@@ -398,6 +438,9 @@ impl Hands {
                 let book = self.runs.upgrade().ok_or("The app is closing")?;
                 let base = self.product.snapshot(key.scope()).await.map_err(refused)?;
                 let start = RunAsk::Start(Request {
+                    spoken: false,
+                    does: false,
+                    picked: None,
                     words: step.text.clone(),
                     typed: true,
                     selected: vec![],

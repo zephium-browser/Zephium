@@ -38,6 +38,27 @@ fn named_icons(page: &str, candidates: &[IconCandidate]) -> Vec<String> {
     named
 }
 impl MainThread {
+    /// What was only tried on a site goes once no page is there.
+    pub(super) fn left_site(&self, from: &str, to: &str) {
+        let (line, feed) = &self.looks;
+        if from == to || feed.borrow().value.sites.is_empty() {
+            return;
+        }
+        let Some(site) = crate::looks::site(from) else {
+            return;
+        };
+        let tried = feed
+            .borrow()
+            .value
+            .sites
+            .get(&site)
+            .is_some_and(|looks| looks.looks.iter().any(|look| !look.kept));
+        let there = |url: &str| crate::looks::site(url).as_ref() == Some(&site);
+        if tried && !there(to) && !self.pages.values().any(|page| there(&page.url)) {
+            let _ = line.ask(crate::looks::LookAsk::Left { site });
+        }
+    }
+
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
         use EngineEvent::*;
@@ -124,7 +145,8 @@ impl MainThread {
                         if p.url != url {
                             p.pending = None;
                         }
-                        p.url = url.clone();
+                        let left = std::mem::replace(&mut p.url, url.clone());
+                        self.left_site(&left, &url);
                     }
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.state.url != url

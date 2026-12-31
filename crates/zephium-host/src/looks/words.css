@@ -1,0 +1,6 @@
+body>header,body>footer,nav,aside,[role="banner"],[role="navigation"],[role="complementary"],[role="contentinfo"],#sidebar,#comments,body :is([class~="sidebar"],[class~="side-bar"],[class~="related"],[class~="newsletter"],[class~="promo"],[class~="share"],[class~="comments"]):not(main):not(article){display:none!important}
+article header,article footer,main header{display:revert!important}
+:is(main,[role="main"],article):not(body){float:none!important;width:auto!important;max-width:40em!important;margin-left:auto!important;margin-right:auto!important}
+:is(main,[role="main"]) article{max-width:100%!important}
+:is(main,[role="main"],article) :is(p,li){line-height:1.65!important}
+:is(main,[role="main"],article) :is(img,video,table,pre){max-width:100%!important}

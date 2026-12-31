@@ -128,6 +128,16 @@ pub struct Selection {
     pub quote: Option<String>,
 }
 
+/// A piece of a page, as the page itself gave it. Both are page data: neither
+/// is ever read as something the person said.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picked {
+    pub selector: String,
+    /// Its visible words.
+    pub words: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -136,6 +146,15 @@ pub struct Request {
     /// spoken, offered by an answer, scheduled or sent by a program was not.
     #[serde(default)]
     pub typed: bool,
+    /// The person said these words aloud themselves, for this request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken: bool,
+    /// The person said in the interface that this is to be done on the page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub does: bool,
+    /// The piece of the page in front that they pointed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<Picked>,
     pub selected: Vec<Selection>,
     /// The first card is the live page. Read it and the cards named with it before answering.
     #[serde(default)]
@@ -323,6 +342,36 @@ pub trait Host: Send + Sync {
     /// whenever they name it.
     fn enters(&self, _site: &str) -> bool {
         false
+    }
+    /// How the page in front of them is laid out: its pieces by selector,
+    /// with their colours and sizes.
+    fn page_design(&self, _key: Key, _card: CardId) -> impl Future<Output = Result<String>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Puts a look on the site in front. A look that is refused comes back as
+    /// a receipt that says why in words.
+    fn restyle(
+        &self,
+        _key: Key,
+        _card: CardId,
+        _name: String,
+        _css: String,
+    ) -> impl Future<Output = Result<hands::Receipt>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Marks quotes of the page in front; answers those found, from 1.
+    fn mark_quotes(
+        &self,
+        _key: Key,
+        _card: CardId,
+        _quotes: Vec<String>,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// Puts their own words into an action that types or chooses. The effect
+    /// and what they are asked may change with it.
+    fn bind_theirs(&self, _action: &mut Action, _value: String) -> Result<()> {
+        Err(Error::Invalid)
     }
     /// Profile rules can only strengthen the product's decision.
     fn restrict(
@@ -687,6 +736,9 @@ impl LeadModel {
             words.clone(),
         )])];
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words,
             selected: vec![],
             beside: false,

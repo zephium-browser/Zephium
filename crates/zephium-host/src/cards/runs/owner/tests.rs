@@ -82,6 +82,9 @@ async fn a_talk_hears_stop_and_no_other_workspace_reaches_it() {
     let _session = profile.begin_session().await.unwrap();
     let (mut link, _writer) = Window::connect(&profile).await.unwrap();
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "How sharp is it?".into(),
         typed: true,
         selected: vec![],
@@ -145,6 +148,9 @@ async fn streaming_across_workspaces_and_recovery() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "Compare my notes".into(),
                 typed: false,
                 selected: vec![],

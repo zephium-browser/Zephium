@@ -55,6 +55,9 @@ impl Worker<'_> {
             150,
         );
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: title.clone(),
             selected: vec![],
             beside: false,

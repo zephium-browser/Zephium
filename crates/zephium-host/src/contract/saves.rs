@@ -230,6 +230,7 @@ impl Queue {
             levels: feeds.levels.borrow().clone(),
             lists: feeds.lists.borrow().clone(),
             sites: feeds.sites.borrow().clone(),
+            looks: feeds.looks.borrow().clone(),
             extensions: feeds.extensions.borrow().clone(),
             downloads: feeds.downloads.borrow().clone(),
             credentials: feeds.credentials.borrow().clone(),

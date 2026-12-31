@@ -288,6 +288,9 @@ async fn run(
         }),
     );
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Best kettle under $60".into(),
         typed: false,
         selected: vec![],
@@ -442,6 +445,9 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "Which one is quieter?".into(),
                 typed: false,
                 selected: vec![Selection {
@@ -1372,6 +1378,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
         talks.contains(&run)
     };
     let request = |words: &str| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1399,6 +1408,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
 
 fn talk(words: &str) -> Request {
     Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1905,6 +1917,9 @@ async fn what_was_too_long_is_tried_once_more_shorter() {
 #[test]
 fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
     let asked = |words: String| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words,
         selected: vec![],
         beside: false,
@@ -2197,6 +2212,9 @@ async fn go_on(service: &RunService<Web>, run: &Run<Web>, words: &str) -> Run<We
     let answer = run.state.card.unwrap().0;
     let changed = card(&service.product, scope, answer).await.unwrap().changed;
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![Selection {
