@@ -103,7 +103,7 @@ impl Known {
             .iter()
             .map(|(name, near, kind)| {
                 let (name, near) = (words::fold(name), words::fold(near));
-                kept::key(&("thing", name, kind, near, language))
+                kept::key(&("thing/2", name, kind, near, language))
             })
             .collect();
         let mut things = vec![None; asks.len()];

@@ -223,7 +223,9 @@ fn chosen(kind: Kind) -> &'static [(&'static str, How)] {
             ("By", Names("50", 2)),
             ("Year", Year("577")),
             ("Pages", Amount("1104")),
+            ("Series", Names("179", 1)),
             ("Genre", Names("136", 2)),
+            ("Language", Names("407", 2)),
         ],
         Kind::Music => &[
             ("By", Names("175", 2)),

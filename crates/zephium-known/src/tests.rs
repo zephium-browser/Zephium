@@ -167,6 +167,57 @@ async fn a_film_is_found_past_the_page_that_lists_its_namesakes() {
 }
 
 #[tokio::test]
+async fn a_book_is_told_by_the_encyclopedia_and_the_facts_alone() {
+    const PAGE: &str = r#"{"query":{"pages":[{"title":"The Last Wish","description":"1993 book by Andrzej Sapkowski",
+        "extract":"A collection of stories.","fullurl":"https://en.wikipedia.org/wiki/The_Last_Wish",
+        "pageprops":{"wikibase_item":"Q1"}}]}}"#;
+    const FACTS: &str = r#"{"results":{"bindings":[
+        {"item":{"value":"http://www.wikidata.org/entity/Q1"},"p":{"value":"http://www.wikidata.org/prop/direct/P50"},"v":{"value":"x"},"vLabel":{"value":"Andrzej Sapkowski"}},
+        {"item":{"value":"http://www.wikidata.org/entity/Q1"},"p":{"value":"http://www.wikidata.org/prop/direct/P577"},"v":{"value":"1993-01-01T00:00:00Z"},"prec":{"value":"9"}},
+        {"item":{"value":"http://www.wikidata.org/entity/Q1"},"p":{"value":"http://www.wikidata.org/prop/direct/P1104"},"v":{"value":"+288"},"unitLabel":{"value":"1"}},
+        {"item":{"value":"http://www.wikidata.org/entity/Q1"},"p":{"value":"http://www.wikidata.org/prop/direct/P179"},"v":{"value":"x"},"vLabel":{"value":"The Witcher"}}]}}"#;
+    let known = known(vec![
+        (&["titles=The Last Wish"], PAGE),
+        (&["wikidata"], FACTS),
+    ]);
+    let thing = known
+        .thing("The Last Wish", Kind::Book, "Andrzej Sapkowski", "en")
+        .await
+        .unwrap();
+    assert_eq!(
+        facts(&thing),
+        [
+            ("By", "Andrzej Sapkowski"),
+            ("Year", "1993"),
+            ("Pages", "288"),
+            ("Series", "The Witcher")
+        ]
+    );
+    assert!(thing.pictures.is_empty());
+    assert_eq!(asked(&known).len(), 2);
+}
+
+#[tokio::test]
+async fn a_series_has_the_guides_facts_and_no_poster() {
+    const PAGE: &str = r#"{"query":{"pages":[{"title":"Severance","description":"American television series (2022–present)",
+        "extract":"A series of 2022.","pageprops":{}}]}}"#;
+    const SHOW: &str = r#"{"url":"https://www.tvmaze.com/shows/44933/severance","name":"Severance",
+        "premiered":"2022-02-18","averageRuntime":49,"webChannel":{"name":"Apple TV"},
+        "image":{"medium":"https://static.tvmaze.com/uploads/a.jpg"},"summary":"<p>Mark leads a team.</p>"}"#;
+    let known = known(vec![
+        (&["titles=Severance"], PAGE),
+        (&["api.tvmaze.com", "q=Severance"], SHOW),
+    ]);
+    let thing = known
+        .thing("Severance", Kind::Film, "", "en")
+        .await
+        .unwrap();
+    assert!(thing.pictures.is_empty());
+    assert!(facts(&thing).contains(&("On", "Apple TV")));
+    assert_eq!(sources(&thing), ["Wikipedia", "TVmaze"]);
+}
+
+#[tokio::test]
 async fn another_makers_machine_is_not_the_one_asked_for() {
     let known = known(vec![
         (&["titles=De'Longhi Dedica"], recorded!("dedica-title.json")),

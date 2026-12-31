@@ -1,6 +1,6 @@
 //! What is asked where the encyclopedia has nothing: the registries of three
-//! kinds of packages, a library of books and a guide to series. Each is taken
-//! only for the very name that was asked.
+//! kinds of packages and a guide to series. Each is taken only for the very
+//! name that was asked. The guide gives facts and words, no pictures.
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use zephium_core::thing::{Credit, Kind, Thing};
 use crate::{
     net::{self, Failed, Net},
     wiki::clip,
-    words::{self, Match},
+    words,
 };
 
 const SHORT: usize = 160;
@@ -25,7 +25,6 @@ pub(crate) async fn find(
 ) -> Result<Option<Thing>, Failed> {
     match kind {
         Kind::Program => package(net, name, near).await,
-        Kind::Book => book(net, name, near).await,
         Kind::Film => series(net, name, None).await,
         _ => Ok(None),
     }
@@ -220,103 +219,6 @@ async fn pypi(net: &Net, name: &str) -> Result<Option<Thing>, Failed> {
     Ok(Some(thing))
 }
 
-#[derive(Deserialize)]
-struct Books {
-    docs: Vec<Book>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Book {
-    key: String,
-    title: String,
-    author_name: Vec<String>,
-    first_publish_year: Option<i32>,
-    cover_i: Option<i64>,
-    number_of_pages_median: Option<u32>,
-    edition_count: u32,
-}
-
-async fn book(net: &Net, name: &str, near: &str) -> Result<Option<Thing>, Failed> {
-    let asked = if near.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name} {near}")
-    };
-    let url = net::url(
-        "https://openlibrary.org/search.json",
-        &[
-            ("q", asked.as_str()),
-            ("limit", "5"),
-            (
-                "fields",
-                "key,title,author_name,first_publish_year,cover_i,number_of_pages_median,edition_count",
-            ),
-        ],
-    )?;
-    let Some(books) = net.json::<Books>(&url).await? else {
-        return Ok(None);
-    };
-    let near = words::fold(near);
-    let by = |book: &Book| {
-        book.author_name.iter().any(|author| {
-            words::fold(author)
-                .split_whitespace()
-                .any(|part| part.len() > 2 && near.contains(part))
-        })
-    };
-    let mut same: Vec<Book> = books
-        .docs
-        .into_iter()
-        .filter(|book| words::fold(&book.title) == words::fold(name))
-        .collect();
-    if same.iter().any(by) {
-        same.retain(by);
-    }
-    same.sort_by_key(|book| std::cmp::Reverse(book.edition_count));
-    // Two writers' books of one title: only one far better known is meant.
-    if let [first, rest @ ..] = same.as_slice() {
-        let rival = rest.iter().find(|b| b.author_name != first.author_name);
-        if !by(first) && rival.is_some_and(|b| first.edition_count < b.edition_count * 3) {
-            return Ok(None);
-        }
-    }
-    let Some(book) = same.into_iter().next() else {
-        return Ok(None);
-    };
-    if words::certain(name, &book.title, None, false) != Match::Same
-        || !book.key.starts_with("/works/")
-    {
-        return Ok(None);
-    }
-    let author = book.author_name.first().map(|a| clip(a, 80));
-    let facts = [
-        ("By", author.clone()),
-        ("Year", book.first_publish_year.map(|y| y.to_string())),
-        ("Pages", book.number_of_pages_median.map(|p| p.to_string())),
-    ];
-    Ok(Some(Thing {
-        kind: Kind::Book,
-        name: clip(&book.title, SHORT),
-        what: author.map(|a| format!("book by {a}")).unwrap_or_default(),
-        pictures: book
-            .cover_i
-            .filter(|id| *id > 0)
-            .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"))
-            .into_iter()
-            .collect(),
-        facts: facts
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.to_owned(), value?)))
-            .collect(),
-        from: vec![Credit::new(
-            "Open Library",
-            format!("https://openlibrary.org{}", book.key),
-        )],
-        ..Thing::default()
-    }))
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Show {
@@ -329,7 +231,6 @@ struct Show {
     rating: HashMap<String, Option<f32>>,
     network: Option<Channel>,
     web_channel: Option<Channel>,
-    image: Option<HashMap<String, String>>,
     summary: Option<String>,
 }
 
@@ -373,17 +274,12 @@ pub(crate) async fn series(
             Some(clip(&show.genres.join(", "), 80)).filter(|g| !g.is_empty()),
         ),
     ];
-    let picture = show
-        .image
-        .and_then(|mut image| image.remove("medium"))
-        .filter(|url| url.starts_with("https://static.tvmaze.com/"));
     let summary = plain(&show.summary.unwrap_or_default());
     Ok(Some(Thing {
         kind: Kind::Film,
         name: clip(&show.name, SHORT),
         what: "television series".to_owned(),
         words: clip(&summary, MAX_WORDS),
-        pictures: picture.into_iter().collect(),
         home: link(&show.official_site),
         rating: show
             .rating

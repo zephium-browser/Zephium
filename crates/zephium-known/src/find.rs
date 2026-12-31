@@ -169,11 +169,11 @@ async fn settle(
     }
 }
 
-/// What the encyclopedia has nothing on may be a package, a book or a series.
+/// What the encyclopedia has nothing on may be a package or a series.
 async fn elsewhere(net: &Net, wanted: &[Wanted], states: &mut [State], deadline: Instant) {
     let open: Vec<usize> = (0..wanted.len())
         .filter(|&i| !states[i].settled && !states[i].skipped)
-        .filter(|&i| matches!(wanted[i].kind, Kind::Program | Kind::Book | Kind::Film))
+        .filter(|&i| matches!(wanted[i].kind, Kind::Program | Kind::Film))
         .collect();
     for &i in open.iter().skip(SEARCHES) {
         states[i].skipped = true;
@@ -192,7 +192,7 @@ async fn elsewhere(net: &Net, wanted: &[Wanted], states: &mut [State], deadline:
     }
 }
 
-/// A series the encyclopedia told of has a poster and a rating elsewhere.
+/// A series the encyclopedia told of has a rating and more facts elsewhere.
 async fn series(net: &Net, wanted: &[Wanted], states: &mut [State], deadline: Instant) {
     let shows: Vec<usize> = (0..wanted.len())
         .filter(|&i| wanted[i].kind == Kind::Film)

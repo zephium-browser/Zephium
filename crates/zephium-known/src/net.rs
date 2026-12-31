@@ -24,7 +24,7 @@ const USER_AGENT: &str = "Zephium/2.0 (https://zephium.app)";
 const MAX_ANSWER: u64 = 1024 * 1024;
 const PER_HOST: usize = 2;
 const WIKI_GAP: Duration = Duration::from_millis(100);
-/// What the package registry and the book catalogue allow.
+/// What the package registry allows.
 const SLOW_GAP: Duration = Duration::from_secs(1);
 const MAX_CLOSED: Duration = Duration::from_secs(24 * 60 * 60);
 /// Where a source says wait and not how long.
@@ -170,7 +170,7 @@ impl Live {
             .or_insert_with(|| {
                 let gap = match name {
                     "wikipedia.org" => WIKI_GAP,
-                    "crates.io" | "openlibrary.org" => SLOW_GAP,
+                    "crates.io" => SLOW_GAP,
                     _ => Duration::ZERO,
                 };
                 Arc::new(Host {
