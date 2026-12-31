@@ -641,6 +641,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let kind = match e.of {
+            zephium_search::form::Grow::Pages => zephium_search::Kind::Web,
             zephium_search::form::Grow::Videos => zephium_search::Kind::Video,
             zephium_search::form::Grow::News => zephium_search::Kind::News,
             _ => zephium_search::Kind::Image,

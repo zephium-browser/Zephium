@@ -97,6 +97,9 @@ pub fn result_destination(raw: &str) -> Option<Url> {
     .then_some(url)
 }
 
+/// So many pages are on one page of an engine.
+const NEXT: u16 = 10;
+
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
 pub const MAP_READ_BUDGET: Duration = Duration::from_millis(3650);
@@ -111,7 +114,13 @@ impl Request {
             [Kind::Image] => Kind::Image,
             [Kind::Video] => Kind::Video,
             [Kind::News] if engine == SearchEngine::Google => Kind::News,
-            _ => return address(&url).then_some(url),
+            _ => {
+                if self.after > 0 && engine == SearchEngine::Google {
+                    let after = self.after.to_string();
+                    url.query_pairs_mut().append_pair("start", &after);
+                }
+                return address(&url).then_some(url);
+            }
         };
         match engine {
             SearchEngine::Google if kind == Kind::News => {
@@ -265,8 +274,10 @@ impl HiddenPage<'_> {
 
     /// All pictures or videos of what `original` was about.
     pub async fn spread(&self, original: &Subject, kind: Kind) -> Result<(crate::Spread, Subject)> {
-        if kind == Kind::News {
-            return self.stories(original).await;
+        match kind {
+            Kind::News => return self.stories(original).await,
+            Kind::Web => return self.rest(original).await,
+            _ => {}
         }
         let mut original = original.clone();
         let asked = original.request.clone();
@@ -302,6 +313,32 @@ impl HiddenPage<'_> {
             && original.request.parts.is_empty()
             && !original.hits().is_empty()
             && !original.folded()
+    }
+
+    /// The pages that come after those of `original`, together with them.
+    async fn rest(&self, original: &Subject) -> Result<(crate::Spread, Subject)> {
+        if self.engine != SearchEngine::Google || !self.goes_on(original) {
+            return Err(Error::Refused);
+        }
+        let mut next = original.request.clone();
+        next.after = NEXT;
+        let more = self.load(&next, true).await?;
+        let mut found = original.clone();
+        let had = found.hits().len();
+        collect(&mut found, more.layer, None)?;
+        if found.hits().len() == had {
+            return Err(Error::Unavailable);
+        }
+        let tiles = more.tiles.into_iter().map(std::sync::Arc::new);
+        found.tiles.extend(tiles);
+        let pages = crate::Sheet::new(&found).pages;
+        let pages = pages.iter().filter(|page| !page.is_story);
+        let all = crate::Spread {
+            kind: Kind::Web,
+            pieces: pages.map(crate::Piece::of_page).collect(),
+            subject: std::sync::Arc::new(found.clone()),
+        };
+        Ok((all, found))
     }
 
     /// All that happened of late with what `original` was about.
