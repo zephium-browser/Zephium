@@ -37,7 +37,7 @@ impl AnswerLayer {
             Some(Now::Failed { .. }) => {
                 let says = match self.of_blocks.is_some() {
                     true => "Not all of it came",
-                    false => "No answer came of it",
+                    false => crate::shell::work::FAILED,
                 };
                 (RunState::Failed, says.into())
             }

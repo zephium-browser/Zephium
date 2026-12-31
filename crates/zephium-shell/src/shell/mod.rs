@@ -533,7 +533,10 @@ pub struct Shell {
     heard: heard::Heard,
     typing: typing::Typing,
     flow_layer: Entity<flow::FlowLayer>,
+    /// The answer at hand. The others stand in their rows.
     answer_layer: Entity<answer::AnswerLayer>,
+    answer_told: Vec<Subscription>,
+    asked: connect::agent::stands::Stands,
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
@@ -658,34 +661,7 @@ impl Shell {
                 this.flow_intent(e.clone(), cx);
             },
         ));
-        let answer_layer = {
-            let canvas = canvas.clone();
-            cx.new(|cx| answer::AnswerLayer::new(canvas, cx))
-        };
-        // Its last height is known once nothing in it moves any more.
-        subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
-            this.answer_grew(cx);
-            this.rest_again(false, cx)
-        }));
-        subs.push(cx.subscribe(
-            &answer_layer,
-            |this: &mut Self, _, e: &answer::AnswerIntent, cx| {
-                if let answer::AnswerIntent::OpenSource(card) = e
-                    && let Some(rect) = this.card(*card).map(|c| c.bounds.rect())
-                {
-                    let to = camera::reveal(this.canvas.read(cx).camera(), rect, this.area());
-                    this.canvas.update(cx, |c, cx| c.glide(to, cx));
-                }
-                match e {
-                    answer::AnswerIntent::Look(rect) => {
-                        this.canvas.update(cx, |canvas, _| canvas.touch());
-                        this.look_at(*rect, cx)
-                    }
-                    answer::AnswerIntent::Run(i) => cx.emit(i.clone()),
-                    _ => cx.emit(e.clone()),
-                }
-            },
-        ));
+        let (answer_layer, answer_told) = Self::answers_on(&canvas, cx);
         let dialogue = conversation::dialogue::Dialogue::new(answer_layer.clone(), board.clone());
         let dialogue = cx.new(|_| dialogue);
         subs.push(cx.subscribe_in(
@@ -706,11 +682,6 @@ impl Shell {
             |this: &mut Self, _, e: &sessions::SessionIntent, window, cx| {
                 this.session_intent(e, window, cx)
             },
-        ));
-        subs.push(cx.subscribe_in(
-            &answer_layer,
-            window,
-            |this: &mut Self, _, _: &answer::Seats, window, cx| this.stand_again(window, cx),
         ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
@@ -852,6 +823,8 @@ impl Shell {
             typing,
             flow_layer,
             answer_layer,
+            answer_told,
+            asked: Default::default(),
             session_layer,
             working: Default::default(),
             day_layer,
@@ -920,7 +893,7 @@ impl Shell {
             stander.layer.update(cx, |_, cx| cx.notify());
         }
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
-        self.answer_layer.update(cx, |_, cx| cx.notify());
+        self.draw_answers_anew(cx);
         self.session_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }

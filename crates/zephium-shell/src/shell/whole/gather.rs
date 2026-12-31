@@ -79,7 +79,7 @@ impl Shell {
     }
 
     /// What a subject is called: the name it was given, what was looked for,
-    /// what was asked, or what it began with.
+    /// or what it began with.
     pub(in crate::shell) fn row_called(&self, row: &Row, cx: &gpui::App) -> Option<SharedString> {
         let cards = self.cards_in(row);
         let group = cards.first().map(|card| card.group);
@@ -94,15 +94,15 @@ impl Shell {
             let search = cards.find(|card| matches!(card.kind, CardKind::Search(_)))?;
             Some(self.search_name(search, cx))
         };
-        let runs = || {
-            let runs = cards.iter().filter_map(|card| match card.kind {
+        let first = || {
+            let first = cards.first()?;
+            let job = match first.kind {
                 CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
                 _ => None,
-            });
-            runs.last().map(|job| job.title)
+            };
+            Some(job.map_or_else(|| self.card_row(first).name, |job| job.title))
         };
-        let first = || cards.first().map(|card| self.card_row(card).name);
-        named.or_else(asked).or_else(runs).or_else(first)
+        named.or_else(asked).or_else(first)
     }
 
     fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
@@ -210,13 +210,12 @@ impl Shell {
                 sites.collect::<Vec<_>>().join(", ")
             }
         };
-        let line = run
-            .filter(|job| !job.line.is_empty())
-            .map(|job| match job.at {
-                work::At::Asks => "Asks you".into(),
-                work::At::Working => "At work".into(),
-                _ => job.line,
-            });
+        let line = run.and_then(|job| match job.at {
+            work::At::Asks => Some("Asks you".into()),
+            work::At::Working => Some("At work".into()),
+            work::At::Failed => Some(work::FAILED.into()),
+            _ => Some(job.line).filter(|line| !line.is_empty()),
+        });
         Some(Subject {
             id: row.id,
             from,

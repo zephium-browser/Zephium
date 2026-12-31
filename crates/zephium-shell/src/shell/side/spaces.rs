@@ -87,9 +87,10 @@ impl Shell {
         let told = here.filter_map(|t| {
             Some(match t.state {
                 TaskState::Waiting => (Matters::Waits, said(t)),
-                TaskState::Failed if t.run => {
-                    (Matters::Failed, format!("{}: failed", t.title).into())
-                }
+                TaskState::Failed if t.run => (
+                    Matters::Failed,
+                    format!("Couldn’t finish: {}", t.title).into(),
+                ),
                 TaskState::Running if t.run => (Matters::Works, said(t)),
                 _ if !t.run
                     && t.due == Some(today)

@@ -421,7 +421,7 @@ impl Shell {
         }
         let name = self.word(P::CharacterName, "");
         if crate::shell::creature::choose(&self.word(P::Character, ""), name) {
-            self.answer_layer.update(cx, |_, cx| cx.notify());
+            self.draw_answers_anew(cx);
         }
         self.wear_theme(cx);
         self.follow_keys(cx);

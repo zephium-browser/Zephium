@@ -4,7 +4,8 @@ use super::*;
 impl Shell {
     pub(super) fn earlier_turns(
         &mut self,
-        key: runs::Key,
+        layer: &gpui::Entity<answer::AnswerLayer>,
+        (key, words): (runs::Key, &str),
         mut origin: p::Origin,
         cx: &mut Context<Self>,
     ) {
@@ -47,12 +48,12 @@ impl Shell {
             older.push((id, doc));
             origin = parent.origin;
         }
-        let kept = self.answer_layer.read(cx).history.len();
+        let kept = layer.read(cx).history.len();
         if older.len() <= kept {
             return;
         }
         // What was asked of each is what the one after it answers.
-        let asked = std::iter::once(self.connected.agent.words.clone())
+        let asked = std::iter::once(words.to_owned())
             .chain(older.iter().map(|(_, doc)| doc.request().to_owned()));
         let previous = older
             .iter()
@@ -67,7 +68,7 @@ impl Shell {
             .filter_map(|s| s.url.as_ref().map(ToString::to_string))
             .collect();
         self.ask_icons(icons);
-        self.answer_layer.update(cx, |l, cx| {
+        layer.update(cx, |l, cx| {
             for (doc, asked) in previous {
                 l.prepend_answer(doc, asked.into(), cx);
             }
