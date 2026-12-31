@@ -252,34 +252,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn over_blocks(&self, text: &str) -> String {
         // One that was told so and wrote a page all the same is cut to this.
         let long = self.shortened && text.len() > 700 && self.builds();
-        if !self.has_made() && !long {
-            return text.to_owned();
+        match self.has_made() || long {
+            true => over(text),
+            false => text.to_owned(),
         }
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        let taken = lines.clone().find(|l| l.starts_with("by:"));
-        let mut lines = lines
-            .by_ref()
-            .filter(|l| !l.starts_with("by:") && !l.starts_with(['|', '`', '>', '!', '-', '*']));
-        let Some(first) = lines.next() else {
-            return String::new();
-        };
-        let head = first.trim_start_matches('#').trim();
-        let (head, rest) = match first.starts_with('#') {
-            true => (head, ""),
-            // It forgot to say which one is the sentence.
-            false => sentence(head),
-        };
-        let mut out = format!("# {}", within(head, HEAD));
-        let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
-        if !under.is_empty() {
-            out.push_str("\n\n");
-            out.push_str(&within(under, WHY));
-        }
-        if let Some(taken) = taken {
-            out.push_str("\n\n");
-            out.push_str(taken);
-        }
-        out
     }
 
     /// What each block comes to, for the writer.
@@ -296,31 +272,70 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Figures over the blocks that neither stand in them nor on a page.
     pub(super) fn made_up(&self, text: &str) -> Vec<String> {
-        let shown = self.answer().board(false).says();
-        let words = self.state.words();
-        let plain = [plainly(&shown), plainly(&words)];
-        let said = |figure: &str| {
-            let alone = plainly(figure);
-            let there = |all: &String| {
-                all.split_whitespace()
-                    .any(|w| figures_of(w) == figures_of(&alone))
-            };
-            (!figures_of(&alone).is_empty() && plain.iter().any(there))
-                || contains_value(&shown, figure)
-                || contains_value(&words, figure)
-                || (self.state.sources.iter()).any(|s| contains_value(&s.text, figure))
-        };
-        let line = text.lines().filter(|l| !l.starts_with("by:"));
-        let parts = line.flat_map(|l| l.split_whitespace());
-        let figure = |w: &str| {
-            let w = w.trim_matches(|c: char| !c.is_alphanumeric() && !"€$£%°".contains(c));
-            // One or two of something is counted at a glance.
-            (w.chars().filter(char::is_ascii_digit).count() > 1).then(|| w.to_owned())
-        };
-        let mut out: Vec<_> = parts.filter_map(figure).filter(|f| !said(f)).collect();
-        out.dedup();
-        out
+        made_up(
+            self.answer(),
+            &self.state.sources,
+            &self.state.words(),
+            text,
+        )
     }
+}
+
+/// The sentence over the parts and what is said under it, out of all that
+/// was written for it.
+pub(super) fn over(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let taken = lines.clone().find(|l| l.starts_with("by:"));
+    let mut lines = lines
+        .by_ref()
+        .filter(|l| !l.starts_with("by:") && !l.starts_with(['|', '`', '>', '!', '-', '*']));
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let head = first.trim_start_matches('#').trim();
+    let (head, rest) = match first.starts_with('#') {
+        true => (head, ""),
+        // It forgot to say which one is the sentence.
+        false => sentence(head),
+    };
+    let mut out = format!("# {}", within(head, HEAD));
+    let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
+    if !under.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&within(under, WHY));
+    }
+    if let Some(taken) = taken {
+        out.push_str("\n\n");
+        out.push_str(taken);
+    }
+    out
+}
+
+/// Figures over the parts that neither stand in them nor on a page.
+pub(super) fn made_up(answer: &Answer, sources: &[Source], words: &str, text: &str) -> Vec<String> {
+    let shown = answer.board(false).says();
+    let plain = [plainly(&shown), plainly(words)];
+    let said = |figure: &str| {
+        let alone = plainly(figure);
+        let there = |all: &String| {
+            all.split_whitespace()
+                .any(|w| figures_of(w) == figures_of(&alone))
+        };
+        (!figures_of(&alone).is_empty() && plain.iter().any(there))
+            || contains_value(&shown, figure)
+            || contains_value(words, figure)
+            || (sources.iter()).any(|s| contains_value(&s.text, figure))
+    };
+    let line = text.lines().filter(|l| !l.starts_with("by:"));
+    let parts = line.flat_map(|l| l.split_whitespace());
+    let figure = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric() && !"€$£%°".contains(c));
+        // One or two of something is counted at a glance.
+        (w.chars().filter(char::is_ascii_digit).count() > 1).then(|| w.to_owned())
+    };
+    let mut out: Vec<_> = parts.filter_map(figure).filter(|f| !said(f)).collect();
+    out.dedup();
+    out
 }
 
 /// Without what only sets the thousands apart: "1,500 zł" and "1 500" are

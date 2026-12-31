@@ -6,6 +6,9 @@ const ROWS: usize = 50;
 
 impl WorkspaceControl {
     pub(super) async fn look(&self, at: Place, p: catalog::Look) -> Told<Reply> {
+        if matches!(p.at, At::Parts) {
+            return Ok(super::show::list());
+        }
         let scope = at.scope;
         let from = p.from.map_or(0, |n| n.saturating_sub(1)) as usize;
         let caller = at.caller.clone();
@@ -24,6 +27,7 @@ impl WorkspaceControl {
                     At::Knowledge => knowledge(w, scope)?,
                     At::Skills => skills(w, scope)?,
                     At::Workflows => workflows(w, scope, &flows)?,
+                    At::Parts => vec![],
                 };
                 let name = here(w, scope)?;
                 Ok(Reply {
@@ -41,6 +45,7 @@ impl WorkspaceControl {
                             count(rows.len(), "skill")
                         ),
                         At::Workflows => format!("{} you may run.", count(rows.len(), "workflow")),
+                        At::Parts => String::new(),
                     }],
                     items: rows,
                     ..Reply::default()

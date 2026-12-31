@@ -5,22 +5,6 @@ use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// How an answer may be written so that it is drawn as the person's own are.
-pub const FORMS: &str = r##"An answer (put with pages) is Markdown and is drawn on the canvas. Begin with "# " and the outcome in one sentence. Tables, lists, quotes and code are drawn as such, and so are these fenced blocks:
-```facts            lines "label: value [1]"
-```chart unit       lines "label: number [1]"; ```line unit for a course over time
-```days             "Friday 12 March: note [1]", under it stops "17:00 [name](address) @ place: why"
-```day 2026-12-22   lines "09:00-10:30 what"
-```costs €900       lines "what: 2 x €119 [1]"; the sum is worked out
-```diagram Title    lines "Yeast -> Gas: breathes out"
-```each             per thing "**Name** [1]", under it "for: " and "against: "
-```parts            "0:20-1:10 | name | [1]", under it "said: " and "seen: "
-```note Name        words they keep, whole
-```message          "To:", "Subject:", a blank line, the text
-"##;
-// FINISHED BLOCKS (weather, comparison, map, tickets and so on) are listed here,
-// and nowhere else, as they come to be: add their lines to FORMS above.
-
 macro_rules! commands {
     ($( $name:ident, $wire:literal, [$($reach:ident)+], $words:literal, $back:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -89,7 +73,8 @@ commands! {
     Read, "read", [Reads AsThem], "Read by id. Signed-in pages need site permission.", "Use find for passages, from for more.";
     Use, "use", [Changes Leaves], "List controls on your page or press a number. Supply value to fill.", "Commitments and uncertain presses need approval.";
     Look, "look", [Reads], "List cards or other things in this space.", "Use the ids in other commands.";
-    Put, "put", [Changes], "Leave a note, rewrite one with id, suggest knowledge with keep, or give pages for a Markdown answer that is drawn: tables, charts, days, diagrams.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages. The server instructions list the fenced forms.";
+    Show, "show", [Changes], "Put your work up on the canvas as parts that are drawn: a comparison, a chart, how something works, steps, costs, days, a map. Look at parts first: it lists them with their fields.", "The same id again changes a part. Returns what doesn't hold and what the sums come to.";
+    Put, "put", [Changes], "Leave a note in Markdown, rewrite one with id, or suggest knowledge with keep.", "Returns its id.";
     Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, place, move or remove yours.", "Returns what changed.";
     Plan, "plan", [Reads], "Read the accepted workspace plan.", "Only tasks offered to you can be taken.";
     Take, "take", [Changes], "Take an offered task by id.", "Use the returned run id to report progress.";
@@ -170,13 +155,31 @@ pub enum At {
     Knowledge,
     Skills,
     Workflows,
+    Parts,
 }
+fields!(Show {
+    /// Each as {"part":"compare","id":"boards", its fields}.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<Map<String, Value>>,
+    /// "# " and what it comes to in one sentence, then one or two why. Needed once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
+    /// Ids of pages you read. page 1 in a part is the first of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<String>,
+    /// Output or lines of a file your own figures stand in. Others show as a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<String>,
+    /// Ids of parts to take away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    away: Vec<String>,
+    /// Id or exact name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+});
 fields!(Put {
     /// The words of the note, first line as its title.
     text: String,
-    /// Ids of pages read, in citation order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pages: Option<Vec<String>>,
     /// The card it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside: Option<String>,
@@ -344,6 +347,7 @@ impl Action {
             Self::Search(p) => p.workspace.as_deref(),
             Self::Open(p) => p.workspace.as_deref(),
             Self::Look(p) => p.workspace.as_deref(),
+            Self::Show(p) => p.workspace.as_deref(),
             Self::Put(p) => p.workspace.as_deref(),
             Self::Arrange(p) => p.workspace.as_deref(),
             Self::Plan(p) => p.workspace.as_deref(),
@@ -427,24 +431,33 @@ impl Action {
                 Ok(())
             }
             Self::Look(_) => Ok(()),
+            Self::Show(p) => {
+                if p.parts.is_empty() && p.words.is_none() && p.away.is_empty() {
+                    return Err(Error::say(
+                        "Give parts. look at parts lists them with their fields.",
+                    ));
+                }
+                if p.parts.len() > 16 || p.pages.len() > 8 {
+                    return Err(Error::say("At most 16 parts and 8 pages at once."));
+                }
+                for part in &p.parts {
+                    let name = part.get("part").and_then(Value::as_str);
+                    text("part, the name of the part,", name.unwrap_or_default(), 64)?;
+                }
+                p.words.iter().try_for_each(|s| text("words", s, 2000))?;
+                p.own.iter().try_for_each(|s| text("own", s, 16_384))?;
+                ids(&p.pages)?;
+                ids(&p.away)
+            }
             Self::Put(p) => {
                 if let Some(id) = &p.id {
-                    if p.keep || p.beside.is_some() || p.pages.is_some() {
+                    if p.keep || p.beside.is_some() {
                         return Err(Error::say(
-                            "id rewrites a note: give no pages, beside or keep with it.",
+                            "id rewrites a note: give no beside or keep with it.",
                         ));
                     }
                     text("id", id, 64)?;
                     return text("The note", &p.text, 65_536);
-                }
-                if let Some(pages) = &p.pages {
-                    if p.keep || p.beside.is_some() || pages.is_empty() || pages.len() > 8 {
-                        return Err(Error::say(
-                            "Give one to eight pages without keep or beside.",
-                        ));
-                    }
-                    ids(pages)?;
-                    return text("Answer", &p.text, 32768);
                 }
                 text("The note", &p.text, if p.keep { 2000 } else { 65_536 })?;
                 if p.keep && p.beside.is_none() {

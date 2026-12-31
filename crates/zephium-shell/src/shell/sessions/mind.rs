@@ -92,6 +92,18 @@ pub(super) fn may(card: u64, mode: &SharedString) -> Field {
     .plain()
 }
 
+/// What was said to one of them, for another one: that it asks holds for this
+/// one too, and that it need not is said anew.
+pub(super) fn said_to(other: &agent::Provider, said: agent::ModeId) -> Option<agent::ModeId> {
+    match (other, said.0.as_str()) {
+        // They ask first by themselves, and what else they know is their own.
+        (agent::Provider::Acp { .. }, _) | (_, "edits") => None,
+        // It has one way to change nothing.
+        (agent::Provider::Claude, "read_only") => Some(agent::ModeId("plan".into())),
+        _ => Some(said),
+    }
+}
+
 impl Shell {
     /// How the next one will be set, as far as that is known.
     pub(super) fn before_it_begins(&self, new: &New) -> Settings {
@@ -327,8 +339,8 @@ impl Shell {
         if let Some(new) = &mut self.working.new
             && new.provider != to
         {
-            // What it may do was said to the other one.
-            (new.provider, new.mode) = (to, None);
+            new.mode = new.mode.take().and_then(|said| said_to(&to, said));
+            new.provider = to;
             self.look_begins(cx);
         }
         if let Some(model) = model {

@@ -1867,7 +1867,7 @@ impl State {
         }
     }
 }
-mod guest;
+pub(crate) mod guest;
 
 #[cfg(test)]
 #[test]

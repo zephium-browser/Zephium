@@ -168,9 +168,11 @@ fn what_does_not_fit_is_refused_with_the_next_step() {
         (Name::Look, json!({"at":"inbox"}), "unknown variant"),
         (
             Name::Put,
-            json!({"text":"New","id":"7k2q","pages":["9fbm"]}),
+            json!({"text":"New","id":"7k2q","beside":"9fbm"}),
             "id rewrites a note",
         ),
+        (Name::Show, json!({}), "look at parts"),
+        (Name::Show, json!({"parts":[{"id":"a"}]}), "part, the name"),
         (
             Name::Arrange,
             json!({"do":"place","ids":["7k2q"]}),
