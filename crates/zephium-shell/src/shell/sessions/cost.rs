@@ -227,7 +227,7 @@ fn what_words_cost() -> anyhow::Result<()> {
                         super::section::room_at(Point::new(0., n as f32 * 720.)),
                     ));
                 }
-                l.place(&places, cx);
+                l.place(&places, Default::default(), cx);
             });
             let camera = Camera::new(Point::new(320., 1050.), 0.45);
             s.canvas

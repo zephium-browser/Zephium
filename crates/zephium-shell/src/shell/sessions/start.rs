@@ -399,7 +399,7 @@ impl Shell {
     /// Lets the layer draw the one that is about to begin.
     pub(in crate::shell) fn tell_begins(&mut self, cx: &mut Context<Self>) {
         let at = self.session_layer.read(cx).begins.as_ref().map(|b| b.at);
-        let begins = self.working.new.as_ref().and_then(|new| {
+        let begins = self.working.new.as_ref().map(|new| {
             let (maker, who) = known(&new.provider);
             let about = match &new.folder {
                 _ if new.fresh => "A new folder".into(),
@@ -408,13 +408,13 @@ impl Shell {
                 }),
                 None => SharedString::default(),
             };
-            Some(super::layer::Begins {
+            super::layer::Begins {
                 maker,
                 who,
                 about,
                 row: (new.row).or_else(|| self.row_in(new.folder.as_deref()?)),
                 at: at.unwrap_or_default(),
-            })
+            }
         });
         if self.session_layer.read(cx).begins != begins {
             self.session_layer.update(cx, |l, cx| {

@@ -65,8 +65,8 @@ impl Shell {
         self.know_returns();
         let order = self.rows_now(cx);
         let laid = lay(&order);
-        self.rearrange(&laid, cx);
-        self.place_layers(&laid, cx);
+        let by = self.rearrange(&laid, cx);
+        self.place_layers(&laid, by, cx);
         let read = self.answer_layer.read(cx).seats().to_vec();
         self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
         let mut seats: HashMap<CardId, Bounds> = (laid.things.iter())
@@ -92,14 +92,14 @@ impl Shell {
 
     /// The cards that are there go to their new places. What is looked at
     /// stays where it is seen, whatever became larger over it.
-    fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) {
+    fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) -> Point {
         let canvas = self.canvas.read(cx);
         let changed: Vec<(Id, Rect)> = (laid.things.iter())
             .filter(|(id, to)| canvas.lies(**id).is_some_and(|at| at != **to))
             .map(|(id, to)| (*id, *to))
             .collect();
         if changed.is_empty() {
-            return;
+            return Point::default();
         }
         let seen = canvas.heading().visible(canvas.viewport());
         let middle = seen.center();
@@ -118,6 +118,7 @@ impl Shell {
         self.coming.go_along(by);
         self.canvas
             .update(cx, |canvas, cx| canvas.rearrange(&changed, by, cx));
+        by
     }
 
     /// Whoever searches for the same again goes on in its row, also where the
@@ -342,7 +343,7 @@ impl Shell {
     }
 
     /// What draws itself goes to its place.
-    fn place_layers(&mut self, laid: &Laid, cx: &mut Context<Self>) {
+    fn place_layers(&mut self, laid: &Laid, by: Point, cx: &mut Context<Self>) {
         for stander in &self.searches {
             let layer = &stander.layer;
             let own = Id::from(layer.entity_id().as_u64());
@@ -369,7 +370,7 @@ impl Shell {
         let works: Vec<_> = works.map(|(card, at)| (card, *at)).collect();
         let begins = laid.things.get(&BEGINS).copied();
         self.session_layer.update(cx, |l, cx| {
-            l.place(&works, cx);
+            l.place(&works, by, cx);
             if let Some((begins, at)) = l.begins.as_mut().zip(begins) {
                 begins.at = at;
             }

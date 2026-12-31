@@ -110,6 +110,9 @@ pub struct SessionLayer {
     pub(super) canvas: Option<gpui::WeakEntity<Canvas>>,
     pub(in crate::shell) works: Vec<Work>,
     places: HashMap<CardId, Rect>,
+    /// Those on their way to a new place, and since when. They go as the
+    /// cards beside them do.
+    glides: HashMap<CardId, (Rect, std::time::Instant)>,
     pub(super) talks: HashMap<CardId, super::section::Talk>,
     pub(in crate::shell) begins: Option<Begins>,
     /// The line to speak to one, and where the next one is to work.
@@ -145,6 +148,7 @@ impl SessionLayer {
             canvas: Some(canvas.downgrade()),
             works: vec![],
             places: HashMap::new(),
+            glides: HashMap::new(),
             talks: HashMap::new(),
             begins: None,
             words: None,
@@ -217,20 +221,52 @@ impl SessionLayer {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.works.clear();
         self.places.clear();
+        self.glides.clear();
         self.talks.clear();
         self.whole = None;
         cx.notify();
     }
 
-    pub fn place(&mut self, places: &[(CardId, Rect)], cx: &mut Context<Self>) {
+    /// They stand here now. The view went along by `by` at once.
+    pub fn place(&mut self, places: &[(CardId, Rect)], by: Point, cx: &mut Context<Self>) {
         let mut moved = false;
         let held = self.held.as_ref().map(|h| h.card);
+        let now = cx.background_executor().now();
+        let slides = !self.slides_for(cx).is_zero();
         for (card, at) in places.iter().filter(|(card, _)| Some(*card) != held) {
-            moved |= self.places.insert(*card, *at) != Some(*at);
+            let from = self.shown(*card, cx).map(|from| from.translated(by));
+            if self.places.insert(*card, *at) == Some(*at) {
+                continue;
+            }
+            moved = true;
+            match from.filter(|from| slides && from.origin != at.origin) {
+                Some(from) => self.glides.insert(*card, (from, now)),
+                None => self.glides.remove(card),
+            };
         }
         if moved {
             cx.notify();
         }
+    }
+
+    fn slides_for(&self, cx: &gpui::App) -> std::time::Duration {
+        let canvas = self.canvas.as_ref().and_then(|c| c.upgrade());
+        canvas.map_or(std::time::Duration::ZERO, |c| c.read(cx).slides_for())
+    }
+
+    /// Where it is seen, on its way or there.
+    fn shown(&self, card: CardId, cx: &gpui::App) -> Option<Rect> {
+        let to = *self.places.get(&card)?;
+        let Some((from, since)) = self.glides.get(&card) else {
+            return Some(to);
+        };
+        let gone = cx.background_executor().now().duration_since(*since);
+        let part = gone.as_secs_f32() / self.slides_for(cx).as_secs_f32().max(0.001);
+        let part = zephium_canvas::settle(part.min(1.));
+        Some(Rect {
+            origin: from.origin.lerp(to.origin, part),
+            size: to.size,
+        })
     }
 
     /// The piece of work that lies at `at` on the canvas.
@@ -564,12 +600,21 @@ impl Render for SessionLayer {
             window.request_animation_frame();
         }
         let far = self.far.part();
+        let slides = self.slides_for(cx);
+        self.glides
+            .retain(|_, (_, since)| now.duration_since(*since) < slides);
+        if !self.glides.is_empty() {
+            window.request_animation_frame();
+        }
         let mut works = std::mem::take(&mut self.works);
         let mut kids: Vec<AnyElement> = Vec::new();
         for work in &mut works {
-            let Some(world) = self.bounds_as(work.card, work.narrow) else {
+            let Some(mut world) = self.bounds_as(work.card, work.narrow) else {
                 continue;
             };
+            world.origin = self
+                .shown(work.card, cx)
+                .map_or(world.origin, |at| at.origin);
             let at = camera.project(world, view);
             let at = at.translated(Point::default() - view.origin);
             // Its mark and its shadow reach a little over its edge.

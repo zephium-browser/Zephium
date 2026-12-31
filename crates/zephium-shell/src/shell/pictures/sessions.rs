@@ -509,10 +509,6 @@ pub(super) fn put(shots: &mut Shots, content: Open, from: Origin) -> anyhow::Res
     Ok(card)
 }
 
-pub(super) fn told(e: impl std::fmt::Debug) -> anyhow::Error {
-    anyhow::anyhow!("{e:?}")
-}
-
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
