@@ -3029,3 +3029,45 @@ fn full_database_preserves_the_last_agent_turn_and_retry_is_atomic() {
         })
         .unwrap();
 }
+
+#[test]
+fn pages_opened_in_one_go_are_one_subject_and_a_search_or_a_pause_ends_it() {
+    let (_dir, mut store, s) = setup();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let mut at = |later: i64, content: Open| {
+        let rev = revision(&store.db, s.profile).unwrap();
+        let origin = Origin::Field;
+        let open = Intent::Open { content, origin };
+        let op = store.apply(s, rev, day(), now + later, open).unwrap();
+        let Change::Card(w, id) = op.changes[0] else {
+            panic!()
+        };
+        let of = "SELECT grouping FROM placements WHERE workspace=?1 AND card=?2";
+        let of = store
+            .db
+            .query_row(of, [w.to_string(), id.to_string()], |r| r.get(0));
+        of.unwrap()
+    };
+    let page = |url: &str| Open::Page {
+        url: format!("https://{url}/"),
+        title: String::new(),
+    };
+    let minute = 60_000;
+    let first: String = at(1000, page("pottery.example"));
+    assert_eq!(first, at(minute, page("kiln.example")));
+    let both = Open::Batch(vec![
+        (page("one.example"), None),
+        (page("two.example"), None),
+    ]);
+    assert_eq!(first, at(minute, both));
+    // After a long pause it is about something else, whatever it is.
+    let later = at(40 * minute, page("kiln.example"));
+    assert_ne!(first, later);
+
+    let asked = at(minute, Open::Search("glaze".into()));
+    assert_ne!(later, asked);
+    let mail = at(minute, page("mail.example"));
+    assert_ne!(asked, mail);
+    assert_eq!(mail, at(minute, page("www.kiln.example")));
+}
