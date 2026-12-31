@@ -630,12 +630,27 @@ impl Shell {
         });
     }
 
-    /// Whoever leaves the open card comes back to what they saw before it.
-    /// Where nothing is there any more, this is the view of the last thing
-    /// that is somewhere.
+    /// Whoever leaves the open card comes back to where it stands: to what
+    /// they saw before it, if that shows it, and otherwise to its row. One
+    /// that goes away leaves what they saw, or where nothing is there any
+    /// more, the last thing that is somewhere.
     pub(super) fn view_without(&self, open: CardId, cx: &gpui::App) -> Option<Camera> {
         let (home, area) = (self.canvas.read(cx).home()?, self.area());
         let gone = self.remove_after.filter(|id| *id == open);
+        let things = &self.rows.laid.things;
+        let stands = things.get(&canvas_id(open));
+        if let Some(stands) = stands.filter(|_| gone.is_none()) {
+            let seen = home.visible(area.view);
+            // One that only came with being opened was not in what they saw,
+            // which may have been empty ground.
+            let mut others = things.iter().filter(|(id, _)| **id != canvas_id(open));
+            let of_something =
+                self.came_open != Some(open) || others.any(|(_, at)| camera::sees(home, *at, area));
+            return match of_something && is_mostly(*stands, seen) {
+                true => None,
+                false => self.view_at(canvas_id(open)),
+            };
+        }
         let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
         let laid = cards().filter(|card| self.laid(card));
         let mut there = laid.map(|card| card.bounds.rect()).chain(self.day_rect());
@@ -652,4 +667,14 @@ impl Shell {
             .or_else(|| self.stands(Asked::Answer, cx))
             .or_else(|| self.day_view())
     }
+}
+
+/// Whether enough of it is seen to know that one is back at it.
+fn is_mostly(thing: Rect, seen: Rect) -> bool {
+    let within = |from: f32, to: f32, a: f32, b: f32| (to.min(b) - from.max(a)).max(0.);
+    let across = within(thing.origin.x, thing.end().x, seen.origin.x, seen.end().x);
+    let down = within(thing.origin.y, thing.end().y, seen.origin.y, seen.end().y);
+    // A large one fills the view and is not whole in it.
+    let most = |part: f32, thing: f32, seen: f32| part >= thing.min(seen) * 0.6;
+    most(across, thing.size.x, seen.size.x) && most(down, thing.size.y, seen.size.y)
 }

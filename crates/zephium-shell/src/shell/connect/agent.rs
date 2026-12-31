@@ -821,6 +821,18 @@ impl Shell {
         }
     }
 
+    /// One of our own that waits here for an answer comes before the last.
+    fn asks_on_canvas(&self) -> Option<p::ResourceId> {
+        let cards = self.run_cards();
+        let ours = |run: &p::ResourceId| {
+            let is_card = |c: &p::Card| c.kind == p::CardKind::AgentSession(*run);
+            !self.works_outside(*run)
+                && !self.store.state.canvas.talks.contains(run)
+                && cards.values().any(is_card)
+        };
+        self.asking_here().into_iter().find(ours)
+    }
+
     /// The last question asked on the canvas, whose answer stands there. The
     /// canvas does not say of one with pages whether it was asked beside the
     /// first of them, so that is read.
@@ -1129,6 +1141,7 @@ impl Shell {
                     .filter(|r| r.live && r.by.is_none() && !r.aside && !r.beside)
                     .find(|r| r.key.scope() == state.canvas.scope)
                     .map(|r| r.key.run)
+                    .or_else(|| self.asks_on_canvas())
                     .or_else(|| self.last_on_canvas())
             {
                 self.select_agent(id, w, cx)
@@ -1372,7 +1385,8 @@ impl Shell {
             && {
                 let agent = &self.connected.agent;
                 let asks = self.answer_layer.read(cx).waits_for_them();
-                (agent.live || asks) && agent.shown.is_none() && agent.of_pages.is_empty()
+                let leads = self.coming.leads_to(key.run);
+                (agent.live || asks) && !leads && agent.shown.is_none() && agent.of_pages.is_empty()
             }
         {
             self.face_question(at, cx);

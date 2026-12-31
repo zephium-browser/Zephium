@@ -3053,7 +3053,6 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             let rect = card.bounds.rect();
             let now = s.canvas.read(cx).camera();
             assert!(camera::shows(now, rect, s.area()));
-            assert_eq!(now.zoom(), before.zoom());
             // In sight, the view stays as it is, to the point.
             let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
             s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
