@@ -13,9 +13,8 @@
     try { return new URL(value, runtime.getURL('/')).href; } catch { return null; }
   };
   // A freshly created tab may still report about:blank (its real URL lands
-  // a moment later via tabs.update, which the shim does not track). Treat
-  // that as "URL not yet known": it may match any pending request, while a
-  // known different URL never does.
+  // a moment later via tabs.update). Treat
+  // that as unknown until the tab can confirm the requested navigation.
   const knownUrl = value => {
     const url = normalize(value);
     return url === 'about:blank' ? null : url;
@@ -109,32 +108,6 @@
     tg.onRemoved = tg.onRemoved || {addListener: () => {}, removeListener: () => {}};
   };
   const installTabsGroup = () => {
-    const orig = tabs.group;
-    // WebView2 exposes no tabs.group at all: install the mirror-only
-    // version so extensions can group their own tabs (the native tab
-    // itself is untouched; only the worker-local mirror records it).
-    if (typeof orig !== 'function') {
-      tabs.group = function (options, callback) {
-        const promise = (async () => {
-          const ids = [options?.tabIds].flat().filter(Number.isInteger);
-          let gid = options?.groupId;
-          if (!Number.isInteger(gid) || !groups.has(gid))
-            gid = getOrCreateGroup(options?.createProperties?.windowId, options?.title);
-          const g = groups.get(gid);
-          for (const id of ids) {
-            const prev = tabGroup.get(id);
-            if (prev !== undefined && groups.has(prev)) groups.get(prev).tabIds.delete(id);
-            tabGroup.set(id, gid);
-            g.tabIds.add(id);
-          }
-          return gid;
-        })();
-        if (typeof callback !== 'function') return promise;
-        promise.then(v => callback(v), () => callback());
-        return undefined;
-      };
-      return;
-    }
     tabs.group = function (options, callback) {
       const promise = (async () => {
         const ids = [options?.tabIds].flat().filter(Number.isInteger);
@@ -250,10 +223,14 @@
       }
       const ids = [args[0]].flat();
       if (ids.length && ids.every(id => owned.has(id))) {
-        const done = Promise.all(ids.map(async id => {
-          await broker('close', undefined, owned.get(id));
-          owned.delete(id);
-        })).then(() => undefined);
+        // Leave capacity for other worker requests while closing a batch.
+        const owners = new Map(ids.map(id => [id, owned.get(id)]));
+        const done = (async () => {
+          for (const [id, owner] of owners) {
+            await broker('close', undefined, owner);
+            if (owned.get(id) === owner) owned.delete(id);
+          }
+        })();
         return deliver(done, args[1]);
       }
       return Reflect.apply(origRemove, this, args);
@@ -263,14 +240,36 @@
     if (!Number.isInteger(tab?.id)) return;
     remember(tab.id);
   });
-  const onCreated = tab => {
+  const awaitingUrl = new Map();
+  const onUpdated = (id, change, tab) => {
+    const candidates = awaitingUrl.get(id);
+    const url = knownUrl(change.url || tab?.pendingUrl || tab?.url);
+    if (!candidates || !url || tab?.id !== id) return;
+    awaitingUrl.delete(id);
+    const request = candidates.find(r => !r.settled && !r.tab && r.url === url);
+    if (request) {
+      request.tab = tab;
+      request.finish(true);
+    }
+  };
+  const onCreated = async tab => {
     if (!Number.isInteger(tab?.id)) return;
-    const url = knownUrl(tab.pendingUrl || tab.url);
+    let url = knownUrl(tab.pendingUrl || tab.url);
     const candidates = pending.filter(request => !request.tab);
-    // A known mismatch may be a user-created tab: never return it merely
-    // because it arrived first. FIFO is only for indistinguishable events.
-    const request = (url && candidates.find(request => request.url === url)) ||
-      candidates.find(request => !url || !request.url);
+    if (!url && !candidates.some(request => !knownUrl(request.url))) {
+      awaitingUrl.set(tab.id, candidates);
+      // A blank event alone cannot identify a requested navigation.
+      try {
+        const current = await tabs.get(tab.id);
+        if (current?.id !== tab.id) return;
+        url = knownUrl(current.pendingUrl || current.url);
+        if (!url) return;
+        if (!awaitingUrl.delete(tab.id)) return;
+        tab = current;
+      } catch { return; }
+    }
+    const request = candidates.find(request => !request.settled && !request.tab &&
+      knownUrl(request.url) === url);
     if (request) {
       request.tab = tab;
       request.finish();
@@ -305,16 +304,22 @@
         clearTimeout(timer);
         const index = pending.indexOf(request);
         if (index !== -1) pending.splice(index, 1);
-        if (!pending.length) tabs.onCreated.removeListener(onCreated);
+        for (const [id, candidates] of awaitingUrl) {
+          if (candidates.every(r => r.settled)) awaitingUrl.delete(id);
+        }
+        if (!pending.length) {
+          tabs.onCreated.removeListener(onCreated);
+          tabs.onUpdated?.removeListener(onUpdated);
+        }
       };
       request.remove = remove; request.reject = reject;
-      request.finish = async () => {
+      request.finish = async (confirmed = false) => {
         if (!request.tab) return;
         const tab = request.tab;
         remove();
         // Prefer the native result when it arrived with the callback;
         // otherwise confirm the event tab still exists via tabs.get.
-        if (request.nativeDone) return resolve(tab);
+        if (confirmed || request.nativeDone) return resolve(tab);
         try { resolve(await tabs.get(tab.id)); }
         catch { resolve(tab); }
       };
@@ -339,7 +344,10 @@
           else { remove(); reject(new Error('Native tab creation timed out')); }
         })();
       }, 15000);
-      if (!pending.length) tabs.onCreated.addListener(onCreated);
+      if (!pending.length) {
+        tabs.onCreated.addListener(onCreated);
+        tabs.onUpdated?.addListener(onUpdated);
+      }
       pending.push(request);
       request.beforeIds = new Set(seenTabs);
       try {
@@ -402,14 +410,29 @@
       const urls = [properties?.url].flat().map(normalizeUrl).filter(Boolean);
       let resolveTab, timer;
       const tabSeen = new Promise(resolve => resolveTab = resolve);
+      const blankTabs = new Map();
+      const updated = (id, change, tab) => {
+        if (!blankTabs.has(id) || tab?.id !== id || tab.windowId !== blankTabs.get(id)) return;
+        const url = normalizeUrl(change.url || tab.pendingUrl || tab.url);
+        if (!url || url === 'about:blank') return;
+        blankTabs.delete(id);
+        if (urls.includes(url)) resolveTab(tab);
+      };
       const listener = tab => {
         if (!Number.isInteger(tab?.windowId) || !Number.isInteger(tab.id)) return;
         const url = normalizeUrl(tab.pendingUrl || tab.url);
-        if (urls.length && !urls.includes(url)) return;
+        if (urls.length && !urls.includes(url)) {
+          if (!url || url === 'about:blank') blankTabs.set(tab.id, tab.windowId);
+          return;
+        }
         resolveTab(tab);
       };
       tabs.onCreated.addListener(listener);
-      const cleanup = () => tabs.onCreated.removeListener(listener);
+      tabs.onUpdated?.addListener(updated);
+      const cleanup = () => {
+        tabs.onCreated.removeListener(listener);
+        tabs.onUpdated?.removeListener(updated);
+      };
       try {
         const created = await callNative(nativeCreate, this, [properties]);
         if (created && Array.isArray(created.tabs) && created.tabs.length)

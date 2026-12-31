@@ -16,7 +16,7 @@ function fixture(sendMessage, withoutGroups = false, debuggerApi) {
   const chrome = {
     debugger: debuggerApi,
     runtime: {sendMessage, getManifest: () => ({permissions: ['tabs', 'tabGroups']}), id: 'a'.repeat(32), onMessage: event(), getURL: path => `chrome-extension://${'a'.repeat(32)}/${path.replace(/^\/+/, '')}`},
-    tabs: {onCreated: event(), create: (properties, callback) => calls.push({properties, callback}),
+    tabs: {onCreated: event(), onUpdated: event(), create: (properties, callback) => calls.push({properties, callback}),
       get: (id, cb) => {
         const tab = {id, windowId: 7, url: 'https://example.com/'};
         return cb ? cb(tab) : Promise.resolve(tab);
@@ -264,7 +264,8 @@ test('tabs.group mirror installs when WebView2 exposes no native group', async (
   const context2 = vm.createContext({chrome: chrome2, URL, setTimeout: fn => { timers2.add(fn); return fn; }, clearTimeout: fn => timers2.delete(fn)});
   vm.runInContext(source, context2);
   assert.equal(typeof chrome2.tabs.group, 'function');
-  const gid = await chrome2.tabs.group({tabIds: [99], createProperties: {windowId: 7}});
+  const gid = await chrome2.tabs.group({tabIds: 99});
+  assert.equal((await chrome2.tabGroups.query({windowId: 7}))[0]?.id, gid);
   assert.equal(typeof gid, 'number');
   const tab = await chrome2.tabs.get(99);
   assert.equal(tab.groupId, gid);
@@ -429,4 +430,64 @@ test('the native window id takes precedence over unrelated creation events', asy
   calls[0].callback({id: 7});
   const win = await result;
   assert.deepEqual(Array.from(win.tabs, t => t.id), [42, 99]);
+});
+
+test('bulk removal stays within the eight pending host replies', async () => {
+  const live = [], closed = [];
+  let pending = 0;
+  const {chrome} = fixture(async msg => {
+    if (msg.op === 'create') {
+      const id = live.length + 1;
+      live.push({id, windowId: id});
+      return {windowId: id, owner: id};
+    }
+    assert.equal(msg.op, 'close');
+    assert.ok(++pending <= 8);
+    await Promise.resolve();
+    closed.push(msg.owner);
+    pending--;
+    return {};
+  });
+  rescueQuery.value = async () => live;
+  for (let i = 0; i < 10; i++) await chrome.tabs.create({active: false});
+  const ids = live.map(tab => tab.id);
+  await chrome.tabs.remove(ids);
+  assert.deepEqual(closed, ids);
+});
+
+test('window recovery follows only a newly created blank tab to the requested URL', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://wanted.example/';
+  const result = chrome.windows.create({url});
+  calls[0].callback();
+  chrome.tabs.onCreated.emit({id: 81, windowId: 8, url: 'about:blank'});
+  chrome.tabs.onUpdated.emit(42, {url}, {id: 42, windowId: 7, url});
+  chrome.tabs.onUpdated.emit(81, {url}, {id: 81, windowId: 8, url});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const timer of [...timers]) timer();
+  assert.equal((await result).id, 8);
+  assert.equal(chrome.tabs.onUpdated.listeners.size, 0);
+});
+
+test('an unrelated blank tab cannot beat the requested foreground tab', async () => {
+  const {chrome} = fixture();
+  const url = 'https://wanted.example/';
+  const result = chrome.tabs.create({active: true, url});
+  chrome.tabs.onCreated.emit({id: 77, windowId: 7, url: 'about:blank'});
+  await new Promise(resolve => setImmediate(resolve));
+  chrome.tabs.onCreated.emit({id: 88, windowId: 7, url});
+  assert.equal((await result).id, 88);
+});
+
+test('a pending foreground navigation can finish from a later URL update', async () => {
+  const {chrome} = fixture();
+  const url = 'https://wanted.example/';
+  const blank = {id: 77, windowId: 7, url: 'about:blank'};
+  chrome.tabs.get = async () => blank;
+  const result = chrome.tabs.create({active: true, url});
+  chrome.tabs.onCreated.emit(blank);
+  await new Promise(resolve => setImmediate(resolve));
+  chrome.tabs.onUpdated.emit(77, {url}, {...blank, url});
+  assert.equal((await result).url, url);
+  assert.equal(chrome.tabs.onUpdated.listeners.size, 0);
 });
