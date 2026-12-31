@@ -140,6 +140,46 @@ async fn what_must_not_leave_is_not_asked_about() {
     assert!(asked(&known).is_empty());
 }
 
+#[tokio::test]
+async fn a_question_in_code_is_answered_with_its_author_and_licence() {
+    let mut known = known(vec![
+        (&["/search/advanced"], recorded!("stack-search.json")),
+        (&["/answers"], recorded!("stack-answers.json")),
+    ]);
+    let question = about("rust borrowed value does not live long enough", "PL", "en").unwrap();
+    // Off until the site's agreement is accepted: nothing is sent.
+    assert_eq!(known.fact(&question, "en").await, None);
+    assert!(asked(&known).is_empty());
+    known.asks_stack = true;
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "Rust: Borrowed value does not live long enough");
+    assert_eq!(fact.also, "accepted answer, score 4");
+    assert_eq!(fact.url, "https://stackoverflow.com/a/1");
+    assert_eq!(fact.from[0].name, "Jane Ö, CC BY-SA 4.0");
+    let steps: Vec<(&str, bool)> = fact
+        .steps
+        .iter()
+        .map(|s| (s.text.as_str(), s.code))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("The value is dropped at the end of the block.", false),
+            ("let x;\n{\n    let y = 5;\n    x = &y; // <- here\n}", true),
+            ("Move y out.", false),
+        ]
+    );
+}
+
+#[test]
+fn an_error_line_leaves_without_what_is_of_this_machine() {
+    let line = "TypeError: x is not a function at /Users/someone/app/index.js:3 on 192.168.1.20 token sk-abc123def456";
+    let Some(About::Trouble { words }) = about(line, "PL", "en") else {
+        panic!("not taken");
+    };
+    assert_eq!(words, "TypeError: x is not a function at on token");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {

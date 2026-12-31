@@ -1,6 +1,7 @@
 //! The one door to living answers: kept for as long as they stay true, asked
 //! once however many ask, and given up after three seconds.
 
+mod code;
 mod holidays;
 mod shops;
 
@@ -21,6 +22,9 @@ use crate::{
     Known, DAY,
 };
 
+/// Stack Exchange binds whoever uses its API to an API agreement. That is the
+/// owner's to accept, and until then nothing is sent there.
+pub(crate) const STACK_ON: bool = false;
 const WAIT: Duration = Duration::from_secs(3);
 const HOUR: i64 = 60 * 60;
 /// How long "there is no such thing" is believed.
@@ -73,6 +77,10 @@ impl Known {
         let today = self.today();
         let key = kept::key(&("fact/1", about, tongue.code()));
         let now = self.now();
+        // Nothing is kept of what was not asked.
+        if matches!(about, About::Trouble { .. }) && !self.asks_stack {
+            return None;
+        }
         let fact = match self.kept.get::<Option<Fact>>(&key, now) {
             Some((kept, true)) => kept,
             _ => {
@@ -114,6 +122,9 @@ impl Known {
                 which,
             } => holidays::school(&self.net, country, region, which, tongue, today).await,
             About::Shops { country } => Ok(shops::sundays(country, tongue, today)),
+            About::Trouble { words } if self.asks_stack => {
+                code::answered(&self.net, words, tongue).await
+            }
             _ => Ok(None),
         }
     }

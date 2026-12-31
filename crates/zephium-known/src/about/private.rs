@@ -8,6 +8,39 @@ const STREETS: [&str; 9] = [
     "ul.", "ulica", "al.", "aleja", "street", "avenue", "road", "strasse", "straße",
 ];
 
+/// An error line as it may be sent: without what is of this one machine,
+/// its folders, addresses and anything that reads as a key.
+pub(super) fn scrub(text: &str) -> String {
+    let ours = |word: &str| {
+        let bare = word.trim_matches(|c: char| "\"'()[]{}<>,;:".contains(c));
+        let folders = bare.matches(['/', '\\']).count();
+        let path = bare.starts_with(['/', '~', '\\'])
+            || folders > 1
+            || bare.get(1..3) == Some(":\\")
+            || bare.contains("/Users/")
+            || bare.contains("\\Users\\")
+            || bare.contains("/home/");
+        let host = bare.split(':').next().unwrap_or_default();
+        let ip = host.split('.').count() == 4 && host.split('.').all(|n| n.parse::<u8>().is_ok());
+        let digits = bare.chars().any(|c| c.is_ascii_digit());
+        let letters = bare.chars().any(|c| c.is_ascii_alphabetic());
+        let solid = bare.len() >= 20
+            && bare
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '+'));
+        let key = solid && digits && letters
+            || bare.len() > 60
+            || ["sk-", "ghp_", "github_pat_", "xoxb-", "AKIA", "eyJ"]
+                .iter()
+                .any(|start| bare.starts_with(start));
+        path || ip || key || bare.starts_with("0x")
+    };
+    text.split_whitespace()
+        .filter(|word| !ours(word))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Whether words may be written into a request.
 pub(crate) fn sendable(text: &str) -> bool {
     let lower = text.to_lowercase();

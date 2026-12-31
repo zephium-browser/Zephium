@@ -100,6 +100,15 @@ impl Net {
         }
     }
 
+    /// Leaves a host alone for as long as it asked inside an answer.
+    pub fn rest(&self, host: &str, seconds: u64) {
+        match self {
+            Self::Live(live) => live.host(host).close(Duration::from_secs(seconds)),
+            #[cfg(test)]
+            Self::Recorded(_) => {}
+        }
+    }
+
     /// The answer read as JSON, or None where the source has no such thing.
     pub async fn json<T: DeserializeOwned>(&self, url: &Url) -> Result<Option<T>, Failed> {
         let answer = self.get(url, None).await?;
