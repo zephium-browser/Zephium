@@ -67,6 +67,9 @@ impl Over {
         }
         let base = self.product.snapshot(scope).await.ok()?.revision;
         let start = RunAsk::Start(Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words,
             typed: true,
             selected: vec![],

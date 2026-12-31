@@ -1,9 +1,9 @@
 //! Two pieces of work from beginning to end: a bug from what lies on the
 //! canvas, and a small film that is made while one looks on.
 
-use super::sessions::{look, put, rect, session, session_on, Teller};
+use super::sessions::{frame, put, Teller};
 use super::*;
-use crate::model::Open;
+use crate::model::{Open, Origin};
 use crate::shell::sessions::{Copy, SessionIntent};
 use zephium_host::cards::outside::protocol::{
     self as agent, AttachmentKind as Kind, FileChangeKind as How, ItemStatus,
@@ -87,7 +87,7 @@ fn picture(shots: &mut Shots, card: CardId, name: &str) -> anyhow::Result<()> {
     })
 }
 
-fn note(shots: &mut Shots, words: &str, at: Bounds) -> anyhow::Result<CardId> {
+fn note(shots: &mut Shots, words: &str) -> anyhow::Result<CardId> {
     let before: Vec<CardId> = shots
         .bench
         .read(|s| s.cards().iter().map(|c| c.id).collect());
@@ -97,21 +97,15 @@ fn note(shots: &mut Shots, words: &str, at: Bounds) -> anyhow::Result<CardId> {
     shots.bench.settle(|_| true, |s| new(s).is_some())?;
     let id = shots.bench.read(new);
     let id = id.ok_or_else(|| anyhow::anyhow!("no note"))?;
-    shots
-        .bench
-        .update(|s, _, _| s.enqueue(crate::model::Ask::Place(vec![(id, at)])))?;
-    shots
-        .bench
-        .settle(|_| true, |s| s.card(id).is_some_and(|c| c.bounds == at))?;
     Ok(id)
 }
 
-/// Tells the piece of work as far as `told` goes, and draws it from `camera`.
+/// Tells the piece of work as far as `told` goes, and draws it with `with`.
 fn tell(
     shots: &mut Shots,
     told: Teller,
     page: Option<CardId>,
-    camera: Camera,
+    with: &[CardId],
     step: &str,
 ) -> anyhow::Result<()> {
     let card = told.work.card;
@@ -128,7 +122,9 @@ fn tell(
         s.quiet(cx);
         s.choose_session(Some(card), w, cx);
     })?;
-    look(shots, camera)?;
+    let mut seen = with.to_vec();
+    seen.push(card);
+    frame(shots, &seen, 1.)?;
     shots.take(step)
 }
 
@@ -175,7 +171,7 @@ pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
     let issue = put(
         shots,
         page(&format!("{base}/issues/80"), ISSUE),
-        rect(0, 0, 640, 480),
+        Origin::Field,
     )?;
     let source = put(
         shots,
@@ -183,12 +179,11 @@ pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
             &format!("{base}/blob/main/index.js"),
             "slugify/index.js at main",
         ),
-        rect(0, 544, 640, 400),
+        Origin::Card(issue),
     )?;
     let how = note(
         shots,
         "How to see it\n\nslugify(\"Don't!\") gives don-t\nIt should give dont\nThe same with it's: and Conway's,",
-        rect(-364, 0, 300, 220),
     )?;
     picture(shots, issue, "issue")?;
     picture(shots, source, "source")?;
@@ -198,12 +193,10 @@ pub(super) fn bug(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("menu")?;
     super::tools::press(shots, super::tools::keys("escape", 1))?;
     let given = [issue, source, how];
-    let card = session_on(shots, "Fix this", &given, 736, 0)?;
+    let card = shots.bench.works("Fix this", &given, None)?;
     for (at, name) in [(1, "1"), (10, "10"), (60, "60"), (100, "end")] {
-        let whole = Camera::new(Point::new(590., 560.), 0.56);
-        tell(shots, mend(card, at), None, whole, &format!("{name}-all"))?;
-        let near = Camera::new(Point::new(1020., 330.), 1.);
-        tell(shots, mend(card, at), None, near, &format!("{name}-near"))?;
+        tell(shots, mend(card, at), None, &given, &format!("{name}-all"))?;
+        tell(shots, mend(card, at), None, &[], &format!("{name}-near"))?;
     }
     Ok(())
 }
@@ -251,13 +244,12 @@ fn sink(card: CardId, at: u32) -> Teller {
 
 pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
     begin(shots, "Low tide")?;
-    let card = session(shots, "Opening for Low tide", 0, 0)?;
-    let camera = Camera::new(Point::new(530., 330.), 1.);
-    tell(shots, sink(card, 1), None, camera, "1")?;
+    let card = shots.bench.works("Opening for Low tide", &[], None)?;
+    tell(shots, sink(card, 1), None, &[], "1")?;
     let made = put(
         shots,
         page("http://127.0.0.1:4173/index.html", "Low tide"),
-        rect(408, 0, 672, 420),
+        Origin::Agent(card),
     )?;
     for (at, name, looks) in [
         (10, "10", "tide-1"),
@@ -265,7 +257,7 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
         (100, "end", "tide-3"),
     ] {
         picture(shots, made, looks)?;
-        tell(shots, sink(card, at), Some(made), camera, name)?;
+        tell(shots, sink(card, at), Some(made), &[made], name)?;
     }
     // It asks before the next change, in the column beside its page.
     for (diff, name) in [
@@ -285,10 +277,10 @@ pub(super) fn film(shots: &mut Shots) -> anyhow::Result<()> {
             ("Decline", agent::OptionKind::Deny),
         ];
         asks.wants(change, &answers);
-        tell(shots, asks, Some(made), camera, name)?;
+        tell(shots, asks, Some(made), &[made], name)?;
     }
     // The new file as a whole.
-    tell(shots, sink(card, 10), Some(made), camera, "made")?;
+    tell(shots, sink(card, 10), Some(made), &[made], "made")?;
     shots
         .bench
         .update(|s, w, cx| s.session_intent(&SessionIntent::File(card, 0), w, cx))?;
@@ -314,7 +306,9 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
     use zephium_host::cards::runs::{Activity, Line, RunView};
     begin(shots, "Slugs")?;
     let base = "https://github.com/sindresorhus/slugify";
-    let card = session(shots, "Which contractions slugify still cuts in two", 0, 0)?;
+    let card = shots
+        .bench
+        .works("Which contractions slugify still cuts in two", &[], None)?;
     let run = shots
         .bench
         .read(|s| match s.run_cards().get(&card).map(|c| &c.kind) {
@@ -344,25 +338,25 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
         yours: false,
         words: words.into(),
     };
-    let show = |shots: &mut Shots, row: RunView, asked, camera, name: &str| {
+    let show = |shots: &mut Shots, row: RunView, asked, with: &[CardId], name: &str| {
         let told = told.clone();
         shots.bench.update(|s, _, cx| {
             s.session_layer.update(cx, |l, _| l.hold_still(0.7));
             s.pretend_visit(told, row, asked, cx);
             s.quiet(cx);
         })?;
-        look(shots, camera)?;
+        let mut seen = with.to_vec();
+        seen.push(card);
+        frame(shots, &seen, 1.)?;
         shots.take(name)
     };
-    let near = Camera::new(Point::new(560., 330.), 0.92);
-    let all = Camera::new(Point::new(704., 330.), 0.56);
     let mut first = row(true);
     first.told = vec![line(0, "Looking at the task")];
-    show(shots, first.clone(), None, near, "1")?;
+    show(shots, first.clone(), None, &[], "1")?;
     let issue = put(
         shots,
         page(&format!("{base}/issues/80"), ISSUE),
-        rect(408, 0, 480, 360),
+        Origin::Agent(card),
     )?;
     let source = put(
         shots,
@@ -370,7 +364,7 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
             &format!("{base}/blob/main/index.js"),
             "slugify/index.js at main",
         ),
-        rect(928, 0, 480, 360),
+        Origin::Agent(card),
     )?;
     picture(shots, issue, "issue")?;
     picture(shots, source, "source")?;
@@ -380,7 +374,7 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
         "Reading the report first, then the rule it is about.",
     ));
     first.reading = Some(source);
-    show(shots, first.clone(), None, near, "10")?;
+    show(shots, first.clone(), None, &[], "10")?;
     first.reading = None;
     first.activity.push(Activity::Read(source, 2));
     let asked = TaskQuestion {
@@ -392,17 +386,22 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
         choices: vec!["Yes, join them".into(), "No, only words".into()],
         answered: false,
     };
-    show(shots, first.clone(), Some(asked.clone()), near, "60")?;
-    show(shots, first.clone(), Some(asked), all, "60-all")?;
+    show(shots, first.clone(), Some(asked.clone()), &[], "60")?;
+    show(
+        shots,
+        first.clone(),
+        Some(asked),
+        &[issue, source],
+        "60-all",
+    )?;
     first.live = false;
     first.state = TaskState::Done;
     first.told.push(line(2, "The rule asks for a space or the end after the apostrophe, so “Don’t!” is cut in two. It should only ask that no letter follows. The note beside the report has the line to change."));
     let left = note(
         shots,
         "Contractions before punctuation\n\nThe rule asks for a space or the end after the apostrophe, so Don't! is cut in two.\n\nIt should only ask that no letter follows.",
-        rect(408, 400, 300, 220),
     )?;
     first.activity.push(Activity::Note(left));
-    show(shots, first.clone(), None, near, "end")?;
-    show(shots, first, None, all, "end-all")
+    show(shots, first.clone(), None, &[], "end")?;
+    show(shots, first, None, &[issue, source], "end-all")
 }

@@ -143,7 +143,8 @@ impl Canvas {
         }
     }
 
-    pub(super) fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves it, or makes it nearer. What stands on it may pass this on.
+    pub fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }

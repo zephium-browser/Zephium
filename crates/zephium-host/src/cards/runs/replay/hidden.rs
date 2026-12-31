@@ -112,6 +112,9 @@ impl Run {
             before: vec![],
             aside: false,
             after: None,
+            does: Default::default(),
+            picked: Default::default(),
+            spoken: false,
         };
         let session = runs
             .launch(Ok((request, 0)), model(reads.clone()), HashMap::new())

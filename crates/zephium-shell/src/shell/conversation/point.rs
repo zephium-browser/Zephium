@@ -114,7 +114,7 @@ impl Shell {
         })
     }
 
-    pub(super) fn point_at(&mut self, card: Option<CardId>, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn point_at(&mut self, card: Option<CardId>, cx: &mut Context<Self>) {
         if self.companion.pointed == card {
             return;
         }

@@ -206,10 +206,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             self.log(read);
         }
-        if beside && !self.state.request.asks_to_act() {
-            self.actions.clear();
-            return Ok(());
-        }
         self.actions = reading
             .actions
             .into_iter()
@@ -390,6 +386,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         Ok(())
+    }
+
+    /// The page they look at, where one goes along.
+    fn front_page(&self) -> Result<CardId> {
+        let first = self.state.request.selected.first();
+        first
+            .filter(|_| self.state.request.beside)
+            .map(|s| s.card)
+            .ok_or(Error::Invalid)
     }
 
     /// Has it done in their window, once. What came of it is kept, whatever
@@ -631,9 +636,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         if self.state.request.beside {
             match &tool {
-                Tool::Use { .. } if !self.state.request.asks_to_act() => {
-                    return Err(Error::Invalid)
-                }
                 Tool::Note { .. }
                 | Tool::Arrange { .. }
                 | Tool::Learned { .. }
@@ -831,35 +833,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .into(),
                     ));
                 }
-                require(validate_public_search_query(&query).is_ok())?;
-                if !super::query::public_query_allowed(
-                    &query,
-                    &self.state.words(),
-                    self.state.given(),
-                ) {
-                    return Err(why(
-                        "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
-                    ));
-                }
-                let known = &self.state.chat.known;
-                let words = self.state.words();
-                let public = (self.led && known.holds()).then(|| self.public());
-                if public.is_some()
-                    && known.is_full()
-                    && !super::query::public_query_allowed(&query, &words, true)
-                {
-                    return Err(why(
-                        "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
-                    ));
-                }
-                if let Err(own) = known.may_search(&query, &words, public.as_deref()) {
-                    let left = known.fit_to_search(&query, &words, public.as_deref());
-                    let left = left.map(|query| format!(", such as “{query}”"));
-                    let left = left.unwrap_or_default();
-                    return Err(why(format!(
-                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
-                    )));
-                }
+                self.may_leave(&query)?;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
@@ -981,12 +955,28 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Read(id, source));
                 }
             }
-            Tool::Use { source, index, why } => {
+            Tool::Use {
+                source,
+                index,
+                why: reason,
+                value,
+            } => {
                 require(self.actions.get(index).is_some_and(|a| a.source == source))?;
+                // Out of a thing of theirs they have not seen it leave yet.
+                let unseen = !value.is_empty() && !self.state.typed(&value);
+                if !value.is_empty() {
+                    if unseen && !self.state.in_theirs(&value) {
+                        return Err(why(
+                            "Type only what they wrote themselves, letter for letter, or what a note, task or file of theirs that goes along says. Never anything from a page. Ask them for it.".into(),
+                        ));
+                    }
+                    let action = &mut self.actions[index].action;
+                    self.host.bind_theirs(action, value)?;
+                }
                 let offer = self.actions.remove(index);
                 self.actions.clear();
                 use crate::authority::{self, Ask, Caller, Decision};
-                match self.host.restrict(
+                let decided = self.host.restrict(
                     offer.action.effect,
                     authority::admit(
                         Caller::Agent(key),
@@ -996,7 +986,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             approved: false,
                         },
                     ),
-                ) {
+                );
+                // Beside a page they only asked about, the page may be what
+                // led to this, so even a harmless press waits for their yes.
+                let unasked = self.state.request.beside && !self.state.request.may_act();
+                let decided = match decided {
+                    Decision::Allowed if unasked || unseen => {
+                        Decision::NeedsYou(offer.action.effect)
+                    }
+                    other => other,
+                };
+                match decided {
                     Decision::Refused(_) => return Err(Error::Invalid),
                     Decision::Allowed => self.use_action(offer, false).await?,
                     Decision::NeedsYou(effect) => {
@@ -1014,10 +1014,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             target,
                             preview,
                             cost,
-                            why: if safe(&why, 160)
-                                && zephium_core::work::desk::desk_exact_preview(&why, 160)
+                            why: if safe(&reason, 160)
+                                && zephium_core::work::desk::desk_exact_preview(&reason, 160)
                             {
-                                why
+                                reason
                             } else {
                                 String::new()
                             },
@@ -1102,6 +1102,46 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let known = &mut self.state.chat.known;
                 known.outside |= shown.iter().any(|s| s.others);
                 self.seen_here = Some(known.read(&shown));
+            }
+            Tool::PageDesign {} => {
+                let front = self.front_page()?;
+                let design = self.host.page_design(key, front).await;
+                let design = design.map_err(|_| why("The page can’t be looked at".into()))?;
+                let picked = self.state.request.picked.as_ref();
+                self.seen_here = Some(match picked {
+                    Some(picked) => {
+                        serde_json::json!({ "page_design": design, "picked_piece": picked })
+                    }
+                    None => serde_json::json!({ "page_design": design }),
+                });
+            }
+            Tool::Restyle { name, css } => {
+                let front = self.front_page()?;
+                require(safe(&name, 160) && safe(&css, 32 * 1024))?;
+                if !self.state.request.may_act() {
+                    return Err(why(
+                        "They did not ask for the page to change. Only offer the look in words, and let them ask for it.".into(),
+                    ));
+                }
+                let receipt = self.host.restyle(key, front, name, css).await;
+                let receipt = receipt.map_err(|_| why("The look can’t be changed here".into()))?;
+                if !receipt.done {
+                    return Err(why(receipt.says));
+                }
+                if self.state.did.len() < 64 {
+                    self.state.did.push(receipt.clone());
+                }
+                self.events.push(Event::Did(receipt));
+                self.save().await?;
+            }
+            Tool::Mark { quotes } => {
+                let front = self.front_page()?;
+                require(
+                    !quotes.is_empty() && quotes.len() <= 3 && quotes.iter().all(|q| safe(q, 2048)),
+                )?;
+                let found = self.host.mark_quotes(key, front, quotes).await;
+                let found = found.map_err(|_| why("Nothing can be marked here".into()))?;
+                self.seen_here = Some(serde_json::json!({ "marked": found }));
             }
             Tool::DoHere { steps } => {
                 if self.pending.is_some() {
@@ -1257,6 +1297,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
+            Tool::Begin { parts, guide } => {
+                let parts = blocks::Planned::read(parts).map_err(why)?;
+                if self.state.chat.skills.contains(&guide)
+                    && !self.state.chat.closed.contains(&guide)
+                    && !self.state.guides.contains(&guide)
+                {
+                    self.state.guides.push(guide);
+                }
+                self.stand_card().await?;
+                self.state.answer.plan(parts);
+                self.events.push(Event::Made);
+            }
+            Tool::PutUp { name, args } => {
+                self.seen_here = Some(self.put_up(&name, &args).await?);
+            }
             Tool::Finish {} => {
                 // A control that moves nothing is not offered to the person.
                 let mut answer = self.answer().clone();
@@ -1267,10 +1322,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.answer()
                     .tried(&self.state.sources, &self.state.request.words)?;
                 require(
-                    self.answer()
-                        .blocks()
-                        .iter()
-                        .any(|b| !matches!(b.part, Part::Control { .. }))
+                    self.answer().shows()
                         || self.state.record.iter().any(|a| {
                             matches!(
                                 a,
@@ -1695,11 +1747,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let layout = layout::Layout::of(blocks, sources, question);
                 // One line answers it, so there is nothing to come back to
                 // and it is no work with a name.
-                let short = matches!(
-                    layout.stands,
-                    layout::Stands::Fact(_) | layout::Stands::Said
-                );
-                let named = layout.name(question).or(self.called.take());
+                let short = !self.has_made()
+                    && matches!(
+                        layout.stands,
+                        layout::Stands::Fact(_) | layout::Stands::Said
+                    );
+                let named = self.made_name().or(layout.name(question));
+                let named = named.or(self.called.take());
                 let name = named.unwrap_or_else(|| {
                     let mut name: String = question
                         .chars()
@@ -1814,12 +1868,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.show_answer(answer, values, block.id).await
     }
 
-    pub(super) async fn show_answer(
-        &mut self,
-        answer: Answer,
-        mut values: BTreeMap<u16, Output>,
-        changed: u16,
-    ) -> Result<()> {
+    /// Gives the answer its place on the canvas, once.
+    pub(super) async fn stand_card(&mut self) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = answer_resource(&title);
@@ -1847,6 +1897,47 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }
+        Ok(())
+    }
+
+    /// Whether this may be told outside the browser. What is theirs and was
+    /// not said by them stays in it.
+    pub(super) fn may_leave(&self, query: &str) -> Result<()> {
+        require(validate_public_search_query(query).is_ok())?;
+        let words = self.state.words();
+        if !super::query::public_query_allowed(query, &words, self.state.given()) {
+            return Err(why(
+                "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
+            ));
+        }
+        let known = &self.state.chat.known;
+        let public = (self.led && known.holds()).then(|| self.public());
+        if public.is_some()
+            && known.is_full()
+            && !super::query::public_query_allowed(query, &words, true)
+        {
+            return Err(why(
+                "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
+            ));
+        }
+        if let Err(own) = known.may_search(query, &words, public.as_deref()) {
+            let left = known.fit_to_search(query, &words, public.as_deref());
+            let left = left.map(|query| format!(", such as “{query}”"));
+            let left = left.unwrap_or_default();
+            return Err(why(format!(
+                "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn show_answer(
+        &mut self,
+        answer: Answer,
+        mut values: BTreeMap<u16, Output>,
+        changed: u16,
+    ) -> Result<()> {
+        self.stand_card().await?;
         let before = self.outputs()?;
         let old = std::mem::replace(&mut self.state.answer, answer);
         for (i, b) in self.state.answer.blocks().iter().enumerate() {

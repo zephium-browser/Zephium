@@ -1,0 +1,4 @@
+*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}
+header,[role="banner"],[class~="sticky"],[class*="sticky-header" i],[class*="sticky-nav" i],[class*="StickyHeader"],[id*="sticky-header" i]{position:relative!important;top:auto!important;bottom:auto!important}
+h1,h2,h3,h4,button,a,[role="button"],label{text-transform:none!important;text-shadow:none!important}
+marquee{display:none!important}

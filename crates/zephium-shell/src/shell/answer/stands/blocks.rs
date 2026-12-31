@@ -1,0 +1,239 @@
+//! An answer that is made of blocks: what they are, and the view that keeps
+//! and draws them where the answer stands.
+
+use zephium_canvas::{Seen, Stands as _};
+use zephium_host::cards::runs::blocks::{Got, Made, Planned, Want};
+use zephium_host::cards::runs::{self, Hand};
+use zephium_ui::tokens::space;
+
+use super::super::layer::Sight;
+use super::super::*;
+use super::On;
+use crate::shell::made::{Head, MadeIntent, MadeView};
+
+/// Under the last of the blocks, before what one asks on in.
+const APART: f32 = 40.;
+/// As wide as what one asks on in.
+const ON: f32 = 720.;
+
+/// What an answer is made of, where it is made of blocks.
+#[derive(Clone)]
+pub struct Blocks {
+    pub made: Vec<Made>,
+    pub got: Vec<(Want, Got)>,
+    /// What is announced and still to come.
+    pub planned: Vec<Planned>,
+}
+
+impl Blocks {
+    pub fn of(doc: &runs::Document) -> Option<Arc<Self>> {
+        let (made, got) = (doc.answer.made(), doc.answer.got());
+        let planned = doc.answer.planned();
+        (!made.is_empty() || !planned.is_empty()).then(|| {
+            Arc::new(Self {
+                made: made.to_vec(),
+                got: got.to_vec(),
+                planned: planned.to_vec(),
+            })
+        })
+    }
+}
+
+/// The view of the blocks, and what listens to it.
+pub(in crate::shell::answer) struct Kept {
+    pub view: Entity<MadeView>,
+    _hears: [gpui::Subscription; 2],
+}
+
+/// Who finds what the blocks show, given to the view that draws them.
+#[derive(Clone, Default)]
+pub struct Finds {
+    pub pictures: Option<Arc<zephium_search::Pictures>>,
+    pub atlas: Option<Arc<zephium_host::maps::Atlas>>,
+}
+
+impl AnswerView {
+    /// What stands over the blocks: the sentence it comes to, or until there
+    /// is one, what is being done.
+    fn head(&self) -> (Head, bool) {
+        let layout = self.stands.as_ref();
+        let says = layout.and_then(|l| l.head.clone());
+        let works = self.next.is_some();
+        match says {
+            Some(says) => {
+                let why = layout.and_then(|l| l.words.first());
+                let why = why.map(|words| zephium_host::cards::runs::spoken(words));
+                let head = Head {
+                    says: zephium_host::cards::runs::regional(&says).into(),
+                    why: why
+                        .map(|w| zephium_host::cards::runs::regional(&w).into())
+                        .unwrap_or_default(),
+                };
+                (head, false)
+            }
+            None => (
+                Head {
+                    says: self.next.clone().unwrap_or_default(),
+                    ..Head::default()
+                },
+                works,
+            ),
+        }
+    }
+}
+
+impl AnswerLayer {
+    pub fn set_finds(&mut self, finds: Finds, cx: &mut Context<Self>) {
+        if let Some(Kept { view, .. }) = &self.of_blocks {
+            let finds = finds.clone();
+            view.update(cx, |view, _| {
+                view.set_reader(finds.pictures);
+                view.set_atlas(finds.atlas);
+            });
+        }
+        self.finds = finds;
+    }
+
+    /// Hands the blocks of `doc` to the view that draws them, which stays
+    /// the same for as long as the answer is.
+    pub(in crate::shell::answer) fn keep_blocks(
+        &mut self,
+        doc: Option<&AnswerView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((doc, blocks)) = doc.and_then(|doc| Some((doc, doc.made.clone()?))) else {
+            self.of_blocks = None;
+            return;
+        };
+        if self.of_blocks.is_none() {
+            let view = cx.new(MadeView::new);
+            let finds = self.finds.clone();
+            view.update(cx, |view, _| {
+                view.set_reader(finds.pictures);
+                view.set_atlas(finds.atlas);
+            });
+            self.hold_blocks(view, cx);
+        }
+        let Some(Kept { view, .. }) = &self.of_blocks else {
+            return;
+        };
+        let (head, works) = doc.head();
+        let sources = doc.sources.clone();
+        view.update(cx, |view, cx| {
+            let Blocks { made, got, planned } = (*blocks).clone();
+            view.announce(planned);
+            view.show(head, made, got, sources, works, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn made_view(&self) -> Option<Entity<MadeView>> {
+        self.of_blocks.as_ref().map(|kept| kept.view.clone())
+    }
+
+    /// From now on this answer is the one that hears of what is done to them.
+    pub(in crate::shell::answer) fn hold_blocks(
+        &mut self,
+        view: Entity<MadeView>,
+        cx: &mut Context<Self>,
+    ) {
+        let _hears = [
+            cx.subscribe(&view, |this, _, intent: &MadeIntent, cx| {
+                this.on_blocks(intent, cx)
+            }),
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ];
+        self.of_blocks = Some(Kept { view, _hears });
+    }
+
+    fn on_blocks(&mut self, intent: &MadeIntent, cx: &mut Context<Self>) {
+        let Some((doc, _)) = self.doc.clone() else {
+            return;
+        };
+        match intent {
+            MadeIntent::Turned { block, turn } => {
+                let hand = Hand::Turn {
+                    block: block.clone(),
+                    turn: turn.clone(),
+                };
+                cx.emit(AnswerIntent::Hand(doc.card, hand));
+            }
+            MadeIntent::Open(url) => {
+                let of = |s: &Source| s.url.as_deref() == Some(url.as_str());
+                match doc.sources.iter().position(of) {
+                    Some(n) => self.open_source(n as Cite + 1, cx),
+                    None => cx.emit(AnswerIntent::OpenLink(doc.card, url.clone())),
+                }
+            }
+        }
+    }
+
+    /// Those that are out of sight give their pictures back.
+    pub(in crate::shell::answer) fn blocks_away(&self, cx: &mut Context<Self>) {
+        if let Some(Kept { view, .. }) = &self.of_blocks {
+            let away = Seen {
+                near: false,
+                ..Seen::default()
+            };
+            view.update(cx, |view, cx| view.seen(away, cx));
+        }
+    }
+
+    /// The blocks with the sentence over them, and below them the steps to
+    /// take and where one asks on.
+    pub(in crate::shell::answer) fn drawn_blocks(
+        &mut self,
+        doc: &AnswerView,
+        sight: &Sight,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.of_blocks.as_ref()?.view.clone();
+        let s = sight.scale;
+        let wants = view.update(cx, |view, cx| {
+            let seen = Seen {
+                zoom: s.0,
+                near: true,
+                ..Seen::default()
+            };
+            view.seen(seen, cx);
+            view.wants(cx)
+        });
+        self.ends.replace(view.read(cx).ends());
+        let trace = self.trace(cx);
+        self.free = true;
+        let on = On {
+            doc,
+            sight,
+            trace: &trace,
+            width: ON,
+            free: true,
+            led: false,
+            way: self.question.is_some(),
+            apart: true,
+        };
+        let road = doc.road.clone();
+        let steps = road.map(|road| self.steps((doc.card, &road), None, on, cx));
+        let steps = steps.into_iter().flatten();
+        let steps: Vec<_> = steps.map(|own| own.drawn).collect();
+        let live = window.is_some();
+        let foot = (self.has_foot(on, live)).then(|| self.foot_of(None, on, window, cx));
+        let below = steps.into_iter().chain(foot);
+        let below = below.map(|el| {
+            div()
+                .w(s.at(ON))
+                .pt(s.at(APART))
+                .child(el)
+                .into_any_element()
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s.of(space::s2()))
+                .child(div().w(s.at(wants.wide)).h(s.at(wants.high)).child(view))
+                .children(below)
+                .into_any_element(),
+        )
+    }
+}

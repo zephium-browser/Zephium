@@ -1277,7 +1277,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
@@ -2721,6 +2721,7 @@ fn an_answer(paragraphs: u16) -> answer::AnswerView {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     }
 }
@@ -2963,6 +2964,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     next: None,
                     said: None,
                     stands: None,
+                    made: None,
                     road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
@@ -3261,6 +3263,32 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     })
 }
 
+/// Escape ends writing in a note and leaves its card chosen. Only the next one
+/// lets go of the card.
+#[test]
+fn escape_ends_writing_in_a_note() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| {
+            let (id, note) = s
+                .notes
+                .iter()
+                .next()
+                .map(|(id, n)| (*id, n.0.clone()))
+                .unwrap();
+            s.select(id, cx);
+            note.update(cx, |n, cx| n.write("Tides".into(), w, cx));
+            assert!(note.read(cx).is_written(w, cx));
+            s.escape(w, cx);
+            assert!(!note.read(cx).is_written(w, cx));
+            assert!(!s.canvas.read(cx).selection.ids.is_empty());
+            s.escape(w, cx);
+            assert!(s.canvas.read(cx).selection.ids.is_empty());
+        })
+    })
+}
+
 /// Somebody who opens a workspace to ask something types before it is there.
 #[test]
 fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
@@ -3463,6 +3491,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         b.update(|s, w, cx| {
@@ -3524,6 +3553,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let at = |now: Now| {
@@ -3589,7 +3619,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
         b.update(|s, _, cx| s.face_answer(cx))?;
@@ -3632,6 +3662,7 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let settle = |b: &mut Bench| -> anyhow::Result<Camera> {
@@ -4157,8 +4188,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                inside.map(|r| r.key).collect::<Vec<_>>()
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
+                });
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
@@ -4384,6 +4420,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {

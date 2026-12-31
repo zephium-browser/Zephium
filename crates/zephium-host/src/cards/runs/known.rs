@@ -1,0 +1,66 @@
+//! What open sources know of the things a run puts on the canvas: how they
+//! look, where they are, what the sky does there. Only names leave here.
+use std::{path::Path, sync::Arc};
+use zephium_atlas::Atlas;
+use zephium_known::{Ask, Known};
+use zephium_product::workspace::blocks::{Got, Want};
+use zephium_public_fetch::RouteSource;
+
+/// The sources, with the answers they gave before. A private window has none.
+pub(in crate::cards) fn of(
+    profile: &Path,
+    routes: RouteSource,
+    private: bool,
+) -> Option<Arc<Known>> {
+    let folder = profile.join("known");
+    (!private).then(|| Arc::new(Known::new(routes, Some(folder))))
+}
+
+pub(in crate::cards) fn atlas(
+    profile: &Path,
+    routes: RouteSource,
+    private: bool,
+) -> Option<Arc<Atlas>> {
+    let folder = profile.join("maps");
+    (!private).then(|| Arc::new(Atlas::new(routes, Some(folder))))
+}
+
+/// Asks for all of them at once, and answers in their order.
+pub(super) async fn ask(known: &Known, wants: &[Want]) -> Vec<Got> {
+    let mut here = zephium_search::Request::new("", zephium_search::Mode::Everything);
+    here.system_languages();
+    let things: Vec<_> = wants
+        .iter()
+        .filter_map(|want| match want {
+            Want::Thing { name, kind, near } => Some(Ask {
+                name,
+                kind: *kind,
+                near,
+            }),
+            Want::Weather { .. } => None,
+        })
+        .collect();
+    let skies = wants.iter().map(|want| async move {
+        match want {
+            Want::Weather { place, from, to } => {
+                let (from, to) = (from.parse().ok()?, to.parse().ok()?);
+                known.weather(place, from, to).await
+            }
+            Want::Thing { .. } => None,
+        }
+    });
+    let (things, skies) = tokio::join!(
+        known.things(&things, &here.language),
+        futures_util::future::join_all(skies)
+    );
+    let mut things = things.into_iter();
+    wants
+        .iter()
+        .zip(skies)
+        .map(|(want, sky)| match want {
+            Want::Thing { .. } => things.next().flatten().map(|t| Got::Thing(Box::new(t))),
+            Want::Weather { .. } => sky.map(|w| Got::Weather(Box::new(w))),
+        })
+        .map(|got| got.unwrap_or(Got::Nothing))
+        .collect()
+}

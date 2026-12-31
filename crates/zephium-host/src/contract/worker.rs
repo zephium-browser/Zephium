@@ -40,6 +40,7 @@ impl Publisher {
             levels: profile.zoom.feed(),
             lists: profile.lists.subscribe(),
             sites: profile.controls.feed(),
+            looks: profile.looks.feed(),
             extensions: profile.extensions.feed(),
             downloads: profile.downloads.feed(),
             credentials: profile.credentials.feed(),
@@ -264,6 +265,7 @@ impl Window {
                 downloaded: Arc::downgrade(&profile.downloads),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
+                looks: (profile.looks.line(), profile.looks.feed()),
                 system: profile.system.clone(),
                 issued,
                 service,
@@ -719,7 +721,7 @@ impl Worker {
                     Ask::Undo => CanvasEdit::Undo,
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
-                    Ask::Grow(id, height) => CanvasEdit::Grow(id, height),
+                    Ask::Grow(id, size) => CanvasEdit::Grow(id, size),
                     Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Document(path, center, replace) => {
@@ -755,6 +757,7 @@ impl Worker {
                     Ask::Set(_)
                     | Ask::ResetSiteZoom(_)
                     | Ask::Site(_)
+                    | Ask::Look(_)
                     | Ask::Extension(_)
                     | Ask::Download(_)
                     | Ask::CheckUpdates
@@ -995,6 +998,7 @@ impl Worker {
                 Ok(())=changes.levels.changed()=>{queue.signal();continue;}
                 Ok(())=changes.lists.changed()=>{queue.signal();continue;}
                 Ok(())=changes.sites.changed()=>{queue.signal();continue;}
+                Ok(())=changes.looks.changed()=>{queue.signal();continue;}
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}
                 Ok(())=changes.credentials.changed()=>{queue.signal();continue;}
@@ -1043,7 +1047,12 @@ impl Worker {
                             } else {
                                 None
                             };
-                            let result = book.apply(entry.scope, entry.base,ask).await;
+                            // An answer goes to where it was asked.
+                            let scope = match &ask {
+                                RunAsk::Reply(key, _) => key.scope(),
+                                _ => entry.scope,
+                            };
+                            let result = book.apply(scope, entry.base,ask).await;
                             (entry, result)
                         });
                         continue;

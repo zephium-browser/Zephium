@@ -25,7 +25,8 @@ enum Replay {
 /// Where the paused run uses the second page.
 const USE_SECOND: usize = 9;
 const RESOLUTION: &str = "The body has a resolution of 33 MP [1].";
-const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III [1][2]. It costs 2199 USD, the other 1499 USD.\n\n| Body | Price | Resolution |\n|---|---|---|\n| **A7C II** [1] | 2199 USD | 33 MP |\n| A7 III [2] | 1499 USD | 24 MP |\n";
+const PAGE: &str =
+    "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III.";
 
 pub const ENDLESS: &str = "And with rain?";
 const LUMPS: &str = "# Take Park Güell first\n\nIt lies in the open and the children can run between the terraces, while the two houses are seen in a queue and on stairs [1]. A morning is enough for it.\n\nGo to the Sagrada Família afterwards only if they are not tired yet: from outside it costs nothing and takes a quarter of an hour [3].\n";
@@ -140,22 +141,23 @@ impl WorkModelClient for Script {
                 ),
                 (_, 1) => ("use", json!({"source":1,"index":0})),
                 (_, 2) => (
-                    "show_control",
-                    json!({"id":2,"label":"Body budget (USD)","input":{"range":{"min":1000,"max":3000,"step":100}},"value":2400}),
+                    "control",
+                    json!({"id":"budget","title":"Body budget","says":"Body budget","unit":"USD",
+                        "min":1000,"max":3000,"step":100,"value":2400}),
                 ),
                 (_, 3) => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7-iii"}),
                 ),
-                (_, 4) => {
-                    let left = |n: u16, price: &str| json!({"calculated":format!("c2 - s{n}('{price}')"),"unit":"USD"});
-                    (
-                        "show_table",
-                        json!({"id":3,"title":"Left of the budget","columns":["","A7C II","A7 III"],
-                            "rows":[[{"label":"For a lens"},left(1,"2199 USD"),left(2,"1499 USD")]],
-                            "pick":"most"}),
-                    )
-                }
+                (_, 4) => (
+                    "compare",
+                    json!({"id":"bodies","title":"What the budget leaves",
+                        "items":[
+                            {"name":"A7C II","price":"2199 USD","page":1,"facts":{"Resolution":"33 MP"}},
+                            {"name":"A7 III","price":"1499 USD","page":2,"facts":{"Resolution":"24 MP"}}],
+                        "by":[{"name":"For a lens","value":"= budget - item.price","better":"more"},
+                            {"name":"Resolution","better":"more"}]}),
+                ),
                 (_, 5) => return say(PAGE),
                 (_, 6) => {
                     // Asked anew, with the budget it is set to and the first
@@ -308,21 +310,38 @@ pub async fn run(runs: Runs) -> Result<()> {
     }
 }
 
-/// What the budget leaves for a lens, with the first body and the second. The
-/// head takes the one that leaves less, so the table marks neither.
-pub fn left(outputs: &std::collections::BTreeMap<u16, w::Output>) -> Option<[&str; 2]> {
-    match outputs.get(&3)? {
-        w::Output::Table(rows, None) => match rows.first()?.as_slice() {
-            [_, first, second] => Some([first, second]),
-            _ => None,
-        },
-        _ => None,
+/// What the budget leaves for a lens, with the first body and the second.
+pub fn left(answer: &w::Answer) -> Option<[String; 2]> {
+    let board = blocks::Board {
+        made: answer.made(),
+        got: answer.got(),
+        language: "en",
+        works: false,
+    };
+    let rows = board.rows(board.block("bodies")?);
+    let mut cells = rows.first()?.cells.iter();
+    let mut next = || Some(cells.next()?.value.text()?.to_owned());
+    Some([next()?, next()?])
+}
+
+pub fn is(doc: &Document, left: [&str; 2]) -> bool {
+    self::left(&doc.answer).is_some_and(|is| is == left)
+}
+
+/// The budget, set by hand.
+pub fn budget(to: i64) -> w::Hand {
+    w::Hand::Turn {
+        block: "budget".into(),
+        turn: blocks::Turn::Set(to * 1_000_000),
     }
 }
 
 async fn compare(runs: Runs) -> Result<()> {
     let script = Arc::new(Script(AtomicUsize::new(0), Replay::Complete));
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD.".into(),
         typed: false,
         selected: vec![],
@@ -362,12 +381,12 @@ async fn compare(runs: Runs) -> Result<()> {
     }
     let id = answer.ok_or(Error::Missing)?;
     let before = runs.document(id).await?;
-    if !allowed || !used || left(&before.outputs) != Some(LEFT) {
+    if !allowed || !used || !is(&before, LEFT) {
         return Err(Error::Invalid);
     }
-    runs.adjust(session.key, 2, 1600).await?;
+    runs.by_hand(session.key, &budget(1600)).await?;
     let after = runs.document(id).await?;
-    if left(&after.outputs) != Some(LEFT_LESS) || script.0.load(Ordering::SeqCst) != 7 {
+    if !is(&after, LEFT_LESS) || script.0.load(Ordering::SeqCst) != 7 {
         return Err(Error::Invalid);
     }
     Ok(())

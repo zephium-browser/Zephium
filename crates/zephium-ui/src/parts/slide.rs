@@ -50,6 +50,8 @@ pub(super) struct Piece {
     pub tones: [Hsla; 2],
     /// How far the light on its edge has turned.
     pub lean: f32,
+    /// How much of it is there.
+    pub part: f32,
 }
 
 pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
@@ -60,14 +62,22 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
         warm,
         tones: [away, over],
         lean,
+        part,
     } = *piece;
+    if part <= 0. {
+        return;
+    }
     let corners = gpui::Corners::all(corner);
-    paint_shadow(shade, bounds, corners, look, window);
+    if part == 1. {
+        paint_shadow(shade, bounds, corners, look, window);
+    }
     let tone = warm.tone(away, over, over);
+    let tone = tone.opacity(part);
     window.paint_quad(fill(bounds, tone).corner_radii(corner));
     let edge = look.edge(Relief::Raised, Reach::Control);
     let lit = edge.gain(look.edge.hover_gain);
-    Outline::rounded(bounds, corner).paint(&warm.edge(edge, lit, lit).turned(lean), window);
+    let edge = warm.edge(edge, lit, lit).turned(lean).gain(part);
+    Outline::rounded(bounds, corner).paint(&edge, window);
 }
 
 /// The shadow of a slab, inside `shade`.
@@ -518,6 +528,7 @@ impl RenderOnce for Slider {
                                 warm,
                                 tones: [look.fill.slab_off; 2],
                                 lean: 0.,
+                                part: 1.,
                             },
                             &look,
                             window,

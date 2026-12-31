@@ -82,6 +82,9 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let script = Scripted(Arc::new(Script(AtomicUsize::new(0), replay)));
         let lead = model(script.0.clone());
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
                 .into(),
             typed: false,
@@ -143,19 +146,17 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             assert_eq!(history.contains(&step), check);
         }
         assert_eq!(host.1.load(Ordering::SeqCst), 1);
-        assert_eq!(left(&run.outputs().unwrap()), Some(LEFT));
+        assert_eq!(left(run.answer()).unwrap(), LEFT);
         let written = |run: &w::Run<_>| {
             let blocks = run.answer().blocks().iter();
             blocks
                 .filter(|b| matches!(b.part, w::Part::Written { .. }))
                 .count()
         };
-        // The verdict, why, and the two bodies.
-        assert_eq!(written(&run), 3);
-        run.adjust(2, 1600).await.unwrap();
-        assert_eq!(left(&run.outputs().unwrap()), Some(LEFT_LESS));
-        // The words stay those written for the first budget, and say so.
-        assert_eq!(run.answer().written_for()[&2], 2400);
+        // The verdict and why. The bodies stand below it.
+        assert_eq!(written(&run), 2);
+        run.by_hand(&budget(1600)).await.unwrap();
+        assert_eq!(left(run.answer()).unwrap(), LEFT_LESS);
         // Nothing reads it again: the run was asked to act.
         assert_eq!(script.calls(), if check { 8 } else { 6 });
         if !check {
@@ -169,6 +170,9 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             .find(|c| matches!(c.kind, p::CardKind::Answer(_)))
             .unwrap();
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: "The same for body budget $1,600".into(),
             typed: false,
             selected: vec![Selection {
@@ -228,6 +232,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     ] {
         let beside = page.is_some();
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: question.into(),
             typed: beside,
             beside,
@@ -292,6 +299,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "What is included?".into(),
                 typed: true,
                 beside: true,

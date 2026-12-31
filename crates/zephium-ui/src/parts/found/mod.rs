@@ -159,7 +159,7 @@ fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
     out
 }
 
-fn high(step: Step, lines: usize) -> f32 {
+pub fn high(step: Step, lines: usize) -> f32 {
     f32::from(step.line) * lines as f32
 }
 

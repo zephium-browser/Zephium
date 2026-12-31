@@ -29,6 +29,7 @@ pub use taken::taken;
 pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
+use super::blocks::{Board, Got, Made, Planned, Want, What};
 use super::*;
 
 use std::collections::{BTreeMap, HashSet};
@@ -516,6 +517,14 @@ pub struct Answer {
     /// What the person changed by hand.
     #[serde(default, skip_serializing_if = "Hands::is_empty")]
     hands: Hands,
+    /// What it is made of on the canvas, and what was found out for that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    made: Vec<Made>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    got: Vec<(Want, Got)>,
+    /// Parts that were announced and are not there yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    planned: Vec<Planned>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -589,6 +598,84 @@ impl Answer {
     }
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The parts it is made of on the canvas.
+    pub fn made(&self) -> &[Made] {
+        &self.made
+    }
+
+    /// What the app found out for them.
+    pub fn got(&self) -> &[(Want, Got)] {
+        &self.got
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.made.is_empty()
+    }
+
+    /// Whether something stands there that is more than a control.
+    pub(super) fn shows(&self) -> bool {
+        let shown = |b: &Block| !matches!(b.part, Part::Control { .. });
+        let made = |m: &Made| !matches!(m.what, What::Control(_));
+        self.blocks.iter().any(shown) || self.made.iter().any(made)
+    }
+
+    /// Puts a part up, in the place of the one of that name.
+    pub(super) fn put_up(&mut self, made: Made) -> Result<()> {
+        const MOST: usize = 16;
+        if let Some(old) = self.made.iter_mut().find(|m| m.id == made.id) {
+            *old = made;
+            return Ok(());
+        }
+        require(self.made.len() < MOST)?;
+        // It may stand there under another name than it was announced.
+        let block = made.what.name();
+        let same = |p: &Planned| p.id == made.id;
+        let at = self.planned.iter().position(same);
+        let at = at.or_else(|| self.planned.iter().position(|p| p.block == block));
+        at.map(|at| self.planned.remove(at));
+        self.made.push(made);
+        Ok(())
+    }
+
+    pub(super) fn plan(&mut self, planned: Vec<Planned>) {
+        let there = |p: &Planned| self.made.iter().any(|m| m.id == p.id);
+        self.planned = planned.into_iter().filter(|p| !there(p)).collect();
+    }
+
+    /// What was announced and is still to come.
+    pub fn planned(&self) -> &[Planned] {
+        &self.planned
+    }
+
+    /// Takes out what can be moved and moves nothing.
+    pub(super) fn drop_loose_controls(&mut self) {
+        let loose = |m: &Made| {
+            matches!(m.what, blocks::What::Control(_))
+                && !self.made.iter().any(|other| other.hangs_on(&m.id))
+        };
+        let loose: Vec<_> = self.made.iter().filter(|m| loose(m)).collect();
+        let loose: Vec<_> = loose.into_iter().map(|m| m.id.clone()).collect();
+        if loose.len() < self.made.len() {
+            self.made.retain(|m| !loose.contains(&m.id));
+        }
+    }
+
+    pub(super) fn take_in(&mut self, want: Want, got: Got) {
+        const MOST: usize = 96;
+        if self.got.len() < MOST && !self.got.iter().any(|(w, _)| *w == want) {
+            self.got.push((want, got));
+        }
+    }
+
+    pub(super) fn board(&self, works: bool) -> Board<'_> {
+        Board {
+            made: &self.made,
+            got: &self.got,
+            language: self.language(),
+            works,
+        }
     }
 
     /// What the lead wrote, in its order, after the parts it worked out.

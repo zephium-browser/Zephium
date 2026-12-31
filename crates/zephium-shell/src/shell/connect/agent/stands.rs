@@ -174,7 +174,6 @@ impl Shell {
                 told,
             });
         }
-        self.island.result = None;
         let answers = self.answer_layer.clone();
         self.dialogue.update(cx, |d, _| d.draw_with(answers));
         cx.notify();

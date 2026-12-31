@@ -12,6 +12,7 @@ pub(super) struct Services {
     settings: SendAsk<SettingChange>,
     zoom: Weak<crate::page_tools::Zoom>,
     sites: SendAsk<SiteAsk>,
+    looks: SendAsk<crate::looks::LookAsk>,
     extensions: SendAsk<ExtensionAsk>,
     downloads: Weak<downloads::Library>,
     history: HistoryLine,
@@ -28,6 +29,7 @@ impl Services {
             settings: Box::new(profile.settings.weak_ask()),
             zoom: Arc::downgrade(&profile.zoom),
             sites: Box::new(profile.controls.weak_ask()),
+            looks: Box::new(profile.looks.weak_ask()),
             extensions: Box::new(profile.extensions.weak_ask()),
             downloads: Arc::downgrade(&profile.downloads),
             history: profile.history.line(),
@@ -45,6 +47,7 @@ impl Services {
             Ask::Set(_)
                 | Ask::ResetSiteZoom(_)
                 | Ask::Site(_)
+                | Ask::Look(_)
                 | Ask::Extension(_)
                 | Ask::Download(_)
                 | Ask::CheckUpdates
@@ -65,6 +68,7 @@ impl Services {
                 })
             }
             Ask::Site(change) => (self.sites)(change.clone()),
+            Ask::Look(change) => (self.looks)(change.clone()),
             Ask::Extension(change) => (self.extensions)(change.clone()),
             Ask::Download(change) => self
                 .downloads
@@ -192,6 +196,7 @@ impl Window {
             let Some(store) = store else {
                 return Ok(Reply::Out);
             };
+            let limits = matches!(request, account::Request::Limit(_));
             let failed = "Couldn’t reach your account. Try again.";
             let runtime = tokio::runtime::Handle::current();
             let result = tokio::task::spawn_blocking(move || {
@@ -218,8 +223,21 @@ impl Window {
                 Err(zephium_account::AccountError::SignupClosed) => {
                     Err("New accounts aren’t available right now.")
                 }
+                Err(zephium_account::AccountError::Invalid) if limits => {
+                    Err("Your plan doesn’t allow that much in a day.")
+                }
                 Err(zephium_account::AccountError::Invalid) => {
                     Err("Check the email address and try again.")
+                }
+                Err(
+                    zephium_account::AccountError::AvatarInvalid
+                    | zephium_account::AccountError::AvatarUnsupported
+                    | zephium_account::AccountError::AvatarDimensions
+                    | zephium_account::AccountError::AvatarProcessing
+                    | zephium_account::AccountError::AvatarTooLarge,
+                ) => Err("This picture can’t be used. Choose another one."),
+                Err(zephium_account::AccountError::AvatarBusy { retry_after }) => {
+                    Ok(Reply::Wait(retry_after))
                 }
                 Err(zephium_account::AccountError::Vault) => {
                     Err("Couldn’t access your saved sign-in.")
@@ -241,6 +259,21 @@ impl Window {
             } else {
                 Vec::new()
             }
+        }
+    }
+    /// Keys of one's own for the services that answer.
+    pub fn services(
+        &self,
+        ask: crate::settings::services::Ask,
+    ) -> impl Future<Output = owner::Result<crate::settings::services::Reply>> + Send + 'static + use<>
+    {
+        let allowed = self.persistent();
+        let profile = self.issued.canvas.scope.profile;
+        async move {
+            if !allowed {
+                return Err("Use a regular profile to save a key.");
+            }
+            crate::settings::services::ask(profile, ask).await
         }
     }
     pub fn provider(

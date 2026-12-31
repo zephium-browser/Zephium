@@ -187,6 +187,9 @@ pub enum Command {
         /// The card it is about
         #[arg(long, value_name = "ID")]
         beside: Option<String>,
+        /// Write a note of yours anew instead of adding one
+        #[arg(long, value_name = "ID", conflicts_with_all=["beside","keep","pages"])]
+        id: Option<String>,
         /// Suggest it as something Zephium should remember. Needs --beside
         #[arg(long, requires = "beside")]
         keep: bool,
@@ -250,6 +253,16 @@ pub enum Arrange {
     New { name: String },
     /// Name the workspace
     Name { name: String },
+    /// Put a card of yours beside another
+    Place {
+        id: String,
+        #[arg(long)]
+        beside: String,
+        #[arg(long)]
+        width: Option<u16>,
+        #[arg(long)]
+        height: Option<u16>,
+    },
     /// Draw a line from the first card to each other one
     Connect {
         #[arg(required = true, num_args = 2..)]
@@ -334,6 +347,7 @@ impl Command {
                 text,
                 beside,
                 pages,
+                id,
                 keep,
                 place,
             } => {
@@ -342,13 +356,21 @@ impl Command {
                 } else {
                     text.join(" ")
                 };
-                let params = json!({"text": text, "beside": beside, "keep": keep,"pages":pages});
+                let params =
+                    json!({"text": text, "beside": beside, "keep": keep,"pages":pages,"id":id});
                 (Name::Put, params, Some(place))
             }
             Self::Arrange { what, place } => {
                 let params = match what {
                     Arrange::New { name } => json!({"do": "new", "name": name}),
                     Arrange::Name { name } => json!({"do": "name", "name": name}),
+                    Arrange::Place {
+                        id,
+                        beside,
+                        width,
+                        height,
+                    } => json!({"do": "place", "ids": [id], "beside": beside,
+                        "width": width, "height": height}),
                     Arrange::Connect { ids } => json!({"do": "connect", "ids": ids}),
                     Arrange::Move { ids, to } => json!({"do": "move", "ids": ids, "to": to}),
                     Arrange::Remove { ids } => json!({"do": "remove", "ids": ids}),

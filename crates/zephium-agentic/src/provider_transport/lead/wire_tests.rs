@@ -1110,3 +1110,47 @@ fn go_chat_forwards_every_effort_and_records_the_plan_allowance() {
         Some(0)
     );
 }
+
+/// Several calls are written one after the other and closed together. Each
+/// is heard of once, and as soon as it is whole.
+#[test]
+fn a_call_that_is_whole_does_not_wait_for_the_others() {
+    let frame = |v: Value| format!("data: {v}\n\n");
+    let call = |n: usize| {
+        json!({"type":"function_call","id":format!("fc_{n}"),"call_id":format!("call_{n}"),
+            "name":"web_search","arguments":format!("{{\"query\":\"{n}\"}}")})
+    };
+    let open: String = (0..2)
+        .map(|n| {
+            let added = json!({"type":"response.output_item.added","output_index":n,"item":call(n)});
+            let delta = |piece: String| {
+                frame(json!({"type":"response.function_call_arguments.delta","output_index":n,"delta":piece}))
+            };
+            frame(added) + &delta("{\"query\":".into()) + &delta(format!("\"{n}\"}}"))
+        })
+        .collect();
+    let of = |events: &[WorkModelEvent]| -> Vec<String> {
+        call_events(events)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect()
+    };
+    let (events, decoded) = decode(WorkModelWire::OpenAiResponses, &open);
+    assert!(decoded.is_err());
+    assert_eq!(of(&events), ["call_0", "call_1"]);
+    let done: String = (0..2)
+        .map(|n| frame(json!({"type":"response.output_item.done","output_index":n,"item":call(n)})))
+        .collect();
+    let end = frame(json!({"type":"response.completed","response":{"status":"completed"}}));
+    let (events, decoded) = decode(WorkModelWire::OpenAiResponses, &(open + &done + &end));
+    assert_eq!(of(&events), ["call_0", "call_1"]);
+    assert_eq!(decoded.unwrap().assistant.len(), 2);
+
+    let piece = |v: Value| frame(json!({"choices":[{"index":0,"delta":{"tool_calls":[v]}}]}));
+    let chat = piece(
+        json!({"index":0,"id":"a","function":{"name":"web_search","arguments":"{\"query\":"}}),
+    ) + &piece(json!({"index":0,"function":{"arguments":"\"0\"}"}}))
+        + &piece(json!({"index":1,"id":"b","function":{"name":"web_search","arguments":"{\"q"}}));
+    let (events, _) = decode(WorkModelWire::ChatCompletions, &chat);
+    assert_eq!(of(&events)[0], "a");
+}

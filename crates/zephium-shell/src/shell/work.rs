@@ -312,11 +312,29 @@ impl Shell {
             id,
             title: span.title.clone().into(),
             doer: self.doer(&span.doer, id),
-            at: At::of(span.state),
+            at: match self.coder_asks(id) {
+                true => At::Asks,
+                false => At::of(span.state),
+            },
             line: span.line.clone().into(),
             from: Some(span.start_ms),
             to: span.end_ms,
             place,
+        })
+    }
+
+    /// Whether a coding agent waits for an answer. The window hears that from
+    /// it before the list of work does.
+    fn coder_asks(&self, run: ResourceId) -> bool {
+        let asks = Some(RunState::Waiting);
+        let mut rows = self
+            .working
+            .rows
+            .iter()
+            .filter(|(_, told)| told.run == asks);
+        rows.any(|(card, _)| {
+            let card = self.run_cards().get(card);
+            card.is_some_and(|c| c.kind == p::CardKind::AgentSession(run))
         })
     }
 

@@ -114,6 +114,33 @@ fn tab_leads_through_the_places_and_back_out() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What is put away in Settings has no place at the foot, and Tab passes it by.
+#[test]
+fn what_is_put_away_has_no_place() -> anyhow::Result<()> {
+    use super::commands::Change;
+    use super::dock::Place;
+    use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+    let mut shots = plain()?;
+    let (launcher, window) = (shots.launcher.clone(), shots.window());
+    shots.cx.update_window(window, |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            let away = vec![(P::Tasks, V::Switch(false)), (P::Notes, V::Switch(false))];
+            let _ = this.around.change(Change::Set(away), cx);
+            this.come(window, cx);
+            assert_eq!(this.numbered(1), Some(Place::Copied));
+            let there = |this: &super::Launcher, id| {
+                let mut all = this.commands.0.iter();
+                all.any(|thing| thing.what == What::Command(id))
+            };
+            assert!(!there(this, "tool.tasks") && there(this, "tool.time"));
+        });
+    })?;
+    shots.press("tab")?;
+    let place = shots.cx.update(|cx| launcher.read(cx).place());
+    assert_eq!(place, Some(Place::Copied));
+    Ok(())
+}
+
 /// Over a window of Zephium the page in front is where they are already.
 #[test]
 fn the_page_they_are_on_is_offered_only_from_elsewhere() -> anyhow::Result<()> {

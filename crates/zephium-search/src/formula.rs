@@ -42,6 +42,16 @@ const MAX_NEST: usize = 24;
 
 /// Reads a written formula into the same short program the parts store.
 pub fn parse(text: &str) -> Result<Formula, String> {
+    read(text, false)
+}
+
+/// The same, where things are called by their names: `card.price * people`.
+/// Each name becomes a [`Op::Field`].
+pub fn parse_named(text: &str) -> Result<Formula, String> {
+    read(text, true)
+}
+
+fn read(text: &str, names: bool) -> Result<Formula, String> {
     if text.len() > 2048 {
         return Err("the formula is too long".into());
     }
@@ -49,6 +59,7 @@ pub fn parse(text: &str) -> Result<Formula, String> {
         tokens: tokens(text)?,
         at: 0,
         depth: 0,
+        names,
     };
     let formula = parser.either()?;
     match parser.tokens.get(parser.at) {
@@ -113,11 +124,11 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
             } else {
                 out.push(Token::Number(number));
             }
-        } else if c.is_ascii_alphabetic() {
+        } else if c.is_alphabetic() {
             let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.')))
                 .unwrap_or(rest.len());
-            out.push(Token::Word(rest[..end].to_ascii_lowercase()));
+            out.push(Token::Word(rest[..end].to_lowercase()));
             rest = &rest[end..];
         } else if let Some(mark) = MARKS.iter().find(|m| rest.starts_with(**m)) {
             out.push(Token::Mark(mark));
@@ -136,6 +147,7 @@ struct Parser {
     tokens: Vec<Token>,
     at: usize,
     depth: usize,
+    names: bool,
 }
 
 impl Parser {
@@ -291,8 +303,12 @@ impl Parser {
             self.need(")")?;
             return Ok(vec![Op::Money { source, text }]);
         }
-        if let Some(control) = number("c").or_else(|| number("control")) {
+        let control = number("c").or_else(|| number("control"));
+        if let Some(control) = control.filter(|_| !self.names) {
             return Ok(vec![Op::Control(control)]);
+        }
+        if self.names && !matches!(self.tokens.get(self.at), Some(Token::Mark("("))) {
+            return Ok(vec![Op::Field(name.to_owned())]);
         }
         let mut list = self.arguments()?;
         match (name, list.len()) {
@@ -451,6 +467,9 @@ mod tests {
                 == vec![Control(1), Millionths(500_000), Mul, Constant(2), Add]
         );
         assert!(parse("c1 > 3").unwrap() == vec![Control(1), Constant(3), Le, Constant(0), Eq]);
+        let named = parse_named("Card.price * people").unwrap();
+        assert!(named == vec![Field("card.price".into()), Field("people".into()), Mul]);
+        assert!(parse("people * 2").is_err());
         assert!(parse("c1 >= 3 ? 1 : 0").is_ok() && parse("(c1 == 1 && c2 < 4) or c3").is_ok());
         for wrong in ["", "c1 +", "s4(349)", "launch(1)", "1 2", "(c1", "c1 ; 2"] {
             assert!(parse(wrong).is_err(), "{wrong}");

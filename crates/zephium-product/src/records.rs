@@ -86,6 +86,19 @@ pub struct Skill {
     pub applies: AppliesTo,
 }
 
+/// What the person does with a skill.
+pub enum SkillEdit {
+    /// A new one, or `was` as it is from now on.
+    Keep {
+        was: Option<String>,
+        name: String,
+        hint: String,
+        body: String,
+    },
+    /// Theirs goes. One of ours that they had changed is as it was again.
+    Remove(String),
+}
+
 pub struct Library {
     pub skills: Vec<Skill>,
     pub workflows: Vec<Workflow>,
@@ -669,6 +682,58 @@ impl Worker<'_> {
     }
 }
 
+impl Worker<'_> {
+    fn edit_skill(&mut self, scope: Scope, edit: SkillEdit) -> Result<(), Error> {
+        let spaces = self.snapshot(scope)?.spaces;
+        if scope.profile != self.records.profile || !spaces.iter().any(|s| s.id == scope.space) {
+            return Err(Error::Invalid);
+        }
+        let skills = &mut self.records.skills;
+        let place = |skills: &[Skill], name: &str| {
+            let mut all = skills.iter();
+            all.position(|s| s.name == name && s.applies.includes(scope))
+        };
+        match edit {
+            SkillEdit::Remove(name) => {
+                skills.remove(place(skills, &name).ok_or(Error::Missing)?);
+            }
+            SkillEdit::Keep {
+                was,
+                name,
+                hint,
+                body,
+            } => {
+                let instructions = format!("{hint}\n{body}");
+                let taken = workspace::describe(skills)
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(&name) && was.as_ref() != Some(&s.name));
+                if taken
+                    || !safe(&name, 128)
+                    || name.chars().any(char::is_control)
+                    || !safe(&hint, 256)
+                    || hint.chars().any(char::is_control)
+                    || !safe(&body, 4096)
+                    || !safe(&instructions, 4096)
+                {
+                    return Err(Error::Invalid);
+                }
+                let there = was.and_then(|was| place(skills, &was));
+                match there {
+                    Some(at) => (skills[at].name, skills[at].instructions) = (name, instructions),
+                    None if skills.len() >= 32 => return Err(Error::Invalid),
+                    // One of ours that is changed is kept as theirs from then on.
+                    None => skills.push(Skill {
+                        name,
+                        instructions,
+                        applies: AppliesTo::Space(scope.space),
+                    }),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ProductService {
     pub async fn save_task(
         &self,
@@ -834,43 +899,10 @@ impl ProductService {
         self.on_worker(move |w| w.library(scope, &query)).await
     }
 
-    /// Append on the writer so another window or a different space cannot lose a skill.
-    pub async fn add_skill(
-        &self,
-        scope: Scope,
-        name: String,
-        hint: String,
-        body: String,
-    ) -> Result<(), Error> {
-        self.on_worker(move |w| {
-            let instructions = format!("{hint}\n{body}");
-            if scope.profile != w.records.profile
-                || !w
-                    .snapshot(scope)?
-                    .spaces
-                    .iter()
-                    .any(|s| s.id == scope.space)
-                || w.records.skills.len() >= 32
-                || !safe(&name, 128)
-                || name.chars().any(char::is_control)
-                || !safe(&hint, 256)
-                || hint.chars().any(char::is_control)
-                || !safe(&body, 4096)
-                || !safe(&instructions, 4096)
-                || workspace::describe(&w.records.skills)
-                    .iter()
-                    .any(|s| s.name.eq_ignore_ascii_case(&name))
-            {
-                return Err(Error::Invalid);
-            }
-            w.records.skills.push(Skill {
-                name,
-                instructions,
-                applies: AppliesTo::Space(scope.space),
-            });
-            Ok(())
-        })
-        .await
+    /// On the writer, so that another window or a different space cannot lose
+    /// a skill.
+    pub async fn edit_skill(&self, scope: Scope, edit: SkillEdit) -> Result<(), Error> {
+        self.on_worker(move |w| w.edit_skill(scope, edit)).await
     }
 
     pub async fn set_skills(&self, scope: Scope, skills: Vec<Skill>) -> Result<(), Error> {

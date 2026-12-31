@@ -124,25 +124,6 @@ pub(in crate::shell) struct Seen<'a> {
     pub last: Option<Section>,
 }
 
-impl Seen<'_> {
-    /// No more parts than so many letters fill, for a place that shows only
-    /// the beginning.
-    pub fn first(self, most: usize) -> Self {
-        let mut long = 0;
-        let fits = |part: &&Arc<Section>| {
-            let fits = long < most;
-            long += letters(part);
-            fits
-        };
-        let whole = self.whole.iter().take_while(fits).count();
-        let last = self.last.filter(|_| whole == self.whole.len());
-        Self {
-            whole: &self.whole[..whole],
-            last,
-        }
-    }
-}
-
 impl Telling {
     /// The words as they are now. What stood there before stays as it is.
     pub fn take(&mut self, words: &str, over: bool) {

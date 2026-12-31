@@ -11,7 +11,7 @@ use zephium_canvas::model::{Camera, Id, Point, Rect};
 
 use super::answer::AnswerLayer;
 use super::board::{PAGE, READ_WIDE};
-use super::{canvas_id, Shell};
+use super::{canvas_id, sessions, Shell};
 use crate::model::{self as m, Bounds, CanvasBounds as _, CardId, CardKind, GroupId, PlacedBy};
 
 /// The rows of the canvas that is open.
@@ -52,6 +52,10 @@ const COMES: Id = Id::MAX;
 const ANSWER: Id = Id::MAX - 1;
 /// A question with its answer that was not read yet.
 const ASKED: Wants = Wants::new(960., 420.);
+/// A coding agent nothing was said to yet.
+const BEGINS: Id = 0;
+/// One the store has no card of yet.
+const SESSION: Wants = Wants::new(sessions::SIDE.0, sessions::SIDE.1);
 /// A search nobody measured yet.
 const SEARCH: Wants = Wants::new(1028., 640.);
 /// A note stands beside pages, and is read from as far as they are.
@@ -70,8 +74,8 @@ impl Shell {
         self.know_returns();
         let order = self.rows_now(cx);
         let laid = lay(&order);
-        self.rearrange(&laid, cx);
-        self.place_layers(&laid, cx);
+        let by = self.rearrange(&laid, cx);
+        self.place_layers(&laid, by, cx);
         let layers: Vec<_> = self.answer_layers().cloned().collect();
         let mut read = Vec::new();
         for layer in &layers {
@@ -101,14 +105,14 @@ impl Shell {
 
     /// The cards that are there go to their new places. What is looked at
     /// stays where it is seen, whatever became larger over it.
-    fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) {
+    fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) -> Point {
         let canvas = self.canvas.read(cx);
         let changed: Vec<(Id, Rect)> = (laid.things.iter())
             .filter(|(id, to)| canvas.lies(**id).is_some_and(|at| at != **to))
             .map(|(id, to)| (*id, *to))
             .collect();
         if changed.is_empty() {
-            return;
+            return Point::default();
         }
         let seen = canvas.heading().visible(canvas.viewport());
         let middle = seen.center();
@@ -127,6 +131,7 @@ impl Shell {
         self.coming.go_along(by);
         self.canvas
             .update(cx, |canvas, cx| canvas.rearrange(&changed, by, cx));
+        by
     }
 
     /// Whoever searches for the same again goes on in its row, also where the
@@ -228,17 +233,30 @@ impl Shell {
             );
         }
         let sessions = self.session_layer.read(cx);
+        // One that goes on has a new card, and stands where it began.
+        let mut began: HashMap<CardId, Id> = HashMap::new();
         for work in &sessions.works {
-            let (id, wants) = (canvas_id(work.card), sessions.wants(work.card));
+            let id = canvas_id(work.card);
             let known = canvas.run_cards.get(&work.card);
-            match known.and_then(|card| self.put_by_hand(card)) {
-                Some(at) => alone.push(apart(id, at.rect().origin, wants)),
-                None => stand(
-                    known.map_or(COMES, |card| self.row_it_joins(card.group)),
-                    id,
-                    wants,
-                ),
+            let put = known.and_then(|card| self.put_by_hand(card));
+            let wants = known.map_or(SESSION, |card| self.wants_of(card, put, cx));
+            if let Some(at) = put {
+                alone.push(apart(id, at.rect().origin, wants));
+                continue;
             }
+            let row = known.map(|card| card.group).or(work.row);
+            stand(
+                row.map_or(COMES, |group| self.row_it_joins(group)),
+                id,
+                wants,
+            );
+            let first = work.first.unwrap_or(work.card);
+            let whose = [Some(work.card), Some(first), work.page];
+            began.extend(whose.into_iter().flatten().map(|of| (of, canvas_id(first))));
+        }
+        if let Some(begins) = &sessions.begins {
+            let row = begins.row.map_or(COMES, |group| self.row_it_joins(group));
+            stand(row, BEGINS, SESSION);
         }
         if let Some((card, rect)) = self.connected.workflow.board_at() {
             let group = canvas.run_cards.get(&card).map(|card| card.group);
@@ -249,11 +267,25 @@ impl Shell {
             );
         }
         let rows = rows.into_iter().map(|(id, mut things)| {
-            things.sort_unstable_by_key(|thing| match thing.id {
+            // What came of a piece of work stands right behind it.
+            let place = |thing: &Thing| match thing.id {
                 // Only what has no card has so small a number.
-                id if id <= Id::from(u64::MAX) => COMES,
-                id => id,
-            });
+                id if id <= Id::from(u64::MAX) => (COMES, 0),
+                id => {
+                    let card = CardId::from(id);
+                    let by = self.card(card).map(|card| card.origin);
+                    let by = by.and_then(|by| match by {
+                        m::Origin::Agent(by) => began.get(&by),
+                        _ => None,
+                    });
+                    match began.get(&card).or(by) {
+                        Some(first) if sessions.work(card).is_none() => (*first, id),
+                        Some(first) => (*first, 0),
+                        None => (id, 0),
+                    }
+                }
+            };
+            things.sort_by_cached_key(place);
             Row {
                 id,
                 put: None,
@@ -318,6 +350,7 @@ impl Shell {
                 Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, LONG))
             }
             CardKind::Page(_) => put.map_or(PAGE, |put| size(put.rect().size)),
+            CardKind::AgentSession(_) => size(sessions::room(kept().rect()).size),
             _ => size(kept().rect().size),
         }
     }
@@ -357,7 +390,7 @@ impl Shell {
     }
 
     /// What draws itself goes to its place.
-    fn place_layers(&mut self, laid: &Laid, cx: &mut Context<Self>) {
+    fn place_layers(&mut self, laid: &Laid, by: Point, cx: &mut Context<Self>) {
         for stander in &self.searches {
             let layer = &stander.layer;
             let own = Id::from(layer.entity_id().as_u64());
@@ -394,8 +427,14 @@ impl Shell {
         }
         let works = self.session_layer.read(cx).works.iter();
         let works = works.filter_map(|w| Some((w.card, laid.things.get(&canvas_id(w.card))?)));
-        let works: Vec<_> = works.map(|(card, at)| (card, at.origin)).collect();
-        self.session_layer.update(cx, |l, cx| l.place(&works, cx));
+        let works: Vec<_> = works.map(|(card, at)| (card, *at)).collect();
+        let begins = laid.things.get(&BEGINS).copied();
+        self.session_layer.update(cx, |l, cx| {
+            l.place(&works, by, cx);
+            if let Some((begins, at)) = l.begins.as_mut().zip(begins) {
+                begins.at = at;
+            }
+        });
         if let Some((card, _)) = self.connected.workflow.board_at()
             && let Some(at) = laid.things.get(&canvas_id(card)).copied()
         {
@@ -600,6 +639,75 @@ pub(super) mod tests {
             })?;
             let again: Vec<_> = cards.iter().map(|card| stands(b, *card)).collect();
             assert_eq!(again, places);
+            Ok(())
+        })
+    }
+    /// A coding agent stands behind what it was given, its page right behind
+    /// it, and it stays there when it was made larger and when it goes on on
+    /// another card.
+    #[test]
+    fn a_coding_agent_keeps_its_place_in_the_row() -> anyhow::Result<()> {
+        use crate::shell::sessions::model::Work;
+        use zephium_host::cards::outside::protocol::Provider;
+        let page = |url: &str| Open::Page {
+            url: url.into(),
+            title: "A page".into(),
+        };
+        run(|b| {
+            let given = b.opens(page("https://example.com/issue"), Origin::Field)?;
+            let first = b.works("Mend it", &[given], None)?;
+            let made = b.opens(page("https://example.com/made"), Origin::Agent(first))?;
+            let next = b.works("Look it over", &[], Some(first))?;
+            let work = |card, first, page| {
+                let mut work = Work::new(card, &Provider::Claude, "Mend it", "slugs");
+                (work.first, work.page) = (first, page);
+                work
+            };
+            let tell = |b: &mut Bench, works: Vec<Work>| {
+                b.update(|s, _, cx| {
+                    s.session_layer.update(cx, |l, cx| {
+                        l.clear(cx);
+                        works.into_iter().for_each(|work| l.add(work, cx));
+                    });
+                    s.place_sessions(cx);
+                })
+            };
+            let order = |b: &mut Bench, cards: &[CardId]| {
+                b.read(|s| {
+                    let at = |card: &CardId| s.rows.laid.things.get(&canvas_id(*card)).copied();
+                    let all: Option<Vec<Rect>> = cards.iter().map(at).collect();
+                    let all = all.unwrap_or_default();
+                    all.windows(2).all(|two| {
+                        two[0].origin.y == two[1].origin.y && two[0].end().x < two[1].origin.x
+                    }) && all.len() == cards.len()
+                })
+            };
+            tell(
+                b,
+                vec![work(first, None, Some(made)), work(next, None, None)],
+            )?;
+            assert!(order(b, &[given, first, made, next]));
+
+            let was = b.read(|s| s.rows.laid.things[&canvas_id(first)]);
+            let larger = Rect::new(was.origin.x, was.origin.y, 800., 900.);
+            b.update(|s, w, cx| s.session_moved(first, was, larger, w, cx))?;
+            b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+            let (size, put) = b.read(|s| {
+                let card = &s.run_cards()[&first];
+                (
+                    s.rows.laid.things[&canvas_id(first)].size,
+                    s.put_by_hand(card),
+                )
+            });
+            assert_eq!((size, put), (larger.size, None));
+            assert!(order(b, &[given, first, made, next]));
+
+            let on = b.works("Mend it", &[], Some(first))?;
+            tell(
+                b,
+                vec![work(on, Some(first), Some(made)), work(next, None, None)],
+            )?;
+            assert!(order(b, &[given, on, made, next]));
             Ok(())
         })
     }

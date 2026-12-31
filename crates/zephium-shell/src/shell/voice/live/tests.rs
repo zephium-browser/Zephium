@@ -224,7 +224,7 @@ fn a_forgotten_microphone_stops_but_not_beside_an_agent_at_work() -> anyhow::Res
             s.live_event(tick(), w, cx);
             assert!(s.voice.live.is_none());
             assert!(matches!(
-                s.island.voice,
+                s.capsule.voice,
                 Some(Voice::Disconnected(
                     "It was quiet, so I stopped listening.",
                     "",
@@ -395,7 +395,7 @@ fn references_are_local_to_the_visible_turn() -> anyhow::Result<()> {
             let t = Turn::capture(s, Some(point), cx);
             assert_eq!(t.view.get(s, "this", &t.selected), Some(right));
             assert_eq!(t.view.get(s, "@0", &t.selected), None);
-            assert!(t.view.describe(s, &t.selected).contains("\"pointed\":true"));
+            assert!(t.view.describe(s, &t.selected).contains("\"pointed\":1"));
             assert!(matches!(
                 s.act_live(Action::Close, "this", t, w, cx),
                 Status::Unavailable
@@ -422,6 +422,105 @@ fn references_are_local_to_the_visible_turn() -> anyhow::Result<()> {
             }
             assert_eq!(s.canvas_selection(cx), vec![cards[1].0]);
         })
+    })
+}
+
+#[test]
+fn the_numbers_words_begin_with_are_told_from_the_words() {
+    use points::named;
+    assert_eq!(named("#1 what is this"), (vec!["#1"], "what is this"));
+    assert_eq!(
+        named("#1 @2\nWhich is older?"),
+        (vec!["#1", "@2"], "Which is older?")
+    );
+    assert_eq!(named("#rust and @ada"), (vec![], "#rust and @ada"));
+    assert_eq!(named("#3"), (vec!["#3"], ""));
+}
+
+/// The service hears that something is pointed at, and never what it says.
+#[test]
+fn a_piece_they_point_at_is_a_number_until_they_ask_about_it() -> anyhow::Result<()> {
+    use zephium_host::contract::{PagePointed, PagePointedKind};
+    let piece = |label: &str, selector: &str| PagePointed {
+        label: label.into(),
+        text: format!("{label} of 4310"),
+        selector: Some(selector.into()),
+        rect: [0; 4],
+        view: [0; 2],
+        kind: PagePointedKind::Text,
+        protected: false,
+    };
+    bench::run(|b| {
+        let (page, _) = crate::shell::tests::pages(b)?;
+        let _events = unanswered(b)?;
+        b.update(|s, w, cx| {
+            s.open(page, w, cx);
+            s.live_event(Event::Hearing, w, cx);
+            let found = |s: &Shell| s.voice.live.as_ref().unwrap().points.things.len();
+            // A hand that only passes means nothing.
+            s.hand_on_page(Some(page), Some(piece("Balance", "#a")), true, cx);
+            s.hand_on_page(Some(page), Some(piece("Passing", "#b")), false, cx);
+            s.hand_on_page(Some(page), Some(piece("Banner", "#c")), false, cx);
+            assert_eq!(found(s), 1);
+            s.hand_on_page(Some(page), Some(piece("Banner", "#c")), false, cx);
+            assert_eq!(found(s), 2);
+            let secret = PagePointed {
+                protected: true,
+                ..piece("Password", "#d")
+            };
+            s.hand_on_page(Some(page), Some(secret.clone()), false, cx);
+            s.hand_on_page(Some(page), Some(secret), false, cx);
+            assert_eq!(found(s), 2);
+
+            let turn = Turn::capture(s, None, cx);
+            let told = turn.view.describe(s, &turn.selected);
+            assert!(told.contains("\"#2\"") && !told.contains("4310") && !told.contains("Banner"));
+
+            let one = s.meant(Some(page), &["#2"]).and_then(|m| m.picked);
+            assert_eq!(one.map(|p| p.selector).as_deref(), Some("#c"));
+            let both = s.meant(Some(page), &["#1", "#2"]).and_then(|m| m.quote);
+            assert_eq!(
+                both.as_deref(),
+                Some("1. Balance of 4310\n\n2. Banner of 4310")
+            );
+            assert!(s.meant(Some(page), &["#3"]).is_none());
+            assert!(s.meant(None, &["#1"]).is_none());
+
+            assert!(matches!(
+                s.hide_spoken("back", Some(page), cx),
+                Status::Unavailable
+            ));
+            assert!(matches!(s.hide_spoken("#2", None, cx), Status::Unavailable));
+            assert!(matches!(
+                s.hide_spoken("#2", Some(page), cx),
+                Status::Submitted
+            ));
+            assert_eq!(found(s), 0);
+        })?;
+        let worn = |s: &Shell| {
+            let view = s.everyday.view.as_ref()?;
+            let url = s.store.address(page)?;
+            Some(
+                view.looks
+                    .value
+                    .of(url)?
+                    .looks
+                    .iter()
+                    .map(|l| l.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        b.settle(
+            |_| true,
+            |s| worn(s).is_some_and(|all| all == ["Without Banner"]),
+        )?;
+        b.update(|s, _, cx| {
+            assert!(matches!(
+                s.hide_spoken("back", Some(page), cx),
+                Status::Submitted
+            ));
+        })?;
+        b.settle(|_| true, |s| worn(s).is_none_or(|all| all.is_empty()))
     })
 }
 

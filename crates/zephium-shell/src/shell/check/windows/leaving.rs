@@ -139,17 +139,15 @@ impl Walk<'_> {
             stood.push(self.stood(n)?);
         }
         // Switching from the decision to a draft changes the free area.
-        // Measure after keep_clear has followed the run at the new size.
         self.at(0).update(|s, w, cx| {
             s.new_field(w, cx);
             cx.notify();
         })?;
         let start = Instant::now();
         loop {
-            let at = self.at(0).update(|s, _, cx| {
-                (s.cleared == s.island.settled() && !s.canvas.read(cx).travelling())
-                    .then(|| view(s, cx))
-            })?;
+            let at = self
+                .at(0)
+                .update(|s, _, cx| (!s.canvas.read(cx).travelling()).then(|| view(s, cx)))?;
             if let Some(at) = at {
                 println!("SEEN view before field {:?} after {at:?}", stood[0].camera);
                 stood[0].camera = at;

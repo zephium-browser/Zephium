@@ -124,6 +124,11 @@ pub fn chosen() -> Kin {
 /// Its name until the person gives it one, whatever it looks like.
 pub const NAME: &str = "Zephium";
 
+/// The sign for it is its own face.
+pub fn signs() {
+    zephium_ui::sign::agent_looks(|| face(chosen(), State::Rests));
+}
+
 /// What it is called.
 pub fn called() -> gpui::SharedString {
     CHOSEN.with_borrow(|(_, name)| name.clone().map_or(NAME.into(), Into::into))

@@ -407,9 +407,17 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                 } else {
                     None
                 };
+                let failed = (task.run
+                    && task.state == TaskState::Waiting
+                    && task.context.owner == Owner::Agent)
+                    .then(|| r.get::<_, Option<String>>(12))
+                    .transpose()?
+                    .flatten()
+                    .filter(|line| !line.trim().is_empty());
                 Ok((
                     r.get::<_, i64>(14)?,
                     WindowTask {
+                        failed,
                         task,
                         outcome,
                         workspace: match r.get::<_, Option<String>>(7)? {

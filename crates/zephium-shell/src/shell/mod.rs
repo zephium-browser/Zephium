@@ -10,6 +10,7 @@ mod binding;
 mod blank;
 mod board;
 mod camera;
+pub mod capsule;
 mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
@@ -33,6 +34,7 @@ pub(crate) mod icons;
 pub mod island;
 mod layers;
 mod links;
+pub mod made;
 mod menu;
 mod navigation;
 mod note;
@@ -454,6 +456,7 @@ pub struct Shell {
     field: FieldState,
     blank: blank::Blank,
     island: island::IslandState,
+    capsule: capsule::CapsuleState,
     companion: conversation::ask::Speech,
     dialogue: Entity<conversation::dialogue::Dialogue>,
     around: Entity<conversation::point::Around>,
@@ -486,7 +489,6 @@ pub struct Shell {
     /// Looks again once nothing in it moves any more.
     looks_again: Option<Task<()>>,
     /// How far down the field reached when the view last kept clear of it.
-    cleared: gpui::Pixels,
     /// How large the canvas was drawn last.
     held: gpui::Size<gpui::Pixels>,
     top: Spring,
@@ -589,6 +591,7 @@ impl Shell {
     ) -> Self {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         check::opened(window, cx);
+        creature::signs();
         let settings = &store.state.settings.value;
         zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
@@ -672,6 +675,7 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
         };
+        sessions::SessionLayer::speaks(&session_layer, cx);
         subs.push(cx.subscribe_in(
             &session_layer,
             window,
@@ -773,9 +777,9 @@ impl Shell {
             gave_way: None,
             rests: None,
             looks_again: None,
-            cleared: gpui::px(0.),
             held: Default::default(),
             island: Default::default(),
+            capsule: Default::default(),
             companion: Default::default(),
             dialogue,
             around,

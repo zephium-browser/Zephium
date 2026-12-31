@@ -1,0 +1,4 @@
+html:not([data-zephium-dark]){filter:invert(0.91) hue-rotate(180deg)!important;background-color:#fff!important;color-scheme:light!important}
+html:not([data-zephium-dark]) :is(img,video,canvas,iframe,embed,object,svg image,[style*="background-image"],[style*="url("]){filter:invert(1) contrast(1.22) hue-rotate(180deg)}
+html:not([data-zephium-dark]) :is([style*="background-image"],[style*="url("]) :is(img,video,canvas,iframe){filter:none}
+html:not([data-zephium-dark]) :is(:fullscreen,video:fullscreen,iframe:fullscreen){filter:none!important}

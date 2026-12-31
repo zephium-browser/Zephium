@@ -8,13 +8,14 @@ license.workspace = true
 notice-check = []
 # A made-up month in a throwaway profile, for the drawn scenes and the check build.
 life-check = ["dep:ulid", "zephium-product/life-check"]
-pages-check = []
+pages-check = ["dep:sha2"]
 measure = ["zephium-product/measure"]
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 
 [dependencies]
 ulid = { workspace = true, optional = true }
+sha2 = { version = "=0.10.9", optional = true }
 flate2 = "=1.1.9"
 indexmap = "2"
 ropey = "=2.0.0-beta.1"
@@ -41,7 +42,10 @@ zephium-page-assist.workspace = true
 zephium-product.workspace = true
 zephium-engine.workspace = true
 jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system"] }
+zephium-atlas.workspace = true
 zephium-find.workspace = true
+zephium-known.workspace = true
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 zephium-workflows.workspace = true
 zephium-public-fetch = { version = "=0.1.0", path = "../zephium-public-fetch" }
 zephium-store.workspace = true

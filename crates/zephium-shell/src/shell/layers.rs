@@ -28,7 +28,7 @@ pub(super) enum Layer {
     Place(Panel),
     Field,
     Models,
-    Island,
+    Capsule,
     Focus,
     Switcher,
     Flow,
@@ -79,8 +79,8 @@ impl Shell {
                 Layer::Field,
             ),
             when(self.choosing(window, cx), Layer::Models),
-            when(self.island.open, Layer::Island),
-            when(self.island.focus_open, Layer::Focus),
+            when(self.capsule.open, Layer::Capsule),
+            when(self.capsule.focus_open, Layer::Focus),
             when(self.switcher.is_some(), Layer::Switcher),
             when(self.flow_leaves(), Layer::Flow),
             question,
@@ -123,12 +123,22 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
+        } else if self.writes_note(window, cx) {
+            // Its card stays chosen: the next one lets go of that.
+            self.focus_canvas(window, cx);
+            cx.notify();
         } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();
             });
         }
+    }
+
+    /// Somebody writes in a note on the canvas.
+    fn writes_note(&self, window: &Window, cx: &gpui::App) -> bool {
+        let mut notes = self.notes.values();
+        notes.any(|(note, _)| note.read(cx).is_written(window, cx))
     }
 
     /// Out of a page that is used where it stands. One that was just opened
@@ -168,8 +178,8 @@ impl Shell {
             Layer::Place(_) => self.places_escape(window, cx),
             Layer::Field => self.field_escape(window, cx),
             Layer::Models => self.close_models(window, cx),
-            Layer::Island => self.island.open = false,
-            Layer::Focus => self.island.focus_open = false,
+            Layer::Capsule => self.capsule.open = false,
+            Layer::Focus => self.capsule.focus_open = false,
             Layer::Switcher => self.switcher = None,
             Layer::Flow => return self.flow_escape(cx),
             Layer::Question(_) => return self.dismiss_question(cx),

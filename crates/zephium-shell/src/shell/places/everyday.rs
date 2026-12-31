@@ -146,6 +146,7 @@ impl Shell {
             || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.downloads).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.updates).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.looks).cast())
         {
             cx.notify();
         }

@@ -148,6 +148,7 @@ impl Shell {
             next: None,
             said: None,
             stands: answer::stands_as(doc.layout()),
+            made: answer::Blocks::of(doc),
             road: None,
         }
     }

@@ -2,6 +2,7 @@
 //! open is left the same way.
 
 use gpui::{Context, Window};
+use zephium_core::preferences::Preference as P;
 use zephium_ui::parts::launcher::{Do, Dock, Tab, TabLead};
 use zephium_ui::parts::{Lead, RunState};
 use zephium_ui::sign::Sign;
@@ -27,6 +28,16 @@ impl Place {
         Self::Shelf(Kind::History),
         Self::Shelf(Kind::Agents),
     ];
+
+    /// The switch in Settings that puts it away.
+    fn switch(self) -> Option<P> {
+        match self {
+            Self::Tasks => Some(P::Tasks),
+            Self::Notes => Some(P::Notes),
+            Self::Shelf(Kind::Agents) => Some(P::Agents),
+            Self::Copied | Self::Shelf(_) => None,
+        }
+    }
 
     pub fn sign(self) -> Sign {
         self.drawn().2
@@ -54,6 +65,18 @@ impl Launcher {
             || (self.with.is_none() && self.notes.is_wide())
             || (self.with.is_none() && self.talk.is_some());
         !own
+    }
+
+    /// The person uses this place.
+    pub(super) fn uses(&self, place: Place) -> bool {
+        let switch = place.switch();
+        switch.is_none_or(|switch| self.here.settings.enabled(switch))
+    }
+
+    /// Those that stand at the foot.
+    fn used(&self) -> Vec<Place> {
+        let all = Place::ALL.into_iter();
+        all.filter(|place| self.uses(*place)).collect()
     }
 
     /// The list belongs to this place.
@@ -101,9 +124,10 @@ impl Launcher {
     /// To the next of them or the one before. Behind the last one is where it
     /// began.
     pub(super) fn turn_on(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let all = Place::ALL.len();
+        let used = self.used();
+        let all = used.len();
         let now = self.place();
-        let now = now.and_then(|now| Place::ALL.iter().position(|place| *place == now));
+        let now = now.and_then(|now| used.iter().position(|place| *place == now));
         let next = match (now, on) {
             (None, true) => Some(0),
             (None, false) => Some(all - 1),
@@ -111,8 +135,8 @@ impl Launcher {
             (Some(at), false) => at.checked_sub(1),
         };
         match (next, now) {
-            (Some(next), _) => self.turn_to(Place::ALL[next], window, cx),
-            (None, Some(now)) => self.turn_to(Place::ALL[now], window, cx),
+            (Some(next), _) => self.turn_to(used[next], window, cx),
+            (None, Some(now)) => self.turn_to(used[now], window, cx),
             (None, None) => {}
         }
     }
@@ -141,7 +165,7 @@ impl Launcher {
     /// The one with this number, while nothing is typed.
     pub(super) fn numbered(&self, n: usize) -> Option<Place> {
         let free = self.typed.is_empty() && self.with.is_none() && !self.around.private();
-        Place::ALL.get(n.checked_sub(1)?).copied().filter(|_| free)
+        self.used().get(n.checked_sub(1)?).copied().filter(|_| free)
     }
 
     /// What Return does with what is chosen.
@@ -159,7 +183,7 @@ impl Launcher {
 
     pub(super) fn dock(&self, cx: &Context<Self>) -> Dock {
         let open = self.place();
-        let tabs = Place::ALL.into_iter().enumerate().map(|(i, place)| {
+        let tabs = self.used().into_iter().enumerate().map(|(i, place)| {
             let (id, name, sign) = place.drawn();
             Tab {
                 id,

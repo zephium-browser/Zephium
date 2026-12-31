@@ -17,7 +17,7 @@ pub enum RunAsk {
     Inspect(Key),
     Steer(Key, String),
     /// They answer what it asked, or change something about a finished answer.
-    Reply(Key, String),
+    Reply(Key, Reply),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
@@ -423,7 +423,10 @@ impl Book {
         let asked = ask.key().and_then(|k| self.waits_for(k));
         let ask = match (ask, asked) {
             // Whatever they say to a question is their answer to it.
-            (Steer(k, words), Some(_)) => Reply(k, words),
+            (Steer(k, words), Some(row)) => {
+                let to = row.waits_for().cloned();
+                Reply(k, super::Reply { words, to })
+            }
             (Stop(k) | Pause(k), Some(row)) => {
                 runs.drop_question(k).await.map_err(refusal)?;
                 let mut row = Arc::unwrap_or_clone(row);
@@ -594,8 +597,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            let open = match ask {
-                Reply(..) => old.state == TaskState::Done || old.waits_for().is_some(),
+            let open = match &ask {
+                Reply(_, reply) => {
+                    let asks = old.waits_for();
+                    reply.to.as_ref() == asks && (asks.is_some() || old.state == TaskState::Done)
+                }
                 _ => !old.state.closed() && old.waits_for().is_none(),
             };
             if !open {
@@ -625,7 +631,7 @@ impl Book {
                     .await,
             ),
             Continue(k) => (String::new(), runs.continue_run(k, None).await),
-            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
+            Reply(k, reply) => (String::new(), runs.continue_run(k, Some(reply)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),
@@ -741,7 +747,10 @@ impl Book {
                     .report(row.key.scope(), p::Drive::Report(row.key.run, state, line))
                     .await;
             }
-            let refresh = matches!(update, Update::Agent(Event::Part(..)) | Update::End(_));
+            let refresh = matches!(
+                update,
+                Update::Agent(Event::Part(..) | Event::Made) | Update::End(_)
+            );
             match update {
                 Update::Workflow(workflows::Progress::Waiting(q)) => {
                     let (target, preview) = match &q.step {
@@ -799,7 +808,7 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
-                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
+                    Ok(d) if d.answer.is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
                     Err(e) if !row.live => row.error = Some(e),
                     _ => {}
@@ -1099,6 +1108,9 @@ impl RunView {
         if row.waits_for().is_some() {
             row.state = TaskState::NeedsYou;
         }
+        row.error = (talk.broke)
+            .filter(|_| !row.live && task.state == TaskState::Waiting)
+            .map(w::Broke::error);
         for a in history {
             if let Activity::Read(_, n) = a {
                 let Some(source) = row
@@ -1358,7 +1370,7 @@ pub(in crate::cards) async fn recover(
                         run: task.id,
                     };
                     let kept = w::Checkpoints::load(service, key).await.ok()?;
-                    w::asks(&kept).then_some(())
+                    w::asked(&kept)
                 };
                 let state = match task.context.owner {
                     // What it asked them it still wants to know.

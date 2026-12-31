@@ -10,15 +10,14 @@ use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
 use zephium_ui::material::{round_off, Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::place::Empty;
-use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Head};
+use zephium_ui::parts::session::{Counts, DiffKind, DiffLine, DiffLines, Section};
 use zephium_ui::parts::{Button, ButtonSize, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, Depth, Look};
 
 use super::layer::{SessionIntent, SessionLayer};
-use super::model::{self, File};
+use super::model::File;
 use super::page::fading;
-use super::rows::Rows;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,11 +44,6 @@ struct Read {
 pub(in crate::shell) struct Whole {
     pub card: CardId,
     pub stage: Stage,
-    pub(super) talk: Rows<model::Row>,
-    /// What the rows were made from.
-    told: Option<(CardId, u64, usize, [bool; 5])>,
-    /// The room the field stands over, below the last of it.
-    pub(super) foot: Pixels,
     show: ListState,
     rows: Rc<Vec<Row>>,
     read: HashMap<SharedString, Read>,
@@ -61,8 +55,6 @@ pub(in crate::shell) struct Whole {
     /// The files whose lines are folded, or unfolded where they are long.
     turned: HashSet<SharedString>,
     reach: Option<usize>,
-    /// What was done between two things it said, shown one by one.
-    pub(super) opened: HashSet<u64>,
     /// It was opened to see all of what is asked, and nothing else was done
     /// here since.
     pub(super) brief: bool,
@@ -84,9 +76,6 @@ impl Whole {
         Self {
             card,
             stage,
-            talk: Rows::new(size::ask()),
-            told: None,
-            foot: px(0.),
             show: ListState::new(0, ListAlignment::Top, size::ask()),
             rows: Rc::default(),
             read: HashMap::new(),
@@ -95,7 +84,6 @@ impl Whole {
             cursor: None,
             turned: HashSet::new(),
             reach: None,
-            opened: HashSet::new(),
             brief: false,
             own: false,
             place: Rc::default(),
@@ -146,15 +134,6 @@ impl Whole {
         let reads = self.own || self.cursor.is_some() || top.item_ix > 0;
         if !reads && self.stage == Stage::Changes {
             self.stage = Stage::Page;
-        }
-    }
-
-    pub fn unfold(&mut self, first: u64) {
-        self.brief = false;
-        // What is under it moves down, and the eye stays where it is.
-        self.talk.stay();
-        if !self.opened.remove(&first) {
-            self.opened.insert(first);
         }
     }
 
@@ -234,39 +213,9 @@ impl SessionLayer {
             return div().into_any_element();
         };
         let card = work.card;
-        let head = Head {
-            whole: true,
-            maker: work.maker,
-            state: work.mark(self.turning),
-            title: work.title.clone(),
-            free: work.free(),
-            about: work.about(true),
-            end: None,
-            scale: s,
-        };
-        let ends = !self.next(work, s, cx).is_empty() || self.after(work, cx).is_some();
-        let asks = work.request().is_some() || self.trouble(work, s, cx).is_some();
-        let stands = [
-            asks,
-            ends,
-            work.answered,
-            work.sending.is_some(),
-            work.brings,
-        ];
-        let told = Some((
-            card,
-            work.count + work.undone.len() as u64,
-            work.grown(),
-            stands,
-        ));
-        if whole.told != told {
-            whole.told = told;
-            let mut rows = work.rows();
-            rows.extend(asks.then_some(model::Row::Asks));
-            rows.extend(ends.then_some(model::Row::After));
-            rows.push(model::Row::Foot);
-            whole.talk.set(rows);
-        }
+        let head = self.head(work, s, true, cx);
+        let said = self.talk(work, s, cx);
+        let visitor = work.visitor;
         let wide = talk(view.size.x);
         let files = work.files();
         let undone = !work.undone.is_empty();
@@ -275,30 +224,33 @@ impl SessionLayer {
         let serves = work.serves.is_some();
         self.works = works;
         whole.lay(&files);
-        whole.foot = self.foot.max(size::control_m() * 3.) + space::s24();
         self.marks.anew(false);
-        let layer = cx.weak_entity();
-        let rows = whole.talk.list(move |n, _, cx| {
-            let row = layer.update(cx, |this, cx| this.row(n, cx)).ok().flatten();
-            row.unwrap_or_else(|| div().into_any_element())
-        });
+        // Its line stands on a piece of its own here, as in the chat.
+        let air = space::s12();
+        let line = self.words.as_ref().filter(|_| !visitor);
+        let line = line.map(|words| words.at(px(wide) - air * 2.));
         let said = div()
             .flex()
             .flex_col()
             .flex_none()
             .h_full()
             .w(px(wide))
-            .pl(space::s32())
-            .pr(space::s24())
-            .child(div().flex_none().pb(space::s16()).child(head))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(Section::HEAD))
+                    .pr(space::s12())
+                    .child(head),
+            )
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(div().id("session-talk").size_full().child(rows.size_full()))
+                    .child(said)
                     .child(fading(space::s16(), &look, true)),
-            );
+            )
+            .children(line.map(|line| div().flex_none().p(air).child(line)));
         let bar = self.stages(whole, files.len(), served_by, serves, cx);
         let inside = match whole.stage {
             Stage::Changes if files.is_empty() && undone => {

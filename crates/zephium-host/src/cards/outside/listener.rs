@@ -93,7 +93,14 @@ impl Local {
         (local, server)
     }
     pub(super) fn issuer(&self) -> Option<Arc<FileGrantIssuer>> {
-        self.enabled().then(|| self.issuer.lock().ok()?.clone())?
+        (self.enabled() || self.session_tools()).then(|| self.issuer.lock().ok()?.clone())?
+    }
+    /// Whether agents started on a canvas are given its workspace.
+    pub(super) fn session_tools(&self) -> bool {
+        self.settings
+            .borrow()
+            .value
+            .enabled(Preference::SessionTools)
     }
     pub(super) fn enabled(&self) -> bool {
         self.settings.borrow().value.enabled(Preference::Outside)
@@ -106,11 +113,13 @@ impl Local {
         }
     }
     pub(super) fn listening(&self) -> bool {
-        self.files()
-            .is_some_and(|files| files.discovery().is_ok_and(|d| d.pid == std::process::id()))
+        self.enabled()
+            && self
+                .files()
+                .is_some_and(|files| files.discovery().is_ok_and(|d| d.pid == std::process::id()))
     }
     pub(super) fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.enabled() && self.failed.load(Ordering::Acquire)
     }
     pub(super) async fn enable(&self, on: bool) -> Result<(), Failure> {
         (self.save)(SettingChange::Set(
@@ -268,16 +277,20 @@ impl Local {
     async fn serve(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
         let mut settings = self.settings.clone();
         loop {
-            let on = settings
-                .borrow_and_update()
-                .value
-                .enabled(Preference::Outside);
+            let wanted = |v: &Settings| {
+                (
+                    v.enabled(Preference::Outside),
+                    v.enabled(Preference::SessionTools),
+                )
+            };
+            let now = wanted(&settings.borrow_and_update().value);
+            let on = now.0 || now.1;
             self.failed.store(false, Ordering::Release);
             self.control.notify_access();
             let changed = async {
                 tokio::select! {
                     _=stop.wait_for(|b|*b)=>true,
-                    result=settings.wait_for(|v|v.value.enabled(Preference::Outside)!=on)=>result.is_err(),
+                    result=settings.wait_for(|v|wanted(&v.value)!=now)=>result.is_err(),
                 }
             };
             tokio::pin!(changed);
@@ -331,7 +344,10 @@ impl Local {
         )
         .map_err(std::io::Error::other)?;
         let files = ControlFiles::open(path, true)?;
-        self.restore(&files).await;
+        // With only our own sessions to serve, no program from outside is let back.
+        if self.enabled() {
+            self.restore(&files).await;
+        }
         let server = Server::new(
             self.registry.clone(),
             Arc::new(self.control.clone()),
@@ -548,6 +564,19 @@ mod tests {
             while !local.grants().is_empty() || local.listening() {
                 changes.changed().await.unwrap();
             }
+            // It still listens for sessions started here, and for nobody else:
+            // one known from before is not let back, nor is a new one asked in.
+            while local.issuer().is_none() || files.discovery().is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let key = ControlFiles::key(ClientKind::Mcp, "A “mcp”", &local.profile.id);
+            let token = files.paired_token(&key).unwrap().unwrap();
+            for who in [json!({"token":token}), json!({"pair":{"name":"Another"}})] {
+                let (_tx, mut lines) = open("mcp", who).await;
+                let hello = lines.next::<Value>().await.unwrap().unwrap();
+                assert!(hello["error"].is_object());
+            }
+            assert!(rx.is_empty() && local.grants().is_empty());
             // Switched on again it knows the one that was not removed, and
             // what that one may do.
             local.enable(true).await.unwrap();
@@ -556,7 +585,6 @@ mod tests {
             }
             let [known] = local.grants().try_into().ok().unwrap();
             assert!(known.change && !known.pages);
-            let key = ControlFiles::key(ClientKind::Mcp, "A “mcp”", &local.profile.id);
             let token = files.paired_token(&key).unwrap().unwrap();
             let (_tx, mut lines) = open("mcp", json!({"token":token})).await;
             let hello = lines.next::<Value>().await.unwrap().unwrap();

@@ -1133,8 +1133,8 @@ fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     edit(&mut store, CanvasEdit::Place(vec![(id, moved)]));
     // Growing with its words is no step of its own, and undoing the move
     // leaves the height the words need.
-    edit(&mut store, CanvasEdit::Grow(id, moved.height + 90));
-    edit(&mut store, CanvasEdit::Grow(id, 10));
+    edit(&mut store, CanvasEdit::Grow(id, (10, moved.height + 90)));
+    edit(&mut store, CanvasEdit::Grow(id, (10, 10)));
     let moved = Bounds {
         height: moved.height + 90,
         ..moved

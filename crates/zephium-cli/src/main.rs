@@ -18,6 +18,12 @@ use zephium_control::{
 };
 
 const SKILL: &str = include_str!("skill.md");
+fn skill() -> String {
+    format!(
+        "{SKILL}\n## What put can draw\n\n{}",
+        zephium_control::catalog::FORMS
+    )
+}
 /// As much as one answer may cost whoever reads it.
 const TEXT: usize = 24 * 1024;
 
@@ -97,7 +103,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             return Ok(());
         }
         Command::Skill { install: None } => {
-            io::stdout().write_all(SKILL.as_bytes())?;
+            io::stdout().write_all(skill().as_bytes())?;
             return Ok(());
         }
         Command::Skill {
@@ -106,7 +112,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             let folder = folder.join("zephium");
             std::fs::create_dir_all(&folder)?;
             let path = folder.join("SKILL.md");
-            std::fs::write(&path, SKILL)?;
+            std::fs::write(&path, skill())?;
             writeln!(io::stdout(), "{}", path.display())?;
             return Ok(());
         }

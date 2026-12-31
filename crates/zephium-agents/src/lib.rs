@@ -5,6 +5,7 @@ pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
 mod login;
+mod pictures;
 mod process;
 pub use locate::{installed, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
@@ -24,6 +25,7 @@ mod diagnostics;
 mod found;
 pub use diagnostics::SessionStep;
 mod discovery;
+mod folder;
 mod history;
 mod host;
 pub mod model;
@@ -89,9 +91,17 @@ pub struct SessionDiagnostics {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Launch {
-    New { prompt: Option<TurnInput> },
+    New {
+        prompt: Option<TurnInput>,
+    },
     Continue(NativeId),
     Fork(NativeId),
+    /// A new session with the talk as far as `point`, which the program named
+    /// in `Known::Point`. The old one stays as it is.
+    ForkAt {
+        native: NativeId,
+        point: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
