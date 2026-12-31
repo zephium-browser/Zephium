@@ -102,6 +102,12 @@ impl Canvas {
         }
         let visible = &self.visible;
         self.views.retain(|id, _| self.culling.near.contains(id));
+        self.from = model::rows::Distance::at(zoom, self.from);
+        for (id, held) in &mut self.things {
+            if !self.culling.near.contains(id) {
+                held.away(cx);
+            }
+        }
         let detail = |id| {
             if Some(id) == opened {
                 Detail::Full
@@ -191,7 +197,18 @@ impl Canvas {
             {
                 self.stills.push((id, slot));
             }
-            let view = if detail != Detail::Full {
+            let own = self.things.get_mut(&id).map(|held| {
+                let seen = stands::Seen {
+                    from: self.from,
+                    zoom: scale,
+                    near: true,
+                    chosen: frame.selected,
+                };
+                held.view(seen, cx)
+            });
+            let view = if own.is_some() {
+                own.filter(|_| self.from != model::rows::Distance::Cover)
+            } else if detail != Detail::Full {
                 None
             } else if let Some(view) = self.views.get(&id) {
                 Some(view.clone())

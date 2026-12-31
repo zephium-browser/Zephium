@@ -6,8 +6,10 @@ pub mod clock;
 mod images;
 mod input;
 mod paint;
+mod stands;
 mod thumbnail;
 mod travel;
+pub use stands::{Front, Seen, Standing, Stands, Weight, Wished};
 pub use thumbnail::thumbnail;
 
 use gpui::{
@@ -60,24 +62,6 @@ pub struct Scene {
     pub shapes: Vec<Shape>,
     /// What else lies here and is drawn by others. Lines may lead to it.
     pub others: Vec<(Id, Rect)>,
-}
-
-impl From<&model::Layout> for Scene {
-    fn from(layout: &model::Layout) -> Self {
-        let cards = layout.index();
-        let connections = layout
-            .groups()
-            .iter()
-            .flat_map(|g| &g.cards)
-            .filter_map(|c| Some((c.opener?, c.id)))
-            .collect();
-        Self {
-            cards,
-            connections,
-            shapes: Vec::new(),
-            others: Vec::new(),
-        }
-    }
 }
 
 pub struct CardFrame {
@@ -289,6 +273,9 @@ pub struct Canvas {
     focus: FocusHandle,
     culling: Culling,
     views: HashMap<Id, AnyView>,
+    /// Those that draw themselves.
+    things: HashMap<Id, stands::Held>,
+    from: model::rows::Distance,
     images: images::Images,
     gesture: Option<input::Gesture>,
     first_press: Option<Id>,
@@ -364,6 +351,8 @@ impl Canvas {
             viewport: Rect::default(),
             selection: Selection::default(),
             views: HashMap::new(),
+            things: HashMap::new(),
+            from: Default::default(),
             culling: Culling::default(),
             gesture: None,
             first_press: None,
@@ -461,6 +450,7 @@ impl Canvas {
         for &id in removed {
             self.scene.cards.remove(id);
             self.views.remove(&id);
+            self.things.remove(&id);
             self.moves.remove(&id);
             self.selection.ids.remove(&id);
             if self.selection.focus == Some(id) {

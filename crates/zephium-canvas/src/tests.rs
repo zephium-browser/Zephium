@@ -369,3 +369,119 @@ fn a_pinch_over_a_page_that_takes_the_pointer_zooms_the_canvas() -> anyhow::Resu
     assert!(zoom > 1., "{zoom}");
     Ok(())
 }
+
+struct Block {
+    wants: model::rows::Wants,
+    told: Vec<Seen>,
+    drawn: usize,
+}
+
+impl Render for Block {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn += 1;
+        div()
+    }
+}
+
+impl Stands for Block {
+    fn wants(&self, _: &App) -> model::rows::Wants {
+        self.wants
+    }
+    fn seen(&mut self, seen: Seen, _: &mut Context<Self>) {
+        self.told.push(seen);
+    }
+}
+
+#[test]
+fn a_thing_says_its_size_and_is_told_how_it_is_looked_at() -> anyhow::Result<()> {
+    use model::rows::{lay, Distance, Row, Thing, Wants};
+    let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+    let color = rgb(0x333333).into();
+    let style = Style {
+        label: "Canvas".into(),
+        ground: color,
+        selection: color,
+        connection: color,
+        grid: None,
+        lift: Duration::ZERO,
+        drag: 0.,
+        connects: false,
+        text_size: 14.,
+        travel: Duration::ZERO,
+    };
+    let handle = cx.open_window(size(px(400.), px(300.)), |window, cx| {
+        let probe = Probe::default();
+        cx.new(|cx| Canvas::new(Scene::default(), probe, style, 1024, window, cx))
+    })?;
+    let canvas = cx.update(|cx| handle.entity(cx))?;
+    let block = cx.update(|cx| {
+        cx.new(|_| Block {
+            wants: Wants::new(100., 80.),
+            told: Vec::new(),
+            drawn: 0,
+        })
+    });
+    let wished = Rc::new(RefCell::new(0));
+    let _hears = cx.update_window(handle.into(), |_, _, cx| {
+        canvas.update(cx, |canvas, cx| {
+            canvas.stand(7, block.clone(), cx);
+            let row = Row {
+                id: 1,
+                things: vec![Thing {
+                    id: 7,
+                    wants: canvas.standing(7).expect("it stands").wants(cx),
+                    put: None,
+                }],
+                ..Row::default()
+            };
+            let mut scene = Scene::default();
+            for (id, rect) in lay(&[row]).things {
+                scene.cards.set(id, rect);
+            }
+            canvas.set_scene(scene, cx);
+        });
+        let wished = wished.clone();
+        cx.subscribe(&canvas, move |_, Wished(id), _| {
+            assert_eq!(*id, 7);
+            *wished.borrow_mut() += 1;
+        })
+    })?;
+    cx.run_until_parked();
+    for zoom in [1., 1., 0.3, 0.1] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let near = Camera::new(Point::default(), zoom);
+            canvas.update(cx, |canvas, cx| canvas.set_camera(near, cx));
+            window.draw(cx).clear(cx);
+        })?;
+    }
+    // Far to the side it lets go.
+    cx.update_window(handle.into(), |_, window, cx| {
+        let away = Camera::new(Point::new(90_000., 0.), 1.);
+        canvas.update(cx, |canvas, cx| canvas.set_camera(away, cx));
+        window.draw(cx).clear(cx);
+    })?;
+    let told = cx.read_entity(&block, |block, _| {
+        assert_eq!(block.drawn, 2, "its cover is drawn in its place");
+        block.told.clone()
+    });
+    let from: Vec<_> = told.iter().map(|seen| (seen.from, seen.near)).collect();
+    use Distance::*;
+    let all = [
+        (Whole, true),
+        (Smaller, true),
+        (Cover, true),
+        (Cover, false),
+    ];
+    assert_eq!(from, all);
+    // Only another size is worth laying the row again.
+    cx.update_entity(&block, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(*wished.borrow(), 0);
+    cx.update_entity(&block, |block, cx| {
+        block.wants.high = 120.;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(*wished.borrow(), 1);
+    Ok(())
+}
