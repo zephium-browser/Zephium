@@ -225,7 +225,8 @@ impl Panel {
     pub fn note(&self, cx: &App) -> Option<String> {
         let shown = self.0.shown.borrow();
         let launcher = shown.as_ref().and_then(|s| s.launcher.upgrade())?;
-        launcher.read(cx).notes.note.body()
+        let note = &launcher.read(cx).notes.note;
+        note.list().map(|_| note.words().to_string())
     }
 
     /// Whether the system has accepted a non-empty ground.
@@ -254,6 +255,7 @@ impl Panel {
         #[cfg(windows)]
         zephium_ui::theme::set_platform(crate::system::read(), cx);
         self.private_clipboard(true, cx);
+        let over_own = cx.active_window().is_some();
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
@@ -282,6 +284,7 @@ impl Panel {
                 {
                     launcher.backdrop = super::backdrop::Backdrop::new(window, cx);
                 }
+                launcher.over_own = over_own;
                 launcher.come(window, cx);
                 launcher.go_to(&to, window, cx);
                 launcher

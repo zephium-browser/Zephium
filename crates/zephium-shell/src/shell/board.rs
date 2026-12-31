@@ -39,9 +39,10 @@ const STILL_READABLE: f32 = 0.39;
 pub const FOLLOWED: f32 = 0.22;
 /// How wide a page is laid out at least, however small its place is.
 pub const READ_WIDE: f32 = 840.;
-/// How large a page stands on the canvas until somebody changes it: as wide as
-/// it can be read, and as large as what it was found with.
-pub const PAGE: Wants = Wants::new(1040., 760.);
+/// How large a page stands on the canvas until somebody changes it: as large
+/// as what it was found with, so that both are read at one distance. It is
+/// laid out as wide as it needs and drawn smaller.
+pub const PAGE: Wants = Wants::new(512., 400.);
 /// Below this a page read in a small place is drawn smaller as a whole.
 const WHOLE: f32 = 0.6;
 /// The height of a page nobody sees, as a share of its width.

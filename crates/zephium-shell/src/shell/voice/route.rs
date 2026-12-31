@@ -56,14 +56,9 @@ impl Shell {
             Some(Editor::Area(self.field.input.clone()))
         } else {
             self.place_editor(w, cx).or_else(|| {
-                self.notes.values().find_map(|(note, _)| {
-                    let input = &note.read(cx).state;
-                    input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(w)
-                        .then(|| Editor::Area(input.clone()))
-                })
+                self.notes
+                    .values()
+                    .find_map(|(note, _)| note.read(cx).field(w, cx).map(Editor::Area))
             })
         };
         // An unknown text editor (including password fields) must never

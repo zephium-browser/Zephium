@@ -1,7 +1,7 @@
 //! What they asked the agent. Each run goes the way a real one goes: only the
 //! model and the web are scripted, so what it saves is what a run saves.
 
-use crate::door::Product;
+use crate::{cards::runs::RunView, door::Product};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::{
@@ -221,4 +221,13 @@ pub(super) async fn ask(product: &Product, scope: Scope, question: Question) -> 
         }
     }
     Ok(())
+}
+
+/// What this run saved, as it is read after a restart.
+pub(crate) async fn read_back(product: &Product, key: w::Key) -> w::Result<RunView> {
+    let web = Arc::new(Web {
+        product: product.clone(),
+        pages: vec![],
+    });
+    RunView::read_back(product, &product.runs(web), false, key).await
 }

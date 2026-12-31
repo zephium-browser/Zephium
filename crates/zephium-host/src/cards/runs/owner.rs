@@ -257,6 +257,9 @@ impl AtWork {
 pub(crate) struct Book {
     pub(in crate::cards) playback: Playback,
     services: OnceLock<(Runs, Arc<AtomicBool>)>,
+    /// Reads what a made-up life saved, where nothing can go on with it.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) reads: OnceLock<Product>,
     pub views: watch::Sender<Arc<RunsView>>,
     drivers: Mutex<HashMap<ResourceId, Driver>>,
     /// What an agent they talk to may look at and change for them.
@@ -399,6 +402,12 @@ impl Book {
         token: Option<ResourceId>,
     ) -> Admission<Option<Key>> {
         use RunAsk::*;
+        #[cfg(all(debug_assertions, feature = "life-check"))]
+        if let (Inspect(k), Some(product)) = (&ask, self.reads.get()) {
+            let row = crate::life::read_back(product, *k).await;
+            self.insert(row.map_err(refusal)?, true);
+            return Ok(Some(*k));
+        }
         let (template, ready) = self.services.get().ok_or(Refusal::Busy)?;
         if scope.profile != template.partition.profile()
             || ask.key().is_some_and(|k| k.scope() != scope)
@@ -1036,7 +1045,17 @@ impl RunView {
         }
     }
     async fn saved(runs: &Runs, key: Key) -> Result<Self> {
-        let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
+        runs.check(key)?;
+        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
+        Self::read_back(&runs.product, &runs.at_rest(), held, key).await
+    }
+    pub(crate) async fn read_back<H: w::Host + w::Checkpoints + 'static>(
+        product: &Product,
+        rest: &w::RunService<H>,
+        held: bool,
+        key: Key,
+    ) -> Result<Self> {
+        let View::Task(task) = product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
         if matches!(task.context.owner, p::Owner::OutsideAgent(_)) {
@@ -1044,30 +1063,26 @@ impl RunView {
             let mut row = Self::new(key, task.title);
             row.by = row.words.split_once(": ").map(|(by, _)| by.to_owned());
             row.state = task.state;
-            if let Ok(history) = runs.history(key).await {
+            if let Ok(history) = rest.history(key).await {
                 row.answer = history.iter().find_map(|step| match step {
                     Activity::Answer(id) => Some(*id),
                     _ => None,
                 });
                 if let Some(id) = row.answer {
-                    row.document = Some(Arc::new(runs.document(id).await?));
+                    row.document = Some(Arc::new(rest.document(key.scope(), id).await?));
                 }
                 row.activity = history;
             }
-            row.status = match runs
-                .product
-                .read(key.scope(), Query::RunResult(key.run))
-                .await
-            {
+            row.status = match product.read(key.scope(), Query::RunResult(key.run)).await {
                 Ok(View::RunResult(board)) => board.summary,
                 _ => row.guest_summary(),
             };
             return Ok(row);
         }
-        let (plan, history) = runs.progress(key).await?;
+        let (plan, history) = rest.progress(key).await?;
         let mut row = Self::new(key, task.title);
         row.plan = plan;
-        row.serves = runs.serves(key).await?.into_iter().collect();
+        row.serves = rest.serves(key).await?.into_iter().collect();
         row.state = if task.state.closed() {
             task.state
         } else {
@@ -1078,13 +1093,12 @@ impl RunView {
             _ => None,
         });
         if let Some(id) = row.answer {
-            let doc = runs.document(id).await?;
+            let doc = rest.document(key.scope(), id).await?;
             row.document = Some(Arc::new(doc));
         }
-        let talk = runs.talk(key).await?;
+        let talk = rest.talk(key).await?;
         (row.words, row.said, row.did) = (talk.words, talk.said, talk.did);
         // What is not held any more, as after a restart, stays as it is.
-        let held = runs.hands.as_ref().is_some_and(|h| h.holds(key.run));
         row.did.iter_mut().for_each(|receipt| receipt.back &= held);
         (row.beside, row.aside) = (talk.beside, talk.aside);
         row.asks = (talk.asks).filter(|asks| !(asks.waits() && task.state.closed()));
@@ -1118,7 +1132,7 @@ impl RunView {
             }
             row.activity.push(a);
         }
-        if runs.at_rest().uncertain(key).await? {
+        if rest.uncertain(key).await? {
             row.error = Some(Error::Unknown)
         }
         Ok(row)

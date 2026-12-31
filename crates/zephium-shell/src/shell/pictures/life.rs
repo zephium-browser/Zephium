@@ -69,10 +69,51 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
         ("Lamp", "06-one"),
     ] {
         workspace(shots, name, step)?;
+        if name == "Dad" {
+            asked_from_anywhere(shots)?;
+        }
     }
+    let known: Vec<String> = shots.bench.read(|s| {
+        let pages = s.cards().iter();
+        pages
+            .filter_map(|c| Some(s.store.address(c.id)?.to_owned()))
+            .collect()
+    });
     shots.bench.update(|s, w, cx| s.create_workspace(w, cx))?;
     shots.rest()?;
-    shots.take("07-new")
+    shots.take("07-new")?;
+    // One page after the other by its address, each time back to the canvas.
+    for (n, url) in known.into_iter().take(3).enumerate() {
+        shots
+            .bench
+            .update(|s, _, _| s.open_page(url, crate::model::Origin::Field))?;
+        shots.rest()?;
+        shots.bench.update(|s, w, cx| s.go_back(w, cx))?;
+        shots.rest()?;
+        seen_pages(shots)?;
+        shots.take(&format!("08-opened-{}", n + 1))?;
+    }
+    Ok(())
+}
+
+/// From all of it and from an open page a press leads to the question, and
+/// where it is seen the press is free for the rest.
+fn asked_from_anywhere(shots: &mut Shots) -> anyhow::Result<()> {
+    anyhow::ensure!(shots.bench.update(|s, w, cx| s.go_to_asking(w, cx))?);
+    shots.rest()?;
+    anyhow::ensure!(!shots.bench.update(|s, w, cx| s.go_to_asking(w, cx))?);
+    shots.bench.update(|s, w, cx| {
+        let mut cards = s.cards().iter();
+        let page = cards.find(|c| matches!(c.kind, CardKind::Page(_)));
+        if let Some(page) = page.map(|card| card.id) {
+            s.show_page(page, w, cx);
+        }
+    })?;
+    shots.rest()?;
+    anyhow::ensure!(shots.bench.read(|s| s.place.card().is_some()));
+    anyhow::ensure!(shots.bench.update(|s, w, cx| s.go_to_asking(w, cx))?);
+    shots.rest()?;
+    shots.take("05-few-asked")
 }
 
 /// The way out to all of it, and the way into one subject.
@@ -118,7 +159,6 @@ fn workspace(shots: &mut Shots, name: &str, step: &str) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     seen_pages(shots)?;
-    // Scenes have no service that reads an answer back, so it says so.
     shots.bench.update(|s, _, cx| s.quiet(cx))?;
     shots.take(step)?;
     shots.bench.update(|s, _, cx| s.show_all(cx))?;

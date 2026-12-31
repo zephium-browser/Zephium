@@ -153,7 +153,7 @@ impl Shell {
         }
         let rows = order.into_iter().map(|(id, rows)| match id {
             Some(id) if rows.len() >= WORTH || rows.len() > 1 && self.has_name(id, &rows) => {
-                vec![self.subject_row(id, rows, calm)]
+                vec![self.subject_line(id, rows, calm)]
             }
             _ => rows,
         });
@@ -167,7 +167,7 @@ impl Shell {
         name.is_some() && name.as_ref() != rows.first().map(|row| &row.name)
     }
 
-    fn subject_row(&self, id: GroupId, mut rows: Vec<SidebarRow>, calm: bool) -> SidebarRow {
+    fn subject_line(&self, id: GroupId, mut rows: Vec<SidebarRow>, calm: bool) -> SidebarRow {
         let subject = self.subject_named(id);
         let first = rows.first().map(|row| row.name.clone());
         let name = subject.name.filter(|name| Some(name) != first.as_ref());

@@ -320,6 +320,16 @@ impl Shell {
             .max(media::PREVIEW)
     }
 
+    /// What is pressed in a note that lies on the canvas.
+    fn note_wants(&mut self, wants: &note::Wants, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell::places::books::Desk;
+        match wants {
+            note::Wants::Follow(target) => Desk::follow(self, target, window, cx),
+            note::Wants::Tick(id, done) => Desk::tick(self, *id, *done, cx),
+            note::Wants::Say(words) => self.notice(words, cx),
+        }
+    }
+
     /// The card of a note that is written in keeps up with the words.
     fn grow_note(
         &mut self,
@@ -512,11 +522,11 @@ impl Shell {
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {
                                 !this.store.state.pending.entries.iter().any(|entry| {
                                     entry.target == zephium_host::contract::Target::Note(note)
-                                }) && view.read(cx).text(cx) != body.as_ref()
+                                }) && view.read(cx).text().to_string().trim_end() != body.trim_end()
                             });
                             if replace {
                                 let board = Rc::downgrade(&this.board);
-                                let view = cx.new(|cx| NoteView::new(body, board, window, cx));
+                                let view = cx.new(|cx| NoteView::new(body, board, cx));
                                 let sub =
                                     cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
                                         this.reads.remove(&id);
@@ -538,7 +548,15 @@ impl Shell {
                                         this.grow_note(id, e.0, window, cx)
                                     },
                                 );
+                                let wants = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    |this, _, wants: &note::Wants, window, cx| {
+                                        this.note_wants(wants, window, cx)
+                                    },
+                                );
                                 let sub = gpui::Subscription::join(sub, grown);
+                                let sub = gpui::Subscription::join(sub, wants);
                                 this.board
                                     .borrow_mut()
                                     .notes

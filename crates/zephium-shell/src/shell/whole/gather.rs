@@ -21,6 +21,8 @@ const PICTURES: usize = 3;
 const ASKED: usize = 8;
 /// So many marks of sites stand before what came of it.
 const MARKS: usize = 4;
+/// So many of the sites it is from are named.
+const SITES: usize = 3;
 /// So many names of what was found.
 const NAMES: usize = 8;
 
@@ -151,7 +153,11 @@ impl Shell {
         let sites: Vec<_> = sites.filter(|site| known.insert(site.clone())).collect();
         let mut marks: Vec<Arc<RenderImage>> = Vec::new();
         for mark in sites.iter().filter_map(|site| board.site_icon(site)) {
-            if marks.len() < MARKS && !marks.iter().any(|known| known.id == mark.id) {
+            // Two addresses of one site have the same sign.
+            let same = |known: &Arc<RenderImage>| {
+                known.id == mark.id || known.as_bytes(0) == mark.as_bytes(0)
+            };
+            if marks.len() < MARKS && !marks.iter().any(same) {
                 marks.push(mark);
             }
         }
@@ -166,18 +172,27 @@ impl Shell {
             1 => Some(one.to_owned()),
             n => Some(format!("{n} {many}")),
         };
+        let addresses = pages.clone().filter_map(|card| self.store.address(card.id));
+        let mut told = HashSet::new();
+        let sites = addresses.filter_map(media::site_name);
+        let sites = sites.filter(|name| !name.is_empty() && told.insert(name.clone()));
+        let sites: Vec<_> = sites.take(SITES).collect();
         let parts = [
-            count(pages.count(), "One page", "pages"),
+            match sites.is_empty() {
+                true => count(pages.count(), "One page", "pages"),
+                false => Some(sites.join(", ")),
+            },
             count(notes.count(), "a note", "notes"),
             count(pictures.count(), "a picture", "pictures"),
         ];
         let parts: Vec<_> = parts.into_iter().flatten().collect();
         let said = match parts.is_empty() {
-            false => capital(&parts.join(", ")),
+            false if sites.is_empty() => capital(&parts.join(", ")),
+            false => parts.join(", "),
             true => {
                 let mut told = HashSet::new();
                 let sites = found.iter().map(|hit| hit.first.item.site.name.as_str());
-                let sites = sites.filter(|name| told.insert(*name)).take(3);
+                let sites = sites.filter(|name| told.insert(*name)).take(SITES);
                 sites.collect::<Vec<_>>().join(", ")
             }
         };

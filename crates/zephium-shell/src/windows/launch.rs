@@ -569,6 +569,12 @@ impl Around for Launch {
         }
     }
 
+    fn downloads_folder(&self) -> String {
+        let feed = self.core().map(|core| core.profile().downloads.feed());
+        let chosen = feed.and_then(|feed| feed.borrow().value.preferences.clone()?.directory);
+        chosen.unwrap_or_else(zephium_shell::launcher::own_downloads)
+    }
+
     fn open_download(&self, id: &str, show: bool, cx: &mut App) -> Task<bool> {
         let (Some(core), id) = (self.core(), id.to_owned()) else {
             return Task::ready(false);

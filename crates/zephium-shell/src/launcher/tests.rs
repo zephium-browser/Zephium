@@ -94,6 +94,80 @@ fn nothing_moves_while_somebody_types() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Some people's system keeps the numbers for its desktops. Tab always works.
+#[test]
+fn tab_leads_through_the_places_and_back_out() -> anyhow::Result<()> {
+    use super::dock::Place;
+    let mut shots = plain()?;
+    let launcher = shots.launcher.clone();
+    let place = |shots: &mut Shots| shots.cx.update(|cx| launcher.read(cx).place());
+    for to in Place::ALL {
+        shots.press("tab")?;
+        assert_eq!(place(&mut shots), Some(to));
+    }
+    shots.press("tab")?;
+    assert_eq!(place(&mut shots), None);
+    shots.press("shift-tab")?;
+    assert_eq!(place(&mut shots), Place::ALL.last().copied());
+    shots.press("escape")?;
+    assert_eq!(place(&mut shots), None);
+    Ok(())
+}
+
+/// Over a window of Zephium the page in front is where they are already.
+#[test]
+fn the_page_they_are_on_is_offered_only_from_elsewhere() -> anyhow::Result<()> {
+    let mut shots = plain()?;
+    let (launcher, window) = (shots.launcher.clone(), shots.window());
+    let mut has = |own: bool| {
+        shots.cx.update_window(window, |_, window, cx| {
+            launcher.update(cx, |this, cx| {
+                this.over_own = own;
+                this.come(window, cx);
+                let here = this.around.here(cx).page.expect("a page is in front");
+                let here = What::Page(here).key();
+                (0..this.many()).any(|i| this.row(i).is_some_and(|row| row.key == here))
+            })
+        })
+    };
+    assert!(has(false)?);
+    assert!(!has(true)?);
+    Ok(())
+}
+
+/// Where nothing is yet there is something to press, and Return does it.
+#[test]
+fn an_empty_place_has_something_to_begin_with() -> anyhow::Result<()> {
+    let mut shots = stage(
+        Appearance::Dark,
+        Made::new(&PathBuf::new(), false, true),
+        PathBuf::new(),
+        String::new(),
+    )?;
+    let launcher = shots.launcher.clone();
+    shots.press("tab")?;
+    shots.press("down")?;
+    shots.press("down")?;
+    shots.press("enter")?;
+    let typed = shots.cx.update(|cx| launcher.read(cx).typed.clone());
+    assert_eq!(typed, "Water the plants every Sunday");
+    // Now it is a task like any other that somebody wrote.
+    let first = shown(&mut shots).into_iter().next();
+    assert!(matches!(first, Some(What::NewTask(_))), "{first:?}");
+    shots.press("escape")?;
+    for _ in 0..3 {
+        shots.press("tab")?;
+    }
+    crate::outside::done();
+    shots.press("enter")?;
+    let done = crate::outside::done();
+    assert!(
+        done.iter().any(|done| done.contains("Downloads")),
+        "{done:?}"
+    );
+    Ok(())
+}
+
 /// Every place is one press away and takes the words along. The same way it is
 /// left, and before anything is chosen by name Return ticks and pastes nothing.
 #[test]

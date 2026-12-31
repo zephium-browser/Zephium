@@ -230,6 +230,7 @@ impl Shell {
         })?;
         let look = cx.look();
         let (high, body) = self.standing_body(&standing, &look, cx);
+        let shell = cx.weak_entity();
         let pill = move |open: bool, press: zephium_ui::parts::Handler| {
             div()
                 .id("standing")
@@ -253,7 +254,14 @@ impl Shell {
                 .step(text::small())
                 .text_color(look.ink.secondary)
                 .child(div().flex_none().whitespace_nowrap().child(short))
-                .on_click(move |_, w, cx| press(w, cx))
+                .on_click(move |_, w, cx| {
+                    // It leads to the question. Once that is seen, the rest
+                    // of how things stand comes out of it.
+                    let went = shell.update(cx, |s, cx| waits && s.go_to_asking(w, cx));
+                    if !went.unwrap_or_default() {
+                        press(w, cx)
+                    }
+                })
         };
         let opens = Opens::new(
             "standing-opens",

@@ -97,6 +97,8 @@ pub struct Surfaces {
     /// Why a page could not be shown, as last logged.
     faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
+    /// For how many frames a page could not leave the screen.
+    stays: u8,
     requested: HashSet<CardId>,
     /// Attached at their destination size, but never placed on screen.
     starting: HashMap<CardId, Placement>,
@@ -121,6 +123,9 @@ pub struct Surfaces {
     pub tint: HashMap<CardId, Hsla>,
 }
 pub type StandIn = Surfaces;
+/// So many frames in a row a page that could not leave is told to again.
+const AGAIN: u8 = 8;
+
 /// Says once why a page is not on screen. Placing runs on every frame, and the
 /// page's address stays out of the log.
 fn fail(faults: &mut HashMap<CardId, String>, id: CardId, step: &str, error: &anyhow::Error) {
@@ -1043,13 +1048,19 @@ impl Surfaces {
     pub fn placed(&mut self) {
         if let Some(m) = &self.main {
             let mut m = m.borrow_mut();
-            for (id, _) in m.shown_pages() {
-                if !self.frame.contains(&id)
-                    && let Some((_, s)) = self.surfaces.get_mut(&id)
-                {
-                    let _ = s.hide();
+            // The view itself says whether it is out, and not what was last
+            // told of it: one that could not leave is told so again.
+            let mut stays = false;
+            for (id, (_, surface)) in &mut self.surfaces {
+                if !self.frame.contains(id) && surface.is_out() {
+                    stays |= surface.hide().is_err();
                 }
             }
+            self.stays = if stays {
+                self.stays.saturating_add(1)
+            } else {
+                0
+            };
             m.placed();
             self.surfaces.retain(|id, (stage, _)| m.holds(*id, *stage));
             self.faults.retain(|id, _| m.exists(*id));
@@ -1080,7 +1091,10 @@ impl Surfaces {
         }
         let Some(main) = &self.main else { return };
         let mut drawn = vec![];
-        let refresh = main.borrow_mut().frame(&mut drawn);
+        // It is tried again at once a few times, and then whenever something
+        // is drawn.
+        let stays = (1..=AGAIN).contains(&self.stays);
+        let refresh = main.borrow_mut().frame(&mut drawn) || stays;
         drawn.retain(|(id, nav)| {
             self.drawn
                 .cards
