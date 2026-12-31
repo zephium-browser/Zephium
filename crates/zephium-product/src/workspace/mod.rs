@@ -11,6 +11,7 @@ mod model;
 mod money;
 mod road;
 mod run;
+pub(crate) use run::guest;
 #[cfg(test)]
 mod shared;
 mod skills;
