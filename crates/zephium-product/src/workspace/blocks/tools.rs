@@ -1,0 +1,528 @@
+//! The functions that put blocks up. This list is all that anybody who works
+//! on a canvas is given, from within or from outside.
+
+use super::*;
+use serde_json::{json, Value as Json};
+
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: String,
+    pub schema: Json,
+}
+
+/// What came of a call, for whoever made it.
+pub struct Told {
+    pub made: Made,
+    /// What was left out or stands as a guess, and why.
+    pub notes: Vec<String>,
+}
+
+const LINE: usize = 160;
+const MANY: usize = 12;
+
+fn object(props: Json, required: &str) -> Json {
+    json!({
+        "type":"object","properties":props,"additionalProperties":false,
+        "required":required.split_whitespace().collect::<Vec<_>>()
+    })
+}
+
+fn list(items: &Json) -> Json {
+    json!({"type":"array","items":items})
+}
+
+pub fn tools() -> Vec<ToolSpec> {
+    let string = json!({"type":"string"});
+    let number = json!({"type":"number"});
+    let integer = json!({"type":"integer","minimum":1});
+    let value = json!({"type":["string","number"],"description":"As the page writes it, \"30 h\", or a sum over names, \"= card.price * people\". \" in h\" at its end says what it comes to, where that is not what goes in"});
+    let better = json!({"enum":["more","less"]});
+    let kind = json!({"enum":["ware","place","person","house","film","book","music","game","program","dish","living","thing"]});
+    let thing = |more: &[(&str, Json)]| {
+        let mut props = json!({
+            "id":{"type":"string","description":"One word that sums and other blocks call it"},
+            "name":{"type":"string","description":"As those who know it call it, whole"},
+            "kind":kind,
+            "page":{"type":"integer","minimum":1,"description":"The page it was seen on"},
+            "price":value,
+            "why":{"type":"string","description":"Why this one for them, up to ten words"},
+            "near":{"type":"string","description":"The town, for a place"},
+            "facts":{"type":"object","additionalProperties":{"type":["string","number"]},"description":"What sums, checks and measures need: {\"Length\":\"304 mm\"}"}
+        });
+        for (name, schema) in more {
+            props[*name] = schema.clone();
+        }
+        object(props, "name")
+    };
+    let role = (
+        "role",
+        json!({"type":"string","description":"What it is here for, one to three words"}),
+    );
+    let count = (
+        "count",
+        json!({"type":["string","number"],"description":"How many, or \"= people\""}),
+    );
+    let part = thing(&[
+        role.clone(),
+        count.clone(),
+        (
+            "others",
+            json!({"type":"array","maxItems":5,"items":thing(&[]),"description":"What could stand in its place: they swap it themselves and the sums follow"}),
+        ),
+    ]);
+    let check = object(
+        json!({"says":string,"holds":{"type":"string","description":"A condition over names: card.length <= case.room"}}),
+        "says holds",
+    );
+    let mut out = vec![];
+    let mut add = |name: &'static str, description: &str, props: Json, required: &str| {
+        let mut props = props;
+        props["id"] =
+            json!({"type":"string","description":"One word. The same id again takes its place"});
+        props["title"] = json!({"type":"string","description":"What it shows, two to five words"});
+        props["of"] = json!({"type":"string","description":"The id of the block, or of the thing in one, that this says more of"});
+        out.push(ToolSpec {
+            name,
+            description: description.into(),
+            schema: object(props, &format!("id {required}")),
+        });
+    };
+    add(
+        "thing",
+        "One thing by itself, seen first: what it is, what it costs, where it is. Its picture and what is generally known of it come by themselves.",
+        json!({"item":thing(&[])}),
+        "item",
+    );
+    add(
+        "set",
+        "Things that make one whole: the parts of a machine, a kit, a meal, what a party needs. The sum, what is left of the limit and whether they go together are worked out. Give the parts that hang on taste or price two or three others.",
+        json!({"items":list(&part),"limit":{"type":"string","description":"What they have for it, as they said it"},"checks":list(&check)}),
+        "items",
+    );
+    let cost = thing(&[role, count]);
+    add(
+        "costs",
+        "Amounts that add up to one, without pictures: a bill, a month, what a trip comes to. A price can be a sum: \"= stay.price * nights\".",
+        json!({"items":list(&cost),"limit":string}),
+        "items",
+    );
+    let measure = object(
+        json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use: \"One charge\", not \"mAh\""},"better":better,"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
+        "name",
+    );
+    add(
+        "compare",
+        "Two to five things held against each other by what decides for them, three to six measures. Each value stands in the facts of its thing. take is the id of the one to take, or \"least Price\", \"most Battery\" where that follows from what they set.",
+        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string}),
+        "items by take",
+    );
+    let rating = (
+        "rating",
+        json!({"type":["string","number"],"description":"What guests or buyers say, as the page writes it: \"9.1\""}),
+    );
+    add(
+        "choose",
+        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Seen with their pictures, rating, price and place. Give each one to three facts that decide, the same for all, in a few characters: \"Weight\": \"254 g\". The first is the one you would take; they take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
+        json!({"items":list(&thing(&[rating, (
+            "role",
+            json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
+        )])),"per":{"type":"string","description":"What the price is for: \"a night\""}}),
+        "items",
+    );
+    let bar = object(
+        json!({"name":string,"value":value,"page":integer}),
+        "name value",
+    );
+    add(
+        "chart",
+        "Amounts of one kind against each other. line is what they have to reach or stay under, a figure or a sum with a control in it: what passes is lit.",
+        json!({"rows":list(&bar),"line":value,"line_says":string,"better":better}),
+        "rows",
+    );
+    add(
+        "control",
+        "Something only they know or may want otherwise, that others hang on: people, nights, memory, km a year. Every sum with its id in it follows when they move it. Put it up before what uses it. choices instead of min and max for two to five ways, counted from 0.",
+        json!({"says":string,"unit":string,"min":number,"max":number,"step":number,"value":number,"choices":list(&string)}),
+        "says value",
+    );
+    add(
+        "map",
+        "Where things are, on a map: all places of the blocks in shows, and more in items. Only where where it is matters.",
+        json!({"shows":{"type":"array","items":string,"description":"Ids of days and choose blocks"},"items":list(&thing(&[]))}),
+        "",
+    );
+    let day = json!({"type":"string","description":"YYYY-MM-DD"});
+    add(
+        "weather",
+        "The weather of a place on given days. Further ahead than ten days it is what these days are usually like.",
+        json!({"place":string,"from":day,"to":day,"says":{"type":"string","description":"What it means for them, up to ten words"}}),
+        "place from to",
+    );
+    let leg = object(
+        json!({"day":string,"leaves":string,"from":string,"lands":string,"to":string,"takes":string,"stops":{"type":"string","description":"Direct, or where one changes"}}),
+        "day leaves from lands to",
+    );
+    let way = object(
+        json!({"id":string,"by":string,"price":value,"note":{"type":"string","description":"For whom and what that is"},"page":integer,"legs":list(&leg)}),
+        "by price legs",
+    );
+    add(
+        "journey",
+        "Flights, trains, ferries as tickets, the one to take first.",
+        json!({"ways":list(&way)}),
+        "ways",
+    );
+    let stop = object(
+        json!({"at":{"type":"string","description":"10:00, or Evening"},"name":string,"why":string,"page":integer,"price":value,"near":string,"seen":{"type":"boolean","description":"True for a real place that has a name of its own"}}),
+        "name",
+    );
+    let days = object(
+        json!({"date":day,"name":string,"about":string,"stops":list(&stop)}),
+        "stops",
+    );
+    add(
+        "days",
+        "A course of days or weeks: a journey, a week of meals, a way to learn something. With place and dates the weather comes by itself.",
+        json!({"place":string,"days":list(&days)}),
+        "days",
+    );
+    let node = object(
+        json!({"id":string,"name":string,"what":{"type":"string","description":"What it does, up to eight words"},"more":{"type":"string","description":"Two or three sentences for whoever opens it"},"group":string,"page":integer}),
+        "id name what",
+    );
+    let link = object(
+        json!({"from":string,"to":string,"says":{"type":"string","description":"What goes there, one to three words"}}),
+        "from to",
+    );
+    let moment = object(
+        json!({"at":{"type":"string","description":"The id of a part, or \"a > b\" for what goes from a to b"},"says":string,"holds":{"type":"string","description":"What is there at that moment, word for word"}}),
+        "at says",
+    );
+    add(
+        "works",
+        "How something works or hangs together: four to ten parts, what goes from one to the next, and one real case they can follow through it. Only say what leads to what. Loops and several ways are fine.",
+        json!({"parts":list(&node),"ways":list(&link),"example":string,"steps":list(&moment)}),
+        "parts ways",
+    );
+    let reply = object(
+        json!({"says":string,"to":{"type":"string","description":"The id of the next question or of an end"}}),
+        "says to",
+    );
+    let question = object(
+        json!({"id":string,"asks":string,"how":{"type":"string","description":"How they find that out, where they have to look"},"answers":list(&reply)}),
+        "id asks answers",
+    );
+    let end = object(
+        json!({"id":string,"says":string,"does":{"type":"string","description":"What to do, one to three sentences"},"page":integer}),
+        "id says does",
+    );
+    add(
+        "find_out",
+        "Where the cause or the right one is not clear yet: one question at a time that they can answer by looking, each answer leading on, until they know what to do. The one that settles most comes first.",
+        json!({"questions":list(&question),"ends":list(&end)}),
+        "questions ends",
+    );
+    let step = object(
+        json!({"does":{"type":"string","description":"What to do, up to ten words"},"how":{"type":"string","description":"How, or what to watch, one or two sentences"},"code":{"type":"string","description":"What they type or paste, exactly"},"page":integer}),
+        "does",
+    );
+    add(
+        "steps",
+        "How to do something, two to nine steps in their order: a repair, a dish, a setting, a fix in code. Only for what they do with their hands or at a keyboard.",
+        json!({"steps":list(&step)}),
+        "steps",
+    );
+    add(
+        "letter",
+        "A text they asked you to write: a letter, a mail, a message, a speech, a script. Whole and ready to use. What only they know stands as [what belongs there]. Never to explain or report something.",
+        json!({"asked":{"type":"string","description":"The words with which they asked for a text, copied from what they said"},"to":string,"subject":string,"body":string}),
+        "asked body",
+    );
+    out
+}
+
+/// Whether a function of this name puts something up.
+pub fn is_block(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<Vec<&str>> =
+        std::sync::LazyLock::new(|| tools().iter().map(|t| t.name).collect());
+    NAMES.contains(&name)
+}
+
+/// Takes a call apart, holds what it says against what was read, and says
+/// what of it does not stand. What is wrong altogether comes back as words
+/// for whoever called.
+pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told, String> {
+    if !is_block(name) {
+        return Err(format!("there is no block called {name}"));
+    }
+    let mut args = args.clone();
+    let map = args.as_object_mut().ok_or("a block is told as an object")?;
+    map.insert("block".into(), name.into());
+    let mut made: Made = serde_json::from_value(args).map_err(|e| e.to_string())?;
+    made.id = key(&made.id);
+    if made.id.is_empty() || made.id.len() > 48 {
+        return Err("give it an id of one word".into());
+    }
+    made.of = made.of.split('.').map(key).collect::<Vec<_>>().join(".");
+    made.shape()?;
+    if let What::Letter(letter) = &made.what {
+        let plain = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let asked = plain(&letter.asked);
+        if asked.len() < 3 || !plain(seen.words).contains(&asked) {
+            return Err("They asked for no text. Show it in the other parts, and say the rest in your one sentence.".into());
+        }
+    }
+    made.hold(&seen);
+    made.worth(&seen)?;
+    Ok(Told {
+        made,
+        notes: seen.notes(),
+    })
+}
+
+fn within(what: &str, n: usize, least: usize, most: usize) -> std::result::Result<(), String> {
+    match (least..=most).contains(&n) {
+        true => Ok(()),
+        false => Err(format!("{what}: {least} to {most}, not {n}")),
+    }
+}
+
+fn line(text: &mut String) {
+    *text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.len() > LINE {
+        let cut = truncate(text, LINE).0;
+        let end = cut.rfind(' ').unwrap_or(cut.len());
+        *text = format!("{}…", cut[..end].trim_end_matches([',', ';', '.']));
+    }
+}
+
+impl Made {
+    /// Whether there is enough of it, and not more than one can look at.
+    fn shape(&mut self) -> std::result::Result<(), String> {
+        line(&mut self.title);
+        let named = |name: &str| match name.trim().is_empty() {
+            true => Err("everything needs a name".to_owned()),
+            false => Ok(()),
+        };
+        for item in self.items_mut() {
+            let mut ok = Ok(());
+            item.all_mut(&mut |item| {
+                line(&mut item.name);
+                line(&mut item.why);
+                line(&mut item.role);
+                item.facts.truncate(MANY);
+                if ok.is_ok() {
+                    ok = named(&item.name);
+                }
+            });
+            ok?;
+            within("others", item.others.len(), 0, 5)?;
+            item.now = 0;
+        }
+        match &mut self.what {
+            What::Thing(_) => {}
+            What::Set(set) | What::Costs(set) => {
+                within("items", set.items.len(), 1, 16)?;
+                within("checks", set.checks.len(), 0, 6)?;
+                for check in &set.checks {
+                    zephium_search::formula::parse_named(&check.holds)?;
+                }
+            }
+            What::Compare(compare) => {
+                within("items", compare.items.len(), 2, 5)?;
+                within("by", compare.by.len(), 1, 8)?;
+                compare.taken = None;
+            }
+            What::Choose(choose) => {
+                within("items", choose.items.len(), 2, 5)?;
+                line(&mut choose.per);
+                choose.taken = 0;
+            }
+            What::Map(map) => {
+                map.shows.iter_mut().for_each(|id| *id = key(id));
+                within("shows and items", map.shows.len() + map.items.len(), 1, 24)?;
+            }
+            What::Chart(chart) => within("rows", chart.rows.len(), 1, 24)?,
+            What::Control(control) => {
+                if !control.choices.is_empty() {
+                    within("choices", control.choices.len(), 2, 6)?;
+                    let last = control.choices.len() as i64 - 1;
+                    (control.min, control.max) = (0, last * ONE as i64);
+                    control.step = ONE as i64;
+                }
+                if control.min >= control.max {
+                    return Err("a control needs a min below its max, or choices".into());
+                }
+                if control.step <= 0 {
+                    control.step = ONE as i64;
+                }
+                let value = control.value;
+                control.set(value);
+            }
+            What::Weather(ask) => {
+                let want = Want::Weather {
+                    place: ask.place.clone(),
+                    from: ask.from.clone(),
+                    to: ask.to.clone(),
+                };
+                if !want.valid() {
+                    return Err("name one place and up to sixteen days, YYYY-MM-DD".into());
+                }
+                line(&mut ask.says);
+            }
+            What::Journey(journey) => {
+                within("ways", journey.ways.len(), 1, 6)?;
+                journey.taken = 0;
+                for way in &journey.ways {
+                    within("legs", way.legs.len(), 1, 4)?;
+                }
+            }
+            What::Days(days) => {
+                within("days", days.days.len(), 1, 31)?;
+                for day in &mut days.days {
+                    within("stops", day.stops.len(), 0, 10)?;
+                    line(&mut day.about);
+                    day.stops.iter_mut().for_each(|s| line(&mut s.why));
+                }
+            }
+            What::Works(works) => {
+                within("parts", works.parts.len(), 2, 14)?;
+                let ids: Vec<_> = works.parts.iter().map(|p| p.id.as_str()).collect();
+                let there = |id: &str| match ids.contains(&id) {
+                    true => Ok(()),
+                    false => Err(format!("no part is called {id}")),
+                };
+                for way in &works.ways {
+                    there(&way.from)?;
+                    there(&way.to)?;
+                }
+                let ways = &works.ways;
+                for step in &works.steps {
+                    match step.at.split_once('>') {
+                        None => there(step.at.trim())?,
+                        Some((a, b)) => {
+                            let (a, b) = (a.trim(), b.trim());
+                            if !ways.iter().any(|w| w.from == a && w.to == b) {
+                                return Err(format!("nothing goes from {a} to {b}"));
+                            }
+                        }
+                    }
+                }
+            }
+            What::FindOut(find) => {
+                within("questions", find.questions.len(), 1, 16)?;
+                within("ends", find.ends.len(), 1, 16)?;
+                find.said.clear();
+                for question in &find.questions {
+                    within("answers", question.answers.len(), 2, 5)?;
+                    for reply in &question.answers {
+                        let leads = find.questions.iter().any(|q| q.id == reply.to)
+                            || find.ends.iter().any(|e| e.id == reply.to);
+                        if !leads {
+                            return Err(format!("nothing is called {}", reply.to));
+                        }
+                    }
+                }
+            }
+            What::Steps(steps) => {
+                within("steps", steps.steps.len(), 2, 12)?;
+                steps.steps.iter_mut().for_each(|s| line(&mut s.does));
+            }
+            What::Letter(letter) => {
+                if letter.body.trim().is_empty() || letter.body.len() > 16 * 1024 {
+                    return Err("a letter needs its words".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Holds every figure against what was read.
+    /// The money this is in: what another amount in it says, what they said,
+    /// or what most of the pages have.
+    fn money(&self, seen: &Evidence) -> Option<String> {
+        let all = self.items().iter().flat_map(Item::all);
+        let limit = match &self.what {
+            What::Set(set) | What::Costs(set) => Some(&set.limit),
+            _ => None,
+        };
+        let own = all.map(|i| &i.price).chain(limit);
+        if let Some(own) = own.filter_map(|v| value::priced(v.words())).next() {
+            return Some(own.unit);
+        }
+        if let Some(theirs) = asked::amounts(seen.words).next() {
+            return Some(theirs.unit);
+        }
+        let mut most: Vec<(usize, String)> = vec![];
+        for amount in seen.sources.iter().flat_map(|s| asked::amounts(&s.text)) {
+            match most.iter_mut().find(|(_, unit)| *unit == amount.unit) {
+                Some((n, _)) => *n += 1,
+                None => most.push((1, amount.unit)),
+            }
+        }
+        most.into_iter()
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, unit)| unit)
+    }
+
+    fn hold(&mut self, seen: &Evidence) {
+        let there = |page: &mut Option<Citation>| {
+            *page = page.filter(|n| seen.page(*n).is_some());
+        };
+        let aside = matches!(self.what, What::Costs(_));
+        let usual = self.money(seen);
+        let usual = usual.as_deref();
+        for item in self.items_mut() {
+            item.all_mut(&mut |item| {
+                there(&mut item.page);
+                let (name, page) = (item.name.clone(), item.page);
+                item.price.in_money(page, usual, seen);
+                item.price.found(&name, page, seen, aside);
+                item.rating.on_page(&format!("{name}, rating"), page, seen);
+                for (what, value) in &mut item.facts {
+                    value.found(&format!("{name}, {what}"), page, seen, aside);
+                }
+            });
+        }
+        match &mut self.what {
+            What::Set(set) | What::Costs(set) => {
+                set.limit.in_money(Some(THEIRS), usual, seen);
+                set.limit.found("limit", Some(THEIRS), seen, true);
+            }
+            What::Chart(chart) => {
+                for row in &mut chart.rows {
+                    there(&mut row.page);
+                    row.value.found(&row.name, row.page, seen, false);
+                }
+                chart.rows.retain(|row| !row.value.is_empty());
+            }
+            What::Journey(journey) => {
+                for way in &mut journey.ways {
+                    there(&mut way.page);
+                    way.price.in_money(way.page, usual, seen);
+                    way.price.found(&way.by, way.page, seen, false);
+                    for leg in &mut way.legs {
+                        leg.leaves.found(&way.by, way.page, seen, false);
+                        leg.lands.found(&way.by, way.page, seen, false);
+                    }
+                }
+            }
+            What::Days(days) => {
+                for stop in days.days.iter_mut().flat_map(|d| &mut d.stops) {
+                    there(&mut stop.page);
+                    stop.price.in_money(stop.page, usual, seen);
+                    stop.price.found(&stop.name, stop.page, seen, false);
+                }
+            }
+            What::Works(works) => works.parts.iter_mut().for_each(|p| there(&mut p.page)),
+            What::FindOut(find) => find.ends.iter_mut().for_each(|e| there(&mut e.page)),
+            What::Steps(steps) => steps.steps.iter_mut().for_each(|s| there(&mut s.page)),
+            _ => {}
+        }
+    }
+}

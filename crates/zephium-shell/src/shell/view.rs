@@ -378,7 +378,8 @@ impl Shell {
             }
         });
         #[cfg(test)]
-        let drawn_form = super::pictures::form::layer(cx);
+        let drawn_form =
+            super::pictures::form::layer(cx).or_else(|| super::pictures::blocks::layer(cx));
         #[cfg(not(test))]
         let drawn_form: Option<AnyElement> = None;
         let offers = offers.filter(|_| drawn_form.is_none());

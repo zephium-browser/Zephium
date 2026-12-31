@@ -2721,6 +2721,7 @@ fn an_answer(paragraphs: u16) -> answer::AnswerView {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     }
 }
@@ -2963,6 +2964,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     next: None,
                     said: None,
                     stands: None,
+                    made: None,
                     road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
@@ -3463,6 +3465,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         b.update(|s, w, cx| {
@@ -3524,6 +3527,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let at = |now: Now| {
@@ -3632,6 +3636,7 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let settle = |b: &mut Bench| -> anyhow::Result<Camera> {

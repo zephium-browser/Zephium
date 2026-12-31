@@ -22,6 +22,11 @@ pub enum Hand {
         block: u16,
         name: String,
     },
+    /// Something in a part of it is moved, swapped or taken.
+    Turn {
+        block: String,
+        turn: crate::workspace::blocks::Turn,
+    },
     /// A line of a list is done, or is open again. It goes by its words.
     Tick(String),
     /// As it was before the last change.
@@ -191,6 +196,10 @@ impl Answer {
     pub(crate) fn by_hand(&mut self, change: &Hand) -> Result<()> {
         let (id, chose) = match change {
             Hand::Tick(line) => return self.tick(line),
+            Hand::Turn { block, turn } => {
+                let made = self.made.iter_mut().find(|m| m.id == *block);
+                return made.and_then(|m| m.turn(turn)).ok_or(Error::Missing);
+            }
             Hand::Back => {
                 let was = self.hands.before.pop().ok_or(Error::Missing)?;
                 self.hands.chose = was.chose;
@@ -231,7 +240,7 @@ impl Answer {
                 section.take(name)?;
                 true
             }
-            Hand::Tick(_) | Hand::Back => true,
+            Hand::Tick(_) | Hand::Turn { .. } | Hand::Back => true,
         };
         if !keeps {
             self.blocks.remove(at);

@@ -67,6 +67,17 @@ pub(super) enum Tool {
     Publish {
         block: Block,
     },
+    /// A block of the canvas, as it was called.
+    #[serde(skip)]
+    PutUp {
+        name: String,
+        args: Value,
+    },
+    Begin {
+        parts: Vec<super::blocks::Planned>,
+        #[serde(default)]
+        guide: String,
+    },
     ProposePlan {
         steps: Vec<road::Proposed>,
     },
@@ -120,6 +131,8 @@ impl Tool {
             Self::Note { .. } => "note",
             Self::Workflow { .. } => "workflow",
             Self::Publish { .. } => "publish",
+            Self::PutUp { .. } => "put_up",
+            Self::Begin { .. } => "begin",
             Self::ProposePlan { .. } => "propose_plan",
             Self::AskPerson { .. } => "ask_person",
             Self::PutOnCanvas {} => "put_on_canvas",
@@ -140,6 +153,8 @@ pub(super) struct Offered {
     pub results: bool,
     pub unnamed: bool,
     pub memories: bool,
+    /// They have guides of their own that are not written out.
+    pub own_skills: bool,
     /// Other work of theirs goes on beside this.
     pub others: bool,
     /// A page that was read offers something to press or fill in.
@@ -148,6 +163,10 @@ pub(super) struct Offered {
     pub hands: bool,
     pub last: bool,
     pub stronger: bool,
+    /// It said what it will show and looks nothing up for it.
+    pub from_itself: bool,
+    /// All of it stands, and only the sentence over it is missing.
+    pub says: bool,
 }
 
 fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
@@ -243,11 +262,14 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             json!({"name":string}),
         );
     }
-    add(
+    // Where the work stands on the canvas ours are told with the question.
+    if !request.builds() || offered.own_skills {
+        add(
         "skill",
         "Open one of the listed guides when the work is of its kind. Together with your first calls.",
         json!({"name":string}),
     );
+    }
     if offered.memories {
         add(
             "recall",
@@ -305,11 +327,28 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             json!({"what":string,"source":integer}),
         );
     }
-    tools.extend(parts::tools());
+    if request.builds() {
+        // What stands on a canvas is made of these, and worked out by them.
+        let sums = ["show_calculation", "show_time", "show_conversion"];
+        let parts = parts::tools().into_iter();
+        tools.extend(parts.filter(|t| sums.contains(&t.name.as_str())));
+        let blocks = std::iter::once(super::blocks::begin());
+        let blocks = blocks.chain(super::blocks::tools());
+        tools.extend(blocks.map(|t| WorkModelTool {
+            name: t.name.into(),
+            description: t.description,
+            schema: t.schema,
+            strict: false,
+        }));
+    } else {
+        tools.extend(parts::tools());
+    }
     tools
 }
 
 const RULES: &str = include_str!("model/lead.md");
+/// Where what comes of it stands on the canvas.
+const CANVAS: &str = include_str!("model/canvas.md");
 const BESIDE: &str = include_str!("model/beside.md");
 const ASIDE: &str = include_str!("model/aside.md");
 const HERE: &str = include_str!("model/here.md");
@@ -327,7 +366,7 @@ pub(super) fn turn(
             match (question.beside, question.aside) {
                 (true, _) => format!("{RULES}{here}\n{BESIDE}"),
                 (_, true) => format!("{RULES}{here}\n{ASIDE}"),
-                _ => format!("{RULES}{here}"),
+                _ => format!("{CANVAS}{here}"),
             }
         },
         cache: true,
@@ -348,7 +387,7 @@ pub(super) fn turn(
         reasoning: model.entry.supports.reasoning.then_some(
             // Weighing several pages against each other takes thought; the
             // first look at a question should not.
-            if offered.pages > 1 && !offered.stronger {
+            if offered.pages > 1 && !offered.stronger && !offered.says || offered.from_itself {
                 WorkModelReasoning::Medium
             } else {
                 WorkModelReasoning::Low
@@ -467,6 +506,12 @@ pub(super) fn parse(call: WorkModelToolCall) -> std::result::Result<Tool, String
         || matches!(call.name.as_str(), "publish" | "finish")
     {
         return Err("Invalid arguments.".into());
+    }
+    if super::blocks::is_block(&call.name) {
+        return Ok(Tool::PutUp {
+            name: call.name,
+            args: arguments,
+        });
     }
     let value = if let Some(kind) = call.name.strip_prefix("show_") {
         if !matches!(

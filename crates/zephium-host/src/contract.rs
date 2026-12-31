@@ -164,6 +164,8 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// Runs that stopped by themselves, and why.
+    pub failed: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.

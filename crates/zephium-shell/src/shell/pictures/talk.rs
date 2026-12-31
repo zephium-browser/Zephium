@@ -57,6 +57,7 @@ fn view(words: &str, page: Option<CardId>) -> Rc<AnswerView> {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     })
 }

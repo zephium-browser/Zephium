@@ -360,7 +360,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(script.1.lock().unwrap()[0]
         .tools
         .iter()
-        .any(|t| t.name == "show_table"));
+        .any(|t| t.name == "compare"));
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -890,29 +890,43 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 }
 
 #[tokio::test]
-async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
+async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
+    let begin = json!({"guide":"Shop","parts":[{"id":"pick","block":"choose","title":"Three to choose from"}],
+        "searches":[{"query":"a lamp for reading"},{"query":"what a lamp costs"}]});
     let (_dir, service, mut run, lead, script) = run(vec![
-        (0, vec![("skill", json!({"name":"Shop"}))]),
-        (0, vec![("say", json!("Which country should I check?"))]),
+        (0, vec![("begin", begin)]),
+        (0, vec![("say", json!("Any of them will do."))]),
     ])
     .await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !run.state.status.closed() {
+        while script.1.lock().unwrap().len() < 2 {
             run.advance(&lead).await.unwrap();
         }
     })
     .await
     .unwrap();
+    assert_eq!(run.answer().planned()[0].title, "Three to choose from");
+    assert_eq!(run.state.guides, ["Shop"]);
+    assert_eq!(run.state.searches(), 2);
     {
         let turns = script.1.lock().unwrap();
-        assert!(
-            matches!(&turns[0].messages[0],WorkModelMessage::User(parts) if !parts.iter().any(|p|matches!(p,WorkModelPart::Text(s) if s.contains("crossed-out price"))))
-        );
-        assert!(
-            matches!(&turns[1].messages[..],[WorkModelMessage::User(_),WorkModelMessage::Assistant(_),WorkModelMessage::ToolResults(results)] if results.len()==1 && results[0].content.contains("crossed-out price"))
-        );
-        assert!(turns[1].tools.iter().any(|t| t.name == "skill"));
-        assert_eq!(run.pages(), 0);
+        // Ours are told with the question, so nothing opens one.
+        assert!(turns[0].tools.iter().all(|t| t.name != "skill"));
+        let told = |m: &WorkModelMessage| {
+            matches!(m, WorkModelMessage::User(parts) if parts.iter().any(|p|
+                matches!(p, WorkModelPart::Text(s) if s.contains("crossed-out price"))))
+        };
+        assert!(told(&turns[0].messages[0]));
+        // Each search has a reply of its own.
+        let results = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::ToolResults(results) => Some(results.len()),
+            _ => None,
+        });
+        let calls = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::Assistant(parts) => Some(parts.len()),
+            _ => None,
+        });
+        assert_eq!((calls, results), (Some(3), Some(3)));
     }
     service.product.close().await.unwrap();
 }
@@ -2598,4 +2612,82 @@ async fn what_was_said_aloud_is_kept_as_it_was() {
     assert!(kept.card.is_none() && kept.status == TaskState::Cancelled);
     assert!(script.1.lock().unwrap().is_empty());
     service.product.close().await.unwrap();
+}
+
+/// What stands on the canvas is made of blocks, and the words over them are
+/// one sentence with figures that stand there.
+#[tokio::test]
+async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
+    let costs = json!({"id":"trip","title":"What it comes to","items":[
+        {"name":"Room","price":"= 100 * nights"},{"name":"Food","price":"€40"}]});
+    let nights = json!({"id":"nights","says":"Staying","unit":"nights","min":1,"max":7,"value":3});
+    let first = vec![
+        ("control", nights),
+        ("costs", costs),
+        ("say", json!("# It comes to €999\n\nThree nights.")),
+    ];
+    let long = "# It comes to €40 for food\n\nThree nights at the river. Take the bus.\n\n- a list\n- of things\n\nby: three nights";
+    let second = vec![("say", json!(long))];
+    let (_dir, _service, mut run, lead, script) = run(vec![(0, first), (0, second)]).await;
+    let mut made = 0;
+    for _ in 0..60 {
+        let events = run.advance(&lead).await.unwrap();
+        made += events.iter().filter(|e| matches!(e, Event::Made)).count();
+        if run.state.status == TaskState::Done {
+            break;
+        }
+    }
+    assert_eq!(run.state.status, TaskState::Done);
+    assert!(made >= 2);
+    assert_eq!(run.answer().made().len(), 2);
+    let asked = script.1.lock().unwrap();
+    assert_eq!(
+        asked.len(),
+        2,
+        "a sum that stands nowhere is sent back once"
+    );
+    let said: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
+    assert!(said.iter().all(|p| !matches!(
+        p,
+        Part::Written {
+            section: Section::List { .. }
+        }
+    )));
+    assert!(!said.is_empty());
+}
+
+#[tokio::test]
+async fn one_that_failed_says_so_after_a_restart() {
+    let long = (0, vec![("too_long", Value::Null)]);
+    let (_dir, service, mut run, lead, _script) =
+        run(vec![long.clone(), long.clone(), long.clone(), long]).await;
+    let key = run.key();
+    let error = loop {
+        match tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+        {
+            Ok(_) => {}
+            Err(error) => break error,
+        }
+    };
+    drop(run);
+    let talk = service.talk(key).await.unwrap();
+    let broke = talk.broke.expect("it says why");
+    assert_eq!(broke.error(), error);
+    let failed = |rows: Vec<crate::WindowTask>| {
+        let row = rows.into_iter().find(|r| r.task.id == key.run).unwrap();
+        (row.task.state, row.failed)
+    };
+    let product = service.product.clone();
+    let rows = |product: ProductService| async move {
+        let read = product.read(key.scope(), Query::WindowTasks).await;
+        let View::WindowTasks(rows) = read.unwrap() else {
+            unreachable!()
+        };
+        rows
+    };
+    let is = failed(rows(product.clone()).await);
+    assert_eq!(is, (TaskState::Waiting, Some(broke.told().into())));
+    product.close().await.unwrap();
 }

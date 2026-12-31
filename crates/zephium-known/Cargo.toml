@@ -1,0 +1,24 @@
+[package]
+name = "zephium-known"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
+httpdate = "=1.0.4"
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["http2", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.10.9"
+tokio = { workspace = true, features = ["time"] }
+unicode-normalization = "=0.1.26"
+url.workspace = true
+zephium-core.workspace = true
+zephium-public-fetch = { path = "../zephium-public-fetch", version = "=0.1.0" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["time", "macros", "rt-multi-thread"] }

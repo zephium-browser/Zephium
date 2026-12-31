@@ -43,6 +43,7 @@ pub use read::{short, shown};
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub(in crate::shell) use run::READS;
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
+pub use stands::blocks::{Blocks, Finds};
 pub(in crate::shell) use stands::comes::{belongs, subjects};
 pub(in crate::shell) use stands::stands_as;
 pub(in crate::shell) use stands::way::Seats;
@@ -205,6 +206,8 @@ pub struct AnswerView {
     pub said: Option<SharedString>,
     /// How it stands on the canvas, where it is more than a page.
     pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
+    /// The blocks it is made of, where it is work that stands on the canvas.
+    pub made: Option<Arc<Blocks>>,
     /// The way there, where what they want takes more than the answer.
     pub road: Option<Arc<road::RoadView>>,
 }

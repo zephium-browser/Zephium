@@ -7,9 +7,12 @@ mod browser;
 pub mod desk;
 mod guest;
 pub(crate) mod hands;
+pub(super) mod known;
 mod pages;
 mod real;
 mod reply;
+#[cfg(any(test, feature = "pages-check"))]
+pub mod saved;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 pub(super) use real::Sites;
@@ -41,6 +44,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::blocks;
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
     currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
