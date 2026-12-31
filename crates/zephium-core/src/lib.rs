@@ -40,6 +40,7 @@ pub mod session;
 pub mod sign_in;
 pub mod spaces;
 pub mod split;
+pub mod spoken;
 /// One thing of the world, and the weather of a place, whoever knows of it.
 pub mod thing;
 /// Time on the web and focus sessions.
