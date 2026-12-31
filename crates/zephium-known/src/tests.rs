@@ -1,0 +1,417 @@
+//! From recorded answers only, but for the last, which is run by hand.
+
+use std::sync::Mutex;
+
+use jiff::civil::{date, Date};
+use url::Url;
+use zephium_core::thing::{Kind, Sky, Thing, Weather};
+
+use crate::{
+    kept::Kept,
+    net::{Answer, Failed, Net},
+    Known,
+};
+
+macro_rules! recorded {
+    ($name:literal) => {
+        include_str!(concat!("../tests/data/", $name))
+    };
+}
+
+/// Answers each address that holds all of its marks. What is not recorded is
+/// nothing the encyclopedia or a registry knows.
+#[derive(Default)]
+pub(crate) struct Recorded {
+    answers: Vec<(&'static [&'static str], &'static str)>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Recorded {
+    pub fn get(&self, url: &Url, _since: Option<&str>) -> Result<Answer, Failed> {
+        let written: String = url
+            .query_pairs()
+            .map(|(name, value)| format!("&{name}={value}"))
+            .collect();
+        let address = format!(
+            "{}{}{written}",
+            url.host_str().unwrap_or_default(),
+            url.path()
+        );
+        let found = self
+            .answers
+            .iter()
+            .find(|(marks, _)| marks.iter().all(|mark| address.contains(mark)));
+        self.asked.lock().unwrap().push(address);
+        let (status, body) = match found {
+            Some((_, body)) => (200, *body),
+            None if url.host_str().is_some_and(|h| h.ends_with("wikipedia.org")) => (200, "{}"),
+            None => (404, ""),
+        };
+        Ok(Answer {
+            status,
+            body: body.as_bytes().to_vec(),
+            ..Answer::default()
+        })
+    }
+}
+
+/// The last day of 2026, at three in the afternoon in London.
+const NOW: i64 = 1_798_729_200;
+
+fn known(answers: Vec<(&'static [&'static str], &'static str)>) -> Known {
+    let recorded = Recorded {
+        answers,
+        ..Recorded::default()
+    };
+    let mut known = Known::over(Net::Recorded(recorded), None);
+    known.clock = Some(NOW);
+    known
+}
+
+fn asked(known: &Known) -> Vec<String> {
+    match &known.net {
+        Net::Recorded(recorded) => recorded.asked.lock().unwrap().clone(),
+        Net::Live(_) => Vec::new(),
+    }
+}
+
+fn sources(thing: &Thing) -> Vec<&str> {
+    thing.from.iter().map(|c| c.name.as_str()).collect()
+}
+
+fn facts(thing: &Thing) -> Vec<(&str, &str)> {
+    thing
+        .facts
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_right_thing_is_told_once_and_kept() {
+    let known = known(vec![
+        (
+            &["en.wikipedia", "titles=Marie Curie"],
+            recorded!("curie.json"),
+        ),
+        (&["wikidata", "wd:Q7186"], recorded!("curie-facts.json")),
+    ]);
+    let ask = || known.thing("Marie Curie", Kind::Person, "", "en");
+    let (first, second) = tokio::join!(ask(), ask());
+    let thing = first.unwrap();
+    assert_eq!(second.as_ref(), Some(&thing));
+    assert_eq!(ask().await.as_ref(), Some(&thing));
+    assert_eq!(asked(&known).len(), 2);
+    assert_eq!(thing.name, "Marie Curie");
+    assert!(thing.pictures[0].starts_with("https://upload.wikimedia.org/"));
+    assert!(!thing.pictures[0].contains('?'));
+    assert_eq!(facts(&thing)[0], ("Born", "7 November 1867"));
+    assert_eq!(sources(&thing), ["Wikipedia", "Wikidata"]);
+}
+
+#[tokio::test]
+async fn a_library_is_not_the_city_of_its_name() {
+    let known = known(vec![
+        (&["titles=tokio"], recorded!("tokio-title.json")),
+        (&["gsrsearch=tokio rust"], recorded!("tokio-search.json")),
+        (&["crates.io", "/tokio"], recorded!("tokio-crate.json")),
+    ]);
+    let thing = known
+        .thing("tokio", Kind::Program, "rust", "en")
+        .await
+        .unwrap();
+    assert_eq!(sources(&thing), ["crates.io"]);
+    assert_eq!(thing.home, "https://tokio.rs");
+    assert!(thing.pictures.is_empty());
+    assert_eq!(facts(&thing)[1], ("Released", "27 December 2026"));
+    assert!(!asked(&known)
+        .iter()
+        .any(|a| a.starts_with("registry.npmjs")));
+}
+
+#[tokio::test]
+async fn a_film_is_found_past_the_page_that_lists_its_namesakes() {
+    let known = known(vec![
+        (&["titles=Whiplash"], recorded!("whiplash-title.json")),
+        (
+            &["gsrsearch=Whiplash film"],
+            recorded!("whiplash-search.json"),
+        ),
+        (
+            &["wikidata", "wd:Q15648198"],
+            recorded!("whiplash-facts.json"),
+        ),
+    ]);
+    let thing = known.thing("Whiplash", Kind::Film, "", "en").await.unwrap();
+    assert_eq!(thing.name, "Whiplash");
+    assert_eq!(thing.what, "2014 film by Damien Chazelle");
+    let facts = facts(&thing);
+    assert!(facts.contains(&("Year", "2014")));
+    assert!(facts.contains(&("Runs", "1 h 46 min")));
+    assert!(facts.contains(&("By", "Damien Chazelle")));
+}
+
+#[tokio::test]
+async fn another_makers_machine_is_not_the_one_asked_for() {
+    let known = known(vec![
+        (&["titles=De'Longhi Dedica"], recorded!("dedica-title.json")),
+        (
+            &["gsrsearch=De'Longhi Dedica"],
+            recorded!("dedica-search.json"),
+        ),
+    ]);
+    let ask = || known.thing("De'Longhi Dedica", Kind::Ware, "", "en");
+    assert_eq!(ask().await, None);
+    let requests = asked(&known).len();
+    // That nobody knows it is kept too.
+    assert_eq!(ask().await, None);
+    assert_eq!(asked(&known).len(), requests);
+}
+
+#[tokio::test]
+async fn one_model_of_a_family_has_only_what_the_family_is() {
+    let known = known(vec![(&["titles=RTX 5090"], recorded!("rtx.json"))]);
+    let thing = known.thing("RTX 5090", Kind::Ware, "", "en").await.unwrap();
+    assert_eq!(thing.name, "RTX 5090");
+    assert_eq!(thing.what, "Series of GPUs by Nvidia");
+    assert!(thing.words.is_empty() && thing.pictures.is_empty() && thing.facts.is_empty());
+    assert_eq!(asked(&known).len(), 1);
+}
+
+#[tokio::test]
+async fn a_program_is_not_the_stone_it_is_named_after() {
+    const STONE: &str = r#"{"query":{"pages":[{"title":"Obsidian",
+        "description":"Naturally occurring volcanic glass","pageprops":{}}]}}"#;
+    let known = known(vec![
+        (&["titles=Obsidian"], STONE),
+        (
+            &["gsrsearch=Obsidian software"],
+            recorded!("obsidian-search.json"),
+        ),
+    ]);
+    let thing = known
+        .thing("Obsidian", Kind::Program, "", "en")
+        .await
+        .unwrap();
+    assert_eq!(thing.what, "Knowledge base and note-taking software");
+}
+
+#[tokio::test]
+async fn what_is_not_certain_is_not_told() {
+    use crate::words::{another, certain, fits, Match};
+    assert_eq!(
+        certain("C#", "C (programming language)", None, false),
+        Match::No
+    );
+    assert_eq!(
+        certain("Dune", "Dune Messiah Chronicles", None, false),
+        Match::No
+    );
+    let full = Some("Rust programming language");
+    let rust = "Rust (programming language)";
+    assert_eq!(
+        certain("Rust programming language", rust, full, false),
+        Match::Same
+    );
+    let dedica = certain(
+        "De'Longhi Dedica",
+        "De'Longhi",
+        Some("De'Longhi Dedica"),
+        false,
+    );
+    assert_eq!(dedica, Match::Family);
+    assert!(another(Kind::Ware, "2014 film by Damien Chazelle", "en"));
+    assert!(!another(Kind::Ware, "Home video game console", "en"));
+    assert!(!fits(
+        Kind::Person,
+        "American television series (2022–present)",
+        "en"
+    ));
+    // A name of several things, and nothing to say which of them is meant.
+    let known = known(vec![(&["titles=tokio"], recorded!("tokio-title.json"))]);
+    assert_eq!(known.thing("tokio", Kind::Thing, "", "en").await, None);
+    assert_eq!(asked(&known).len(), 1);
+}
+
+fn days(weather: &Weather) -> Vec<&str> {
+    weather.days.iter().map(|d| d.date.as_str()).collect()
+}
+
+#[tokio::test]
+async fn the_forecast_is_told_by_the_places_own_days() {
+    let known = known(vec![(
+        &["met.no", "lat=51.51"],
+        recorded!("london-forecast.json"),
+    )]);
+    let weather = known
+        .weather("London", date(2026, 12, 31), date(2027, 1, 4))
+        .await
+        .unwrap();
+    assert!(!weather.usual);
+    assert_eq!(weather.place, "London");
+    assert_eq!(weather.from.name, "MET Norway");
+    assert_eq!(
+        days(&weather),
+        [
+            "2026-12-31",
+            "2027-01-01",
+            "2027-01-02",
+            "2027-01-03",
+            "2027-01-04"
+        ]
+    );
+    for day in &weather.days {
+        assert!(day.low <= day.high && day.high < 25.0 && day.low > -20.0);
+        assert!(day.rain.is_some_and(|r| (0.0..=1.0).contains(&r)));
+    }
+    // Other days of the same forecast ask nothing again.
+    let one = date(2027, 1, 2);
+    assert!(known.weather("london", one, one).await.is_some());
+    assert_eq!(asked(&known).len(), 1);
+}
+
+#[tokio::test]
+async fn days_beyond_the_forecast_are_as_the_years_before_over_a_years_end() {
+    let known = known(vec![(
+        &["power.larc", "start=20151225"],
+        recorded!("london-years.json"),
+    )]);
+    let weather = known
+        .weather("London", date(2027, 12, 30), date(2028, 1, 2))
+        .await
+        .unwrap();
+    assert!(weather.usual);
+    assert_eq!(weather.from.name, "NASA POWER");
+    assert_eq!(
+        days(&weather),
+        ["2027-12-30", "2027-12-31", "2028-01-01", "2028-01-02"]
+    );
+    for day in &weather.days {
+        assert!((0.0..10.0).contains(&day.low) && day.low < day.high && day.high < 14.0);
+        assert!(day.rain.is_some_and(|r| (0.1..0.9).contains(&r)));
+        assert_eq!(day.sky, Sky::Broken);
+    }
+    assert!(known
+        .weather("London", date(2027, 1, 1), date(2027, 1, 17))
+        .await
+        .is_none());
+}
+
+#[test]
+fn towns_are_found_by_their_spellings_and_the_largest_wins() {
+    let country = |name: &str| crate::place(name).map(|p| (p.name, p.country));
+    let found = |name: &str, town: &str, land: &str| {
+        assert_eq!(country(name), Some((town.into(), land.into())), "{name}");
+    };
+    found("Paris", "Paris", "France");
+    found("Paris, Texas", "Paris", "United States");
+    found("paris,  TX", "Paris", "United States");
+    found("Porto, Portugal", "Porto", "Portugal");
+    for spelling in ["Kraków", "Krakow", "Cracow"] {
+        found(spelling, "Kraków", "Poland");
+    }
+    found("Warszawa", "Warsaw", "Poland");
+    for spelling in ["Lwów", "Lviv", "Львів"] {
+        found(spelling, "Lviv", "Ukraine");
+    }
+    assert_eq!(crate::place("Warszawa").unwrap().zone, "Europe/Warsaw");
+    assert_eq!(country("Paris, Narnia"), None);
+    assert_eq!(country("Xqzzyville"), None);
+    assert_eq!(country(""), None);
+}
+
+#[test]
+fn kept_answers_are_hashed_files_and_the_oldest_leave_first() {
+    let folder = std::env::temp_dir().join(format!("zephium-known-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Kept::bounded(Some(folder.clone()), 4000);
+    let keys: Vec<String> = (0..6)
+        .map(|n| crate::kept::key(&("a secret name", n)))
+        .collect();
+    for key in &keys {
+        kept.put(key, &"x".repeat(900), 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(kept.get::<String>(&keys[0], 0).is_none());
+    assert_eq!(
+        kept.get::<String>(&keys[5], 0).map(|(_, fresh)| fresh),
+        Some(true)
+    );
+    assert_eq!(
+        kept.get::<String>(&keys[5], 10).map(|(_, fresh)| fresh),
+        Some(false)
+    );
+    let files: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().collect();
+    let size: u64 = files.iter().map(|f| f.metadata().unwrap().len()).sum();
+    assert!(size <= 4000);
+    for file in files {
+        let name = file.file_name().into_string().unwrap();
+        assert!(name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real sources"]
+async fn live() {
+    let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let known = Known::new(routes, None);
+    for (name, kind, near, language) in [
+        ("Marie Curie", Kind::Person, "", "en"),
+        ("Kraków", Kind::Place, "", "pl"),
+        ("Eiffel Tower", Kind::Place, "Paris", "en"),
+        ("Whiplash", Kind::Film, "", "en"),
+        ("Severance", Kind::Film, "series", "en"),
+        ("tokio", Kind::Program, "rust", "en"),
+        ("Obsidian", Kind::Program, "notes app", "en"),
+        ("RTX 5090", Kind::Ware, "graphics card", "en"),
+        ("De'Longhi Dedica", Kind::Ware, "espresso machine", "en"),
+        ("Solaris", Kind::Book, "Stanisław Lem", "pl"),
+    ] {
+        let started = std::time::Instant::now();
+        let thing = known.thing(name, kind, near, language).await;
+        println!("\n{name} ({kind:?}, {language}) in {:?}", started.elapsed());
+        // A client that names no contact is allowed about ten a minute.
+        let pause = tokio::time::sleep(std::time::Duration::from_secs(15));
+        match thing {
+            None => println!("  nothing"),
+            Some(t) => println!(
+                "  {} | {}\n  {}\n  pictures {:?}\n  home {} rating {} at {:?}\n  facts {:?}\n  from {:?}",
+                t.name,
+                t.what,
+                t.words.chars().take(120).collect::<String>(),
+                t.pictures,
+                t.home,
+                t.rating,
+                t.at,
+                t.facts,
+                sources(&t),
+            ),
+        }
+        pause.await;
+    }
+    let today: Date = jiff::Zoned::now().date();
+    let on = |days: i64| today.checked_add(jiff::Span::new().days(days)).unwrap();
+    for (place, from, to) in [
+        ("Kraków", on(1), on(5)),
+        ("London", on(0), on(3)),
+        ("Porto, Portugal", on(160), on(164)),
+    ] {
+        let started = std::time::Instant::now();
+        let weather = known.weather(place, from, to).await;
+        println!("\n{place} {from}..{to} in {:?}", started.elapsed());
+        match weather {
+            None => println!("  nothing"),
+            Some(w) => {
+                println!("  {} usual={} from {}", w.place, w.usual, w.from.name);
+                for d in w.days {
+                    println!(
+                        "  {} {:>5} {:>5} rain {:?} {:?}",
+                        d.date, d.low, d.high, d.rain, d.sky
+                    );
+                }
+            }
+        }
+    }
+}

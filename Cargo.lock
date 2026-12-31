@@ -10359,6 +10359,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-known"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "httpdate",
+ "jiff 0.2.39",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "unicode-normalization",
+ "url",
+ "zephium-core",
+ "zephium-public-fetch",
+]
+
+[[package]]
 name = "zephium-map"
 version = "0.1.0"
 dependencies = [
