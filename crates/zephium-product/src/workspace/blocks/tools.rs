@@ -122,7 +122,7 @@ pub fn tools() -> Vec<ToolSpec> {
     );
     add(
         "choose",
-        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Seen with their pictures, rating, price and place. The first is the one you would take; they take another themselves, and id.price in a sum is the one that is taken.",
+        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Seen with their pictures, rating, price and place. Give each one to three facts that decide, the same for all, in a few characters: \"Weight\": \"254 g\". The first is the one you would take; they take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
@@ -278,6 +278,7 @@ pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told
         }
     }
     made.hold(&seen);
+    made.worth(&seen)?;
     Ok(Told {
         made,
         notes: seen.notes(),
@@ -442,15 +443,45 @@ impl Made {
     }
 
     /// Holds every figure against what was read.
+    /// The money this is in: what another amount in it says, what they said,
+    /// or what most of the pages have.
+    fn money(&self, seen: &Evidence) -> Option<String> {
+        let all = self.items().iter().flat_map(Item::all);
+        let limit = match &self.what {
+            What::Set(set) | What::Costs(set) => Some(&set.limit),
+            _ => None,
+        };
+        let own = all.map(|i| &i.price).chain(limit);
+        if let Some(own) = own.filter_map(|v| value::priced(v.words())).next() {
+            return Some(own.unit);
+        }
+        if let Some(theirs) = asked::amounts(seen.words).next() {
+            return Some(theirs.unit);
+        }
+        let mut most: Vec<(usize, String)> = vec![];
+        for amount in seen.sources.iter().flat_map(|s| asked::amounts(&s.text)) {
+            match most.iter_mut().find(|(_, unit)| *unit == amount.unit) {
+                Some((n, _)) => *n += 1,
+                None => most.push((1, amount.unit)),
+            }
+        }
+        most.into_iter()
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, unit)| unit)
+    }
+
     fn hold(&mut self, seen: &Evidence) {
         let there = |page: &mut Option<Citation>| {
             *page = page.filter(|n| seen.page(*n).is_some());
         };
         let aside = matches!(self.what, What::Costs(_));
+        let usual = self.money(seen);
+        let usual = usual.as_deref();
         for item in self.items_mut() {
             item.all_mut(&mut |item| {
                 there(&mut item.page);
                 let (name, page) = (item.name.clone(), item.page);
+                item.price.in_money(page, usual, seen);
                 item.price.found(&name, page, seen, aside);
                 item.rating.on_page(&format!("{name}, rating"), page, seen);
                 for (what, value) in &mut item.facts {
@@ -460,6 +491,7 @@ impl Made {
         }
         match &mut self.what {
             What::Set(set) | What::Costs(set) => {
+                set.limit.in_money(Some(THEIRS), usual, seen);
                 set.limit.found("limit", Some(THEIRS), seen, true);
             }
             What::Chart(chart) => {
@@ -472,6 +504,7 @@ impl Made {
             What::Journey(journey) => {
                 for way in &mut journey.ways {
                     there(&mut way.page);
+                    way.price.in_money(way.page, usual, seen);
                     way.price.found(&way.by, way.page, seen, false);
                     for leg in &mut way.legs {
                         leg.leaves.found(&way.by, way.page, seen, false);
@@ -482,6 +515,7 @@ impl Made {
             What::Days(days) => {
                 for stop in days.days.iter_mut().flat_map(|d| &mut d.stops) {
                     there(&mut stop.page);
+                    stop.price.in_money(stop.page, usual, seen);
                     stop.price.found(&stop.name, stop.page, seen, false);
                 }
             }

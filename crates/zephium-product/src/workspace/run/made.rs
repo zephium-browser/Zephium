@@ -4,6 +4,7 @@ use super::*;
 use crate::workspace::blocks::{self, Evidence, Got, Told, Want};
 use crate::workspace::comparison::contains_value;
 use std::time::Duration;
+use zephium_core::spoken::{self, Spoken};
 
 /// Longer nobody waits for a picture or the weather once all else is there.
 const REST: Duration = Duration::from_secs(4);
@@ -21,12 +22,38 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         !self.answer().made().is_empty()
     }
 
+    /// Something to look at, and not only something to move.
+    pub(super) fn stands_something(&self) -> bool {
+        let made = self.answer().made().iter();
+        made.map(|m| &m.what)
+            .any(|what| !matches!(what, blocks::What::Control(_)))
+    }
+
+    /// All of it stands, and only the sentence over it is missing.
+    pub(super) fn only_says(&self) -> bool {
+        let mut last = self.state.sources.iter().skip(self.state.chat.fresh);
+        self.builds()
+            && self.stands_something()
+            && self.answer().planned().is_empty()
+            && !last.any(|s| s.page.is_some())
+    }
+
     /// Puts a block up and says what of it does not stand.
     pub(super) async fn put_up(&mut self, name: &str, args: &Value) -> Result<Value> {
         let words = self.state.words();
         let seen = Evidence::new(&self.state.sources, &words);
-        let Told { made, notes } = blocks::call(name, args, seen).map_err(why)?;
+        let Told { mut made, notes } = blocks::call(name, args, seen).map_err(why)?;
+        made.follow(self.answer().made());
+        if let Some(again) = made.again(self.answer().made()) {
+            return Err(why(again));
+        }
+        // A letter may well be for somebody who speaks another language.
+        let letter = matches!(made.what, blocks::What::Letter(_));
+        if !letter && let Some(other) = self.other_language(&made.own_words()) {
+            return Err(why(other));
+        }
         let (id, wants) = (made.id.clone(), made.wants());
+        let same = (self.answer().made().iter()).any(|old| old.same_as(&made));
         let mut answer = self.answer().clone();
         answer.put_up(made)?;
         self.stand_card().await?;
@@ -35,6 +62,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.events.push(Event::Made);
         self.find_out(wants);
         let mut told = json!({ "shown": id });
+        if same {
+            told["same"] = json!("It stood there like that already. If nothing else is missing, end with your words.");
+        }
         // What hangs on a block that is still to come is no fault yet.
         let board = self.answer().board(false);
         let open = board.block(&id).map_or(vec![], |m| board.unanswered(m));
@@ -93,6 +123,66 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.found_out(all);
             }
         }
+        self.state.answer.drop_loose_controls();
+        self.state.answer.plan(vec![]);
+    }
+
+    /// What they speak, as far as they said it.
+    pub(super) fn spoken(&self) -> Option<Spoken> {
+        let said = self.state.corrections.iter().rev();
+        let mut said = said.chain(std::iter::once(&self.state.request.words));
+        let before = || {
+            let mut asked = self.state.sources.iter().rev();
+            asked.find_map(|s| {
+                let at = s.text.rfind(ASKED)? + ASKED.len();
+                spoken::language(s.text[at..].lines().next()?)
+            })
+        };
+        let own = || sys_locale::get_locale().and_then(|l| spoken::of_locale(&l));
+        said.find_map(|words| spoken::language(words))
+            .or_else(before)
+            .or_else(own)
+    }
+
+    /// What is wrong with words in another language than theirs. The pages
+    /// are often in another one, and whoever read them goes on in it.
+    pub(super) fn other_language(&mut self, words: &str) -> Option<String> {
+        const MOST: u8 = 2;
+        let is = spoken::language(words)?;
+        let theirs = self.spoken().filter(|theirs| theirs.code != is.code)?;
+        self.translated += 1;
+        (self.translated <= MOST).then(|| {
+            format!(
+                "That is in {}, and they wrote in {}. Every word of yours in {}, also the names of facts; only names of things stay as their makers write them.",
+                is.name, theirs.name, theirs.name
+            )
+        })
+    }
+
+    /// What it has before it after it read: what stands, and whose words it is
+    /// to write in, for the pages are often in another language than theirs.
+    pub(super) fn what_now(&self) -> String {
+        let stands: Vec<_> = self.answer().made().iter().map(|m| &*m.id).collect();
+        let stands = match stands.is_empty() {
+            true => "Nothing stands on the canvas yet.".into(),
+            false => format!("On the canvas stand: {}.", stands.join(", ")),
+        };
+        let still = self.answer().planned().iter();
+        let still = still.map(|p| format!("{} ({}, “{}”)", p.id, p.block, p.title));
+        let still: Vec<_> = still.collect();
+        let still = match still.is_empty() {
+            true => String::new(),
+            false => format!(" They see places kept for: {}.", still.join(", ")),
+        };
+        let language = self.spoken().map_or(String::new(), |theirs| {
+            format!(
+                " They write in {}: so is every word of yours, whatever these pages are in.",
+                theirs.name
+            )
+        });
+        format!(
+            "{stands}{still} Put up now, all in one turn, every part these pages give what it needs, and after them only the searches whose outcome would change one.{language}"
+        )
     }
 
     /// The words over the blocks, and nothing beyond them.
@@ -145,8 +235,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn made_up(&self, text: &str) -> Vec<String> {
         let shown = self.answer().board(false).says();
         let words = self.state.words();
+        let plain = [plainly(&shown), plainly(&words)];
         let said = |figure: &str| {
-            contains_value(&shown, figure)
+            let alone = plainly(figure);
+            let there = |all: &String| {
+                all.split_whitespace()
+                    .any(|w| figures_of(w) == figures_of(&alone))
+            };
+            (!figures_of(&alone).is_empty() && plain.iter().any(there))
+                || contains_value(&shown, figure)
                 || contains_value(&words, figure)
                 || (self.state.sources.iter()).any(|s| contains_value(&s.text, figure))
         };
@@ -161,6 +258,28 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         out.dedup();
         out
     }
+}
+
+/// Without what only sets the thousands apart: "1,500 zł" and "1 500" are
+/// both "1500".
+fn plainly(text: &str) -> String {
+    let all: Vec<char> = text.chars().collect();
+    let digit = |at: usize| all.get(at).is_some_and(char::is_ascii_digit);
+    let apart = |at: usize| {
+        matches!(all[at], ',' | '.' | ' ' | '\u{a0}' | '\u{202f}' | '\'')
+            && at > 0
+            && digit(at - 1)
+            && (1..=3).all(|n| digit(at + n))
+            && !digit(at + 4)
+    };
+    let kept = (0..all.len()).filter(|at| !apart(*at));
+    kept.map(|at| all[at]).collect()
+}
+
+fn figures_of(word: &str) -> String {
+    let figure = |c: &char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let figures: String = word.chars().filter(figure).collect();
+    figures.trim_matches(['.', ',']).to_owned()
 }
 
 /// The first sentence, and what follows it.

@@ -1229,6 +1229,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
+            Tool::Begin { parts, guide } => {
+                let parts = blocks::Planned::read(parts).map_err(why)?;
+                if self.state.chat.skills.contains(&guide)
+                    && !self.state.chat.closed.contains(&guide)
+                    && !self.state.guides.contains(&guide)
+                {
+                    self.state.guides.push(guide);
+                }
+                self.stand_card().await?;
+                self.state.answer.plan(parts);
+                self.events.push(Event::Made);
+            }
             Tool::PutUp { name, args } => {
                 self.seen_here = Some(self.put_up(&name, &args).await?);
             }

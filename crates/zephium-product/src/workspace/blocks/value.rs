@@ -56,6 +56,14 @@ impl Value {
         }
     }
 
+    /// What somebody said it is. A sum says nothing of itself.
+    pub(super) fn words(&self) -> &str {
+        match self {
+            Self::Said { text, .. } => text.trim(),
+            Self::Sum { .. } => "",
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Said { text, .. } if text.trim().is_empty())
     }
@@ -100,6 +108,30 @@ impl Value {
         }
     }
 
+    /// A price that came as a mere figure is in the money its page has beside
+    /// that figure, or else in the one the others are in.
+    pub(super) fn in_money(
+        &mut self,
+        from: Option<Citation>,
+        usual: Option<&str>,
+        seen: &Evidence,
+    ) {
+        let Self::Said { text, page, .. } = self else {
+            return;
+        };
+        let bare = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '~');
+        let is = formula::amount(text).filter(|_| text.chars().all(bare));
+        let Some(is) = is else {
+            return;
+        };
+        let source = page.or(from).and_then(|n| seen.page(n));
+        let beside = source.and_then(|s| asked::amounts(&s.text).find(|a| a.is == is));
+        let unit = beside.map(|a| a.unit).or(usual.map(str::to_owned));
+        if let Some(unit) = unit {
+            *text = format!("{} {unit}", text.trim());
+        }
+    }
+
     /// Looks for it in what was read, first where it is said to stand. What
     /// is not found of a price is taken out: a price is never guessed.
     /// Whatever else has a figure in it stays as a guess.
@@ -118,10 +150,18 @@ impl Value {
             return;
         }
         let figures = text.bytes().any(|b| b.is_ascii_digit());
+        let money = priced(text);
+        let asks = |page: &str| {
+            let is = money.as_ref();
+            is.is_some_and(|is| asked::amounts(page).any(|a| a == *is))
+        };
         let says = |n: Citation| match n {
-            THEIRS => comparison::contains_value(seen.words, text),
+            THEIRS => comparison::contains_value(seen.words, text) || asks(seen.words),
             n => seen.page(n).is_some_and(|s| {
-                comparison::contains_value(&s.text, text) || comparison::tells(&s.text, text)
+                let words = &s.text;
+                comparison::contains_value(words, text)
+                    || comparison::tells(words, text)
+                    || asks(words)
             }),
         };
         let first = page.or(from).filter(|n| says(*n));
@@ -134,7 +174,7 @@ impl Value {
         if found.is_some() || !figures {
             return;
         }
-        if priced(text).is_some() && !aside {
+        if money.is_some() && !aside {
             seen.note(format!(
                 "{name}: no page you read says {text}, so it is left out"
             ));

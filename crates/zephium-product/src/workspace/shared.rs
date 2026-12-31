@@ -118,10 +118,13 @@ fn both_sides_have_each_ability_or_a_reason() {
         results: true,
         unnamed: true,
         memories: true,
+        own_skills: true,
         others: true,
         acts: true,
         last: false,
         stronger: false,
+        from_itself: false,
+        says: false,
     };
     let request = Request {
         words: "Buy it".into(),
@@ -145,7 +148,7 @@ fn both_sides_have_each_ability_or_a_reason() {
     let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
     for tool in &ours {
         // What stands on a canvas is put up from one list by everybody.
-        if super::blocks::is_block(tool) {
+        if super::blocks::is_block(tool) || *tool == "begin" {
             continue;
         }
         assert!(

@@ -728,6 +728,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asked_for: vec![],
             recounted: false,
             shortened: false,
+            translated: 0,
+            urged: false,
+            looked: 0,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -1177,6 +1180,12 @@ pub struct Run<H> {
     recounted: bool,
     /// It was told once that nobody reads a page there.
     shortened: bool,
+    /// How often it wrote in another language than theirs.
+    translated: u8,
+    /// It was told once to put up what it has before it looks further.
+    urged: bool,
+    /// How often it looked further once it had the first pages.
+    looked: u8,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
@@ -1290,6 +1299,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn status(&mut self, state: TaskState) -> Result<()> {
         if state != TaskState::Waiting {
             self.state.broke = None;
+        }
+        if state != TaskState::Running {
+            self.state.answer.plan(vec![]);
         }
         let broke = self.state.broke.map(|broke| ResultBoard {
             summary: broke.told().into(),
@@ -1655,7 +1667,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.chat.known.sees(&own.name, true);
             self.state.chat.known.sees(when, true);
         }
-        let mut skills = skills::index(&personal);
+        let mut skills = skills::index(&personal, self.builds());
         if let Some(list) = skills.as_array_mut() {
             list.retain(|v| {
                 v["name"]

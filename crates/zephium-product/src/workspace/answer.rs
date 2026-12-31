@@ -29,7 +29,7 @@ pub use taken::taken;
 pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
-use super::blocks::{Board, Got, Made, Want, What};
+use super::blocks::{Board, Got, Made, Planned, Want, What};
 use super::*;
 
 use std::collections::{BTreeMap, HashSet};
@@ -522,6 +522,9 @@ pub struct Answer {
     made: Vec<Made>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     got: Vec<(Want, Got)>,
+    /// Parts that were announced and are not there yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    planned: Vec<Planned>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -626,8 +629,37 @@ impl Answer {
             return Ok(());
         }
         require(self.made.len() < MOST)?;
+        // It may stand there under another name than it was announced.
+        let block = made.what.name();
+        let same = |p: &Planned| p.id == made.id;
+        let at = self.planned.iter().position(same);
+        let at = at.or_else(|| self.planned.iter().position(|p| p.block == block));
+        at.map(|at| self.planned.remove(at));
         self.made.push(made);
         Ok(())
+    }
+
+    pub(super) fn plan(&mut self, planned: Vec<Planned>) {
+        let there = |p: &Planned| self.made.iter().any(|m| m.id == p.id);
+        self.planned = planned.into_iter().filter(|p| !there(p)).collect();
+    }
+
+    /// What was announced and is still to come.
+    pub fn planned(&self) -> &[Planned] {
+        &self.planned
+    }
+
+    /// Takes out what can be moved and moves nothing.
+    pub(super) fn drop_loose_controls(&mut self) {
+        let loose = |m: &Made| {
+            matches!(m.what, blocks::What::Control(_))
+                && !self.made.iter().any(|other| other.hangs_on(&m.id))
+        };
+        let loose: Vec<_> = self.made.iter().filter(|m| loose(m)).collect();
+        let loose: Vec<_> = loose.into_iter().map(|m| m.id.clone()).collect();
+        if loose.len() < self.made.len() {
+            self.made.retain(|m| !loose.contains(&m.id));
+        }
     }
 
     pub(super) fn take_in(&mut self, want: Want, got: Got) {

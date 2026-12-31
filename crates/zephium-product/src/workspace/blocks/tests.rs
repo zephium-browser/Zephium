@@ -189,7 +189,10 @@ fn what_is_chosen_and_moved_reaches_everything_that_hangs_on_it() {
     );
     let costs = put(
         "costs",
-        json!({"id":"all","items":[{"name":"Room","price":"= stay.price * nights"}]}),
+        json!({"id":"all","items":[
+            {"name":"Room","price":"= stay.price * nights"},
+            {"name":"Meals","price":"= stay.price * nights * 0"},
+            {"name":"Tax"}]}),
         &sources,
     );
     assert!(costs.made.hangs_on("nights") && !stay.made.hangs_on("nights"));
@@ -199,4 +202,62 @@ fn what_is_chosen_and_moved_reaches_everything_that_hangs_on_it() {
     made[0].turn(&Turn::Take(1)).unwrap();
     made[1].turn(&Turn::Set(2_000_000)).unwrap();
     assert_eq!(total(&made).text(), Some("€188"));
+}
+
+#[test]
+fn what_is_only_words_is_sent_back_and_what_was_announced_makes_room() {
+    let call = |name: &str, args: serde_json::Value| {
+        tools::call(name, &args, Evidence::new(&[], "anything")).map(|told| told.made)
+    };
+    let one = json!({"id":"all","items":[{"name":"Room","price":"€100"},{"name":"Train"}]});
+    assert!(call("costs", one).unwrap_err().contains("One amount"));
+    let words = json!({"id":"both","take":"a","by":[{"name":"Fit"},{"name":"Range"}],"items":[
+        {"id":"a","name":"A","facts":{"Fit":"Already does what you want it to do at home"}},
+        {"id":"b","name":"B","facts":{"Fit":"Good"}}]});
+    let What::Compare(compare) = call("compare", words).unwrap().what else {
+        unreachable!()
+    };
+    // The one word stays, and nobody said anything of the other measure.
+    assert_eq!(compare.by.len(), 1);
+    assert!(compare.items[0].facts.is_empty() && compare.items[1].facts.len() == 1);
+    let works = json!({"id":"w","parts":[{"id":"a","name":"A","what":"x"},{"id":"b","name":"B","what":"y"}],
+        "ways":[{"from":"a","to":"b"}]});
+    assert!(call("works", works).unwrap_err().contains("follow"));
+    let planned = |id: &str, block: &str| Planned {
+        id: id.into(),
+        block: block.into(),
+        ..Planned::default()
+    };
+    let read = Planned::read(vec![
+        planned("Stay", "choose"),
+        planned("stay", "choose"),
+        planned("nights", "control"),
+        planned("drawn", "svg"),
+    ]);
+    assert_eq!(read.unwrap(), [planned("stay", "choose")]);
+}
+
+#[test]
+fn a_sum_follows_what_is_chosen_and_a_ticket_has_a_clock() {
+    let call = |name: &str, args: serde_json::Value| {
+        tools::call(name, &args, Evidence::new(&[], "anything")).map(|told| told.made)
+    };
+    let stay = json!({"id":"stay","title":"The room","items":[
+        {"id":"inn","name":"The Inn","price":"€80"},{"id":"mill","name":"The Mill","price":"€60"}]});
+    let stay = call("choose", stay).unwrap();
+    let costs = json!({"id":"all","items":[
+        {"name":"The Inn, 2 nights","price":"= inn.price * 2"},{"name":"Food","price":"€40"}]});
+    let mut costs = call("costs", costs).unwrap();
+    costs.follow(std::slice::from_ref(&stay));
+    assert!(costs.hangs_on("stay"));
+    assert_eq!(costs.items()[0].name, "The room, 2 nights");
+    assert!(costs.same_as(&costs.clone()) && !costs.same_as(&stay));
+    let leg = |leaves: &str| {
+        json!({"id":"way","ways":[{"by":"Train","price":"€20","legs":[
+            {"day":"2027-01-08","leaves":leaves,"from":"A","lands":"10:57","to":"B"}]}]})
+    };
+    assert!(call("journey", leg("Afternoon, first at 6"))
+        .unwrap_err()
+        .contains("no ticket"));
+    assert!(call("journey", leg("8:35")).is_ok());
 }

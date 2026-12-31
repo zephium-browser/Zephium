@@ -782,10 +782,13 @@ impl LeadModel {
             results: false,
             unnamed: false,
             memories: false,
+            own_skills: false,
             others: false,
             acts: false,
             last: true,
             stronger: false,
+            from_itself: false,
+            says: false,
         };
         let (lead, request) = model::turn(self, messages, &offered, &request);
         let mut turn = model::start(&lead, request, || {});

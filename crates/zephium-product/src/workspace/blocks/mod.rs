@@ -4,16 +4,19 @@
 //! follows from them come from the app, so each of them is as good as the
 //! last one, whoever put it up: our agent, one from outside, a person.
 
+mod asked;
 #[cfg(test)]
 mod tests;
 mod tools;
 mod value;
 mod want;
 mod work;
+mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub use value::{figure, key, priced, Number, Value, THEIRS};
 pub use want::{Got, Want};
 pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
+pub use worth::{begin, Planned};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -54,6 +57,29 @@ pub enum What {
     FindOut(FindOut),
     Steps(Steps),
     Letter(Letter),
+}
+
+impl What {
+    /// The function that puts it up.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Thing(_) => "thing",
+            Self::Set(_) => "set",
+            Self::Costs(_) => "costs",
+            Self::Compare(_) => "compare",
+            Self::Choose(_) => "choose",
+            Self::Chart(_) => "chart",
+            Self::Control(_) => "control",
+            Self::Map(_) => "map",
+            Self::Weather(_) => "weather",
+            Self::Journey(_) => "journey",
+            Self::Days(_) => "days",
+            Self::Works(_) => "works",
+            Self::FindOut(_) => "find_out",
+            Self::Steps(_) => "steps",
+            Self::Letter(_) => "letter",
+        }
+    }
 }
 
 /// A thing in a block. What is not said of it, the app looks for.

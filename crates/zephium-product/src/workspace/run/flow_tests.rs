@@ -890,29 +890,43 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 }
 
 #[tokio::test]
-async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
+async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
+    let begin = json!({"guide":"Shop","parts":[{"id":"pick","block":"choose","title":"Three to choose from"}],
+        "searches":[{"query":"a lamp for reading"},{"query":"what a lamp costs"}]});
     let (_dir, service, mut run, lead, script) = run(vec![
-        (0, vec![("skill", json!({"name":"Shop"}))]),
-        (0, vec![("say", json!("Which country should I check?"))]),
+        (0, vec![("begin", begin)]),
+        (0, vec![("say", json!("Any of them will do."))]),
     ])
     .await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !run.state.status.closed() {
+        while script.1.lock().unwrap().len() < 2 {
             run.advance(&lead).await.unwrap();
         }
     })
     .await
     .unwrap();
+    assert_eq!(run.answer().planned()[0].title, "Three to choose from");
+    assert_eq!(run.state.guides, ["Shop"]);
+    assert_eq!(run.state.searches(), 2);
     {
         let turns = script.1.lock().unwrap();
-        assert!(
-            matches!(&turns[0].messages[0],WorkModelMessage::User(parts) if !parts.iter().any(|p|matches!(p,WorkModelPart::Text(s) if s.contains("crossed-out price"))))
-        );
-        assert!(
-            matches!(&turns[1].messages[..],[WorkModelMessage::User(_),WorkModelMessage::Assistant(_),WorkModelMessage::ToolResults(results)] if results.len()==1 && results[0].content.contains("crossed-out price"))
-        );
-        assert!(turns[1].tools.iter().any(|t| t.name == "skill"));
-        assert_eq!(run.pages(), 0);
+        // Ours are told with the question, so nothing opens one.
+        assert!(turns[0].tools.iter().all(|t| t.name != "skill"));
+        let told = |m: &WorkModelMessage| {
+            matches!(m, WorkModelMessage::User(parts) if parts.iter().any(|p|
+                matches!(p, WorkModelPart::Text(s) if s.contains("crossed-out price"))))
+        };
+        assert!(told(&turns[0].messages[0]));
+        // Each search has a reply of its own.
+        let results = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::ToolResults(results) => Some(results.len()),
+            _ => None,
+        });
+        let calls = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::Assistant(parts) => Some(parts.len()),
+            _ => None,
+        });
+        assert_eq!((calls, results), (Some(3), Some(3)));
     }
     service.product.close().await.unwrap();
 }
