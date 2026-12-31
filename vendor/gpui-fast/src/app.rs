@@ -3612,14 +3612,6 @@ impl App {
                         QuitMode::Default => cfg!(not(target_os = "macos")),
                     };
 
-                    // Zephium: give back draw storage when only the tray remains.
-                    #[cfg(windows)]
-                    if !quit_on_empty && cx.windows.is_empty() {
-                        if let Ok(mut arena) = cx.element_arena.try_borrow_mut() {
-                            arena.trim_unused();
-                        }
-                        cx.text_system.trim_draw_caches();
-                    }
                     if quit_on_empty && cx.windows.is_empty() {
                         cx.quit();
                     }

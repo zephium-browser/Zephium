@@ -110,15 +110,6 @@ impl Arena {
         self.chunks.len() * self.chunk_size.get()
     }
 
-    // Zephium: a windowless app can stay open in the tray.
-    #[cfg(windows)]
-    pub(crate) fn trim_unused(&mut self) {
-        if self.scope_depth == 0 && self.elements.is_empty() && self.current_chunk_index == 0 {
-            self.chunks.truncate(1);
-            self.elements = Vec::new();
-        }
-    }
-
     /// Marks the start of a scope (e.g. a window draw) whose allocations must stay
     /// live until the scope ends, even if `clear` is called by a nested scope in
     /// the meantime.
@@ -270,23 +261,6 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn trim_waits_for_the_draw_and_its_clear() {
-        let mut arena = Arena::new(16);
-        arena.begin_scope();
-        let _first = arena.alloc(|| [1u8; 16]);
-        let second = arena.alloc(|| [2u8; 16]);
-        arena.trim_unused();
-        arena.end_scope();
-        arena.trim_unused();
-        assert_eq!(second[0], 2);
-        arena.clear();
-        arena.trim_unused();
-        assert_eq!(arena.capacity(), 16);
-        assert_eq!(*arena.alloc(|| 3u8), 3);
-    }
 
     #[test]
     fn test_arena() {
