@@ -82,6 +82,9 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let script = Scripted(Arc::new(Script(AtomicUsize::new(0), replay)));
         let lead = model(script.0.clone());
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
                 .into(),
             typed: false,
@@ -167,6 +170,9 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             .find(|c| matches!(c.kind, p::CardKind::Answer(_)))
             .unwrap();
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: "The same for body budget $1,600".into(),
             typed: false,
             selected: vec![Selection {
@@ -226,6 +232,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     ] {
         let beside = page.is_some();
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: question.into(),
             typed: beside,
             beside,
@@ -290,6 +299,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "What is included?".into(),
                 typed: true,
                 beside: true,

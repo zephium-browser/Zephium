@@ -245,6 +245,7 @@ impl RenderOnce for Compose {
                         .py_0()
                         .h(text::reading().line)
                         .text_size(text::reading().size)
+                        .line_height(text::reading().line)
                         .aria_label(self.name),
                 ),
             )
@@ -654,11 +655,13 @@ impl RenderOnce for PlaceRow {
     }
 }
 
-/// A place with nothing in it: what will be here, and how it gets here.
+/// A place with nothing in it: what will be here, how it gets here, and what
+/// could stand here now, each in its own outline.
 #[derive(IntoElement)]
 pub struct Empty {
     name: SharedString,
     about: SharedString,
+    offers: Vec<AnyElement>,
     action: Option<AnyElement>,
 }
 
@@ -667,8 +670,14 @@ impl Empty {
         Self {
             name: name.into(),
             about: about.into(),
+            offers: Vec::new(),
             action: None,
         }
+    }
+    /// What could stand here now.
+    pub fn offers(mut self, offers: Vec<AnyElement>) -> Self {
+        self.offers = offers;
+        self
     }
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
@@ -699,6 +708,20 @@ impl RenderOnce for Empty {
                         .max_w(size::ask())
                         .text_color(look.ink.tertiary)
                         .child(self.about),
+                )
+            })
+            .when(!self.offers.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .self_stretch()
+                        .max_w(size::ask())
+                        .gap(space::s6())
+                        .pt(space::s12())
+                        // As wide as the rows that will stand here.
+                        .mx(-space::s8())
+                        .children(self.offers),
                 )
             })
             .children(

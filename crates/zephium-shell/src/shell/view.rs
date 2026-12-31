@@ -111,7 +111,6 @@ impl Shell {
         self.find_spot();
         self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
-        self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, (drawn.covers, drawn.closed), cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
@@ -137,6 +136,12 @@ impl Shell {
         let island = self.render_island(well.size, window, cx);
         self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
         let island = island.map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let capsule = self.render_capsule(well.size, self.seen_in_well(), window, cx);
+        self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
+        let capsule = capsule.map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -222,6 +227,7 @@ impl Shell {
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
             }
         }
+        self.tell_begins(cx);
         // Work that is open in full covers every page but its own.
         if self.place == Place::Canvas
             && let Some(talk) = self.whole_talk(well.size.width, cx)
@@ -328,7 +334,7 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
-        let aside = self.render_aside(whole, cx);
+        let aside = self.render_aside(whole, window, cx);
         self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner, and ends where a
@@ -482,7 +488,7 @@ impl Shell {
                         for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
-                            let reserve=if island.is_some(){self.island.settled()+tokens::space::s8()}else{px(0.)};
+                            let reserve=if island.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
                             layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(stander.layer.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
@@ -496,6 +502,9 @@ impl Shell {
                         }
                         if !self.around.read(cx).is_empty() {
                             layers = layers.child(self.around.clone().cached(fill()));
+                        }
+                        if self.place == Place::Canvas {
+                            layers = layers.child(self.edge.clone().cached(fill()));
                         }
                         if self.whole.read(cx).is_seen() {
                             layers = layers.child(self.whole.clone().cached(fill()));
@@ -535,6 +544,7 @@ impl Shell {
         });
         let over = place()
             .children(island)
+            .children(capsule)
             .children(switcher)
             .children(question)
             .children(grab)

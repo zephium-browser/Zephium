@@ -9,6 +9,16 @@ impl Worker {
         };
         Ok(rows.into())
     }
+    async fn days(&self, scope: Scope) -> Result<Arc<[p::PastDay]>> {
+        let scope = Scope {
+            workspace: None,
+            ..scope
+        };
+        let View::Days(days) = self.service.read(scope, Query::Days).await? else {
+            return Err(Error::Unavailable);
+        };
+        Ok(days.into())
+    }
     pub(super) async fn enter(
         &mut self,
         mut scope: p::Scope,
@@ -84,7 +94,9 @@ impl Worker {
         else {
             return Err(Error::Unavailable);
         };
+        let days = self.days(scope).await?;
         let places = Places {
+            days,
             visits: Arc::new(visits.into_iter().collect()),
             revision,
             space: self.sidebar,
@@ -134,7 +146,7 @@ impl Worker {
         }
         canvas.cards = cards.into();
         canvas.bind_apps(*snap.home);
-        let attention = self.attention(scope, revision).await?;
+        let attention = self.attention(scope, revision, None).await?;
         Ok(State {
             revision,
             places: Arc::new(places),
@@ -143,7 +155,12 @@ impl Worker {
         })
     }
 
-    async fn attention(&self, scope: Scope, revision: Revision) -> Result<Attention> {
+    async fn attention(
+        &self,
+        scope: Scope,
+        revision: Revision,
+        before: Option<&Attention>,
+    ) -> Result<Attention> {
         let mut state = Attention {
             revision,
             ..Default::default()
@@ -169,6 +186,14 @@ impl Worker {
             if let Some(outcome) = row.outcome {
                 state.outcomes.insert(id, outcome);
             }
+            if let Some(asked) = self.asked(scope, &row.task, &state, before).await {
+                state.asked.insert(id, asked);
+            } else if row.task.run
+                && row.task.state == p::TaskState::NeedsYou
+                && let Some(wants) = self.service.wants(scope, id).await
+            {
+                state.wants.insert(id, wants);
+            }
             if let Some(why) = row.failed {
                 state.failed.insert(id, why);
             }
@@ -193,6 +218,34 @@ impl Worker {
         state.suggestions = self.suggestions(scope).await?;
 
         Ok(state)
+    }
+    /// What this run waits for them to say. It is read again only once the
+    /// run itself changed.
+    async fn asked(
+        &self,
+        scope: Scope,
+        task: &p::Task,
+        state: &Attention,
+        before: Option<&Attention>,
+    ) -> Option<(runs::Key, runs::Asks)> {
+        use zephium_product::workspace::{self as w, Checkpoints as _};
+        let own = matches!(task.context.owner, p::Owner::Agent);
+        if !task.run || !own || task.state != p::TaskState::NeedsYou {
+            return None;
+        }
+        let known = before.and_then(|b| b.tasks.get(&task.id));
+        if known.is_some_and(|(known, _)| known == task) {
+            return before?.asked.get(&task.id).cloned();
+        }
+        let space = state.spaces.get(&task.id);
+        let key = runs::Key {
+            profile: scope.profile,
+            space: space.map_or(scope.space, |(space, _)| *space),
+            workspace: task.context.workspace?,
+            run: task.id,
+        };
+        let kept = self.service.load(key).await.ok()?;
+        Some((key, w::asked(&kept)?))
     }
     async fn suggestions(&self, scope: Scope) -> Result<IndexMap<ResourceId, Suggestion>> {
         let rows = self.service.proposals_in_space(scope).await?;
@@ -640,7 +693,8 @@ impl Worker {
             }
         }
         if attention {
-            let mut next = self.attention(scope, op.revision).await?;
+            let before = state.attention.clone();
+            let mut next = self.attention(scope, op.revision, Some(&before)).await?;
             next.revision = state.attention.revision;
             if next != *state.attention {
                 next.revision = op.revision;
@@ -662,7 +716,19 @@ impl Worker {
                 ..state.canvas.scope
             })
             .await?;
+        // Its days stand with a space, and don't change while one is in it.
+        let days = match state.places.space == self.sidebar {
+            true => state.places.days.clone(),
+            false => {
+                self.days(Scope {
+                    space: self.sidebar,
+                    ..state.canvas.scope
+                })
+                .await?
+            }
+        };
         let mut next = Places {
+            days,
             visits: state.places.visits.clone(),
             revision: state.places.revision,
             space: self.sidebar,

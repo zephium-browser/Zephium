@@ -1,5 +1,6 @@
 use super::*;
 use crate::pages::runs::Selection;
+use crate::shell::connect::agent::{Whose, With};
 use gpui::EntityInputHandler;
 use zephium_ui::parts::inline::{InputState, TextareaState};
 
@@ -52,17 +53,12 @@ impl Shell {
 
     pub(super) fn destination(&self, w: &Window, cx: &gpui::App) -> Option<Destination> {
         let editor = if self.field.focused(w, cx) {
-            Some(Editor::Line(self.field.input.clone()))
+            Some(Editor::Area(self.field.input.clone()))
         } else {
             self.place_editor(w, cx).or_else(|| {
-                self.notes.values().find_map(|(note, _)| {
-                    let input = &note.read(cx).state;
-                    input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(w)
-                        .then(|| Editor::Area(input.clone()))
-                })
+                self.notes
+                    .values()
+                    .find_map(|(note, _)| note.read(cx).field(w, cx).map(Editor::Area))
             })
         };
         // An unknown text editor (including password fields) must never
@@ -214,12 +210,17 @@ impl Destination {
                 }
                 let before = s.question_serial;
                 if aside {
-                    s.converse(Some(words), w, cx);
+                    s.converse(Some((words, Whose::Spoken)), w, cx);
                 } else if self.talk.is_some() {
-                    s.submit_talk(Some(words), w, cx);
+                    s.submit_talk(Some((words, Whose::Spoken)), w, cx);
                 } else if !s.replies(&words, w, cx) {
                     s.show_panel(None, cx);
-                    let about = (self.selected, false, s.aside_out());
+                    let about = With {
+                        selected: self.selected,
+                        whose: Whose::Spoken,
+                        aside: s.aside_out(),
+                        ..Default::default()
+                    };
                     s.begin_agent(words, None, about, w, cx);
                 }
                 if s.question_serial != before

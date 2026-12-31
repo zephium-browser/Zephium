@@ -72,6 +72,16 @@ impl Tool {
         all.find(|tool| tool.whole() == Some(panel))
     }
 
+    /// The switch in Settings that puts it away.
+    fn switch(self) -> Option<Preference> {
+        match self {
+            Self::Tasks => Some(Preference::Tasks),
+            Self::Notes => Some(Preference::Notes),
+            Self::Time => Some(Preference::Time),
+            _ => None,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -703,6 +713,11 @@ impl Shell {
         }
     }
 
+    /// The person has not put it away.
+    pub(super) fn uses(&self, tool: Tool) -> bool {
+        tool.switch().is_none_or(|switch| self.is_on(switch, true))
+    }
+
     fn tool_button(&self, tool: Tool, chosen: bool, cx: &Context<Self>) -> ToolButton {
         ToolButton::new(tool.name(), tool.sign())
             .keys(self.keys_of(tool.command()))
@@ -746,7 +761,10 @@ impl Shell {
             vec![Tool::Home, Tool::Downloads]
         } else {
             let pins = self.tools.pins.iter().copied();
-            Tool::FIRST.into_iter().chain(pins).collect()
+            let first = Tool::FIRST.into_iter();
+            // One that a key or a link opened stands there while it is open.
+            let first = first.filter(|tool| self.uses(*tool) || *tool == chosen);
+            first.chain(pins).collect()
         };
         let more = (!private).then(|| {
             let within = Tool::MORE.contains(&chosen) && !tools.contains(&chosen);

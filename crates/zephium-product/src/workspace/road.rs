@@ -166,6 +166,9 @@ mod tests {
 
     fn asked() -> Request {
         Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: "Compare three tools and set one up".into(),
             typed: true,
             selected: vec![],

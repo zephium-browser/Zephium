@@ -78,7 +78,7 @@ colours! {
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, launcher, plate,
         rest, hover, pressed, on,
-        paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
+        paper, field_foot, field_fade, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
     /// The main button: the strongest thing in its place, in ink.
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
@@ -257,6 +257,7 @@ pub struct Look {
     pub mode: Mode,
     pub tone: Tones,
     pub ink: Ink,
+    pub launcher_ink: Ink,
     pub fill: Fills,
     pub edge: Edges,
     pub main: MainFill,
@@ -282,6 +283,8 @@ pub struct Look {
     pub acrylic_cover: f32,
     pub sidebar_cover: f32,
     pub launcher_cover: f32,
+    pub launcher_line: [f32; 3],
+    pub launcher_piece: [f32; 3],
     pub buttons: Buttons,
     pub sidebar_pieces: Pieces,
     pub chosen_row: Pieces,
@@ -338,6 +341,14 @@ impl Look {
     pub fn solid(mut self) -> Self {
         self.sidebar_cover = 1.;
         self.launcher_cover = 1.;
+        self
+    }
+
+    /// On the launcher, unless it is a sheet of its own.
+    pub fn over_anything(mut self) -> Self {
+        if self.launcher_cover < 1. {
+            self.ink = self.launcher_ink;
+        }
         self
     }
 
@@ -797,7 +808,10 @@ numbers! {
         place: Pixels,
         ask: Pixels,
         face: Pixels,
+        capsule_face: Pixels,
+        voice: Pixels,
         field_open: Pixels,
+        field_rest: Pixels,
         field_bar: Pixels,
         field_narrow: Pixels,
         field_least: Pixels,
@@ -810,6 +824,8 @@ numbers! {
         launcher_line: Pixels,
         launcher_gap: Pixels,
         launcher_piece: Pixels,
+        launcher_list: Pixels,
+        launcher_dock: Pixels,
         launcher_air: (Pixels, Pixels, Pixels),
         launcher_in: Pixels,
         launcher_edge: Pixels,
@@ -817,12 +833,8 @@ numbers! {
         launcher_face: (Pixels, Pixels),
         launcher_row: Pixels,
         launcher_lead: Pixels,
-        launcher_mark: Pixels,
-        launcher_app: Pixels,
-        launcher_place: (Pixels, Pixels),
         launcher_day: (Pixels, Pixels),
         launcher_key: Pixels,
-        thinking: Pixels,
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
@@ -859,6 +871,7 @@ numbers! {
         peek: Duration,
         near: Duration,
         near_page: Duration,
+        points: Duration,
         near_edge: Duration,
         near_along: Duration,
         card_stays: Duration,

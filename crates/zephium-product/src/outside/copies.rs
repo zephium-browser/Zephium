@@ -137,7 +137,8 @@ impl Sessions {
         spec: &mut agent::StartSpec,
         (guarded, chosen): (bool, bool),
     ) -> Result<(Session, Option<ResourceId>), Error> {
-        let agent::Launch::Continue(native) = &spec.launch else {
+        let (agent::Launch::Continue(native) | agent::Launch::ForkAt { native, .. }) = &spec.launch
+        else {
             return Err(Error::Invalid);
         };
         let (native, folder, provider) =

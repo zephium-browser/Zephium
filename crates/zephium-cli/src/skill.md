@@ -35,6 +35,7 @@ zephium look workspaces                    # also: tasks, knowledge, skills, wor
 zephium arrange new "Desk for the office"  # a workspace of its own for new work
 zephium arrange connect 7k2q 9fbm m3xd     # lines from the first to the others
 zephium arrange move 9fbm --to Today
+zephium arrange place m3xd --beside 9fbm --width 640  # only what you added
 zephium arrange remove m3xd                # only what you added
 zephium plan
 zephium take TASK_ID                     # only tasks offered to this connection
@@ -54,6 +55,7 @@ zephium use 9fbm 3 --value "oak"           # fill field 3 without submitting
 zephium ask "How do I compare two warranties?"
 zephium time                               # today in this space
 zephium put "The oak desk costs 40 USD [1]." --pages 9fbm
+zephium put "Desk B after all: it fits the wall" --id 4hxa   # rewrites your note
 ```
 
 For a whole answer, pipe Markdown to `zephium put - --pages 9fbm,7k2q`. Give up to eight signed-out page ids in order. Read them in this workspace before you submit the answer. A saved answer ends this run. Cite facts with [1] or [2]. In a comparison table, cite each price and put the page number by each name. Use ![Oak desk](1) for the picture from page 1. Never supply an image address.

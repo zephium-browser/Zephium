@@ -220,8 +220,7 @@ impl Walk<'_> {
         loop {
             let says = self.at(window).update(|s, _, cx| {
                 let note = s.notes.get(&note)?;
-                let state = note.0.read(cx).state.clone();
-                Some(state.read(cx).text().to_string())
+                Some(note.0.read(cx).text().to_string())
             })?;
             if says.as_deref() == Some(text) || start.elapsed() > Duration::from_secs(6) {
                 observed(label, says.as_deref() == Some(text), says.map(|s| s.len()));

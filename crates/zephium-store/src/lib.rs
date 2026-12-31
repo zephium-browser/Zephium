@@ -53,6 +53,13 @@ pub enum VisitEdit {
         end: i64,
     },
 }
+/// A page somebody opened on several days and has not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameBack {
+    pub url: String,
+    pub title: String,
+    pub days: u32,
+}
 /// Visits in the order they happened, newest first. Both bounds are Unix
 /// seconds, the later one exclusive.
 pub struct VisitSpan {

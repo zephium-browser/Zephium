@@ -36,7 +36,7 @@ fn local_address(address: &str) -> Option<&'static str> {
 
 impl Runs {
     pub(super) async fn model(&self) -> std::result::Result<LeadModel, StartError> {
-        use crate::settings::provider;
+        use crate::settings::{provider, services};
         use zephium_core::{
             preferences::{Preference as P, PreferenceValue as V},
             work::model::WorkModelReasoning as Effort,
@@ -51,6 +51,10 @@ impl Runs {
             }
             return Ok(provider::own(self.scope.profile).await?);
         }
+        let own = services::named(&chosen).is_some();
+        if own && matches!(self.partition, Partition::Ephemeral(_)) {
+            return Err(StartError::NotSetUp);
+        }
         let effort = match settings.value(P::Thinking) {
             V::Text(s) => match s.as_str() {
                 "low" => Some(Effort::Low),
@@ -62,6 +66,11 @@ impl Runs {
             },
             _ => None,
         };
+        if own {
+            let proxy = self.search.routes.proxy();
+            let model = services::answers(self.scope.profile, &chosen, effort, proxy);
+            return Ok(model.await?);
+        }
         let mut account = None;
         let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Some(local) =
             development(self.partition)
@@ -136,16 +145,12 @@ impl Runs {
                 entry: row.entry.clone(),
                 client: Arc::new(provider::Thinking(
                     client,
-                    if role == WorkModelRole::Lead && !chosen.is_empty() {
-                        // As hard as it was asked to, or as it can.
-                        effort.and_then(|asked| {
-                            lead::models::efforts(row.upstream, &row.entry.model.model)
-                                .into_iter()
-                                .rfind(|can| *can as u8 <= asked as u8)
-                        })
-                    } else {
-                        None
-                    },
+                    // As hard as it was asked to, or as it can.
+                    effort.and_then(|asked| {
+                        lead::models::efforts(row.upstream, &row.entry.model.model)
+                            .into_iter()
+                            .rfind(|can| *can as u8 <= asked as u8)
+                    }),
                 )),
                 page: None,
             })

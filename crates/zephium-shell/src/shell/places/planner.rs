@@ -25,6 +25,7 @@ mod opened;
 pub(in crate::shell) mod who;
 mod whole;
 
+pub(crate) use beside::EXAMPLES;
 pub(super) use calendar::{hour_from_now, now};
 pub(super) use draw::page_mark;
 pub(crate) use draw::{facts, stand, understood};

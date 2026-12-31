@@ -21,6 +21,7 @@ mod blank;
 pub(super) mod blocks;
 mod chat;
 mod coders;
+mod companion;
 mod devices;
 mod documents;
 mod evening;
@@ -46,8 +47,14 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("life", life::screens),
+    ("companion", companion::scenes),
+    ("companion-field", companion::field),
+    ("companion-voice", companion::voice),
     ("returns", life::returns),
     ("far", life::far),
+    ("home-life", life::home),
+    ("empties", life::empties),
+    ("home-looks", life::looks),
     ("bar", bar::scenes),
     ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),
@@ -107,6 +114,7 @@ const SCENES: &[(&str, Play)] = &[
     ("library-history", library::history),
     ("library-downloads", library::downloads),
     ("library-bookmarks", library::bookmarks),
+    ("library-week", library::week),
     ("library-long", library::long),
     ("library-moves", library::moves),
     ("library-passwords", library::passwords),

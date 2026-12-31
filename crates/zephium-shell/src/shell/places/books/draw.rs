@@ -35,13 +35,7 @@ impl Shell {
             self.list_notes(false, w, cx);
         }
         if self.places.books.folder.is_none() {
-            let query = self.line(
-                At::Notes,
-                "Find a note, or start one",
-                Self::note_enter,
-                w,
-                cx,
-            );
+            let query = self.line(At::Notes, super::blank::ASKS, Self::note_enter, w, cx);
             if self.places.books.search != query.read(cx).value().as_ref() {
                 self.places.books.search = query.read(cx).value().to_string();
                 self.list_notes(false, w, cx);
@@ -82,7 +76,12 @@ impl Shell {
         let note = (!only_list && (!folded || list.is_none())).then(|| {
             let away = if side { space::s8() } else { space::s16() };
             // Beside the words where there is room beside them.
-            let beside = (room - super::note_width()) / 2. - space::s32();
+            // The list has its part of it already.
+            let listed = match lists {
+                true => self.tools.width() + space::s32(),
+                false => Pixels::ZERO,
+            };
+            let beside = (room - listed - super::note_width()) / 2. - space::s32();
             let roomy = !folded && beside >= size::menu_wide() * 0.75;
             let contents = roomy.then(|| self.note_contents(cx)).flatten();
             let contents = contents.map(|el| {
@@ -180,13 +179,7 @@ impl Shell {
                         let b = &mut s.places.books;
                         b.menu = true;
                         b.end_folder(&mut s.places.hands.notes.line);
-                        s.line(
-                            At::Notes,
-                            "Find a note, or start one",
-                            Self::note_enter,
-                            w,
-                            cx,
-                        );
+                        s.line(At::Notes, super::blank::ASKS, Self::note_enter, w, cx);
                         s.focus_line(At::Notes, w, cx)
                     }
                     "f10" if k.modifiers.shift => {

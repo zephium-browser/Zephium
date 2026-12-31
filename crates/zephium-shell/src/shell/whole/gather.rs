@@ -21,6 +21,8 @@ const PICTURES: usize = 3;
 const ASKED: usize = 8;
 /// So many marks of sites stand before what came of it.
 const MARKS: usize = 4;
+/// So many of the sites it is from are named.
+const SITES: usize = 3;
 /// So many names of what was found.
 const NAMES: usize = 8;
 
@@ -70,12 +72,41 @@ impl Shell {
         rows.filter_map(|row| self.cover_of(row, cx)).collect()
     }
 
-    fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
-        let card = |id: Id| {
-            let id = CardId::from(id);
-            self.card(id).or_else(|| self.run_cards().get(&id))
+    fn cards_in(&self, row: &Row) -> Vec<&Card> {
+        let things = row.things.iter().map(|thing| CardId::from(thing.id));
+        let cards = things.filter_map(|id| self.card(id).or_else(|| self.run_cards().get(&id)));
+        cards.collect()
+    }
+
+    /// What a subject is called: the name it was given, what was looked for,
+    /// what was asked, or what it began with.
+    pub(in crate::shell) fn row_called(&self, row: &Row, cx: &gpui::App) -> Option<SharedString> {
+        let cards = self.cards_in(row);
+        let group = cards.first().map(|card| card.group);
+        let groups = self.store.state.canvas.groups.iter();
+        let mut named = groups.filter(|g| Some(g.id) == group);
+        let named = named.find_map(|g| {
+            let name = g.name.trim();
+            (!name.is_empty() && name != "Group").then(|| SharedString::from(name.to_owned()))
+        });
+        let asked = || {
+            let mut cards = cards.iter();
+            let search = cards.find(|card| matches!(card.kind, CardKind::Search(_)))?;
+            Some(self.search_name(search, cx))
         };
-        let cards: Vec<&Card> = row.things.iter().filter_map(|t| card(t.id)).collect();
+        let runs = || {
+            let runs = cards.iter().filter_map(|card| match card.kind {
+                CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
+                _ => None,
+            });
+            runs.last().map(|job| job.title)
+        };
+        let first = || cards.first().map(|card| self.card_row(card).name);
+        named.or_else(asked).or_else(runs).or_else(first)
+    }
+
+    fn cover_of(&self, row: &Row, cx: &gpui::App) -> Option<Subject> {
+        let cards = self.cards_in(row);
         let newest = cards.iter().map(|card| card.id).max_by_key(|id| id.bytes());
         let of = |is: fn(&CardKind) -> bool| cards.iter().filter(move |card| is(&card.kind));
         let pages = of(|kind| matches!(kind, CardKind::Page(_)));
@@ -88,22 +119,7 @@ impl Shell {
         });
         let run = runs.last();
 
-        let group = cards.first().map(|card| card.group);
-        let groups = self.store.state.canvas.groups.iter();
-        let mut named = groups.filter(|g| Some(g.id) == group);
-        let named = named.find_map(|g| {
-            let name = g.name.trim();
-            (!name.is_empty() && name != "Group").then(|| SharedString::from(name.to_owned()))
-        });
-        let asked = searches
-            .clone()
-            .next()
-            .map(|card| self.search_name(card, cx));
-        let first = cards.first().map(|card| self.card_row(card).name);
-        let name = named
-            .or(asked)
-            .or_else(|| run.as_ref().map(|job| job.title.clone()))
-            .or(first)?;
+        let name = self.row_called(row, cx)?;
 
         // The picture somebody took, what they opened, and what they found.
         // What came last says most, and one goes on with it.
@@ -151,7 +167,11 @@ impl Shell {
         let sites: Vec<_> = sites.filter(|site| known.insert(site.clone())).collect();
         let mut marks: Vec<Arc<RenderImage>> = Vec::new();
         for mark in sites.iter().filter_map(|site| board.site_icon(site)) {
-            if marks.len() < MARKS && !marks.iter().any(|known| known.id == mark.id) {
+            // Two addresses of one site have the same sign.
+            let same = |known: &Arc<RenderImage>| {
+                known.id == mark.id || known.as_bytes(0) == mark.as_bytes(0)
+            };
+            if marks.len() < MARKS && !marks.iter().any(same) {
                 marks.push(mark);
             }
         }
@@ -166,18 +186,27 @@ impl Shell {
             1 => Some(one.to_owned()),
             n => Some(format!("{n} {many}")),
         };
+        let addresses = pages.clone().filter_map(|card| self.store.address(card.id));
+        let mut told = HashSet::new();
+        let sites = addresses.filter_map(media::site_name);
+        let sites = sites.filter(|name| !name.is_empty() && told.insert(name.clone()));
+        let sites: Vec<_> = sites.take(SITES).collect();
         let parts = [
-            count(pages.count(), "One page", "pages"),
+            match sites.is_empty() {
+                true => count(pages.count(), "One page", "pages"),
+                false => Some(sites.join(", ")),
+            },
             count(notes.count(), "a note", "notes"),
             count(pictures.count(), "a picture", "pictures"),
         ];
         let parts: Vec<_> = parts.into_iter().flatten().collect();
         let said = match parts.is_empty() {
-            false => capital(&parts.join(", ")),
+            false if sites.is_empty() => capital(&parts.join(", ")),
+            false => parts.join(", "),
             true => {
                 let mut told = HashSet::new();
                 let sites = found.iter().map(|hit| hit.first.item.site.name.as_str());
-                let sites = sites.filter(|name| told.insert(*name)).take(3);
+                let sites = sites.filter(|name| told.insert(*name)).take(SITES);
                 sites.collect::<Vec<_>>().join(", ")
             }
         };

@@ -16,6 +16,9 @@ pub struct Said {
 impl<H: Host + Checkpoints + 'static> RunService<H> {
     pub async fn keep(&self, said: Said) -> Result<Key> {
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: said.words,
             typed: false,
             selected: vec![],

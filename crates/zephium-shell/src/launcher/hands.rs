@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gpui::{Context, Keystroke, Window};
 
+use super::first::Head;
 use super::{At, Deed, Launcher};
 
 /// A question that has only just come takes no answer: the press or the key was
@@ -30,10 +31,10 @@ impl Launcher {
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let At::Answer(i) = self.at {
             self.give_answer(i, window, cx);
-        } else if let At::Begin(i) = self.at {
-            self.begin(i, window, cx);
-        } else if let At::Next(i) = self.at {
-            self.do_next(i, window, cx);
+        } else if let At::Row(i) = self.at
+            && let Some(head) = self.head(i)
+        {
+            self.do_head(head, window, cx);
         } else if let Some(found) = self.chosen().cloned() {
             self.pick(found, window, cx);
         }
@@ -137,9 +138,13 @@ impl Launcher {
             }
             "escape" if self.with.is_some() => self.go_back(window, cx),
             "escape" if self.copied.level.is_some() => self.leave_copied(window, cx),
+            "escape" if self.shelf.kind().is_some() => self.leave_shelf(window, cx),
             "escape" => self.close(cx),
             "backspace" if self.typed.is_empty() && self.with.is_some() => {
                 self.go_back(window, cx);
+            }
+            "backspace" if self.typed.is_empty() && self.shelf.kind().is_some() => {
+                self.leave_shelf(window, cx);
             }
             _ if self.copied.level.is_some()
                 && self.with.is_none()
@@ -156,6 +161,9 @@ impl Launcher {
             "t" if keys.secondary(cx) && free => self.keep_task(&words, window, cx),
             "t" if keys.secondary(cx) && self.with.is_none() => self.open_tasks(window, cx),
             "o" if keys.secondary(cx) && self.with.is_none() => self.open_there(window, cx),
+            // Without words Tab is the way through the places, whatever keys
+            // the system has for itself.
+            "tab" if self.turns() => self.turn_on(!keys.shift, window, cx),
             "tab" if keys.shift => self.go_back(window, cx),
             "tab" => self.more(window, cx),
             "v" if keys.secondary(cx) && keys.shift => {
@@ -163,7 +171,7 @@ impl Launcher {
             }
             "k" if keys.secondary(cx) => self.more(window, cx),
             "down" | "up" | "left" | "right" | "home" | "end" => {
-                if !self.walk(key, some || self.is_listed()) {
+                if !self.walk(key) {
                     return false;
                 }
                 self.tasks.let_go();
@@ -173,12 +181,11 @@ impl Launcher {
                 let Some(i) = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
                     return !in_words(digit);
                 };
-                let found = if some || self.is_listed() {
-                    self.row(i)
-                } else {
-                    self.likely.get(i)
-                };
-                let Some(found) = found.cloned() else {
+                if let Some(place) = self.numbered(i + 1) {
+                    self.turn_to(place, window, cx);
+                    return true;
+                }
+                let Some(found) = self.row(i).cloned() else {
                     return true;
                 };
                 self.pick(found, window, cx);
@@ -274,85 +281,61 @@ impl Launcher {
 
     /// What else can be done with the chosen thing.
     pub(super) fn more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reach_answers() {
+            return cx.notify();
+        }
         if let Some(found) = self.chosen().cloned() {
             self.about(found, window, cx);
         }
     }
 
-    /// The arrows. Among words they belong to the words, but for up and down.
-    fn walk(&mut self, key: &str, some: bool) -> bool {
-        self.by_keys = true;
-        if some {
-            let many = self.many();
-            if many == 0 {
-                return matches!(key, "down" | "up");
-            }
-            let at = match (self.at, key) {
-                (At::Row(at), _) => at,
-                (_, "down") => many - 1,
-                _ => 0,
-            };
-            self.at = At::Row(match key {
-                "down" => (at + 1) % many,
-                "up" => (at + many - 1) % many,
-                _ => return false,
-            });
-            self.scroll_to_chosen();
-            return true;
+    /// From a question to the first of its answers.
+    fn reach_answers(&mut self) -> bool {
+        let asks = match self.at {
+            At::Row(i) => matches!(self.head(i), Some(Head::Asks(_))),
+            _ => false,
+        };
+        if asks {
+            self.at = At::Answer(0);
+            self.by_keys = true;
         }
-        let lines = self.lie();
-        let now = lines
-            .iter()
-            .enumerate()
-            .find_map(|(line, all)| Some((line, all.iter().position(|at| *at == self.at)?)));
-        let Some((line, i)) = now else {
-            // Nothing was chosen yet: the first of all, or the last.
-            let first = match key {
-                "up" => lines.last().and_then(|all| all.first()),
-                "left" | "right" | "down" => lines.first().and_then(|all| all.first()),
-                _ => return false,
-            };
-            self.at = first.copied().unwrap_or(self.at);
-            return true;
-        };
-        let many = lines[line].len();
-        let to = match key {
-            "right" => Some(&lines[line][(i + 1) % many]),
-            "left" => Some(&lines[line][(i + many - 1) % many]),
-            "down" | "up" => {
-                let next = match key {
-                    "down" => lines.get(line + 1),
-                    _ => line.checked_sub(1).map(|above| &lines[above]),
-                };
-                // What lies right above or below it.
-                next.and_then(|all| all.get((2 * i + 1) * all.len() / (2 * many)))
-            }
-            _ => return false,
-        };
-        self.at = to.copied().unwrap_or(self.at);
-        true
+        asks
     }
 
-    /// What is there before anything is typed, line by line as it lies.
-    fn lie(&self) -> Vec<Vec<At>> {
-        let next = 0..self.next.len();
-        let coming = |i: &usize| !matches!(self.next[*i], super::first::Next::Coming);
-        let next = next.filter(coming).map(|i| vec![At::Next(i)]);
-        let mut lines = Vec::with_capacity(4);
-        if !self.waits.is_empty() {
-            let answers = self.answers().len().max(1);
-            lines.push((0..answers).map(At::Answer).collect());
-            lines.extend(next);
-            return lines;
+    /// The arrows. Among words they belong to the words, but for up and down.
+    fn walk(&mut self, key: &str) -> bool {
+        self.by_keys = true;
+        let many = self.many();
+        if many == 0 {
+            return matches!(key, "down" | "up");
         }
-        if self.is_first_day() {
-            lines.push(vec![At::Begin(0), At::Begin(1)]);
+        if let At::Answer(i) = self.at {
+            let last = self.answers().len().max(1) - 1;
+            self.at = match key {
+                "left" if i == 0 => At::Row(self.wait),
+                "left" => At::Answer(i - 1),
+                "right" => At::Answer((i + 1).min(last)),
+                "up" => At::Row(self.wait.checked_sub(1).unwrap_or(many - 1)),
+                "down" => At::Row((self.wait + 1) % many),
+                _ => return false,
+            };
+            return true;
         }
-        lines.push((0..self.places.len()).map(At::Place).collect());
-        lines.push((0..self.likely.len()).map(At::Likely).collect());
-        lines.extend(next);
-        lines.retain(|line| !line.is_empty());
-        lines
+        if key == "right" && self.reach_answers() {
+            return true;
+        }
+        let at = match (self.at, key) {
+            (At::Row(at), _) => at,
+            (_, "down") => many - 1,
+            _ => 0,
+        };
+        self.at = At::Row(match key {
+            "down" => (at + 1) % many,
+            "up" => (at + many - 1) % many,
+            _ => return false,
+        });
+        self.scroll_to_chosen();
+        true
     }
 }
 

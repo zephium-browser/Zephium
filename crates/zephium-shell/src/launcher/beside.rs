@@ -90,12 +90,14 @@ impl Launcher {
         match &found.what {
             What::Copied(id) => self.piece_is_there(*id, cx),
             What::Note(id) => is_there(self.begins(*id, found).is_some()),
-            What::Task(_) | What::NewTask(_) => is_there(self.tasks.is_open()),
+            What::Task(_) => Look::There,
+            What::NewTask(_) => is_there(self.tasks.is_open()),
             What::File(path) => match self.document(path, cx) {
                 Some(Some(_)) => Look::There,
                 Some(None) => Look::Nothing,
                 None => Look::Coming,
             },
+            What::Run(run) => is_there(self.run_look(*run, cx).is_some()),
             _ => match &found.url {
                 None => Look::Nothing,
                 Some(_) if self.seen(found, cx).is_some() => Look::There,
@@ -151,6 +153,7 @@ impl Launcher {
             }
             What::Task(id) => Some(self.task_look(*id, cx)),
             What::NewTask(words) => Some(self.new_task_look(words, cx)),
+            What::Run(run) => self.run_look(*run, cx),
             What::File(path) => Some(Beside {
                 face: Face::Seen(self.document(path, cx)??),
                 // Its row says where it is.
@@ -170,6 +173,31 @@ impl Launcher {
                 })
             }
         }
+    }
+
+    /// The page an agent is on while it works, and what it found once it is
+    /// done.
+    fn run_look(&mut self, run: ResourceId, cx: &mut Context<Self>) -> Option<Beside> {
+        let told = self.around.told(run, cx)?;
+        let words = told.words.trim().split("\n\n").next().unwrap_or_default();
+        if !told.going && !words.is_empty() {
+            return Some(Beside {
+                face: Face::Piece(
+                    PieceLook::Note(crate::shell::answer::read::plain(words).into()),
+                    self.seen.note.clone(),
+                ),
+                about: match told.pages.len() {
+                    0 => SharedString::default(),
+                    1 => "From one page".into(),
+                    many => format!("From {many} pages").into(),
+                },
+            });
+        }
+        let seen = told.pages.iter().rev().find_map(|page| self.seen(page, cx));
+        Some(Beside {
+            face: Face::Seen(seen?),
+            about: told.line,
+        })
     }
 
     /// The coming days with this one chosen, and the time.

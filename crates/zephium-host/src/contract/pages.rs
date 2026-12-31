@@ -15,6 +15,7 @@ use zephium_core::ports::engine::{
     Engine, EngineEvent, NativeDispatch, NativeTabAdoption, NavigationFailureReason,
     NavigationPresentationId, NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
 };
+pub use zephium_engine::page_reader::{PagePointed, PagePointedKind};
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -396,6 +397,10 @@ pub struct MainThread {
     extensions: extensions::Actions,
     search: Search,
     app_views: AppViews,
+    looks: (
+        crate::owner::Line<crate::looks::LookAsk>,
+        crate::owner::Feed<crate::looks::LookState>,
+    ),
     pub covered: bool,
     /// The check acts as the person in front of the window, whether or not
     /// the system brought it forward.
@@ -438,6 +443,7 @@ impl MainThread {
             core,
             search,
             app_views: window.app_views.clone(),
+            looks: (window.looks.0.clone(), window.looks.1.clone()),
             covered: false,
             held: false,
             positions: Default::default(),
@@ -817,6 +823,7 @@ impl MainThread {
             self.items.remove(&p.item);
             self.children.retain(|_, c| c.opener != p.item);
             let _ = self.engine.release_window(p.stage);
+            self.left_site(&p.url, "");
         }
     }
 
@@ -1416,6 +1423,7 @@ impl MainThread {
             self.children.retain(|_, c| c.opener != p.item);
             self.core.close(id);
             let _ = self.engine.release_window(p.stage);
+            self.left_site(&p.url, "");
         } else {
             self.core.close(id)
         }
@@ -1896,6 +1904,18 @@ impl Window {
         Some(recv)
     }
 
+    /// The document on screen when they may point at things on it, which
+    /// takes in a page an agent made in a folder here.
+    fn pointable(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<(ItemId, NavigationPresentationId)> {
+        let url = self.issued.canvas.addresses.get(&id);
+        let made = !self.private && url.is_some_and(|url| zephium_product::outside::made_here(url));
+        (made || self.may_quote(id)).then(|| self.on_screen(main, id))?
+    }
+
     /// The person points at one thing on a card's page with their own hand,
     /// also on one an agent made in a folder here, which nobody else sees.
     /// Nothing comes of it once they let it be, or the page is another one.
@@ -1905,9 +1925,7 @@ impl Window {
         id: CardId,
         still: bool,
     ) -> Option<tokio::sync::oneshot::Receiver<Option<Pointed>>> {
-        let url = self.issued.canvas.addresses.get(&id);
-        let made = !self.private && url.is_some_and(|url| zephium_product::outside::made_here(url));
-        let (item, nav) = (made || self.may_quote(id)).then(|| self.on_screen(main, id))??;
+        let (item, nav) = self.pointable(main, id)?;
         let (send, recv) = tokio::sync::oneshot::channel();
         let engine = main.engine.clone();
         main.engine
@@ -1924,6 +1942,69 @@ impl Window {
             });
         Some(recv)
     }
+    /// What is under their pointer on a card's page: at `at`, as fractions
+    /// of the view's width and height, or where the pointer last was in it.
+    pub fn task_under(
+        &self,
+        main: &MainThread,
+        id: CardId,
+        at: Option<[f32; 2]>,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<PagePointed>>> {
+        let (item, nav) = self.pointable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_under(item, nav.into_raw(), at, move |found| {
+                let _ = send.send(found.filter(|found| {
+                    !zephium_agents::contains_recognized_secret(&found.text)
+                        && !zephium_agents::contains_recognized_secret(&found.label)
+                }));
+            });
+        Some(recv)
+    }
+
+    /// Marks up to three quotes of a card's page; answers those found,
+    /// counted from 1.
+    pub fn task_mark(
+        &self,
+        main: &MainThread,
+        id: CardId,
+        quotes: Vec<String>,
+    ) -> Option<tokio::sync::oneshot::Receiver<Vec<u8>>> {
+        let (item, nav) = self.pointable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_mark_quotes(item, nav.into_raw(), quotes, move |found| {
+                let _ = send.send(found);
+            });
+        Some(recv)
+    }
+
+    /// Our ring, numbered 1 or 2, around what `selector` finds on a card's
+    /// page; answers whether there was such a thing.
+    pub fn task_ring(
+        &self,
+        main: &MainThread,
+        id: CardId,
+        selector: String,
+        n: u8,
+        still: bool,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let (item, nav) = self.pointable(main, id)?;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_ring(item, nav.into_raw(), selector, n, still, move |drawn| {
+                let _ = send.send(drawn);
+            });
+        Some(recv)
+    }
+
+    /// Takes ring `n` off a card's page; none takes both.
+    pub fn unring(&self, main: &MainThread, id: CardId, n: Option<u8>) {
+        if let Some(page) = main.resident(id).filter(|_| self.owns(main, id)) {
+            main.engine.page_unring(page.item, n);
+        }
+    }
+
     /// They point at nothing any more.
     pub fn stop_pointing(&self, main: &MainThread, id: CardId) {
         if let Some(page) = main.resident(id).filter(|_| self.owns(main, id)) {

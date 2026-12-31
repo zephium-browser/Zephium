@@ -264,7 +264,7 @@ impl Talk<'_> {
             _ => {}
         }
         self.b.update(|s, w, cx| s.live_event(event, w, cx))?;
-        let said = self.b.update(|s, _, cx| match &s.island.voice {
+        let said = self.b.update(|s, _, cx| match &s.capsule.voice {
             Some(Voice::Live(line, _)) => line.read(cx).words.to_string(),
             Some(Voice::Disconnected(why, ..)) => (*why).to_owned(),
             _ => String::new(),

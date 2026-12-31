@@ -3,7 +3,7 @@ use super::*;
 use catalog::{Do, Priority};
 use workspace::{Activity, Event};
 use zephium_core::{
-    notes::NoteCall,
+    notes::{NoteCall, NoteResponse},
     tasks::{TaskPriority, TaskStep},
 };
 
@@ -76,6 +76,9 @@ impl WorkspaceControl {
             return Err(Refusal::say(
                 "That holds something like a key or a password. Leave it out.",
             ));
+        }
+        if let Some(id) = p.id {
+            return self.rewrite(at, id, p.text).await;
         }
         if let Some(ids) = p.pages {
             return self.put_answer(at, ids, p.text).await;
@@ -185,6 +188,52 @@ impl WorkspaceControl {
                         .map_err(refusal)?;
                     let said = format!("Workspace {} has its new name.", look::here(w, scope)?);
                     Ok((Reply::said(said), vec![]))
+                })
+                .await
+            }
+            Do::Place => {
+                let caller = at.caller.clone();
+                let beside = p.beside.unwrap_or_default();
+                self.change(&at, "Tidying up", move |w, _| {
+                    let card = cards(w, scope, &p.ids)?.remove(0);
+                    if !w.made_by(scope, &card, &caller) {
+                        return Err(Refusal::say("Only cards you added can be placed."));
+                    }
+                    let other = cards(w, scope, &[beside])?.remove(0);
+                    if other.id == card.id {
+                        return Err(Refusal::say("A card can't stand beside itself."));
+                    }
+                    let snapshot = w.snapshot(scope).map_err(refusal)?;
+                    let canvas = snapshot.canvas.as_ref().ok_or(Refusal::NotFound)?;
+                    let (width, height) = (
+                        p.width.unwrap_or(card.bounds.width),
+                        p.height.unwrap_or(card.bounds.height),
+                    );
+                    let spot = |n: i32| Bounds {
+                        x: other.bounds.x + i32::from(other.bounds.width) + 40,
+                        y: other.bounds.y + n * (i32::from(height) + 40),
+                        width,
+                        height,
+                    };
+                    let free = |at: &Bounds| {
+                        let mut others = canvas.cards.iter();
+                        !others.any(|c| {
+                            c.id != card.id
+                                && !matches!(c.kind, CardKind::Search(_))
+                                && super::visit::overlap(at, &c.bounds)
+                        })
+                    };
+                    let bounds = (0..64).map(spot).find(free).unwrap_or_else(|| spot(0));
+                    let place = Intent::Place {
+                        card: card.id,
+                        bounds,
+                        by: PlacedBy::System,
+                    };
+                    w.apply(scope, snapshot.revision, place).map_err(|_| {
+                        Refusal::say("It could not be moved. The person may have placed it.")
+                    })?;
+                    let said = format!("Placed it beside {}.", card_name(w, scope, other.id)?);
+                    Ok((Reply::said(said), vec![Activity::Arranged(card.id)]))
                 })
                 .await
             }
@@ -378,6 +427,51 @@ impl WorkspaceControl {
 }
 
 impl WorkspaceControl {
+    /// A note it made before, written anew where it lies.
+    async fn rewrite(&self, at: Place, id: String, text: String) -> Told<Reply> {
+        let at = where_it_is(at, Some(&id)).await?;
+        let visit = self.visit(&at, "Rewriting a note").await?;
+        let (scope, caller) = (at.scope, at.caller.clone());
+        let find = move |w: &mut Worker| {
+            let card = cards(w, scope, &[id])?.remove(0);
+            if !w.made_by(scope, &card, &caller) {
+                return Err(Refusal::say("Only what you added can be rewritten."));
+            }
+            match card.kind {
+                CardKind::Note(note) => Ok((card.id, note, card_name(w, scope, card.id)?)),
+                CardKind::Answer(_) => Err(Refusal::say(
+                    "An answer can't be rewritten yet. Put a new one and remove the old.",
+                )),
+                _ => Err(Refusal::say("That is not a note.")),
+            }
+        };
+        let (card, note, name) = visit.unless_stopped(at.step(Right::Change, find)).await?;
+        let id = note.to_string();
+        let get = NoteCall::Get { id: id.clone() };
+        let read = self.product.book(scope, Book::Call(get)).await;
+        let Ok(NoteResponse::Record { record }) = read else {
+            return Err(Refusal::Unavailable);
+        };
+        let write = NoteCall::Write {
+            request_id: ResourceId::generate().to_string(),
+            id,
+            base_revision: record.summary.revision,
+            markdown: text,
+            settle: true,
+        };
+        match self.product.book(scope, Book::Call(write)).await {
+            Ok(NoteResponse::Applied { .. }) => {}
+            Ok(NoteResponse::Conflict { .. }) => {
+                return Err(Refusal::say(
+                    "The person is writing in it. Read it again before you change it.",
+                ))
+            }
+            _ => return Err(Refusal::Unavailable),
+        }
+        self.visits.settle(&at.caller.client, visit.key().workspace);
+        visit.step(self.web()?.as_ref(), Activity::Note(card));
+        Ok(Reply::said(format!("Rewrote note {name}.")))
+    }
     async fn put_answer(&self, at: Place, ids: Vec<String>, text: String) -> Told<Reply> {
         let visit = self.visit(&at, "Writing an answer").await?;
         let (reader, session, scope) = (visit.0.clone(), visit.session, at.scope);

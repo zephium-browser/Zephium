@@ -40,6 +40,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let c = &frame.canvas;
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
+    let past = |id: &WorkspaceId| frame.places.days.iter().any(|day| day.workspace == *id);
     let in_scope = match ask {
         Ask::Planner(rev, edit) => {
             *rev <= frame.revision
@@ -109,6 +110,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Set(_)
         | Ask::ResetSiteZoom(_)
         | Ask::Site(_)
+        | Ask::Look(_)
         | Ask::Extension(_)
         | Ask::Download(_)
         | Ask::CheckUpdates => true,
@@ -134,6 +136,13 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Run(RunAsk::Keep(said)) => said.scope.profile == c.scope.profile,
         Ask::Run(RunAsk::Answer(card, url, _)) => {
             c.bindings.pages.contains(card) && page_reader::public_target(url)
+        }
+        // What a run asked them can be answered from wherever they are.
+        Ask::Run(RunAsk::Reply(k, reply))
+            if (frame.attention.asked.get(&k.run))
+                .is_some_and(|(key, asks)| key == k && reply.to.as_ref() == Some(asks)) =>
+        {
+            true
         }
         Ask::Run(cmd) => cmd.key().is_none_or(|k| {
             k.scope() == c.scope
@@ -213,13 +222,15 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Enter(w) => {
             active(w)
+                || past(w)
                 || frame
                     .attention
                     .tasks
                     .values()
                     .any(|(_, ws)| ws.as_ref().is_some_and(|(id, _)| id == w))
         }
-        Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
+        Ask::Peek(w) => active(w) || past(w),
+        Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
         Ask::RestoreWorkspace(w) => frame.places.removed_workspace == Some(*w),
         Ask::OrderSpace(id, to) => *id == frame.places.space && *to < frame.places.spaces.len(),
         Ask::RemoveSpace(id) => {

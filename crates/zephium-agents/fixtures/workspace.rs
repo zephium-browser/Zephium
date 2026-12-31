@@ -68,6 +68,7 @@ pub fn events() -> Vec<SessionEvent> {
             rev: 1,
             body,
             status,
+            parent: None,
         })
     };
     let done = ItemStatus::Done;

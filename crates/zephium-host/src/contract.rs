@@ -15,7 +15,7 @@ use crate::owner;
 mod library;
 mod services;
 pub use crate::settings::SettingChange;
-pub use zephium_product::workspace::SkillInfo;
+pub use zephium_product::{workspace::SkillInfo, SkillEdit};
 #[derive(Default)]
 pub struct Prompts {
     pub revision: u64,
@@ -28,7 +28,8 @@ pub use zephium_webext_macos::SystemNotice;
 mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{
-    AtLine, Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+    AtLine, Child, MainThread, PageEvent, PageHandle, PagePointed, PagePointedKind, PageState,
+    PagesView, PictureBytes, Pointed,
 };
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]
@@ -58,6 +59,7 @@ pub struct Feeds {
     pub levels: Feed<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Feed<Option<crate::sites::Lists>>,
     pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub looks: Feed<owner::State<crate::looks::LookState>>,
     pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
     pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
     pub credentials: Feed<crate::credentials::Credentials>,
@@ -87,6 +89,8 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    /// The days before today, the newest first.
+    pub days: Arc<[zephium_core::product::PastDay]>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
@@ -128,6 +132,7 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    pub page: Option<String>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -142,6 +147,7 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            page: w.page.clone(),
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
@@ -160,6 +166,10 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// What runs anywhere in this profile wait for the person to say.
+    pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
+    /// What coding agents wait for, in a line. It is allowed where they work.
+    pub wants: IndexMap<ResourceId, String>,
     /// Runs that stopped by themselves, and why.
     pub failed: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
@@ -250,6 +260,8 @@ pub enum Ask {
     Set(SettingChange),
     ResetSiteZoom(zephium_core::zoom::SavedLevel),
     Site(crate::sites::SiteAsk),
+    /// How a site looks to them.
+    Look(crate::looks::LookAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
     CheckUpdates,
@@ -296,8 +308,9 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
-    /// A note takes the room its words need, which is no step to undo.
-    Grow(CardId, u16),
+    /// A note takes the room its words need, and a coding agent the one it
+    /// was given. Neither is a place somebody chose, or a step to undo.
+    Grow(CardId, (u16, u16)),
     /// Pages of other workspaces move into the open one, which takes this
     /// name if it has none.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),
@@ -445,6 +458,7 @@ pub struct Frame {
     pub levels: Arc<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Arc<Option<crate::sites::Lists>>,
     pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub looks: Arc<owner::State<crate::looks::LookState>>,
     pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
     pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
     pub credentials: Arc<crate::credentials::Credentials>,
@@ -480,6 +494,10 @@ pub struct Window {
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,
+    looks: (
+        owner::Line<crate::looks::LookAsk>,
+        owner::Feed<crate::looks::LookState>,
+    ),
     system: crate::passwords::System,
     runs: Arc<runs::Book>,
     searches: std::sync::Weak<crate::cards::Searches>,
@@ -755,6 +773,7 @@ impl Window {
                     | Ask::Position(..)
                     | Ask::Draft(..)
                     | Ask::Download(_)
+                    | Ask::Look(_)
                     | Ask::Note { .. }
                     | Ask::DropText(..)
                     | Ask::ReorderRows(..)
@@ -990,7 +1009,7 @@ impl Window {
     }
     pub fn edit_skills(
         &self,
-        add: Option<(String, String, String)>,
+        edit: Option<SkillEdit>,
     ) -> impl Future<Output = Result<Vec<SkillInfo>>> + Send + 'static + use<> {
         let service = self.service.clone();
         let scope = self.issued.canvas.scope;
@@ -999,7 +1018,7 @@ impl Window {
             if !allowed {
                 return Err(Error::Missing);
             }
-            service.skills(scope, add).await
+            service.skills(scope, edit).await
         }
     }
 

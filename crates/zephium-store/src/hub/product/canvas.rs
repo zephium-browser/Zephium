@@ -77,15 +77,17 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
             Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
-    let site = r
-        .get::<_, Option<String>>(9)?
-        .and_then(|v| url::Url::parse(&v).ok())
+    let page = r.get::<_, Option<String>>(9)?;
+    let site = page
+        .as_deref()
+        .and_then(|v| url::Url::parse(v).ok())
         .and_then(|url| {
             url.host_str()
                 .map(|name| name.strip_prefix("www.").unwrap_or(name).to_owned())
         });
     Ok(Workspace {
         site,
+        page,
         pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
             .into_iter()
             .map(Into::into)
@@ -347,6 +349,69 @@ pub(super) fn corner(db: &Connection, w: WorkspaceId, group: GroupId) -> Result<
     )
 }
 
+/// A pause as long as this ends what somebody does in one go.
+const GO: i64 = 30 * 60 * 1000;
+
+/// The subject that pages opened by their address go into. What is opened in
+/// one go is one subject: page after page, with no search, question or long
+/// pause between them. A subject that began with one of those is only gone on
+/// with by another page of a site it has already.
+fn goes_on(db: &Connection, w: WorkspaceId, now: i64, content: &Open) -> Result<Option<GroupId>> {
+    fn sites(content: &Open) -> Option<Vec<String>> {
+        match content {
+            Open::Page { url, .. } => Some(vec![site(url)?]),
+            Open::Batch(all) => {
+                let sites = all.iter().map(|(one, at)| match at {
+                    None => sites(one),
+                    Some(_) => None,
+                });
+                Some(sites.collect::<Option<Vec<_>>>()?.concat())
+            }
+            _ => None,
+        }
+    }
+    fn site(url: &str) -> Option<String> {
+        let url = url::Url::parse(url).ok()?;
+        let host = url.host_str()?;
+        Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+    }
+    let Some(sites) = sites(content) else {
+        return Ok(None);
+    };
+    let last: Option<(CardId, GroupId)> = db
+        .prepare_cached(
+            "SELECT card,grouping FROM placements WHERE workspace=?1 AND removed=0
+             ORDER BY card DESC LIMIT 1",
+        )?
+        .query_row([w.to_string()], |r| {
+            Ok((parse(r.get(0)?)?, parse(r.get(1)?)?))
+        })
+        .optional()?;
+    let made = |card: CardId| {
+        let bytes = card.bytes();
+        bytes[..6].iter().fold(0, |ms, b| ms << 8 | i64::from(*b))
+    };
+    let last = last.filter(|(card, _)| (0..=GO).contains(&(now - made(*card))));
+    let Some((_, group)) = last else {
+        return Ok(None);
+    };
+    let mut read = db.prepare_cached(
+        "SELECT u.url,c.origin='\"Field\"',p.kept FROM placements p JOIN cards c ON c.id=p.card
+         LEFT JOIN pages u ON u.id=json_extract(c.kind,'$.Page')
+         WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0 ORDER BY p.card",
+    )?;
+    let of = read
+        .query_map([w.to_string(), group.to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<Vec<(Option<String>, bool, bool)>>>()?;
+    let by_address = matches!(of.first(), Some((Some(_), true, _)));
+    let own = of.iter().filter(|(.., kept)| *kept);
+    let own: Vec<_> = own.filter_map(|(url, ..)| site(url.as_deref()?)).collect();
+    let known = |site: &String| own.contains(site);
+    Ok((by_address || sites.iter().any(known)).then_some(group))
+}
+
 /// Cards that come together lie beside each other, and more than four in rows
 /// that a wide window can show.
 pub(super) struct Rows {
@@ -447,7 +512,8 @@ pub(super) fn create(
         ],
     )?;
     if day.is_none() {
-        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(max(sort_order),0)+1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
+        // What was begun last stands first, until the person puts it elsewhere.
+        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(min(sort_order),0)-1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
     }
     Ok(id)
 }
@@ -534,7 +600,11 @@ impl Edit<'_> {
             g
         } else {
             require(!matches!(origin, Origin::App(_)))?;
-            GroupId::generate()
+            let goes_on = match origin {
+                Origin::Field => goes_on(db, w, self.now, &content)?,
+                _ => None,
+            };
+            goes_on.unwrap_or_else(GroupId::generate)
         };
         let batch = match content {
             Open::Batch(batch) => batch,

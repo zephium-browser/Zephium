@@ -1,14 +1,11 @@
 //! What was worked out: the answer itself, large, on the piece.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    div, App, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-};
+use gpui::{div, px, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
 
-use super::row::deeds;
-use super::Do;
+use super::Row;
 use crate::parts::Typed;
-use crate::tokens::{size, space, text, ActiveLook};
+use crate::tokens::{size, space, text};
 
 #[derive(IntoElement)]
 pub struct Figure {
@@ -16,68 +13,72 @@ pub struct Figure {
     /// Quieter, after it.
     pub unit: SharedString,
     pub about: SharedString,
-    pub does: Vec<Do>,
-    pub held: bool,
-}
-
-impl Figure {
-    pub fn height() -> Pixels {
-        text::figure().line + space::s16() * 2.
-    }
+    pub chosen: bool,
+    /// The same in what is next to it, as rows.
+    pub others: Vec<Row>,
 }
 
 impl RenderOnce for Figure {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let long = self.value.chars().count() + self.unit.chars().count();
-        let step = match long {
+        // With others beside it there is room for less.
+        let step = match long + if self.others.is_empty() { 0 } else { 4 } {
             0..=14 => text::figure(),
             15..=22 => text::display(),
             23..=36 => text::heading(),
             _ => text::lead(),
         };
+        let inset = size::launcher_in();
         div()
             .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(Self::height())
-            .pl(size::launcher_edge())
-            .pr(size::launcher_in() + space::s6())
+            .size_full()
+            .p(inset)
+            .pb(px(0.))
+            .gap(inset)
             .child(
                 div()
                     .flex()
-                    .flex_none()
-                    .justify_center()
-                    .w(size::launcher_lead())
-                    .mr(size::launcher_words() - size::launcher_edge() - size::launcher_lead())
-                    .step(text::large())
-                    .text_color(look.ink.tertiary)
-                    .child("="),
-            )
-            .child(
-                div()
-                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .items_baseline()
-                    .gap(space::s12())
-                    .step(step)
-                    .figures()
-                    .text_color(look.ink.primary)
-                    .child(div().min_w_0().one_line().child(self.value))
-                    .when(!self.unit.is_empty(), |el| {
-                        el.child(div().text_color(look.ink.secondary).child(self.unit))
+                    .h(size::launcher_face().1)
+                    .justify_center()
+                    .items_center()
+                    .px(space::s16())
+                    .rounded(super::inner())
+                    .when(self.chosen, |el| el.bg(look.fill.slip))
+                    .child(
+                        div()
+                            .flex()
+                            .max_w_full()
+                            .items_baseline()
+                            .gap(space::s12())
+                            .step(step)
+                            .figures()
+                            .text_color(look.ink.primary)
+                            .child(div().min_w_0().one_line().child(self.value))
+                            .when(!self.unit.is_empty(), |el| {
+                                el.child(div().text_color(look.ink.secondary).child(self.unit))
+                            }),
+                    )
+                    .when(!self.about.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pt(space::s4())
+                                .step(text::about())
+                                .text_color(look.ink.secondary)
+                                .child(self.about),
+                        )
                     }),
             )
-            .child(
+            .children((!self.others.is_empty()).then(|| {
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_none()
-                    .mx(space::s16())
-                    .step(text::about())
-                    .text_color(look.ink.secondary)
-                    .child(self.about),
-            )
-            .child(deeds(self.does, self.held))
+                    .w(size::launcher_face().0)
+                    .children(self.others)
+            }))
     }
 }

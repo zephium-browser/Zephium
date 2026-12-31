@@ -838,6 +838,7 @@ impl Shell {
                 self.open_card(id, window, cx)
             }
         } else if origin == Origin::Field {
+            self.came_open = Some(id);
             self.show_page(id, window, cx)
         } else if self.place == Place::Canvas {
             self.bring_into_view(id, cx);

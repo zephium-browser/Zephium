@@ -27,7 +27,7 @@ mod hands;
 mod layer;
 mod parts;
 mod pictures;
-pub(super) mod read;
+pub(crate) mod read;
 pub(in crate::shell) mod road;
 mod run;
 mod sheet;
@@ -40,6 +40,8 @@ pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
 pub(in crate::shell) use parts::{ground, photograph};
 pub use read::{short, shown};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(in crate::shell) use run::READS;
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub use stands::blocks::{Blocks, Finds};
 pub(in crate::shell) use stands::comes::{belongs, subjects};

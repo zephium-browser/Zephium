@@ -10,6 +10,7 @@ mod binding;
 mod blank;
 mod board;
 mod camera;
+pub mod capsule;
 mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
@@ -20,6 +21,7 @@ mod conversation;
 pub mod creature;
 mod day;
 pub mod downloads;
+mod edge;
 mod extension_bar;
 mod extension_pages;
 mod field;
@@ -454,6 +456,7 @@ pub struct Shell {
     field: FieldState,
     blank: blank::Blank,
     island: island::IslandState,
+    capsule: capsule::CapsuleState,
     companion: conversation::ask::Speech,
     dialogue: Entity<conversation::dialogue::Dialogue>,
     around: Entity<conversation::point::Around>,
@@ -486,7 +489,6 @@ pub struct Shell {
     /// Looks again once nothing in it moves any more.
     looks_again: Option<Task<()>>,
     /// How far down the field reached when the view last kept clear of it.
-    cleared: gpui::Pixels,
     /// How large the canvas was drawn last.
     held: gpui::Size<gpui::Pixels>,
     top: Spring,
@@ -494,6 +496,8 @@ pub struct Shell {
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
+    /// The page in front that was not there before it was opened.
+    came_open: Option<CardId>,
     returning: Option<over::Returning>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -534,6 +538,7 @@ pub struct Shell {
     working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     whole: Entity<whole::WholeLayer>,
+    edge: Entity<edge::EdgeLayer>,
     work: work::Work,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -583,6 +588,7 @@ impl Shell {
     ) -> Self {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         check::opened(window, cx);
+        creature::signs();
         let settings = &store.state.settings.value;
         zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
@@ -658,6 +664,7 @@ impl Shell {
         };
         // Its last height is known once nothing in it moves any more.
         subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
+            this.answer_grew(cx);
             this.rest_again(false, cx)
         }));
         subs.push(cx.subscribe(
@@ -692,6 +699,7 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
         };
+        sessions::SessionLayer::speaks(&session_layer, cx);
         subs.push(cx.subscribe_in(
             &session_layer,
             window,
@@ -711,6 +719,10 @@ impl Shell {
         let whole = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
+        };
+        let edge = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| edge::EdgeLayer::new(shell, &canvas, cx))
         };
         let field = FieldState::new(window, cx, &mut subs);
         let owner = cx.weak_entity();
@@ -794,9 +806,9 @@ impl Shell {
             gave_way: None,
             rests: None,
             looks_again: None,
-            cleared: gpui::px(0.),
             held: Default::default(),
             island: Default::default(),
+            capsule: Default::default(),
             companion: Default::default(),
             dialogue,
             around,
@@ -807,6 +819,7 @@ impl Shell {
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
+            came_open: None,
             returning: None,
 
             notes: HashMap::new(),
@@ -843,6 +856,7 @@ impl Shell {
             working: Default::default(),
             day_layer,
             whole,
+            edge,
             work: Default::default(),
             sight: None,
             running: None,
@@ -1255,7 +1269,7 @@ impl Shell {
         let note = self.notes.get(&id).map(|n| n.0.read(cx));
         let coming = self.focus_note == Some(id);
         let left = match note {
-            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(cx),
+            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(),
             None => coming,
         };
         if !left || self.place != Place::Canvas {
@@ -1452,6 +1466,7 @@ impl Shell {
             pages.blur(beside.card, &self.focus, window, cx);
         }
         let elsewhere = self.view_without(id, cx);
+        self.came_open = None;
         if immediately || self.has_no_place(id) {
             self.canvas.update(cx, |c, cx| {
                 c.set_camera(elsewhere.or(c.home()).unwrap_or(c.camera()), cx)

@@ -306,6 +306,7 @@ impl Shell {
                             picture: result
                                 .picture
                                 .and_then(|id| self.connected.place.pictures.get(&id)?.clone()),
+                            ended_ms: result.finished_ms,
                             when: result.finished_ms.and_then(|ms| when(ms, date, zone?)),
                         }),
                     space: state.attention.spaces.get(&id).and_then(|(space, name)| {
@@ -630,7 +631,12 @@ impl Shell {
         });
     }
 
-    pub(super) fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_task(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }

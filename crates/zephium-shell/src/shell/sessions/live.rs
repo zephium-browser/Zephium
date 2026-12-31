@@ -14,7 +14,6 @@ use protocol::changes::repository::Undo;
 
 use super::model::Work;
 use super::*;
-use crate::model::{CanvasBounds as _, CardKind};
 
 pub(super) type Key = zephium_host::cards::outside::Session;
 
@@ -132,6 +131,8 @@ impl Shell {
             work.state = State::Ready { awake: false };
             work.seen = true;
             work.undone = told.back.iter().map(|b| b.turn.clone()).collect();
+            work.facts.points = told.points.clone();
+            work.first = told.first;
             if told.place == agent::Place::OwnCopy {
                 work.copy = super::model::Copy::Apart;
             }
@@ -215,24 +216,15 @@ impl Shell {
     /// A new one takes the place that was kept for it.
     fn session_came(&mut self, come: Come, cx: &mut Context<Self>) {
         let card = come.card;
-        let Some(known) = self.run_cards().get(&card) else {
+        if !self.run_cards().contains_key(&card) {
             // The store has not told of its card yet.
             self.working.come = Some(come);
             return;
-        };
-        let mut bounds = known.bounds;
-        // Without a place somebody chose it stands in its row.
-        let at = come.at;
-        if let Some(at) = at {
-            (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
-            self.enqueue(crate::model::Ask::Place(vec![(card, bounds)]));
         }
-        let was = self.session_layer.read(cx).origin(come.before);
         self.session_layer.update(cx, |l, cx| {
             let before = l.work(come.before);
             let said = before.and_then(|w| w.sending.clone());
             let unread = before.map(|w| w.unread.clone()).unwrap_or_default();
-            l.place(&[(card, at.or(was).unwrap_or_default())], cx);
             l.change(
                 card,
                 |w| {
@@ -244,13 +236,15 @@ impl Shell {
                 cx,
             );
             l.goes_on_as(come.before, card);
-            l.remove(come.before, cx);
+            if come.before != card {
+                l.remove(come.before, cx);
+            }
         });
         self.working.live.remove(&come.before);
         if let Some(live) = self.working.live.get_mut(&card) {
             live.given = come.given;
         }
-        self.tell_beside(cx);
+        self.place_sessions(cx);
         if come.follows {
             self.keep_draft(cx);
             self.working.chosen = Some(card);
@@ -261,9 +255,13 @@ impl Shell {
 
     /// Goes to a piece of work, as near as it takes to read it.
     pub(in crate::shell) fn show_session(&mut self, card: CardId, cx: &mut Context<Self>) {
-        let Some(at) = self.session_layer.read(cx).bounds(card) else {
-            return;
-        };
+        if let Some(at) = self.session_layer.read(cx).bounds(card) {
+            self.read_at(at, cx);
+        }
+    }
+
+    /// Goes to where all of this reads well.
+    pub(super) fn read_at(&mut self, at: Rect, cx: &mut Context<Self>) {
         let area = self.area();
         let zoom = (area.free.size.x / (at.size.x + 64.))
             .min(area.free.size.y / (at.size.y + 48.))
@@ -292,15 +290,10 @@ impl Shell {
         self.session_layer.update(cx, |l, cx| l.clear(cx));
     }
 
-    /// Lays each piece of work where its card lies.
+    /// Lays each piece of work where it stands in its row.
     pub(in crate::shell) fn place_sessions(&mut self, cx: &mut Context<Self>) {
-        let places: Vec<_> = self
-            .run_cards()
-            .iter()
-            .filter(|(_, c)| matches!(c.kind, CardKind::AgentSession(_)))
-            .map(|(id, c)| (*id, c.bounds.rect().origin))
-            .collect();
-        self.session_layer.update(cx, |l, cx| l.place(&places, cx));
+        self.settle_rows(cx);
+        self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.tell_beside(cx);
     }
 
@@ -651,6 +644,15 @@ impl Shell {
         queue: bool,
         cx: &mut Context<Self>,
     ) {
+        let anew = self.session_layer.update(cx, |l, _| {
+            let anew = l.anew.filter(|(of, _)| *of == card);
+            l.anew = None;
+            anew
+        });
+        if let Some(anew) = anew {
+            self.go_on_anew(anew, words, given, cx);
+            return;
+        }
         if self.tell_visitor(card, &words) {
             return;
         }
@@ -902,7 +904,6 @@ impl Shell {
             .read(cx)
             .work(card)
             .map(|w| w.items.clone());
-        let at = self.session_layer.read(cx).bounds(card).map(|r| r.origin);
         self.launch_session(
             Starting {
                 place: Some(live.place),
@@ -916,10 +917,117 @@ impl Shell {
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
-                at,
+                over: None,
             },
             cx,
         );
+    }
+
+    /// Puts what began this turn into the line, to say it differently.
+    pub(super) fn say_anew(
+        &mut self,
+        card: CardId,
+        turn: agent::TurnId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.session_layer.read(cx).work(card).and_then(|w| {
+            let at = w.items.iter().position(|i| i.turn == turn)?;
+            let words = w.items[at..].iter().find_map(|i| match &i.body {
+                agent::ItemBody::User { text, .. } => Some(text.trim().to_owned()),
+                _ => None,
+            })?;
+            Some((at, words))
+        });
+        let Some((at, words)) = found else {
+            return;
+        };
+        self.choose_session(Some(card), window, cx);
+        self.working.drafts.insert(card, (words, vec![]));
+        self.open_words(window, cx);
+        self.session_layer.update(cx, |l, cx| {
+            l.anew = Some((card, at));
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn leave_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.session_layer.update(cx, |l, cx| {
+            cx.notify();
+            l.anew.take()
+        });
+        if left.is_some() {
+            self.set_field(String::new(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes on from before what was said there, in a new talk that takes the
+    /// place of this one. This one is put away and can be brought back.
+    fn go_on_anew(
+        &mut self,
+        (card, at): (CardId, usize),
+        words: String,
+        given: Vec<Given>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(outside), Some(live)) =
+            (self.connected.outside.clone(), self.working.live.get(&card))
+        else {
+            return;
+        };
+        let (key, place, provider) = (live.key, live.place, live.provider.clone());
+        let (home, copy) = (live.home.clone(), live.folder.clone());
+        let layer = self.session_layer.read(cx);
+        let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
+            return;
+        };
+        let turn = work.items[at].turn.clone();
+        let before = work.items[..at].to_vec();
+        let shown = SharedString::from(words.clone());
+        self.session_layer.update(cx, |l, cx| {
+            l.change(card, |w| w.sending = Some(shown.clone()), cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let launch = outside.branch(key, Some(turn)).await;
+            // Two would work over each other.
+            let _ = outside.act(key, Action::Finish).await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(live) = s.working.live.get_mut(&card) {
+                    live.here = false;
+                    live._follow = None;
+                }
+                let begins = matches!(launch, Ok(agent::Launch::New { .. }));
+                let folder = match begins {
+                    true => home,
+                    false => copy.or(home),
+                };
+                let (Ok(launch), Some(folder)) = (launch, folder) else {
+                    let why = "It cannot go back that far any more.";
+                    s.unsaid(card, shown, given, false, why, cx);
+                    return;
+                };
+                s.launch_session(
+                    Starting {
+                        place: Some(place),
+                        provider,
+                        folder,
+                        launch,
+                        model: None,
+                        effort: None,
+                        mode: None,
+                        begins: None,
+                        words,
+                        given,
+                        instead: Some((key, before)),
+                        over: None,
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// Reading takes a moment, and a thing may have moved or been named anew
@@ -927,10 +1035,27 @@ impl Shell {
     fn as_they_lie(&self, selected: &mut [Selected]) {
         let cards = &self.store.state.canvas.bindings.cards;
         for one in selected {
-            if let Some(changed) = cards.get(&one.card) {
-                one.changed = *changed;
+            let run = self.run_cards().get(&one.card);
+            if let Some(changed) = cards.get(&one.card).copied().or(run.map(|c| c.changed)) {
+                one.changed = changed;
             }
         }
+    }
+
+    /// What one says it did, for another one that looks it over. The two
+    /// stand beside each other.
+    fn said_by(&self, card: CardId, cx: &gpui::App) -> Option<Selected> {
+        let work = self.session_layer.read(cx).work(card)?;
+        let said = |i: &agent::Item| {
+            matches!(i.body, agent::ItemBody::Agent { .. }) && i.status == agent::ItemStatus::Done
+        };
+        work.items.iter().any(said).then_some(())?;
+        Some(Selected {
+            card,
+            changed: self.run_cards().get(&card)?.changed,
+            quote: None,
+            words: None,
+        })
     }
 
     /// The things of the canvas and the files that go along with some words.
@@ -994,8 +1119,9 @@ impl Shell {
             words,
             given,
             instead,
-            at,
+            over,
         } = start;
+        selected.extend(over.and_then(|card| self.said_by(card, cx)));
         let words = match words.trim().is_empty() {
             true => super::given::CARE.to_owned(),
             false => words,
@@ -1027,8 +1153,8 @@ impl Shell {
             self.store.address(card).is_some_and(super::given::an_issue)
         });
         let pages = super::given::pages(&given);
-        let (here, at) = match old {
-            Some(old) => (old, at),
+        let here = match old {
+            Some(old) => old,
             None => {
                 let id = zephium_core::product::ResourceId::generate().bytes();
                 let here = CardId::from(u128::from_be_bytes(id));
@@ -1037,14 +1163,14 @@ impl Shell {
                 work.root = Some(folder.clone());
                 work.state = State::Starting(agent::Phase::Launching);
                 work.reads = pages.len();
-                self.session_layer.update(cx, |l, cx| {
-                    l.add(work, cx);
-                    l.place(&[(here, at.unwrap_or_default())], cx);
-                });
-                self.settle_rows(cx);
+                let over = over.and_then(|card| self.run_cards().get(&card));
+                let row = over.map(|card| card.group).or(self.row_given(&given));
+                work.row = row.or_else(|| self.row_in(&folder));
+                self.session_layer.update(cx, |l, cx| l.add(work, cx));
+                self.place_sessions(cx);
                 self.working.chosen = Some(here);
                 self.show_beside(here, &given, cx);
-                (here, at)
+                here
             }
         };
         self.session_layer.update(cx, |l, cx| {
@@ -1149,7 +1275,6 @@ impl Shell {
                         let follows = old.is_some() || s.working.chosen == Some(here);
                         let come = Come {
                             card: key.card,
-                            at,
                             before: here,
                             follows,
                             plain,
@@ -1244,7 +1369,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn session_started(
+    pub(super) fn session_started(
         &mut self,
         key: Key,
         instead: Option<(Key, Vec<agent::Item>)>,

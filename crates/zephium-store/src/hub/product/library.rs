@@ -10,11 +10,11 @@ const MOST_PICTURES: u32 = 2000;
 const PICTURES_BYTES: i64 = 40 << 20;
 
 /// A page somebody still has: in a workspace, in an app, or closed so lately
-/// that it can be brought back.
-const HELD: &str = "SELECT 1 FROM pages u WHERE u.url=k.url AND u.anonymous=0 AND (
+/// that it can be brought back. The plus lets it find the card by its index.
+const HELD: &str = "SELECT u.url FROM pages u WHERE u.anonymous=0 AND (
     EXISTS(SELECT 1 FROM app_pages a WHERE a.page=u.id)
     OR EXISTS(SELECT 1 FROM cards c JOIN placements p ON p.card=c.id
-        WHERE json_extract(c.kind,'$.Page')=u.id AND (p.removed=0 OR c.id IN
+        WHERE json_extract(c.kind,'$.Page')=+u.id AND (p.removed=0 OR c.id IN
         (SELECT j.value FROM canvas_undo q, json_each(q.step,'$.Removed') j))))";
 
 fn covers(which: &Forgotten, page: &ClosedPage) -> bool {
@@ -201,7 +201,7 @@ impl ProductEdit<'_> {
     /// Whether somebody still has a page with this address.
     pub fn page_held(&self, url: &str) -> std::result::Result<bool, Error> {
         self.tx
-            .prepare_cached(&format!("SELECT EXISTS({HELD}) FROM (SELECT ?1 AS url) k"))
+            .prepare_cached(&format!("SELECT EXISTS({HELD} AND u.url=?1)"))
             .and_then(|mut read| read.query_row([url], |r| r.get(0)))
             .map_err(error)
     }
@@ -240,7 +240,7 @@ impl ProductEdit<'_> {
         }
         self.tx
             .prepare(&format!(
-                "SELECT k.url FROM kept_pictures k WHERE NOT EXISTS({HELD})"
+                "SELECT url FROM kept_pictures WHERE url NOT IN ({HELD})"
             ))
             .and_then(|mut read| read.query_map([], |r| r.get(0))?.collect())
             .map_err(error)

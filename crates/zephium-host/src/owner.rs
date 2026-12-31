@@ -23,6 +23,7 @@ pub struct Owner<A, T> {
 }
 /// What a window holds of an owner. It never keeps a closing profile's
 /// queue open: once the owner drains, an ask is refused.
+#[derive(Clone)]
 pub(crate) struct Line<A>(mpsc::WeakSender<Job<A>>);
 impl<A> Line<A> {
     pub(crate) fn ask(&self, ask: A) -> Result<Receipt> {

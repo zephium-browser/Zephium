@@ -1,5 +1,5 @@
-//! The island at the foot of the canvas: one piece that grows upwards out of
-//! its tools, which never move, and goes back into them.
+//! The tools of the canvas in one line at its foot, and how somebody who
+//! speaks is seen.
 
 use std::collections::VecDeque;
 
@@ -14,18 +14,15 @@ use crate::material::{Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth};
 
+/// One line of tools. It is as wide as they are, and nothing grows out of it.
 #[derive(IntoElement)]
 pub struct Island {
-    /// How large it is now, on its way to what it holds.
     pub width: Pixels,
-    pub height: Pixels,
-    /// What grew out of it, how wide that is, and how far it has come in.
-    pub over: Option<(AnyElement, Pixels, f32)>,
-    pub tools: Option<AnyElement>,
+    pub tools: AnyElement,
 }
 
 impl Island {
-    /// How high its tools are, and the room on each side of what it holds.
+    /// How high it is, and the room at each end of its tools.
     pub fn foot() -> Pixels {
         size::control_m() + space::s6() * 2.
     }
@@ -38,52 +35,19 @@ impl RenderOnce for Island {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let corner = Self::foot() / 2.;
-        let foot = if self.tools.is_some() {
-            Self::foot()
-        } else {
-            gpui::px(0.)
-        };
-        let width = self.width;
         div()
             .id("island")
-            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
             .w(self.width)
-            .h(self.height)
+            .h(Self::foot())
             .occlude()
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
             .rounded(corner)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .overflow_hidden()
-                    .children(self.over.map(|(el, wide, seen)| {
-                        div()
-                            .absolute()
-                            .bottom(foot)
-                            .left((width - wide) / 2.)
-                            .opacity(seen)
-                            .child(el)
-                    }))
-                    .when(foot > gpui::px(0.), |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .w_full()
-                                .h(foot)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .children(self.tools),
-                        )
-                    }),
-            )
+            .child(self.tools)
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
     }
 }

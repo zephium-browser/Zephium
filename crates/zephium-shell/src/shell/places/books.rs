@@ -117,6 +117,25 @@ async fn load_note(
     .await
 }
 
+impl crate::shell::Board {
+    /// A page that a note speaks of.
+    pub(crate) fn known(&self, url: &str, card: Option<p::CardId>) -> Known {
+        let host = crate::media::site(url);
+        let face = card.and_then(|id| self.faces.get(&id));
+        Known {
+            title: face
+                .map(|face| face.title.clone())
+                .filter(|t| !t.is_empty()),
+            picture: card.and_then(|id| self.media.picture(id)),
+            watched: card.and_then(|id| self.watches.get(&id).cloned()),
+            icon: match card {
+                Some(id) => self.icon(id, host.as_deref()),
+                None => host.as_deref().and_then(|site| self.site_icon(site)),
+            },
+        }
+    }
+}
+
 impl Desk for Shell {
     fn note(&self) -> &Note {
         &self.places.books.note
@@ -191,20 +210,7 @@ impl Desk for Shell {
         card.map(|c| c.id)
     }
     fn known(&self, url: &str, card: Option<p::CardId>) -> Known {
-        let host = crate::media::site(url);
-        let board = self.board.borrow();
-        let face = card.and_then(|id| board.faces.get(&id));
-        Known {
-            title: face
-                .map(|face| face.title.clone())
-                .filter(|t| !t.is_empty()),
-            picture: card.and_then(|id| board.media.picture(id)),
-            watched: card.and_then(|id| board.watches.get(&id).cloned()),
-            icon: match card {
-                Some(id) => board.icon(id, host.as_deref()),
-                None => host.as_deref().and_then(|site| board.site_icon(site)),
-            },
-        }
+        self.board.borrow().known(url, card)
     }
     fn lead(&self, url: &str, name: &str) -> zephium_ui::parts::Lead {
         self.site_lead(url, name)
@@ -212,7 +218,7 @@ impl Desk for Shell {
     fn picture(&self, card: p::CardId) -> Option<std::sync::Arc<gpui::RenderImage>> {
         self.board.borrow().media.picture(card)
     }
-    fn task(&self, id: ResourceId) -> Option<super::TaskState> {
+    fn task(&self, id: ResourceId, _: &gpui::App) -> Option<super::TaskState> {
         self.places_task(id).map(|task| task.state)
     }
     fn tick(&mut self, id: ResourceId, done: bool, cx: &mut Context<Self>) {
@@ -254,7 +260,7 @@ impl Desk for Shell {
             self.open_page(target.into(), p::Origin::Field)
         }
     }
-    fn pieces(&self) -> Vec<Offer> {
+    fn pieces(&self, _: &gpui::App) -> Vec<Offer> {
         let mut pieces = vec![];
         let mut push =
             |label: &str, kind: &'static str, id: String| pieces.push(piece(label, kind, &id));
@@ -827,7 +833,8 @@ impl Shell {
 #[cfg(feature = "measure")]
 impl Shell {
     pub fn note_seen(&self) -> Option<String> {
-        self.places.books.note.body()
+        let note = &self.places.books.note;
+        note.list().map(|_| note.words().to_string())
     }
 
     /// Writes at the end of the open note as somebody at its keys.
@@ -1539,7 +1546,7 @@ mod tests {
             )?;
             assert_eq!(
                 b.read(|s| s.places.books.note.doc.as_ref().unwrap().body.to_string()),
-                "# Proof\n\ntwo"
+                "# Proof\ntwo"
             );
             Ok(())
         })

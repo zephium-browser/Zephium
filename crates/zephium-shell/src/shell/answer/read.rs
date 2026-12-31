@@ -394,7 +394,7 @@ fn a_name_is_cut_between_words() {
 
 /// Model text is shown as written words: emphasis marks and inline source
 /// numbers are dropped, since the sources row carries the citations.
-pub(super) fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {

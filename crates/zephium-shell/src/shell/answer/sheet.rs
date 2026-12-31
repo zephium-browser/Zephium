@@ -313,7 +313,8 @@ impl AnswerLayer {
                     .into_any_element(),
             );
         }
-        kids.extend(self.way_to_it(doc.as_deref(), sight, cx));
+        let way = self.way_to_it(doc.as_deref(), sight, cx);
+        kids.extend(way.map(IntoElement::into_any_element));
         self.settle_seats(window, cx);
     }
 
@@ -356,14 +357,13 @@ impl AnswerLayer {
         doc: Option<&AnswerView>,
         sight: &Sight,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<gpui::Stateful<Div>> {
         let q = self.question.take()?;
         let way = self.way_drawn(&q, doc, sight, cx);
         let name = SharedString::from(format!("What was asked: {}", first_line(&q.words)));
         self.question = Some(q);
         let way = self.holds(way, cx).id("the-way");
-        let way = way.role(gpui::Role::Group).aria_label(name);
-        Some(way.into_any_element())
+        Some(way.role(gpui::Role::Group).aria_label(name))
     }
 
     /// An answer in its place on the canvas, which notes how large it is.
@@ -466,7 +466,8 @@ impl AnswerLayer {
                 {
                     let page = turn.sheet_of(&doc, sight, None, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
-                    kids.extend(turn.way_to_it(Some(&doc), sight, cx));
+                    let way = turn.way_to_it(Some(&doc), sight, cx);
+                    kids.extend(way.map(|way| way.id(("earlier-way", i)).into_any_element()));
                 }
                 turn.looks.trim(cx);
             });

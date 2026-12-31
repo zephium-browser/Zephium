@@ -107,6 +107,10 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn wants(&self, scope: Scope, run: ResourceId) -> Option<String> {
+        self.check(scope.profile).ok()?;
+        self.writer.wants(scope.profile, run).await.ok()?
+    }
     pub(crate) async fn question(
         &self,
         scope: Scope,
@@ -335,11 +339,11 @@ impl Product {
     pub(crate) async fn skills(
         &self,
         scope: Scope,
-        add: Option<(String, String, String)>,
+        edit: Option<zephium_product::SkillEdit>,
     ) -> Result<Vec<w::SkillInfo>, Error> {
         self.check(scope.profile)?;
-        if let Some((name, hint, body)) = add {
-            self.writer.add_skill(scope, name, hint, body).await?;
+        if let Some(edit) = edit {
+            self.writer.edit_skill(scope, edit).await?;
         }
         let library = self.writer.library(scope, String::new()).await?;
         Ok(w::describe(&library.skills))

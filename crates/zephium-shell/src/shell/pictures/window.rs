@@ -37,6 +37,7 @@ pub(super) fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> Tas
                 outcome: Some(Outcome {
                     line: "Three flats fit, two with a balcony".into(),
                     picture: None,
+                    ended_ms: None,
                     when: Some("09:12".into()),
                 }),
                 ..run(3, "Flats near Alfama", TaskState::Done, "")
@@ -148,7 +149,8 @@ pub(super) fn tell(
     shots.bench.update(|s, w, cx| {
         step(s, w, cx);
         // What the store holds has come in between.
-        if s.workspace_names().count() > 1 {
+        let life = std::env::var("ZEPHIUM_LIFE").is_ok_and(|size| !size.is_empty());
+        if !life && s.workspace_names().count() > 1 {
             let here = s.workspace().map(|w| (w, "Headphones".into()));
             s.set_tasks(works(here), cx);
         }

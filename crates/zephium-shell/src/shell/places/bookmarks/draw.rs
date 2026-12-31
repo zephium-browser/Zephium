@@ -11,6 +11,7 @@ use zephium_core::bookmarks::BookmarkNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::beside::{self, Row, Said, Top};
+use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{
@@ -77,7 +78,13 @@ impl Shell {
             false => place::column(width),
         };
         let (across, tile) = if wall { tile::across(wide) } else { (1, wide) };
-        self.lay_bookmarks(&find, across, side);
+        // In the card two of them stand beside each other.
+        let stands = match (wall, side) {
+            (true, _) => folder::across(wide),
+            (_, true) => folder::two(width - beside::pad() * 2.),
+            _ => (1, wide),
+        };
+        self.lay_bookmarks(&find, (across, stands.0), side);
 
         let stand = self.everyday.kept.stand;
         let read = self.bookmarks_read(&find);
@@ -85,7 +92,12 @@ impl Shell {
         let bare = self.everyday.kept.nodes.is_empty()
             && (!find.is_empty() || stand == Stand::Front)
             && (read || failed);
-        let none = bare.then(|| self.no_bookmarks(failed, !find.is_empty(), cx));
+        let room = if side {
+            width - beside::pad() * 2.
+        } else {
+            wide
+        };
+        let none = bare.then(|| self.no_bookmarks(room, failed, !find.is_empty(), cx));
         let alone = none.is_some() && find.is_empty() && !failed;
 
         let mut above = vec![self.bookmarks_top(side, stand, &find, cx)];
@@ -130,19 +142,25 @@ impl Shell {
                         .child(words)
                         .into_any_element(),
                     Line::Elsewhere => this.elsewhere(Of::Bookmarks, cx),
+                    Line::Folders(from, count, more) => {
+                        let mut out: Vec<_> = (from..from + count)
+                            .map(|at| this.kept_folder(at, stands.1, window, cx))
+                            .collect();
+                        if more {
+                            let new =
+                                Folder::none_yet("new-shelf-here", stands.1, "New collection");
+                            let new =
+                                new.on_press(act(cx, |s, w, cx| s.new_collection(None, w, cx)));
+                            out.push(new.into_any_element());
+                        }
+                        folder::line(out, side).into_any_element()
+                    }
                     Line::Row(at, _) if !wall => this.kept_row(at, &marks, side, window, cx),
                     Line::Row(from, count) => {
-                        let nodes = &this.everyday.kept.nodes[from..from + count];
-                        // How much is in a collection never takes two lines.
-                        let said = if nodes.iter().all(|n| n.is_folder()) {
-                            1
-                        } else {
-                            2
-                        };
                         let tiles: Vec<_> = (from..from + count)
                             .map(|at| this.kept_tile(at, tile, window, cx))
                             .collect();
-                        tile::line(tile, said).children(tiles).into_any_element()
+                        tile::line(tile, 2).children(tiles).into_any_element()
                     }
                 }
             },
@@ -150,7 +168,13 @@ impl Shell {
         )
     }
 
-    fn no_bookmarks(&self, failed: bool, looked: bool, cx: &Context<Self>) -> Empty {
+    fn no_bookmarks(
+        &mut self,
+        width: Pixels,
+        failed: bool,
+        looked: bool,
+        cx: &mut Context<Self>,
+    ) -> Empty {
         if failed {
             return Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(
                 Button::new("read-again", "Try again").on_press(act(cx, |s, _, cx| {
@@ -168,14 +192,7 @@ impl Shell {
                     .child(self.elsewhere(Of::Bookmarks, cx)),
             );
         }
-        let how = match self.keys_of("bookmark.add") {
-            Some(keys) => format!("Press {keys} on a page you want to come back to."),
-            None => "Keep a page you want to come back to.".into(),
-        };
-        Empty::new("No bookmarks yet", how).action(
-            Button::new("bring-bookmarks", "Bring them from another browser")
-                .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-        )
+        self.first_bookmarks(width, cx)
     }
 
     fn bookmarks_menu(&self, cx: &Context<Self>) -> Menu {
@@ -206,7 +223,7 @@ impl Shell {
                 check.sign(Sign::Offline),
                 self.item(
                     "bring-more",
-                    "Bring from another browser",
+                    "Import from another browser",
                     cx,
                     |s, _, cx| s.show_bringing(cx),
                 )
@@ -734,7 +751,7 @@ impl Shell {
         let here = self.listed(Of::Bookmarks).at == Some(at);
         let about = self.menu_subject(cx) == Some(Subject::Kept(id));
         let ring = here && window.last_input_was_keyboard();
-        let (mut tile, does) = match &node.url {
+        let mut tile = match &node.url {
             Some(url) => {
                 let site = crate::media::site(url).unwrap_or_default();
                 let picture = self.kept_picture(url, false, cx);
@@ -742,7 +759,7 @@ impl Shell {
                     Lead::Picture(icon) => Some(icon),
                     _ => None,
                 };
-                let shown = Shown::Page {
+                let shown = Shown {
                     picture,
                     icon,
                     name: site.clone().into(),
@@ -754,33 +771,11 @@ impl Shell {
                 } else {
                     (node.kept.why.clone(), look.ink.secondary)
                 };
-                let tile = Tile::new(("tile", id as usize), wide, shown, name.clone(), under)
+                Tile::new(("tile", id as usize), wide, shown, name.clone(), under)
                     .mark(self.site_mark(url, &name, &look))
-                    .ink(ink);
-                (tile, None)
+                    .ink(ink)
             }
-            None => {
-                let inside = self.kept_list().map(|v| v.inside.clone());
-                let inside = inside.and_then(|all| all.get(&id).cloned());
-                let pictures = inside.unwrap_or_default();
-                let pictures = pictures
-                    .iter()
-                    .take(3)
-                    .map(|url| self.kept_picture(url, false, cx));
-                let shown = Shown::Folder(pictures.collect());
-                let under = pages(node.pages);
-                let tile = Tile::new(("tile", id as usize), wide, shown, name, under);
-                let open = Button::icon(
-                    ("tile-workspace", id as usize),
-                    Sign::Canvas,
-                    "Open as a workspace",
-                )
-                .size(ButtonSize::Small)
-                .on_press(act(cx, move |s, w, cx| {
-                    s.collection_to_workspace(id, w, cx)
-                }));
-                (tile, (node.pages > 0).then_some(open))
-            }
+            None => return self.kept_folder(at, wide, window, cx),
         };
         tile = tile
             .cursor(here || about, ring)
@@ -791,9 +786,6 @@ impl Shell {
         } else if let Some(editor) = self.kept_editor(Some(id)) {
             tile = tile.editor(editor);
         } else {
-            if let Some(does) = does {
-                tile = tile.action(does);
-            }
             tile = tile.action(more_button(
                 ("tile-more", id as usize),
                 Subject::Kept(id),
@@ -801,6 +793,71 @@ impl Shell {
             ));
         }
         self.carried(&node, Some(at), tile.into_any_element(), cx)
+    }
+
+    /// A collection, with the pages that were put in it last looking out.
+    fn kept_folder(
+        &mut self,
+        at: usize,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(node) = self.everyday.kept.nodes.get(at).cloned() else {
+            return div().into_any_element();
+        };
+        let id = node.id;
+        let here = self.listed(Of::Bookmarks).at == Some(at);
+        let about = self.menu_subject(cx) == Some(Subject::Kept(id));
+        let ring = here && window.last_input_was_keyboard();
+        let inside = self.kept_list().and_then(|v| v.inside.get(&id).cloned());
+        let papers = inside.unwrap_or_default();
+        let papers = papers.iter().take(folder::OUT);
+        let papers = papers.filter_map(|url| self.looks_out(url, cx)).collect();
+        let mut el = Folder::new(
+            ("tile", id as usize),
+            wide,
+            name_of(&node),
+            pages(node.pages),
+        )
+        .pages(papers)
+        .cursor(here || about, ring)
+        .on_press(act(cx, move |s, w, cx| s.open_bookmark(at, false, w, cx)));
+        if let Some(editor) = self.kept_editor(Some(id)) {
+            el = el.editor(editor);
+        } else {
+            if node.pages > 0 {
+                let open = Button::icon(
+                    ("tile-workspace", id as usize),
+                    Sign::Canvas,
+                    "Open as a workspace",
+                );
+                el = el.action(
+                    open.size(ButtonSize::Small)
+                        .on_press(act(cx, move |s, w, cx| {
+                            s.collection_to_workspace(id, w, cx)
+                        })),
+                );
+            }
+            el = el.action(more_button(
+                ("tile-more", id as usize),
+                Subject::Kept(id),
+                cx,
+            ));
+        }
+        self.carried(&node, Some(at), el.into_any_element(), cx)
+    }
+
+    /// A page as it looks out of a folder: as it was seen, or else its mark.
+    pub(in crate::shell) fn looks_out(
+        &mut self,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        self.kept_picture(url, false, cx).or_else(|| {
+            let site = crate::media::site(url)?;
+            self.board.borrow().site_icon(&site)
+        })
     }
 
     /// Lets it be carried, and others be let go on it.

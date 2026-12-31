@@ -1787,7 +1787,7 @@ fn render(
             };
             act(&mut cx, &|s, w, cx| {
                 use answer::{Now, Remedy};
-                use zephium_shell::island::Voice;
+                use zephium_shell::capsule::Voice;
                 let works = Now::Working("Reading 3 pages about espresso machines".into());
                 let now = match ISLANDS[kind as usize] {
                     "works" | "opened" | "asks" => Some(works),
@@ -3218,6 +3218,7 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         outcome: Some(Outcome {
             line: s(line),
             picture,
+            ended_ms: None,
             when: Some(s(when)),
         }),
         ..TaskRow::new(id.into(), s(title), Done)

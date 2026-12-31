@@ -12,7 +12,7 @@ fn canvas_only(s: &Shell) -> bool {
         && s.asking.is_empty()
         && s.store.state.runs.active.is_empty()
         && s.downloads.is_empty()
-        && s.island.voice.is_none()
+        && s.capsule.voice.is_none()
 }
 
 fn receiving(s: &Shell) -> bool {

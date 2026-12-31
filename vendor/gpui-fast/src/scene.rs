@@ -1261,6 +1261,9 @@ pub struct PaintNativeView {
     /// The color to show where the view has not caught up with these bounds,
     /// or a transparent color for none.
     pub background: Hsla,
+    /// Without this the view is only placed, and whoever painted before it
+    /// opened what is to be seen of it.
+    pub erases: bool,
 }
 
 impl From<PaintNativeView> for Primitive {
@@ -1454,6 +1457,7 @@ mod tests {
             bounds: square(0.),
             content_mask: ContentMask { bounds: square(0.) },
             background: Hsla::default(),
+            erases: true,
         });
         scene.insert_primitive(quad(0.));
         // A quad beside the view shares nothing with it, so it isn't held back.
@@ -1474,6 +1478,7 @@ mod tests {
             bounds: square(x),
             content_mask: ContentMask { bounds: square(x) },
             background: Hsla::default(),
+            erases: true,
         };
         let first_hitbox = HitboxId::placeholder();
         let second_hitbox = first_hitbox.next();

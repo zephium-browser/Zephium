@@ -1,33 +1,67 @@
-//! What is there before anything is typed: a question that waits, or the
-//! places where the person was, the apps of this hour, and what is next.
+//! What is there before anything is typed, as the same rows as everything
+//! else: a question that waits, where the person was, what is next, and the
+//! apps of this hour as far as there is room.
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{div, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled};
-use zephium_find::{Found, What};
-use zephium_ui::parts::launcher::{Apps, Do, Place, Row, Says};
+use gpui::{Context, IntoElement as _, SharedString};
+use zephium_ui::parts::launcher::{Asks, Beside, Do, Face, Row};
 use zephium_ui::parts::{ButtonKind, Lead};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, ActiveLook as _};
 
+use super::dock::Place;
 use super::draw::Page;
+use super::shelf::Kind;
 use super::{commands, At, Deed, Launcher};
 use crate::shell::creature::State;
+use crate::shell::places::planner::EXAMPLES;
 
-/// Places that are seen at once.
-pub(super) const PLACES: usize = Place::MANY;
-/// The most that is next, one below the other.
-const NEXT: usize = 2;
+/// Places that are seen at once, and beside a question.
+const PLACES: [usize; 2] = [3, 2];
+/// The most that is due.
+const DUE: usize = 2;
+/// The most questions, so that the rest stays in sight.
+const WAITS: usize = 3;
 
-/// Something that waits, was just begun or comes, on one row.
-pub(super) enum Next {
-    /// A question that waits behind the first one.
-    Waits(usize),
-    Thing(Found),
-    /// What was copied just now is still being read. Its place is there.
-    Coming,
+/// What stands above the things, and is none.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Head {
+    Asks(usize),
+    Begins(Begin),
 }
 
+/// Something to begin with where nothing is yet.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Begin {
+    Import,
+    Note,
+    Folder,
+    /// Words that show how it goes, and are written into the line.
+    Words(&'static str, &'static str),
+}
+
+impl Begin {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Import => "Import from another browser",
+            Self::Note => "Start a note",
+            Self::Folder => "Open your Downloads folder",
+            Self::Words(words, _) => words,
+        }
+    }
+}
+
+/// What an agent is asked for, by example.
+const ERRANDS: [&str; 3] = [
+    "Find a quiet hotel by the sea for May",
+    "How do I register a car from abroad?",
+    "Compare the libraries near me",
+];
+
 impl Launcher {
+    /// Nothing is typed and nothing is chosen that the list would be about.
+    pub(super) fn is_at_rest(&self) -> bool {
+        self.typed.trim().is_empty() && self.with.is_none() && !self.is_turned()
+    }
+
     /// Nobody was anywhere with it yet.
     pub(super) fn is_first_day(&self) -> bool {
         self.waits.is_empty()
@@ -36,56 +70,117 @@ impl Launcher {
             && self.around.mind().habits.is_empty()
     }
 
-    /// What is next, in the order somebody would want it. What an agent does
-    /// or did isn't among it: only its question waits for the person.
+    /// Where it is empty: what one could begin with.
+    pub(super) fn beginnings(&self) -> Vec<Begin> {
+        let words = !self.typed.trim().is_empty();
+        if words || self.with.is_some() || self.is_done() {
+            return Vec::new();
+        }
+        let place = self.place();
+        if place.is_some() && !self.rows.is_empty() {
+            return Vec::new();
+        }
+        match place {
+            Some(Place::Tasks) => {
+                let example = |(name, day): &(&'static str, &'static str)| Begin::Words(name, day);
+                EXAMPLES.iter().map(example).collect()
+            }
+            Some(Place::Notes) if !self.notes.is_wide() => vec![Begin::Note],
+            Some(Place::Shelf(Kind::Downloads)) => vec![Begin::Folder],
+            Some(Place::Shelf(Kind::History)) => vec![Begin::Import],
+            Some(Place::Shelf(Kind::Agents)) if self.talk.is_none() => ERRANDS
+                .iter()
+                .map(|words| Begin::Words(words, ""))
+                .collect(),
+            Some(_) => Vec::new(),
+            None if self.is_at_rest() && self.is_first_day() => vec![Begin::Import],
+            None => Vec::new(),
+        }
+    }
+
+    /// How many rows stand above the things.
+    pub(super) fn heads(&self) -> usize {
+        match self.beginnings().len() {
+            0 if self.is_at_rest() => self.waits.len().min(WAITS),
+            begins => begins,
+        }
+    }
+
+    pub(super) fn head(&self, i: usize) -> Option<Head> {
+        match self.beginnings().get(i) {
+            Some(begin) => Some(Head::Begins(*begin)),
+            None => (i < self.heads()).then_some(Head::Asks(i)),
+        }
+    }
+
+    /// The things below them, in the order somebody would want them. What an
+    /// agent does or did isn't among them: only its question waits for the
+    /// person.
     pub(super) fn see_next(&mut self, cx: &mut Context<Self>) {
         self.works = self.around.works(cx);
-        let mut next = Vec::with_capacity(NEXT);
-        let waiting = !self.waits.is_empty();
-        next.extend(
-            (0..self.waits.len())
-                .filter(|i| *i != self.wait)
-                .map(Next::Waits),
-        );
-        let others = next.len();
-        match self.copied.just {
-            Some(None) => next.push(Next::Coming),
-            Some(Some(id)) => next.extend(self.piece_row(id).map(Next::Thing)),
-            None => {}
+        let asks = !self.waits.is_empty();
+        let mut rows = self.places.clone();
+        rows.truncate(PLACES[usize::from(asks)]);
+        let copied = self.copied.just.flatten();
+        rows.extend(copied.and_then(|id| self.piece_row(id)));
+        if self.uses(Place::Notes) {
+            rows.extend(self.note_to_go_on(cx));
         }
-        next.extend(self.note_to_go_on(cx).map(Next::Thing));
         let mut due = self.due.clone();
+        due.retain(|_| self.uses(Place::Tasks));
         due.sort_by_key(|task| task.detail.is_empty());
-        next.extend(due.into_iter().map(Next::Thing));
-        next.truncate(others + if waiting { 3 } else { NEXT });
-        self.next = next;
+        rows.extend(due.into_iter().take(DUE));
+        rows.extend(self.likely.iter().cloned());
+        rows.truncate(Row::SEEN.saturating_sub(self.heads()));
+        self.rows = rows;
     }
 
-    pub(super) fn next_thing(&self, i: usize) -> Option<&Found> {
-        match self.next.get(i)? {
-            Next::Thing(found) => Some(found),
-            _ => None,
+    /// Goes to it, or does what it stands for.
+    pub(super) fn do_head(
+        &mut self,
+        head: Head,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        match head {
+            Head::Asks(i) => {
+                if let Some(question) = self.waits.get(i) {
+                    self.deed(Deed::See(question.key.clone()), window, cx);
+                }
+            }
+            Head::Begins(Begin::Import) => {
+                self.deed(Deed::Settings(commands::Group::General), window, cx);
+            }
+            Head::Begins(Begin::Note) => self.begin_note("", window, cx),
+            Head::Begins(Begin::Folder) => {
+                crate::outside::open_file(&self.around.downloads_folder());
+                cx.emit(super::Asked::Away);
+            }
+            Head::Begins(Begin::Words(words, day)) => {
+                let words = format!("{words} {day}");
+                self.write(words.trim_end(), window, cx);
+                self.answer(cx);
+            }
         }
     }
 
-    /// Goes on with it.
-    pub(super) fn do_next(&mut self, i: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let found = match self.next.get(i) {
-            Some(Next::Waits(other)) => {
-                // It comes to the front, where its answers are.
-                self.wait = *other;
-                self.asked = cx.background_executor().now();
-                self.see_next(cx);
-                self.at = At::Nowhere;
-                return cx.notify();
-            }
-            Some(Next::Thing(found)) => found.clone(),
-            _ => return,
-        };
-        match found.what {
-            What::Copied(id) => self.open_copied(Some(id), window, cx),
-            What::Task(id) => self.open_tasks_at(id, window, cx),
-            _ => self.pick(found, window, cx),
+    /// The question the keys are on, or whose answers they are on.
+    fn asked_now(&self) -> Option<usize> {
+        match self.at {
+            At::Row(i) => match self.head(i)? {
+                Head::Asks(i) => Some(i),
+                Head::Begins(_) => None,
+            },
+            At::Answer(..) => Some(self.wait),
+            At::Nowhere => None,
+        }
+    }
+
+    /// Another question is seen now, and is new to them.
+    fn look_at_question(&mut self, cx: &Context<Self>) {
+        if let Some(i) = self.asked_now().filter(|i| *i != self.wait) {
+            self.wait = i;
+            self.asked = cx.background_executor().now();
         }
     }
 
@@ -97,14 +192,9 @@ impl Launcher {
         question.answers.iter().rev().cloned().collect()
     }
 
-    fn question(&mut self, cx: &mut Context<Self>) -> Says {
-        let Some(question) = self.waits.get(self.wait).cloned() else {
-            return Says::default();
-        };
-        let see = question.key.clone();
-        let see = move |this: &mut Self, window: &mut gpui::Window, cx: &mut Context<Self>| {
-            this.deed(Deed::See(see.clone()), window, cx);
-        };
+    /// A question whole, with its answers.
+    fn question(&self, cx: &Context<Self>) -> Option<Beside> {
+        let question = self.waits.get(self.wait)?;
         const IDS: [&str; 4] = ["answer-0", "answer-1", "answer-2", "answer-3"];
         // None is filled until the keys are on it: Return says nothing by
         // itself.
@@ -115,7 +205,7 @@ impl Launcher {
             _ => ButtonKind::Soft,
         };
         let answers = self.answers().into_iter().zip(IDS).enumerate();
-        let mut does: Vec<_> = answers
+        let does = answers
             .map(|(i, ((words, own), id))| Do {
                 kind: kind(i, own),
                 ..self.deed_for(id, words, "", cx, move |this, window, cx| {
@@ -123,219 +213,169 @@ impl Launcher {
                 })
             })
             .collect();
-        if does.is_empty() {
-            does.push(Do {
-                kind: kind(0, ButtonKind::Soft),
-                ..self.deed_for("answer-see", "See it", "", cx, see.clone())
-            });
-        }
-        let agent = matches!(
-            question.lead,
-            Lead::Run(_) | Lead::By(..) | Lead::Sign(Sign::Agent)
-        );
-        let look = cx.look();
-        Says {
-            lead: Some(match question.lead {
-                _ if agent => self.who(State::Asks),
-                lead => lead.draw(look.ink.secondary, &look),
-            }),
-            title: question.asks,
-            lines: vec![question.means, question.about],
-            does,
-            press: Some(self.press(cx, see)),
-            ..Says::default()
+        Some(Beside {
+            face: Face::On(
+                Asks {
+                    title: question.asks.clone(),
+                    lines: vec![question.means.clone(), question.about.clone()],
+                    does,
+                }
+                .into_any_element(),
+            ),
+            about: SharedString::default(),
+        })
+    }
+
+    /// What Zephium is before anything is known.
+    fn beginning(&self, cx: &Context<Self>) -> Beside {
+        let (title, words) = match self.place() {
+            Some(Place::Tasks) => (
+                "Tasks you add are here",
+                "Write one with its day and its time, as in these.",
+            ),
+            Some(Place::Notes) => (
+                "Notes you write are here",
+                "On the canvas they lie beside the pages they are about.",
+            ),
+            Some(Place::Copied) => (
+                "What you copy is here",
+                "Words, links and pictures, to find and to paste again.",
+            ),
+            Some(Place::Shelf(Kind::Downloads)) => (
+                "Files you download are here",
+                "Open one again, or see where it lies. What came before Zephium is in your folder.",
+            ),
+            Some(Place::Shelf(Kind::History)) => (
+                "Pages you open are here",
+                "Find one again by any word of its name. Import brings the pages of your other browser too.",
+            ),
+            Some(Place::Shelf(Kind::Agents)) => (
+                "What agents do for you is here",
+                "Write what you need. It is worked on while you go on, and you are asked here when \
+                 it needs you.",
+            ),
+            None => (
+                "This fills up as you use it",
+                "Your pages, your notes and what comes next. Until then, type an app or a question.",
+            ),
+        };
+        let first = self.place().is_none();
+        let does = first.then(|| {
+            self.deed_for("begin-note", "Write a note", "", cx, |this, window, cx| {
+                this.begin_note("", window, cx);
+            })
+        });
+        Beside {
+            face: Face::On(
+                Asks {
+                    title: title.into(),
+                    lines: vec![words.into()],
+                    does: does.into_iter().collect(),
+                }
+                .into_any_element(),
+            ),
+            about: SharedString::default(),
         }
     }
 
-    /// One that is next, as a row.
-    fn next_row(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
-        let look = cx.look();
-        let press = self.press(cx, move |this, window, cx| this.do_next(i, window, cx));
-        let row = match self.next.get(i)? {
-            Next::Coming => return None,
-            Next::Waits(other) => {
-                let question = self.waits.get(*other)?;
-                Row::new(("launcher-next", i), question.asks.clone())
-                    .about(question.about.clone())
-                    .lead(
-                        div()
-                            .size(size::waits())
-                            .rounded_full()
-                            .bg(look.status.wait.solid),
-                    )
+    /// The box of a task that isn't there yet.
+    fn no_box() -> gpui::AnyElement {
+        zephium_ui::parts::StandMark::new(zephium_ui::parts::Stand::default()).into_any_element()
+    }
+
+    /// A question or a beginning, as a row.
+    fn head_row(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Row> {
+        let head = self.head(i)?;
+        let press = self.press(cx, move |this, window, cx| {
+            this.at = At::Row(i);
+            this.do_head(head, window, cx);
+        });
+        let chosen = match head {
+            Head::Asks(_) if matches!(self.at, At::Answer(_)) => self.wait == i,
+            _ => self.at == At::Row(i),
+        };
+        let row = match head {
+            Head::Asks(n) => {
+                let question = self.waits.get(n)?.clone();
+                let lead = match question.lead {
+                    Lead::Run(_) | Lead::By(..) | Lead::Sign(Sign::Agent) => self.who(State::Asks),
+                    lead => {
+                        let look = zephium_ui::parts::launcher::glass(cx);
+                        lead.draw(look.ink.secondary, &look)
+                    }
+                };
+                Row::new(("launcher-row", i), question.asks)
+                    // Beside it stands all of it.
+                    .about(if chosen { "".into() } else { question.about })
+                    .lead(lead)
+                    .waits(true)
             }
-            Next::Thing(found) => {
-                let found = found.clone();
-                let task = matches!(found.what, What::Task(_));
-                let over = matches!(found.what, What::Task(id) if self.is_ticked(id));
-                let detail = SharedString::from(found.detail.clone());
-                Row::new(("launcher-next", i), found.name.clone())
-                    .lead(self.mark(&found, cx))
-                    .over(over)
-                    .map(|row| match task {
-                        // When it is, where every other time stands.
-                        true => row.end(Some(match detail.is_empty() {
-                            true => "Today".into_any_element(),
-                            false => detail.into_any_element(),
-                        })),
-                        false => row.about(detail),
-                    })
+            Head::Begins(begin) => {
+                let (day, lead) = match begin {
+                    Begin::Import => ("", self.sign_lead(Sign::Download, cx)),
+                    Begin::Note => ("", self.sign_lead(Sign::Note, cx)),
+                    Begin::Folder => ("", self.sign_lead(Sign::Folder, cx)),
+                    Begin::Words(_, "") => ("", self.who(State::Rests)),
+                    Begin::Words(_, day) => (day, Self::no_box()),
+                };
+                Row::new(("launcher-row", i), begin.name())
+                    .about(day)
+                    .lead(lead)
             }
         };
         Some(
-            row.chosen(self.at == At::Next(i))
-                .on_press(move |_, w, cx| press(w, cx)),
+            row.chosen(chosen)
+                .on_press(move |_, window, cx| press(window, cx)),
         )
     }
 
-    fn place(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Place> {
-        let found = self.places.get(i)?.clone();
-        let over = self.press(cx, move |this, _, cx| this.goes_to(At::Place(i), cx));
-        let pick = found.clone();
-        let press = self.press(cx, move |this, window, cx| {
-            this.pick(pick.clone(), window, cx);
-        });
-        Some(Place {
-            id: ("launcher-place", i).into(),
-            face: self.page_face(&found, cx),
-            name: found.name.into(),
-            chosen: self.at == At::Place(i),
-            over,
-            press,
-        })
-    }
-
-    fn goes_to(&mut self, at: At, cx: &mut Context<Self>) {
-        if self.at != at {
-            self.at = at;
-            self.by_keys = false;
-            cx.notify();
+    /// Where nothing is yet: what will stand here, and what to begin with. Words
+    /// that nothing fits get one line.
+    pub(super) fn empty_page(&mut self, cx: &mut Context<Self>) -> Page {
+        self.beside(None, cx);
+        if self.heads() > 0 {
+            return self.rest_page(cx);
         }
-    }
-
-    fn apps(&mut self, cx: &mut Context<Self>) -> Apps {
-        let likely = self.likely.clone();
-        let apps = likely
-            .iter()
-            .map(|found| (found.name.clone().into(), self.icon(&found.what, cx)))
-            .collect();
-        let (over, press) = (cx.weak_entity(), cx.weak_entity());
-        Apps {
-            apps,
-            chosen: match self.at {
-                At::Likely(i) => Some(i),
-                _ => None,
-            },
-            over: std::rc::Rc::new(move |i, _, cx| {
-                let _ = over.update(cx, |this, cx| this.goes_to(At::Likely(i), cx));
-            }),
-            press: std::rc::Rc::new(move |i, window, cx| {
-                let _ = press.update(cx, |this, cx| {
-                    if let Some(found) = this.likely.get(i).cloned() {
-                        this.pick(found, window, cx);
-                    }
-                });
-            }),
+        if let Some(none) = self.none_fits(cx) {
+            return self.nothing(none, cx);
         }
+        let beside = Some(self.beginning(cx));
+        let rows = zephium_ui::parts::launcher::rows("launcher-list", Vec::new(), &self.scroll);
+        self.page(rows, beside)
     }
 
-    /// What is said while there is nothing to go back to.
-    fn begins_with(&self, cx: &Context<Self>) -> Option<Says> {
-        if self.is_first_day() {
-            let mut does = vec![
-                self.deed_for(
-                    "begin-import",
-                    "Bring in your browser",
-                    "",
-                    cx,
-                    |this, window, cx| this.begin(0, window, cx),
-                ),
-                self.deed_for("begin-note", "Write a note", "", cx, |this, window, cx| {
-                    this.begin(1, window, cx)
-                }),
-            ];
-            for (i, does) in does.iter_mut().enumerate() {
-                if self.at == At::Begin(i) {
-                    does.kind = ButtonKind::Main;
-                }
+    pub(super) fn rest_page(&mut self, cx: &mut Context<Self>) -> Page {
+        self.look_at_question(cx);
+        let own = match self.at {
+            At::Row(i) => self.head(i),
+            At::Answer(_) => Some(Head::Asks(self.wait)),
+            At::Nowhere => self.beginnings().first().copied().map(Head::Begins),
+        };
+        let beside = match own {
+            Some(Head::Asks(_)) => self.question(cx),
+            Some(Head::Begins(_)) => Some(self.beginning(cx)),
+            None => {
+                let looks = self.chosen().cloned();
+                self.beside(looks, cx)
             }
-            return Some(Says {
-                lead: Some(self.who(State::Rests)),
-                title: "This fills up as you use it".into(),
-                lines: vec![
-                    "Your pages, your notes and what comes next. Until then: type an app or a question."
-                        .into(),
-                ],
-                does,
-                ..Says::default()
-            });
-        }
-        self.around.private().then(|| Says {
-            lead: Some(self.sign_lead(Sign::Lock, cx)),
-            title: "Nothing is kept here".into(),
-            lines: vec!["What you open stays out of your history.".into()],
-            ..Says::default()
-        })
+        };
+        let heads = self.heads();
+        let mut rows: Vec<_> = (0..heads).filter_map(|i| self.head_row(i, cx)).collect();
+        rows.extend(self.rows_from(heads, beside.is_some(), cx));
+        self.page(
+            zephium_ui::parts::launcher::rows("launcher-list", rows, &self.scroll),
+            beside,
+        )
     }
 
-    /// Two ways to begin on the first day.
-    pub(super) fn begin(&mut self, i: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        match i {
-            0 => self.deed(Deed::Settings(commands::Group::General), window, cx),
-            _ => self.begin_note("", window, cx),
+    /// What is said of a thing that was found before anything was typed.
+    pub(super) fn verb_of_head(&self, head: Head) -> &'static str {
+        match head {
+            Head::Asks(_) => "See it",
+            Head::Begins(Begin::Import) => "Import",
+            Head::Begins(Begin::Note) => "Start",
+            Head::Begins(Begin::Folder) => "Open",
+            Head::Begins(Begin::Words(..)) => "Write it",
         }
-    }
-
-    pub(super) fn rest_page(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> Page {
-        let rows = (0..self.next.len()).filter_map(|i| self.next_row(i, cx));
-        let rows: Vec<_> = rows.collect();
-        if !self.waits.is_empty() {
-            let says = self.question(cx);
-            return self.says(says, rows, window);
-        }
-        let inset = size::launcher_in();
-        let mut parts: Vec<(AnyElement, Pixels)> = Vec::with_capacity(3);
-        let mut above = inset;
-        if let Some(says) = self.begins_with(cx) {
-            let high = says.height(window);
-            parts.push((says.into_any_element(), high));
-            above = gpui::px(0.);
-        } else if !self.places.is_empty() {
-            let places = (0..self.places.len()).filter_map(|i| self.place(i, cx));
-            let places: Vec<_> = places.collect();
-            let row = div()
-                .flex()
-                .flex_none()
-                .px(inset)
-                .gap(Place::gap())
-                .children(places);
-            parts.push((row.into_any_element(), Place::height()));
-        }
-        if !self.likely.is_empty() {
-            parts.push((self.apps(cx).into_any_element(), Apps::height()));
-        }
-        if !rows.is_empty() {
-            let high = Row::height() * rows.len() as f32;
-            let rows = div().flex().flex_col().flex_none().px(inset).children(rows);
-            parts.push((rows.into_any_element(), high));
-        }
-        if parts.is_empty() {
-            // The line alone is all there is to begin with.
-            return (div().into_any_element(), gpui::px(0.));
-        }
-        let gap = space::s12();
-        let gaps = gap * (parts.len() - 1) as f32;
-        let high = parts
-            .iter()
-            .map(|part| part.1)
-            .fold(gaps, |all, one| all + one);
-        let page = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .pt(above)
-            .gap(gap)
-            .children(parts.into_iter().map(|part| part.0));
-        (page.into_any_element(), high + above + inset)
     }
 }

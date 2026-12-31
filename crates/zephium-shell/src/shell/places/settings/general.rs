@@ -10,6 +10,7 @@ impl Shell {
     ) -> Vec<Part> {
         vec![
             Part::new("", self.start_rows(window, cx)),
+            Part::new("Toolbar and launcher", self.use_rows(cx)),
             Part::new("Pages", self.page_rows(window, cx)),
             Part::new("Downloads", self.saving_rows(cx)),
             Part::new("Launcher", self.launcher_rows(cx)),
@@ -74,6 +75,31 @@ impl Shell {
 
         rows.extend(self.startup_rows(window, cx));
         rows
+    }
+
+    /// What stands in the toolbar, in Home and in the launcher. What is put
+    /// away keeps everything that is in it.
+    fn use_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+        [
+            (
+                P::Tasks,
+                "Tasks",
+                "Turning it off deletes nothing. Reminders still ring.",
+            ),
+            (P::Notes, "Notes", "Notes on a canvas stay where they are."),
+            (
+                P::Time,
+                "Time",
+                "The calendar, focus and where the day went.",
+            ),
+        ]
+        .into_iter()
+        .map(|(what, name, about)| {
+            let row = self.switch(what, name, self.is_on(what, true), about, cx);
+            let words = format!("{name} use show hide turn off put away parts toolbar launcher");
+            (words, row)
+        })
+        .collect()
     }
 
     fn page_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {

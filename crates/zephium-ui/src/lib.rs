@@ -21,7 +21,7 @@ pub mod typeface;
 
 mod assets;
 
-/// Waits for: places, status, field, sidebar.
+/// Waits for: places, status, field.
 pub mod activity;
 /// Waits for: every screen before this look.
 pub mod button;
@@ -43,9 +43,7 @@ pub mod look;
 pub mod motion;
 /// Waits for: menus.
 pub mod overlay;
-/// Waits for: sidebar.
-pub mod sidebar;
-/// Waits for: questions, downloads, field, workflow board, places, sidebar.
+/// Waits for: questions, downloads, field, workflow board, places.
 pub mod style;
 /// Puts on both looks while both are used.
 pub mod theme;

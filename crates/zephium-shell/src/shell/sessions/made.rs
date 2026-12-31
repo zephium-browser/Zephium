@@ -4,10 +4,9 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use super::layer::{HIGH, WIDE};
-use super::near::SAID;
+use super::section::{GAP, LEAST};
 use super::*;
-use crate::model::Origin;
+use crate::model::{Bounds, Origin};
 
 pub(in crate::shell) struct Made {
     /// The page as it is shown, and the file it is.
@@ -211,6 +210,36 @@ impl Shell {
         .detach();
     }
 
+    /// It was moved, or made larger or smaller. That alone is no place
+    /// somebody chose: it still stands in its row, and that makes room.
+    pub(in crate::shell) fn session_moved(
+        &mut self,
+        card: CardId,
+        was: Rect,
+        at: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(known) = self.run_cards().get(&card) else {
+            return;
+        };
+        let bounds = Bounds::from_rect(at);
+        if was.origin == at.origin && self.put_by_hand(known).is_none() {
+            self.grow_card(card, bounds, window, cx);
+            return;
+        }
+        let mut moves = vec![(card, bounds)];
+        // The page at its side came along.
+        let work = self.session_layer.read(cx).work(card);
+        let page = work.filter(|w| w.beside).and_then(|w| w.page);
+        if let Some(page) = page.and_then(|p| self.card(p)) {
+            let by = Point::new(at.end().x - was.end().x, at.origin.y - was.origin.y);
+            let to = page.bounds.rect().translated(by);
+            moves.push((page.id, Bounds::from_rect(to)));
+        }
+        self.enqueue(crate::model::Ask::Place(moves));
+    }
+
     fn place_made(&mut self, card: CardId, page: CardId, cx: &mut Context<Self>) -> bool {
         let at = self.session_layer.read(cx).bounds(card);
         let (Some(_), Some(_)) = (at, self.card(page)) else {
@@ -230,25 +259,26 @@ impl Shell {
         true
     }
 
-    /// Whether its page lies where what it did would stand, and what leads to it.
+    /// Whether its page lies right beside it, or on a part of it, and what
+    /// leads to it.
     pub(in crate::shell) fn tell_beside(&mut self, cx: &mut Context<Self>) {
         let layer = self.session_layer.read(cx);
-        let beside: Vec<(CardId, bool)> = layer
+        let beside: Vec<_> = layer
             .works
             .iter()
             .filter_map(|w| {
-                let at = layer.origin(w.card)?;
-                let room = Rect::new(at.x + SAID, at.y, WIDE - SAID, HIGH);
-                let page = w.page.and_then(|p| self.card(p));
-                let by_hand = |c: &crate::model::Card| self.put_by_hand(c).is_some();
-                let near = |c: &crate::model::Card| c.bounds.rect().overlaps(room);
-                let there = w.visitor || page.is_some_and(|c| !by_hand(c) || near(c));
-                (there != w.beside).then_some((w.card, there))
+                let at = layer.whole_room(w.card)?;
+                let page = w.page.and_then(|p| self.card(p)).map(|c| c.bounds.rect());
+                let near = Rect::new(at.end().x, at.origin.y, GAP * 2., at.size.y);
+                let over = page.filter(|p| p.overlaps(at) && p.origin.x > at.origin.x);
+                let narrow = over.map(|p| (p.origin.x - GAP - at.origin.x).max(LEAST.0));
+                let there = narrow.is_some() || page.is_some_and(|p| p.overlaps(near));
+                ((there, narrow) != (w.beside, w.narrow)).then_some((w.card, there, narrow))
             })
             .collect();
         self.session_layer.update(cx, |l, cx| {
-            for (card, there) in beside {
-                l.change(card, |w| w.beside = there, cx);
+            for (card, there, narrow) in beside {
+                l.change(card, |w| (w.beside, w.narrow) = (there, narrow), cx);
             }
             l.tell_ends(cx);
         });

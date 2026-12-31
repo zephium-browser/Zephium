@@ -4,23 +4,27 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::Context;
+use gpui::{Context, Window};
 use zephium_canvas::model::rows::{Stood, APART};
 use zephium_canvas::model::{Camera, Id, Point, Rect};
-use zephium_ui::tokens::{motion, space};
+use zephium_core::product as p;
+use zephium_ui::tokens::space;
 
 use super::rest::Asked;
+use super::work::At;
 use super::{camera, canvas_id, Place, Shell};
-use crate::model::{self as m, WorkspaceId};
+use crate::model::{self as m, CardKind, ResourceId, WorkspaceId};
 
 /// Whoever is back sooner finds the view just as it was.
 const MOMENT: Duration = Duration::from_secs(30 * 60);
-/// A row is not shown smaller to have more of it: its pages are still known
-/// at a glance, and the words over them are read.
-const LEAST: f32 = 0.3;
-/// Where not all of it has room, this is how small it is at the most: one can
-/// go on in it at once.
-const ENOUGH: f32 = 0.46;
+/// What stands here is read bit by bit. The view follows it until nothing has
+/// come for so long.
+const COMES: Duration = Duration::from_secs(4);
+/// Nothing is shown smaller to have more of it: its pages are live, and what
+/// a search found and a note says is read.
+const LEAST: f32 = 0.7;
+/// So much smaller it may be for the rows beside it to be seen whole too.
+const WITH: f32 = 0.85;
 /// So much of the ones over and under it is seen.
 const PIECE: f32 = 56.;
 
@@ -32,6 +36,8 @@ pub(super) struct Coming {
     stays: Option<Stays>,
     /// The view was chosen for what they come back to.
     pub chosen: bool,
+    /// Whoever waits for them here, whose question is to be seen.
+    leads: Option<Leads>,
 }
 
 /// The view stays at one thing, whatever comes to stand around it.
@@ -42,16 +48,29 @@ struct Stays {
     view: Camera,
 }
 
+#[derive(Clone, Copy)]
+struct Leads {
+    run: ResourceId,
+    /// Its question was there, and the view went to it.
+    seen: bool,
+}
+
 impl Coming {
+    /// Whether the view goes to this one's question from here.
+    pub fn leads_to(&self, run: ResourceId) -> bool {
+        self.leads.is_some_and(|leads| leads.run == run)
+    }
+
     /// Something else is to be looked at.
     pub fn let_go(&mut self) {
-        (self.stays, self.chosen) = (None, false);
+        (self.stays, self.leads, self.chosen) = (None, None, false);
     }
 
     /// The whole canvas moved under the view.
     pub fn go_along(&mut self, by: Point) {
         if let Some(stays) = &mut self.stays {
-            stays.view.pan(by);
+            // To pan is to pull the canvas the other way.
+            stays.view.pan(by.scaled(-1.));
         }
     }
 }
@@ -83,7 +102,12 @@ impl Shell {
             self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
         let day = self.day_view().filter(|_| self.cards().is_empty());
         let at = is_kept.then(|| self.thing_seen(kept)).flatten();
-        let at = at.or_else(|| self.worked_last());
+        // What waits for them comes before what they did last.
+        let leads = self.asking_here().first().copied().filter(|_| !covered);
+        self.coming.leads = leads.map(|run| Leads { run, seen: false });
+        let at = at.filter(|_| leads.is_none());
+        let at = at.or_else(|| self.stands_for(leads?, cx));
+        let at = at.or_else(|| self.worked_last(cx));
         let view = at.and_then(|id| self.view_at(id));
         let to = match is_back || covered && is_kept {
             true => kept,
@@ -103,25 +127,29 @@ impl Shell {
     /// While nobody has moved the view, it stays right for what comes to
     /// stand here a moment later.
     pub(super) fn follow_coming(&mut self, cx: &mut Context<Self>) {
+        self.follow_asking(cx);
         let Some(stays) = &self.coming.stays else {
             return;
         };
         let canvas = self.canvas.read(cx);
-        let is_over =
-            stays.since.elapsed() > motion::fresh() || canvas.touched() || canvas.manipulating();
+        let is_over = stays.since.elapsed() > COMES || canvas.touched() || canvas.manipulating();
         let is_elsewhere = !is_same(canvas.heading(), stays.view);
         if is_over || is_elsewhere || self.place != Place::Canvas {
             self.coming.stays = None;
             return;
         }
-        let Some(to) = self.view_at(stays.at) else {
+        // It may have gone into something else, as a page into an answer.
+        let there = self.rows.laid.things.contains_key(&stays.at);
+        let at = there.then_some(stays.at);
+        let Some(at) = at.or_else(|| self.worked_last(cx)) else {
             return;
         };
+        let Some(to) = self.view_at(at) else { return };
         if is_same(to, stays.view) {
             return;
         }
         if let Some(stays) = &mut self.coming.stays {
-            stays.view = to;
+            (stays.at, stays.view, stays.since) = (at, to, Instant::now());
         }
         self.canvas.update(cx, |c, cx| match c.travelling() {
             true => c.glide(to, cx),
@@ -129,10 +157,121 @@ impl Shell {
         });
     }
 
-    /// What lies nearest the middle of this view, where it shows any.
+    /// Who waits for an answer in this workspace, the one that began first
+    /// before the others.
+    pub(super) fn asking_here(&self) -> Vec<ResourceId> {
+        let Some(here) = self.workspace() else {
+            return vec![];
+        };
+        let tasks = self.store.state.attention.tasks.iter();
+        let asks = |t: &p::Task| t.state == p::TaskState::NeedsYou;
+        let tasks = tasks
+            .filter(|(_, (t, at))| asks(t) && at.as_ref().is_some_and(|(at, _)| *at == here))
+            .map(|(id, _)| *id);
+        let jobs = self.jobs().into_iter();
+        let jobs = jobs
+            .filter(|job| job.at == At::Asks && job.place.as_ref().is_some_and(|p| p.0 == here))
+            .map(|job| job.id);
+        let mut all: Vec<_> = tasks.chain(jobs).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What this run shows on the canvas.
+    fn stands_for(&self, run: ResourceId, cx: &gpui::App) -> Option<Id> {
+        let agent = &self.connected.agent;
+        let own = || {
+            let is_own = agent.key.is_some_and(|key| key.run == run) && !agent.aside;
+            self.answer_stands(cx).filter(|_| is_own).map(|at| at.0)
+        };
+        let card = self.working.card_of(run).map(canvas_id);
+        let id = card.or_else(own)?;
+        self.rows.laid.things.contains_key(&id).then_some(id)
+    }
+
+    /// The view goes to a question once it stands there.
+    fn follow_asking(&mut self, cx: &mut Context<Self>) {
+        let Some(Leads { run, seen: false }) = self.coming.leads else {
+            return;
+        };
+        let canvas = self.canvas.read(cx);
+        if canvas.touched() || self.place != Place::Canvas {
+            self.coming.leads = None;
+            return;
+        }
+        let Some(at) = self.stands_for(run, cx) else {
+            return;
+        };
+        self.coming.leads = Some(Leads { run, seen: true });
+        let heading = self.canvas.read(cx).heading();
+        let rect = self.rows.laid.things[&at];
+        let near = heading.zoom() >= LEAST && camera::shows(heading, rect, self.area());
+        let view = match near {
+            true => heading,
+            false => self.view_at(at).unwrap_or(heading),
+        };
+        self.coming.stays = (!near).then(|| Stays {
+            since: Instant::now(),
+            at,
+            view: heading,
+        });
+        if !near {
+            self.go_or_be(view, cx);
+        }
+    }
+
+    fn go_or_be(&mut self, to: Camera, cx: &mut Context<Self>) {
+        if let Some(stays) = &mut self.coming.stays {
+            stays.view = to;
+        }
+        self.followed = None;
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
+    /// Goes to the question that waits here, from wherever one is, and from
+    /// there on to the next. Whether there was another to go to.
+    pub(super) fn go_to_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let all = self.asking_here();
+        let is_there = |run: ResourceId| {
+            let at = self.stands_for(run, cx)?;
+            let (rect, area) = (self.rows.laid.things[&at], self.area());
+            let sees = camera::shows(self.canvas.read(cx).heading(), rect, area);
+            (sees && self.place == Place::Canvas && !self.whole.read(cx).is_open()).then_some(())
+        };
+        let here = all.iter().position(|run| is_there(*run).is_some());
+        let next = here.map_or(0, |n| (n + 1) % all.len());
+        let Some(run) = all.get(next).copied().filter(|_| here != Some(next)) else {
+            return false;
+        };
+        self.lead_to(run, window, cx);
+        true
+    }
+
+    /// Shows what this one asks, on the canvas.
+    pub(super) fn lead_to(&mut self, run: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_covers(false, cx);
+        if self.place != Place::Canvas {
+            self.go_back(window, cx);
+        }
+        let agent = &self.connected.agent;
+        if agent.key.is_none_or(|key| key.run != run) || agent.aside {
+            self.open_task(run, window, cx);
+        }
+        self.coming.let_go();
+        self.canvas.update(cx, |canvas, _| canvas.untouch());
+        self.coming.leads = Some(Leads { run, seen: false });
+        self.follow_asking(cx);
+    }
+
+    /// What lies nearest to where one reads in this view, where it shows any:
+    /// a third of the way down, for a subject is read from its first line.
     pub(super) fn thing_seen(&self, last: Camera) -> Option<Id> {
         let area = self.area();
-        let middle = last.visible(area.view).center();
+        let (free, view) = (area.free, area.view.center());
+        let at = Point::new(free.center().x, free.origin.y + free.size.y / 3.);
+        let middle = last.center + (at - view).scaled(1. / last.zoom());
         let off = |r: &Rect| {
             let near = middle - r.center();
             let past = |by: f32, whole: f32| (by.abs() - whole / 2.).max(0.);
@@ -144,20 +283,22 @@ impl Shell {
         near.map(|(id, _)| *id)
     }
 
-    fn worked_last(&self) -> Option<Id> {
+    fn worked_last(&self, cx: &gpui::App) -> Option<Id> {
         let laid = &self.rows.laid.things;
-        let there = |id: &m::CardId| laid.contains_key(&canvas_id(*id));
-        let recent = self.recent.iter().copied().find(there);
-        let last = recent.or_else(|| {
-            let runs = self
-                .run_cards()
-                .values()
-                .map(|card| (card.changed, card.id));
-            let cards = self.cards().iter().map(|card| (card.changed, card.id));
-            let all = cards.chain(runs).filter(|(_, id)| there(id));
-            Some(all.max()?.1)
-        });
-        last.map(canvas_id)
+        let there = |id: Id| laid.contains_key(&id).then_some(id);
+        // What a run brought stands there as one.
+        let run = |card: &m::Card| match card.kind {
+            CardKind::AgentSession(run) | CardKind::Answer(run) => self.stands_for(run, cx),
+            _ => there(canvas_id(card.id)),
+        };
+        let mut recent = self.recent.iter();
+        recent.find_map(|id| there(canvas_id(*id))).or_else(|| {
+            let runs = self.run_cards().values();
+            let runs = runs.filter_map(|card| Some((card.changed, run(card)?)));
+            let cards = self.cards().iter();
+            let cards = cards.filter_map(|card| Some((card.changed, there(canvas_id(card.id))?)));
+            Some(cards.chain(runs).max()?.1)
+        })
     }
 
     pub(super) fn row_with(&self, id: Id) -> Option<Id> {
@@ -174,7 +315,7 @@ impl Shell {
         self.view_of(row, last.copied().unwrap_or(row.rect))
     }
 
-    fn view_at(&self, id: Id) -> Option<Camera> {
+    pub(super) fn view_at(&self, id: Id) -> Option<Camera> {
         let laid = &self.rows.laid;
         let thing = *laid.things.get(&id)?;
         let row = laid.rows.iter().find(|row| row.rect.overlaps(thing))?;
@@ -182,48 +323,66 @@ impl Shell {
     }
 
     /// A row from close by: this thing of it and as much of what stands beside
-    /// it as can still be read, and a piece of the rows over and under it.
+    /// it as can be read. Rows over and under it are seen whole where there is
+    /// room for them, and the next ones as a piece.
     pub(super) fn view_of(&self, row: &Stood, thing: Rect) -> Camera {
         let area = self.area();
         let air = f32::from(space::s8());
         let (wide, high) = (area.free.size.x - 2. * air, area.free.size.y);
-        let least = match row.rect.size.x * LEAST <= wide {
-            true => LEAST,
-            false => ENOUGH,
-        };
-        let shown = self.beside_in(row, thing, wide / least);
+        let shown = self.beside_in(row, thing, wide / LEAST);
         // Only what stands over or under this part of it is seen with it.
-        let has = |over: bool| {
+        let near = |at: Rect, over: bool| {
             let rows = self.rows.laid.rows.iter().map(|r| r.rect);
-            let near = match over {
+            let next = match over {
                 true => rows
-                    .filter(|r| r.end().y <= row.rect.origin.y)
+                    .filter(|r| r.end().y <= at.origin.y)
                     .max_by(|a, b| a.end().y.total_cmp(&b.end().y)),
                 false => rows
-                    .filter(|r| r.origin.y >= row.rect.end().y)
+                    .filter(|r| r.origin.y >= at.end().y)
                     .min_by(|a, b| a.origin.y.total_cmp(&b.origin.y)),
             };
-            near.is_some_and(|r| r.origin.x < shown.end().x && r.end().x > shown.origin.x)
+            next.filter(|r| r.origin.x < shown.end().x && r.end().x > shown.origin.x)
         };
-        // The gap is seen at the size of the view, and then the piece.
-        let piece = |has: bool| if has { PIECE } else { 0. };
-        let (over, under) = (piece(has(true)), piece(has(false)));
-        let gaps = [over, under].iter().filter(|piece| **piece > 0.).count() as f32;
+        // How large it all is seen, with pieces of what comes next. The gap to
+        // a piece is as large as the view makes it.
+        let zoom = |whole: Rect| {
+            let next = [near(whole, true), near(whole, false)];
+            let pieces = next.iter().flatten().count() as f32;
+            (high - pieces * PIECE) / (whole.size.y + pieces * APART)
+        };
         let across = wide / shown.size.x;
-        let down = (high - over - under) / (row.rect.size.y + gaps * APART);
-        let zoom = across.min(down).clamp(least.min(across), 1.);
+        let row_rect = row.rect;
+        let own = across.min(zoom(row_rect)).clamp(LEAST.min(across), 1.);
+        let least = (own * WITH).max(LEAST).min(own);
+        let mut whole = row_rect;
+        for over in [true, false, true, false, true] {
+            if let Some(next) = near(whole, over) {
+                let both = whole.union(next);
+                if zoom(both) >= least {
+                    whole = both;
+                }
+            }
+        }
+        let zoom = own.min(zoom(whole)).max(least);
+        let piece = |over| near(whole, over).map_or(0., |_| PIECE + APART * zoom);
+        let (over, under) = (piece(true), piece(false));
         // What is left over is shared by both.
-        let taken = (row.rect.size.y + gaps * APART) * zoom + over + under;
-        let left = (high - taken).max(0.);
+        let left = (high - whole.size.y * zoom - over - under).max(0.);
         let top = match (over > 0., under > 0.) {
-            (true, true) => over + APART * zoom + left / 2.,
-            (true, false) => over + APART * zoom + left,
+            (true, true) | (false, false) => over + left / 2.,
+            (true, false) => over + left,
             (false, true) => 0.,
-            (false, false) => left / 2.,
         };
+        // The rows begin at one line, so a longer one goes on to the right.
+        let from = shown.origin.x;
+        let (high_over, high) = (over / zoom, (over + under) / zoom + whole.size.y);
+        let seen = Rect::new(from, whole.origin.y - high_over, wide / zoom, high);
+        let rows = self.rows.laid.rows.iter().map(|r| r.rect);
+        let ends = rows.filter(|r| r.overlaps(seen)).map(|r| r.end().x);
+        let end = ends.fold(shown.end().x, f32::max).min(seen.end().x);
         let middle = area.view.center();
         let at = Point::new(area.free.center().x, area.free.origin.y + top);
-        let to = Point::new(shown.center().x, row.rect.origin.y);
+        let to = Point::new((from + end) / 2., whole.origin.y);
         Camera::new(to - (at - middle).scaled(1. / zoom), zoom)
     }
 
@@ -318,6 +477,37 @@ mod tests {
                 assert!(camera::sees(camera, rows[0], area));
                 assert!(camera::sees(camera, rows[2], area));
             })
+        })
+    }
+
+    #[test]
+    fn whoever_leaves_a_page_is_back_at_that_page() -> anyhow::Result<()> {
+        run(|b| {
+            for url in [
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/",
+            ] {
+                let before = b.read(|s| s.cards().len());
+                b.update(|s, _, _| s.open_page(url.into(), crate::model::Origin::Field))?;
+                b.settle(
+                    |_| true,
+                    |s| s.open_page_id().is_some() && s.cards().len() > before,
+                )?;
+                draw(b)?;
+                let page = b.read(Shell::open_page_id);
+                b.update(|s, w, cx| s.go_back(w, cx))?;
+                b.settle(|_| true, |s| s.place == Place::Canvas)?;
+                draw(b)?;
+                b.update(|s, _, cx| {
+                    let at = s.rows.laid.things[&canvas_id(page.unwrap())];
+                    let seen = s.canvas.read(cx).heading();
+                    assert!(camera::shows(seen, at, s.area()), "{url}: {at:?} {seen:?}");
+                    // All of it in one go is one row.
+                    assert_eq!(s.rows.laid.rows.len(), 1);
+                })?;
+            }
+            Ok(())
         })
     }
 }

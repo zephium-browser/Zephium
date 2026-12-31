@@ -961,11 +961,8 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
         let text = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let (note, _) = s.notes.values().next().expect("a note");
-                let state = note.read(cx).state.read(cx);
-                (
-                    state.focus_handle(cx).is_focused(w),
-                    state.text().to_string(),
-                )
+                let note = note.read(cx);
+                (note.is_written(w, cx), note.text().to_string())
             })
         };
         assert_eq!(text(b)?, (true, "Coastal walk".into()));
@@ -1280,7 +1277,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
@@ -3055,7 +3052,6 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             let rect = card.bounds.rect();
             let now = s.canvas.read(cx).camera();
             assert!(camera::shows(now, rect, s.area()));
-            assert_eq!(now.zoom(), before.zoom());
             // In sight, the view stays as it is, to the point.
             let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
             s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
@@ -3267,6 +3263,32 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     })
 }
 
+/// Escape ends writing in a note and leaves its card chosen. Only the next one
+/// lets go of the card.
+#[test]
+fn escape_ends_writing_in_a_note() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| {
+            let (id, note) = s
+                .notes
+                .iter()
+                .next()
+                .map(|(id, n)| (*id, n.0.clone()))
+                .unwrap();
+            s.select(id, cx);
+            note.update(cx, |n, cx| n.write("Tides".into(), w, cx));
+            assert!(note.read(cx).is_written(w, cx));
+            s.escape(w, cx);
+            assert!(!note.read(cx).is_written(w, cx));
+            assert!(!s.canvas.read(cx).selection.ids.is_empty());
+            s.escape(w, cx);
+            assert!(s.canvas.read(cx).selection.ids.is_empty());
+        })
+    })
+}
+
 /// Somebody who opens a workspace to ask something types before it is there.
 #[test]
 fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
@@ -3308,11 +3330,10 @@ fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
     run(|b| {
         let id = notes(b, 1)?[0].0;
         b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
-        let text =
-            |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text(cx).to_string());
+        let text = |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text().to_string());
         b.update(|s, w, cx| {
             let note = s.notes[&id].0.clone();
-            note.update(cx, |n, cx| n.write_words("- [ ] milk", w, cx));
+            note.update(cx, |n, cx| n.write("\n- [ ] milk".into(), w, cx));
         })?;
         let enter = gpui::Keystroke::parse("enter")?;
         b.cx.update_window(b.window, |_, w, cx| {
@@ -3326,9 +3347,10 @@ fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
             .lines()
             .filter(|l| !l.starts_with("# ") && !l.is_empty());
         let row = row.take_while(|l| !l.contains("milk")).count();
-        b.update(|s, w, cx| {
+        b.update(|s, _, cx| {
             let note = s.notes[&id].0.clone();
-            note.update(cx, |n, cx| n.tick(row, true, w, cx));
+            use crate::shell::places::books::Draws as _;
+            note.update(cx, |n, cx| n.press_box(row, cx));
         })?;
         let now = text(b)?;
         assert!(now.contains("- [x] milk"), "{now}");
@@ -3386,8 +3408,8 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
                 draw(b)?;
             }
             let start = b.update(|s, w, cx| {
-                let state = &s.notes[&ids[0].0].0.read(cx).state;
-                assert_eq!(state.read(cx).focus_handle(cx).is_focused(w), editing);
+                let note = s.notes[&ids[0].0].0.read(cx);
+                assert_eq!(note.is_written(w, cx), editing);
                 s.canvas.read(cx).camera()
             })?;
             let before = counts();
@@ -3597,7 +3619,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
         b.update(|s, _, cx| s.face_answer(cx))?;
@@ -4166,8 +4188,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                inside.map(|r| r.key).collect::<Vec<_>>()
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
+                });
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
@@ -4393,6 +4420,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {

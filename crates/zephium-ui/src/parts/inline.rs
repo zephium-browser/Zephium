@@ -1,4 +1,5 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
+use super::Typed as _;
 use gpui::{
     div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
 };
@@ -29,6 +30,7 @@ pub fn line(
         .py_0()
         .h(text::reading().line)
         .text_size(text::reading().size)
+        .line_height(text::reading().line)
         .font_weight(weight)
         .aria_label(name)
 }
@@ -45,6 +47,7 @@ pub fn words(
         .py_0()
         .h(step.line)
         .text_size(step.size)
+        .line_height(step.line)
         .font_weight(FontWeight(step.weight))
         .aria_label(name)
 }
@@ -69,6 +72,7 @@ pub fn note(
             .bordered(false)
             .px_0()
             .text_size(text::body().size)
+            .line_height(text::body().line)
             .py_0()
             .aria_label(name),
     )
@@ -146,7 +150,41 @@ pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> im
         // The field it lies in keeps the room around it.
         .with_size(gpui_component::Size::XSmall)
         .text_size(text::body().size)
+        .line_height(text::body().line)
         .aria_label(name)
+}
+
+/// The same with no air of its own: its first letter stands where any other
+/// text would, and it is as high as its lines.
+pub fn lines(
+    state: &Entity<TextareaState>,
+    name: impl Into<SharedString>,
+    step: crate::tokens::Step,
+) -> impl IntoElement {
+    let size = gpui_component::Size::XSmall;
+    let aside = size.input_px();
+    div().mx(-aside).child(
+        Textarea::new(state)
+            .appearance(false)
+            .bordered(false)
+            .px_0()
+            .py_0()
+            .with_size(size)
+            .text_size(step.size)
+            .line_height(step.line)
+            .aria_label(name),
+    )
+}
+
+/// Words that stand where a composer writes, while there is none.
+pub fn rests(words: SharedString, ink: gpui::Hsla) -> impl IntoElement {
+    let size = gpui_component::Size::Medium;
+    div()
+        .px(size.input_px())
+        .one_line()
+        .step(text::reading())
+        .text_color(ink)
+        .child(words)
 }
 
 /// A single line until the text wraps. The state owns the row limits.
@@ -157,6 +195,7 @@ pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) ->
         .px_0()
         .py_0()
         .text_size(text::reading().size)
+        .line_height(text::reading().line)
         .aria_label(name)
 }
 

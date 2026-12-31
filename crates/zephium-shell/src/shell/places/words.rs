@@ -686,7 +686,7 @@ pub(super) fn weekday_letter(day: u8) -> String {
 }
 
 /// "December 2026".
-pub(super) fn say_month(date: Date) -> String {
+pub(in crate::shell) fn say_month(date: Date) -> String {
     let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));
     format!("{month} {}", date.year())
 }

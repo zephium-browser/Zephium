@@ -278,6 +278,7 @@ fn read(
             Query::ClosedPages => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|window::closed(db,w)).map(View::ClosedPages),
             Query::Outline => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::outline(db,w)).map(View::Outline),
             Query::Talks => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::talks(db,w)).map(View::Talks),
+            Query::Days => home::days(db, scope.space, today).map(View::Days),
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),
             Query::Card(id)=>scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|canvas::card(db,w,id)).map(View::Card),
