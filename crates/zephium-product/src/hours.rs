@@ -108,7 +108,7 @@ impl ProductService {
         })))
     }
     /// Time as it was spent, for a made-up life.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "life-check"))]
     pub async fn lived(&self, workspace: WorkspaceId, hours: Vec<HourTally>) -> Result<(), Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Job(Box::new(move |s| {
