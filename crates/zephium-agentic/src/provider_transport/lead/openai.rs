@@ -154,6 +154,18 @@ pub(super) struct Decoder {
     usage: WorkModelUsage,
     stop: Option<WorkModelStop>,
     text_bytes: usize,
+    /// Calls that are still being written, by where they stand in the reply.
+    open: std::collections::BTreeMap<u64, Open>,
+}
+
+/// A call whose words are coming in. Several are written one after the other
+/// but all of them end together, so one that is whole begins at once.
+#[derive(Default)]
+struct Open {
+    call: String,
+    name: String,
+    arguments: String,
+    told: bool,
 }
 
 impl Decoder {
@@ -179,6 +191,49 @@ impl Decoder {
                     }
                     if !delta.is_empty() {
                         out.push(WorkModelEvent::Text(delta.to_owned()));
+                    }
+                }
+            }
+            "response.output_item.added" => {
+                let said = |name: &str| {
+                    let said = data.pointer(&format!("/item/{name}"));
+                    said.and_then(Value::as_str).map(str::to_owned)
+                };
+                if said("type").as_deref() == Some("function_call")
+                    && self.open.len() < MAX_TOOL_CALLS
+                    && let (Some(at), Some(call), Some(name)) = (
+                        data.get("output_index").and_then(Value::as_u64),
+                        said("call_id"),
+                        said("name"),
+                    )
+                {
+                    let open = Open {
+                        call,
+                        name,
+                        ..Open::default()
+                    };
+                    self.open.insert(at, open);
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let at = data.get("output_index").and_then(Value::as_u64);
+                if let Some(open) = at.and_then(|at| self.open.get_mut(&at))
+                    && let Some(piece) = data.get("delta").and_then(Value::as_str)
+                    && !open.told
+                {
+                    open.arguments.push_str(piece);
+                    if open.arguments.len() > MAX_TOOL_ARGUMENT_BYTES {
+                        return Err(WorkModelError::Protocol);
+                    }
+                    if piece.trim_end().ends_with('}')
+                        && let is @ Value::Object(_) = arguments(&open.arguments)
+                    {
+                        open.told = true;
+                        out.push(WorkModelEvent::ToolCall(WorkModelToolCall {
+                            id: open.call.clone(),
+                            name: open.name.clone(),
+                            arguments: is,
+                        }));
                     }
                 }
             }
@@ -291,7 +346,9 @@ impl Decoder {
                     arguments: arguments(raw),
                 };
                 self.tool_calls += 1;
-                out.push(WorkModelEvent::ToolCall(call.clone()));
+                if !self.open.values().any(|o| o.told && o.call == call.id) {
+                    out.push(WorkModelEvent::ToolCall(call.clone()));
+                }
                 self.assistant.push(WorkModelPart::ToolCall(call));
             }
             "web_search_call" => {
