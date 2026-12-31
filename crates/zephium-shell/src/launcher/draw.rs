@@ -336,7 +336,7 @@ impl Launcher {
     /// The key for a row, while the one that means a number is held.
     pub(super) fn nth(&self, n: usize) -> Option<SharedString> {
         // Before anything is typed the numbers are those of the places.
-        (self.held && self.numbered(1).is_none() && (1..=9).contains(&n))
+        (self.held && self.numbered(1).is_none() && self.is_ours(n))
             .then(|| format!("{}{n}", super::draw::keys("⌘", "Ctrl ")).into())
     }
 
@@ -546,6 +546,7 @@ impl Launcher {
             self.holds = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HELD).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.ask_numbers();
                     this.held = true;
                     cx.notify();
                 });

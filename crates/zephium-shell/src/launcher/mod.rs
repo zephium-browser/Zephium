@@ -157,6 +157,10 @@ pub trait Around {
     fn left(&self);
     /// What is on one of the shelves for these words, the last first.
     fn shelf(&self, kind: Shelf, words: &str, cx: &App) -> Vec<Found>;
+    /// Where files are saved that come down.
+    fn downloads_folder(&self) -> String {
+        own_downloads()
+    }
     /// Opens something that came down, or shows where it lies.
     fn open_download(&self, id: &str, show: bool, cx: &mut App) -> Task<bool>;
     /// Where the person was in Zephium, the last place first.
@@ -181,6 +185,15 @@ pub trait Around {
     fn give(&self, word: String, key: String, name: String);
     /// What leaves the person where they are answers whether it was done.
     fn act(&self, deed: Deed, cx: &mut App) -> Option<Task<bool>>;
+}
+
+/// The system's own folder for them, wherever it was moved.
+pub fn own_downloads() -> String {
+    if cfg!(windows) {
+        return "shell:Downloads".to_owned();
+    }
+    let home = std::env::home_dir().unwrap_or_default();
+    home.join("Downloads").display().to_string()
 }
 
 /// Something that waits for the person, with its answers.
@@ -444,6 +457,10 @@ pub struct Launcher {
     by_keys: bool,
     scroll: ScrollHandle,
     likely: Vec<Found>,
+    /// Which numbers the system leaves for the key that is held.
+    numbers: [bool; 9],
+    /// A window of Zephium is what it was called over.
+    over_own: bool,
     places: Vec<Found>,
     waits: Vec<Question>,
     /// The one of them that is asked first.
@@ -567,6 +584,8 @@ impl Launcher {
             by_keys: true,
             scroll: ScrollHandle::new(),
             likely: Vec::new(),
+            numbers: [true; 9],
+            over_own: false,
             places: Vec::new(),
             waits: Vec::new(),
             wait: 0,
@@ -783,6 +802,13 @@ impl Launcher {
         self.asked = cx.background_executor().now();
         self.due = self.around.due(cx);
         self.places = self.around.places(cx);
+        if self.over_own {
+            // Nobody wants to go where they are.
+            let here = self.around.here(cx).page;
+            let here = here.and_then(|url| What::Page(url).key());
+            let is = |place: &Found| here.is_some() && place.key == here;
+            self.places.retain(|place| !is(place));
+        }
         self.seen = beside::Seen::default();
         self.likely = self.likely_apps();
         self.knew = !self.likely.is_empty();

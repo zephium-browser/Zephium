@@ -161,6 +161,9 @@ impl Launcher {
             "t" if keys.secondary(cx) && free => self.keep_task(&words, window, cx),
             "t" if keys.secondary(cx) && self.with.is_none() => self.open_tasks(window, cx),
             "o" if keys.secondary(cx) && self.with.is_none() => self.open_there(window, cx),
+            // Without words Tab is the way through the places, whatever keys
+            // the system has for itself.
+            "tab" if self.turns() => self.turn_on(!keys.shift, window, cx),
             "tab" if keys.shift => self.go_back(window, cx),
             "tab" => self.more(window, cx),
             "v" if keys.secondary(cx) && keys.shift => {

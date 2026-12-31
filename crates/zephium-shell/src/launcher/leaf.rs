@@ -26,7 +26,7 @@ impl Launcher {
             return self.leaf(cx);
         }
         if self.rows.is_empty() {
-            return self.nothing(self.none_fits(cx).unwrap_or_default(), cx);
+            return self.empty_page(cx);
         }
         let chosen = self.chosen().cloned();
         let beside = self.beside(chosen, cx);

@@ -83,8 +83,7 @@ impl Launcher {
 
     pub(super) fn shelf_page(&mut self, cx: &mut Context<Self>) -> Page {
         if self.rows.is_empty() {
-            self.beside(None, cx);
-            return self.nothing(self.none_fits(cx).unwrap_or_default(), cx);
+            return self.empty_page(cx);
         }
         let looks = self.chosen().cloned();
         let beside = self.beside(looks, cx);
@@ -100,15 +99,6 @@ impl Launcher {
 pub fn run(work: &Work) -> Found {
     let thing = Thing::new(What::Run(work.run), work.title.to_string(), 0.);
     Found::from(&thing.detail(work.line.to_string()))
-}
-
-/// Why it is empty.
-pub(super) fn none(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Downloads => "Nothing came down yet.",
-        Kind::History => "No page was opened yet.",
-        Kind::Agents => "No agent does anything now. Type what one should do, and press Ask.",
-    }
 }
 
 pub(super) fn hint(kind: Kind) -> &'static str {

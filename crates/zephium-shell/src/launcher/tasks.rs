@@ -542,9 +542,7 @@ impl Launcher {
     /// All of them, or why there is none.
     pub(super) fn tasks_page(&mut self, cx: &mut Context<Self>) -> Page {
         if self.rows.is_empty() {
-            self.beside(None, cx);
-            let none = self.none_fits(cx).unwrap_or_default();
-            return self.nothing(none, cx);
+            return self.empty_page(cx);
         }
         let fresh = self.tasks.fresh.map(What::Task);
         let fresh = || {

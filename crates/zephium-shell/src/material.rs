@@ -103,7 +103,11 @@ unsafe fn only_blur(layer: &objc2::runtime::AnyObject) {
         }
         let filters: Option<Retained<NSArray<AnyObject>>> = msg_send![layer, filters];
         if let Some(filters) = filters {
-            let colours = |filter: &Retained<AnyObject>| format!("{filter:?}").contains("Saturat");
+            let colours = |filter: &Retained<AnyObject>| {
+                let name: Option<Retained<objc2_foundation::NSString>> =
+                    msg_send![&**filter, valueForKey: objc2_foundation::ns_string!("name")];
+                name.is_some_and(|name| name.to_string().contains("Saturat"))
+            };
             let all = filters.to_vec();
             let stay: Vec<_> = all.iter().filter(|it| !colours(it)).cloned().collect();
             if stay.len() < all.len() {
@@ -254,4 +258,35 @@ impl Material {
             view.setAppearance(look.as_deref());
         }
     }
+}
+
+/// The colours of the desktop come through as they are.
+#[cfg(target_os = "macos")]
+#[test]
+fn nothing_but_the_blur_is_left_of_a_material() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::{ns_string, NSArray, NSString};
+    // SAFETY: layers and filters without a view or a window, made and read as
+    // their classes say.
+    let left = unsafe {
+        let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+        let filter = |name: &NSString| -> Retained<AnyObject> {
+            msg_send![class!(CAFilter), filterWithType: name]
+        };
+        let filters = [
+            filter(ns_string!("gaussianBlur")),
+            filter(ns_string!("colorSaturate")),
+        ];
+        let _: () = msg_send![&layer, setFilters: &*NSArray::from_retained_slice(&filters)];
+        only_blur(&layer);
+        let left: Retained<NSArray<AnyObject>> = msg_send![&layer, filters];
+        let names = left.to_vec().into_iter().map(|filter| {
+            let name: Retained<NSString> = msg_send![&filter, valueForKey: ns_string!("name")];
+            name.to_string()
+        });
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(left, ["gaussianBlur"]);
 }

@@ -255,6 +255,7 @@ impl Panel {
         #[cfg(windows)]
         zephium_ui::theme::set_platform(crate::system::read(), cx);
         self.private_clipboard(true, cx);
+        let over_own = cx.active_window().is_some();
         let front = Front::now();
         let screen = front.screen().map(DisplayId::new);
         let this = self.clone();
@@ -283,6 +284,7 @@ impl Panel {
                 {
                     launcher.backdrop = super::backdrop::Backdrop::new(window, cx);
                 }
+                launcher.over_own = over_own;
                 launcher.come(window, cx);
                 launcher.go_to(&to, window, cx);
                 launcher

@@ -21,7 +21,8 @@ use zephium_ui::{
 
 /// How to write a task, by example: its words, what is understood of them,
 /// and what comes of it.
-const EXAMPLES: [(&str, &str); 3] = [
+/// How a day and a time are written, where nothing was written yet.
+pub(crate) const EXAMPLES: [(&str, &str); 3] = [
     ("Dentist", "Friday at 9:00"),
     ("Water the plants", "every Sunday"),
     ("Paint the hall", "someday"),
