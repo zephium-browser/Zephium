@@ -2,8 +2,8 @@
 //! one beside them, or one note with all the room to write in.
 
 use gpui::{
-    div, uniform_list, Context, InteractiveElement as _, IntoElement, ListState,
-    ParentElement as _, Pixels, Styled as _,
+    div, uniform_list, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _,
 };
 use zephium_find::What;
 use zephium_ui::parts::launcher::{buttons, Do, Row};
@@ -13,24 +13,10 @@ use zephium_ui::tokens::{size, space, text};
 use super::copied::when;
 use super::draw::{keys, Page};
 use super::{At, Launcher};
-use crate::shell::places::books::{note_width, Draws as _};
+use crate::shell::places::books::{note_width, Draws as _, Note};
 
 /// A new note has room for so many lines before it grows.
 const LINES: f32 = 5.;
-
-/// How high the lines are with the room below them, once they were drawn.
-fn tall(list: &ListState) -> Option<Pixels> {
-    let last = list.item_count().checked_sub(1)?;
-    let seen = list.viewport_bounds();
-    if seen.size.height <= Pixels::ZERO {
-        return None;
-    }
-    // One that wasn't measured lies further down than there is room.
-    let Some(last) = list.bounds_for_item(last) else {
-        return Some(size::launcher_piece());
-    };
-    Some(last.bottom() - seen.top() - list.scroll_px_offset_for_scrollbar().y)
-}
 
 impl Launcher {
     /// All of them, one with all the room, or why there is none.
@@ -76,14 +62,14 @@ impl Launcher {
         let look = zephium_ui::parts::launcher::glass(cx);
         let list = self.notes.note.list();
         let last = list.as_ref().map_or(0, |list| list.item_count());
-        let own = list.as_ref().and_then(tall);
+        let own = list.as_ref().and_then(Note::high);
         let (this, measured) = (cx.weak_entity(), list.clone());
         let words = div()
             .flex_1()
             .min_h_0()
             .children(self.note_lines(gpui::px(0.), cx))
             .on_children_prepainted(move |_, _, cx| {
-                let now = measured.as_ref().and_then(tall);
+                let now = measured.as_ref().and_then(Note::high);
                 if now != own {
                     let this = this.clone();
                     cx.defer(move |cx| {

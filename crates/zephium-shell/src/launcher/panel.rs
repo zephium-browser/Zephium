@@ -225,7 +225,8 @@ impl Panel {
     pub fn note(&self, cx: &App) -> Option<String> {
         let shown = self.0.shown.borrow();
         let launcher = shown.as_ref().and_then(|s| s.launcher.upgrade())?;
-        launcher.read(cx).notes.note.body()
+        let note = &launcher.read(cx).notes.note;
+        note.list().map(|_| note.words().to_string())
     }
 
     /// Whether the system has accepted a non-empty ground.

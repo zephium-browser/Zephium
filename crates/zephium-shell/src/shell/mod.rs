@@ -1254,7 +1254,7 @@ impl Shell {
         let note = self.notes.get(&id).map(|n| n.0.read(cx));
         let coming = self.focus_note == Some(id);
         let left = match note {
-            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(cx),
+            Some(note) => (coming || note.is_written(window, cx)) && note.is_empty(),
             None => coming,
         };
         if !left || self.place != Place::Canvas {
