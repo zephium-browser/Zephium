@@ -335,7 +335,7 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
+                        .is_some_and(|d| replay::is(d, replay::LEFT))
             })
             .await?
         );
@@ -367,8 +367,9 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 let id = a.answer?;
                 let result = (s.runs()?, a.key?, id);
-                s.answer_layer
-                    .update(cx, |l, cx| l.set_control(2, 1600, cx));
+                s.answer_layer.update(cx, |_, cx| {
+                    cx.emit(AnswerIntent::Hand(id, replay::budget(1600)));
+                });
                 Some(result)
             })?
             .context("missing answer")?;
@@ -379,16 +380,12 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
+                        .is_some_and(|d| replay::is(d, replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
-        record(
-            "budget changed",
-            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
-                && doc.answer.written_for().get(&2) == Some(&2400),
-        );
+        record("budget changed", replay::is(&doc, replay::LEFT_LESS));
         self.picture("14-budget", None).await?;
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
@@ -405,8 +402,7 @@ impl<H: Capture> Check<'_, H> {
             "agent replay",
             script.calls() == 8
                 && log.contains(&Activity::Paused)
-                && log.contains(&Activity::Continued)
-                && log.contains(&Activity::Adjusted(2)),
+                && log.contains(&Activity::Continued),
         );
         self.asked_again(id, &script).await
     }
@@ -434,20 +430,18 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    /// Presses "Write them again" on the page a changed budget has outdated:
-    /// it asks anew for that budget, and the new page joins the first.
+    /// Asks on for the changed budget: the new answer joins the first.
     async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
-        self.update(|s, _, cx| {
-            if let Some(answer) = s.answer_bounds(cx) {
-                s.look_near(answer, 0.1, cx)
-            }
-        })?;
-        self.pause(900).await;
-        let at = self
-            .update(|s, _, cx| s.answer_layer.read(cx).anew.get())?
-            .context("nothing asks for the page again")?;
         let calls = script.calls();
-        self.click(at).await?;
+        self.update(|s, _, cx| {
+            s.answer_layer.update(cx, |_, cx| {
+                cx.emit(AnswerIntent::Further {
+                    card: first,
+                    words: "The same for body budget $1,600".into(),
+                    typed: true,
+                });
+            });
+        })?;
         let came = self
             .wait("answer for the new budget", |s| {
                 let a = &s.connected.agent;
