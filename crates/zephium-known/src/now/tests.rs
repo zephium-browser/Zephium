@@ -180,6 +180,54 @@ fn an_error_line_leaves_without_what_is_of_this_machine() {
     assert_eq!(words, "TypeError: x is not a function at on token");
 }
 
+#[tokio::test]
+async fn a_word_is_told_by_the_wiktionary_of_the_language_it_was_asked_in() {
+    let known = known(vec![
+        (
+            &["en.wiktionary.org", "/definition/serendipity"],
+            recorded!("word-en.json"),
+        ),
+        (&["pl.wiktionary.org"], recorded!("word-pl.json")),
+        (
+            &["de.wiktionary.org", "titles=feierabend|Feierabend"],
+            recorded!("word-de.json"),
+        ),
+    ]);
+    for (words, language, name, part, first) in [
+        (
+            "what does serendipity mean",
+            "en",
+            "serendipity",
+            "noun",
+            "The phenomenon",
+        ),
+        (
+            "co znaczy dzień",
+            "pl",
+            "dzień",
+            "rzeczownik, rodzaj męskorzeczowy",
+            "okres od świtu",
+        ),
+        (
+            "was bedeutet feierabend",
+            "de",
+            "Feierabend",
+            "Substantiv, m",
+            "Zeitspanne oder",
+        ),
+    ] {
+        let question = about(words, "PL", language).unwrap();
+        let fact = known.fact(&question, language).await.unwrap();
+        assert_eq!(fact.name, name);
+        assert_eq!(fact.also, part);
+        assert!(fact.is.starts_with(first), "{}", fact.is);
+        assert_eq!(fact.from[0].name, "Wiktionary, CC BY-SA 4.0");
+        assert!(fact
+            .url
+            .starts_with(&format!("https://{language}.wiktionary.org/wiki/")));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -212,4 +260,7 @@ const LIVE: &[(&str, &str)] = &[
     ("bank holidays uk 2027", "en"),
     ("ferie zimowe mazowieckie", "pl"),
     ("niedziele handlowe", "pl"),
+    ("what does serendipity mean", "en"),
+    ("co znaczy dzień", "pl"),
+    ("was bedeutet Feierabend", "de"),
 ];

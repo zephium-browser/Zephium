@@ -4,6 +4,7 @@
 mod code;
 mod holidays;
 mod shops;
+mod word;
 
 #[cfg(test)]
 mod tests;
@@ -122,6 +123,7 @@ impl Known {
                 which,
             } => holidays::school(&self.net, country, region, which, tongue, today).await,
             About::Shops { country } => Ok(shops::sundays(country, tongue, today)),
+            About::Word { word, language } => word::meaning(&self.net, word, language).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }

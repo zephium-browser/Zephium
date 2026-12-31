@@ -9,6 +9,7 @@ use crate::words::fold;
 mod code;
 mod days_off;
 mod private;
+mod word;
 
 pub(crate) use private::sendable;
 
@@ -63,8 +64,9 @@ pub enum About {
     },
 }
 
-/// One word of a search, folded.
+/// One word of a search: as written, and folded.
 struct Word {
+    raw: String,
     plain: String,
     used: bool,
 }
@@ -82,6 +84,7 @@ impl Asked {
             .filter_map(|raw| {
                 let raw = raw.trim_matches(|c: char| "?!.,;:\"'()[]{}„”“«»".contains(c));
                 (!raw.is_empty()).then(|| Word {
+                    raw: raw.to_owned(),
                     plain: fold(raw),
                     used: false,
                 })
@@ -143,11 +146,12 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return None;
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 4] = [
+    let rules: [Rule; 5] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
         |words, _, _| code::trouble(words),
+        |words, _, _| word::meaning(words),
     ];
     rules
         .iter()
