@@ -68,6 +68,11 @@ export const compatiblePresets: readonly CompatiblePreset[] = [
     base: "https://api.orcarouter.ai/v1",
     models: ["openai/gpt-5"],
   },
+  {
+    label: "AI API (aiapi.network)",
+    base: "https://api.aiapi.network/v1",
+    models: ["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"],
+  },
 ];
 
 /** The model's name as the trigger shows it: the mark beside it says the family. */
