@@ -185,6 +185,9 @@ pub(super) async fn ask(product: &Product, scope: Scope, question: Question) -> 
         before: vec![],
         after: None,
         aside: false,
+        does: false,
+        picked: None,
+        spoken: false,
     };
     let service = product.runs(web);
     let mut run = service
