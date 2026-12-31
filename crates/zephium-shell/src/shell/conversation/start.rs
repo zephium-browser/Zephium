@@ -9,8 +9,8 @@ use gpui::{
 };
 use zephium_ui::parts::companion::{Offer, Says};
 use zephium_ui::parts::{Lead, TellRow, Typed as _};
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text, ActiveLook as _};
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::ask::{Begins, How};
 use crate::model::{CardKind, ResourceId};
@@ -224,8 +224,10 @@ impl Shell {
         let all = needs.len();
         let asked = self.companion.asked.as_ref();
         let at = needs.iter().position(|need| asked == Some(&need.key));
-        let at = at.filter(|at| *at < ASKED).unwrap_or(0);
-        needs.truncate(ASKED);
+        // One more is said, not counted.
+        let shown = if all > ASKED + 1 { ASKED } else { all };
+        let at = at.filter(|at| *at < shown).unwrap_or(0);
+        needs.truncate(shown);
         let mut said = many(all);
         said.get_mut(..1)?.make_ascii_uppercase();
         let (things, wait) = match all {
@@ -257,7 +259,13 @@ impl Shell {
                 }))
                 .into_any_element()
         });
-        let rows: Vec<_> = rows.collect();
+        let more = (all > shown).then(|| {
+            TellRow::new("talk-more", format!("{} more", all - shown))
+                .lead(Glyph::new(Sign::More).size(size::icon_s()))
+                .on_press(self.on_shell(cx, |s, _, cx| s.show_bell(cx)))
+                .into_any_element()
+        });
+        let rows: Vec<_> = rows.chain(more).collect();
         Some(
             div()
                 .flex()

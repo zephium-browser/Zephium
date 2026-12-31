@@ -117,7 +117,7 @@ impl Standing {
     /// The one thing that is said beside the name, and in fewer words where
     /// those have no room.
     fn short(&self) -> (bool, [String; 2]) {
-        let waits = self.waits.len();
+        let waits = self.waits.len().max(self.asks.len());
         if let ([name], 1) = (&*self.asks, waits) {
             let words = match brief(name) {
                 true => format!("{name} asks you"),
