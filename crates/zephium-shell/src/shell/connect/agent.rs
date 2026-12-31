@@ -1356,7 +1356,12 @@ impl Shell {
         };
         let (was, at) = (alone(self, cx), question.at);
         let reader = self.pages.borrow().search_pictures();
+        let finds = answer::Finds {
+            pictures: self.pages.borrow().search_pictures().map(Arc::new),
+            atlas: self.pages.borrow().atlas(),
+        };
         self.answer_layer.update(cx, |l, cx| {
+            l.set_finds(finds, cx);
             l.set_reader(reader);
             l.set_question(Some(question), cx)
         });

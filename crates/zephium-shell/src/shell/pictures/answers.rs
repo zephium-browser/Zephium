@@ -35,6 +35,8 @@ pub(super) struct Kept {
     /// What they asked, and what they said on the way.
     theirs: String,
     asks: Option<Asks>,
+    /// The pictures and maps of its blocks.
+    stock: Option<super::blocks::Stock>,
 }
 
 /// How many of its blocks there are while it is written.
@@ -147,6 +149,17 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             .ok()
             .and_then(|line| String::from_utf8(line).ok())
     };
+    let told: serde_json::Value = match read("made.json") {
+        Ok(made) => serde_json::from_slice(&made)?,
+        Err(_) => serde_json::Value::Null,
+    };
+    let made = super::blocks::made_of("a run", &told)?;
+    let got = serde_json::from_value(told["got"].clone()).unwrap_or_default();
+    let made = answer::Blocks { made, got };
+    let made = (!made.made.is_empty()).then(|| Arc::new(made));
+    let stock = made
+        .as_ref()
+        .map(|made| super::blocks::Stock::of("a run", &made.got, &told));
     let mut layout = Layout::of(&blocks, &pages, &theirs);
     let asks = line("asks.txt").and_then(|asks| {
         let mut lines = asks.lines().map(ToOwned::to_owned);
@@ -160,6 +173,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     layout.told = told.zip(line("said.txt").map(|said| said.trim().to_owned()));
     Ok(Kept {
         asks,
+        stock,
         name: dir
             .file_name()
             .unwrap_or_default()
@@ -173,6 +187,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             said: None,
             next: None,
             stands: answer::stands_as(layout),
+            made,
             road,
         },
         threads,
@@ -436,7 +451,12 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         s.face_question(Point::new(0., 0.), cx);
     }
     let looks = kept.looks.clone();
-    s.answer_layer.update(cx, |l, _| l.show_looks(looks));
+    s.answer_layer.update(cx, |l, cx| {
+        l.show_looks(looks);
+        if let Some((view, stock)) = l.made_view().zip(kept.stock.as_ref()) {
+            view.update(cx, |view, cx| stock.give(view, cx));
+        }
+    });
     s.quiet(cx);
 }
 

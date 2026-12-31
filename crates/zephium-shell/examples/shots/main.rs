@@ -1160,6 +1160,7 @@ fn render(
                     let view = answer::AnswerView {
                         said: None,
                         stands: None,
+                        made: None,
                         road: None,
                         card: id,
                         asked: "Why does the lower town have such straight streets?".into(),
@@ -3057,6 +3058,7 @@ fn espresso_answer(
     answer::AnswerView {
         said: None,
         stands: None,
+        made: None,
         road: None,
         card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),

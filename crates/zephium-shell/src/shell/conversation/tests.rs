@@ -281,6 +281,7 @@ fn a_short_answer_keeps_the_mark_of_its_page() -> anyhow::Result<()> {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     };
     assert_eq!(view.own_words(1), Some("resolution: 33 MP"));

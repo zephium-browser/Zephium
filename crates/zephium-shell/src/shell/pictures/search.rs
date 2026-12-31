@@ -188,7 +188,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
 
 /// Pictures from their files, and those without one as the product reads them.
 /// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
-fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
+pub(super) fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let files = listed();
     let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
     let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);

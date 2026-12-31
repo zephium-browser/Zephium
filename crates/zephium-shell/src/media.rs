@@ -1,5 +1,8 @@
 //! Pictures and icons, decoded once and kept within byte budgets.
 
+mod cut;
+pub use cut::{cut, Cut};
+
 use indexmap::IndexMap;
 use std::sync::Arc;
 

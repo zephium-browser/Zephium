@@ -68,6 +68,9 @@ pub struct AnswerLayer {
     /// Site icons tuned to the appearance they are drawn on.
     pub(super) icons: crate::shell::icons::Icons,
     pub(super) looks: Looks,
+    /// The view of its blocks, and who finds what they show.
+    pub(super) of_blocks: Option<super::stands::blocks::Kept>,
+    pub(super) finds: Finds,
     /// How far to the right each column beside its first part reaches.
     pub(super) ends: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
     /// The composition's size in canvas units, as last laid out.
@@ -333,6 +336,8 @@ impl AnswerLayer {
             over: None,
             icons: Default::default(),
             looks: Default::default(),
+            of_blocks: None,
+            finds: Finds::default(),
             extent: Default::default(),
             ends: Default::default(),
             way_extent: Default::default(),
@@ -427,6 +432,7 @@ impl AnswerLayer {
                 written: self.written.clone(),
                 picks: self.picks.clone(),
                 looks: self.looks.hand_over(),
+                finds: self.finds.clone(),
                 came: std::mem::take(&mut self.came),
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
@@ -443,6 +449,10 @@ impl AnswerLayer {
                 ..Self::with_frame(self.frame.clone())
             });
             self.listen_to(&previous, cx);
+            // Its blocks go with it, and it hears of them itself.
+            if let Some(kept) = self.of_blocks.take() {
+                previous.update(cx, |previous, cx| previous.hold_blocks(kept.view, cx));
+            }
             self.history.push(previous);
             if self.history.len() > HISTORY {
                 self.history.remove(0);
@@ -458,6 +468,7 @@ impl AnswerLayer {
     ) {
         let previous = cx.new(|cx| {
             let mut l = Self::with_frame(self.frame.clone());
+            l.finds = self.finds.clone();
             l.set_answer(Some((view, Point::new(0., 0.))), cx);
             l.looks.share_reader(&self.looks);
             l.followed = Some(asked);
@@ -517,6 +528,7 @@ impl AnswerLayer {
                     | AnswerIntent::OpenSource(_)
                     | AnswerIntent::Look(_)
                     | AnswerIntent::Keep(_)
+                    | AnswerIntent::Hand(..)
             ) {
                 cx.emit(intent.clone())
             }
@@ -677,6 +689,10 @@ impl AnswerLayer {
                 self.further = None;
             }
         }
+        if other {
+            self.of_blocks = None;
+        }
+        self.keep_blocks(doc.as_ref().map(|(view, _)| view), cx);
         self.doc = doc.map(|(view, at)| (std::rc::Rc::new(view), at));
         self.plan = None;
         cx.notify();
@@ -698,13 +714,14 @@ impl AnswerLayer {
 
     /// Whether it says yet what it comes to.
     pub(in crate::shell) fn says(&self) -> bool {
-        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some())
+        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some() || doc.made.is_some())
     }
 
     /// Whether one line says all of it.
     pub(in crate::shell) fn is_a_line(&self) -> bool {
         use zephium_host::cards::runs::Stands;
-        let stands = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
+        let doc = self.doc.as_ref().filter(|(doc, _)| doc.made.is_none());
+        let stands = doc.and_then(|(doc, _)| doc.stands.as_ref());
         stands.is_some_and(|s| matches!(s.stands, Stands::Fact(_) | Stands::Said))
     }
 
@@ -719,9 +736,9 @@ impl AnswerLayer {
         // last frame may have caught it there.
         let wide = super::sheet::wide(view).min(self.room);
         // What stands beside its first part is there as well.
-        let all = match view.stands {
-            Some(_) => wide.max(size.x),
-            None => wide,
+        let all = match view.stands.is_some() || view.made.is_some() {
+            true => wide.max(size.x),
+            false => wide,
         };
         Some(Rect::new(at.x, at.y, all, size.y))
     }
@@ -1082,6 +1099,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         said: None,
         next: None,
         stands: None,
+        made: None,
         road: None,
     }
 }

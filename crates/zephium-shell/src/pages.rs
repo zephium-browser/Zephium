@@ -261,6 +261,9 @@ impl Surfaces {
     pub fn search(&self) -> Option<Search> {
         self.main.as_ref()?.borrow().search()
     }
+    pub fn atlas(&self) -> Option<Arc<zephium_host::maps::Atlas>> {
+        self.main.as_ref()?.borrow().atlas()
+    }
     pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.main.as_ref()?.borrow().search_pictures()
     }

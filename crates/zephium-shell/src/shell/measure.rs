@@ -561,6 +561,7 @@ pub fn canvas_cost() -> Result<()> {
                     next: None,
                     said: None,
                     stands: None,
+                    made: None,
                     road: None,
                 };
                 b.update(|s, _, cx| {
