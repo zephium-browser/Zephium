@@ -47,7 +47,6 @@ pub(super) struct Reads {
     /// Pictures on their way; dropping one stops the read.
     coming: HashMap<Url, Task<()>>,
     ready: Cache<Url, Ready, KEPT>,
-    previous: crate::media::Previous<Url, Ready>,
     failed: HashSet<Url>,
     captured: HashSet<Url>,
     /// What the page of results is about to show, and nobody else may.
@@ -65,6 +64,14 @@ impl Ready {
             image,
             since: None,
         }
+    }
+
+    pub(super) fn image(&self) -> &RenderImage {
+        &self.image
+    }
+
+    pub(super) fn shared(&self) -> Arc<RenderImage> {
+        self.image.clone()
     }
 
     /// How wide it is over how high.
@@ -236,35 +243,22 @@ impl Reads {
         }
     }
 
-    pub(super) fn leave(&mut self, card: Option<CardId>, cx: &mut Context<SearchLayer>) {
-        if let Some(id) = card {
-            self.previous
-                .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
+    /// One that is there, with its ground.
+    pub(super) fn ready(&self, url: &Url) -> Option<Ready> {
+        self.ready.get(url).cloned()
+    }
+
+    /// One that another search has already.
+    pub(super) fn lend(&mut self, url: Url, ready: Ready, cx: &mut Context<SearchLayer>) {
+        if self.ready.get(&url).is_none() {
+            self.captured.insert(url.clone());
+            self.keep(url, ready, cx);
         }
     }
 
-    /// The same with only those that are the card's own, where another one
-    /// stays.
-    pub(super) fn leave_own(
-        &mut self,
-        card: CardId,
-        own: &HashSet<Url>,
-        cx: &mut Context<SearchLayer>,
-    ) {
-        let used = self.used.intersection(own).cloned().collect();
-        self.previous
-            .leave(card, &mut self.ready, &used, |v| v.image.clone(), cx);
-    }
-
-    pub(super) fn restore(&mut self, id: CardId) {
-        self.previous.restore(id, &mut self.ready);
-    }
-
-    pub fn clear(&mut self, except: &[Arc<RenderImage>], cx: &mut Context<SearchLayer>) {
+    pub fn clear(&mut self, cx: &mut Context<SearchLayer>) {
         for Ready { image, .. } in self.ready.drain() {
-            if except.iter().all(|e| !Arc::ptr_eq(e, &image)) {
-                cx.drop_image(image, None);
-            }
+            cx.drop_image(image, None);
         }
         self.coming.clear();
         self.failed.clear();
@@ -324,7 +318,6 @@ impl Reads {
             |url| self.used.contains(url) || self.captured.contains(url),
             |old| cx.drop_image(old.image, None),
         );
-        self.previous.share_budget(&self.ready);
     }
 
     pub fn show(&mut self, url: &Url) {
@@ -417,7 +410,6 @@ impl SearchLayer {
         self.reads
             .ready
             .values()
-            .chain(self.reads.previous.values().flat_map(|card| card.values()))
             .map(|r| bytes(&r.image))
             .sum::<usize>()
     }

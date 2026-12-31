@@ -95,7 +95,7 @@ impl SearchLayer {
             (_, "enter") => self.press(at, cx),
             (_, "space") if self.cursor.is_some() => self.pick(at, cx),
             (_, "k") => self.choose(at, Wish::Keep, cx),
-            (_, "c") => self.compare_at(at, cx),
+            (_, "c") => self.compare_with(cx),
             (_, "n") => self.note(cx),
             (_, "b") if self.bookmark(cx) => {}
             (_, "escape") if self.pick_none(cx) => {}
@@ -209,8 +209,9 @@ impl SearchLayer {
 
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        cx.emit(Used);
         match spot {
-            Spot::Name => self.fold(cx),
+            Spot::Name => cx.emit(Reveal(None)),
             Spot::Grow(i) => {
                 let formed = self.laid.form.as_ref();
                 let branch = formed.and_then(|formed| formed.form.branches.get(i));
@@ -219,11 +220,6 @@ impl SearchLayer {
                 }
             }
             Spot::Piece(i) => self.press_piece(i, cx),
-            Spot::Past(i) if i == self.trail.len() => {
-                self.earlier = !self.earlier;
-                self.lay(cx);
-            }
-            Spot::Past(i) => self.reopen(i, cx),
             Spot::Foot(i) => self.press_foot(i, cx),
             Spot::Rest => {
                 if let Some(now) = &mut self.now {
@@ -288,21 +284,13 @@ impl SearchLayer {
         }
     }
 
-    /// Holds the open search against the folded one at `spot`, or against
-    /// whatever the person looks for next.
-    pub(super) fn compare_at(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let folded = match spot {
-            Spot::Past(i) => self.trail.get(i).and_then(Row::card),
-            _ => None,
-        };
-        match folded {
-            Some(card) => self.compare(card, cx),
-            None if self.both().is_some() || self.stand_beside(cx) => {}
-            None => {
-                if let Some(card) = self.card().filter(|_| self.can_compare()) {
-                    cx.emit(Compare(card));
-                }
-            }
+    /// Holds it against whatever the person looks for next.
+    fn compare_with(&mut self, cx: &mut Context<Self>) {
+        if self.both().is_some() || self.back_to_both(cx) {
+            return;
+        }
+        if let Some(card) = self.card().filter(|_| self.can_compare()) {
+            cx.emit(Compare(card));
         }
     }
 
@@ -355,11 +343,7 @@ impl SearchLayer {
                 }
             }
             Some(Below::Compare) => {
-                if !self.stand_beside(cx)
-                    && let Some(card) = self.card()
-                {
-                    cx.emit(Compare(card));
-                }
+                self.compare_with(cx);
             }
             Some(Below::Apart) => self.take_apart(cx),
             Some(Below::Note) => self.note(cx),
@@ -485,7 +469,6 @@ impl SearchLayer {
             }
             Spot::Name
             | Spot::Foot(_)
-            | Spot::Past(_)
             | Spot::Day(_)
             | Spot::Rest
             | Spot::Half(_)

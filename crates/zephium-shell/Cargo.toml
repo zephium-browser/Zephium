@@ -25,6 +25,7 @@ check-app = [
     "gpui/test-support", "gpui_platform/test-support",
     "zephium-host/notice-check",
     "zephium-host/pages-check",
+    "zephium-host/life-check",
 ]
 
 [build-dependencies]
@@ -86,6 +87,7 @@ windows = { version = "=0.61.3", features = [
 
 [dev-dependencies]
 serde_json.workspace = true
+zephium-host = { workspace = true, features = ["life-check"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 

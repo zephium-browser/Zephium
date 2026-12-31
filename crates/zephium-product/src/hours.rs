@@ -107,6 +107,15 @@ impl ProductService {
             s.account(Some(window), Some(workspace), place, at, wall)
         })))
     }
+    /// Time as it was spent, for a made-up life.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub async fn lived(&self, workspace: WorkspaceId, hours: Vec<HourTally>) -> Result<(), Error> {
+        let (send, recv) = oneshot::channel();
+        self.send(Request::Job(Box::new(move |s| {
+            let _ = send.send(s.store.spend(workspace, &hours, local_ms(), 90).map(|_| ()));
+        })))?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
     pub async fn clock(&self, scope: Scope, call: Clock) -> Result<Overview, Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Job(Box::new(move |s| {

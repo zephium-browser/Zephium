@@ -2,6 +2,7 @@
 //! lies.
 
 use gpui::prelude::FluentBuilder as _;
+use zephium_canvas::model::rows::Wants;
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Marks, Scale, Trace};
 use zephium_ui::parts::Turning;
@@ -195,16 +196,17 @@ impl SessionLayer {
         }
     }
 
-    /// Where everything lies but `card`.
-    pub fn places(&self, card: CardId) -> impl Iterator<Item = Rect> + '_ {
-        let others = self.works.iter().filter(move |w| w.card != card);
-        others.filter_map(|w| self.bounds(w.card))
-    }
-
     /// The piece of work that lies at `at` on the canvas.
     pub fn under(&self, at: Point) -> Option<CardId> {
         let here = |w: &&Work| self.bounds(w.card).is_some_and(|r| holds(r, at));
         self.works.iter().rev().find(here).map(|w| w.card)
+    }
+
+    /// How large it is.
+    pub fn wants(&self, card: CardId) -> Wants {
+        let beside = self.work(card).is_some_and(|w| w.beside);
+        let wide = if beside { super::near::SAID } else { WIDE };
+        Wants::new(wide, HIGH)
     }
 
     pub fn bounds(&self, card: CardId) -> Option<Rect> {

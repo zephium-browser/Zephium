@@ -59,7 +59,8 @@ fn begin(layer: &mut SearchLayer, query: &str, cx: &mut Context<SearchLayer>) {
         query: query.to_owned().into(),
         mode: Mode::Everything,
     };
-    layer.begin(search, Point::new(40., 60.), ROOM, cx);
+    layer.stand_at(Point::new(40., 60.), cx);
+    layer.begin(search, None, None, ROOM, cx);
 }
 
 fn look(
@@ -80,17 +81,6 @@ fn pages(layer: &SearchLayer) -> Vec<Rect> {
     let spots = layer.laid.spots.iter();
     let pages = spots.filter(|(spot, ..)| matches!(spot, Spot::Page(_)));
     pages.map(|(_, _, r)| *r).collect()
-}
-
-fn opened(card: CardId, layer: &SearchLayer, title: &str) -> Opened {
-    Opened {
-        card,
-        key: layer.key_of(title).unwrap_or_default(),
-        title: title.to_owned().into(),
-        url: None,
-        mark: None,
-        placed: false,
-    }
 }
 
 #[test]
@@ -121,86 +111,6 @@ fn what_the_app_works_out_waits_for_nothing_and_stays() -> anyhow::Result<()> {
         assert_eq!(said(layer).as_deref(), Some("391"));
         // It is right without them.
         assert!(pages(layer).is_empty());
-        Ok(())
-    })
-}
-
-#[test]
-fn the_next_search_folds_the_last_and_both_come_back() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let first = look(layer, "descale a kettle", KETTLES, cx)?;
-        let second = look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
-        assert!(layer.folded(first) && !layer.folded(second));
-        assert!(layer.reopen_card(first, cx));
-        assert!(layer.folded(second) && !layer.folded(first));
-        assert_eq!(pages(layer).len(), 3);
-        // The earlier one still lies over the later one.
-        let at = |layer: &SearchLayer, card| {
-            let mut seats = layer.seats().into_iter();
-            seats.find(|(c, _)| *c == card).map(|(_, r)| r.origin.y)
-        };
-        assert!(at(layer, first) < at(layer, second));
-        Ok(())
-    })
-}
-
-#[test]
-fn searches_about_one_thing_gather_under_the_first() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let row = &[("films.example/", "Inception")];
-        look(layer, "inception movie", row, cx)?;
-        look(layer, "descale a kettle", KETTLES, cx)?;
-        look(layer, "inception cast", row, cx)?;
-        layer.fold(cx);
-        let follows: Vec<_> = layer
-            .laid
-            .folded
-            .iter()
-            .map(|f| (f.at, f.follows))
-            .collect();
-        assert_eq!(follows, [(0, None), (2, Some(0)), (1, None)]);
-        Ok(())
-    })
-}
-
-/// 1280 across with the sidebar kept, as it first opens.
-#[test]
-fn a_first_window_has_room_for_a_page_beside_the_list() {
-    let breadth = place::breadth(Point::new(882., 700.));
-    assert!(!breadth.is_one());
-    // What is known has no room beside the words, and stands under them.
-    assert_eq!(breadth.known(), None);
-}
-
-#[test]
-fn what_was_found_makes_room_for_a_page_and_comes_back_as_it_was() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        layer.set_room(Point::new(1150., 800.), cx);
-        let search = look(layer, "descale a kettle", KETTLES, cx)?;
-        let form = layer.laid.spots.clone();
-        let page = CardId::generate();
-        let first = opened(page, layer, "Descale it with vinegar");
-        let of = HashMap::from([(search, vec![first.clone()])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        let after = pages(layer);
-        assert_eq!(after.len(), 3);
-        assert_eq!(layer.seated().map(|(card, _)| card), Some(page));
-        // Another page in its place moves no row of the list.
-        let second = opened(CardId::generate(), layer, "Citric acid for a kettle");
-        let of = HashMap::from([(search, vec![second])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(pages(layer), after);
-        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(layer.laid.spots, form);
-        let of = HashMap::from([(search, vec![first])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        // It lies clear of the list.
-        let beside = layer.seats().into_iter().find(|(card, _)| *card == page);
-        let beside = beside.map(|(_, r)| r).unwrap_or_default();
-        assert!(after.iter().all(|r| !layer.world(*r).overlaps(beside)));
-        // There is no room for it in a narrow window.
-        layer.set_room(Point::new(600., 800.), cx);
-        assert_eq!(layer.seated(), None);
         Ok(())
     })
 }
@@ -502,7 +412,7 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 };
                 layer.press(grow, cx);
                 let (ticket, count) = layer.wall_state().unwrap_or_default();
-                assert!(layer.is_spread() && layer.is_beside() && count == 8);
+                assert!(layer.is_spread() && count == 8);
                 assert_eq!(there(layer), (None, None));
                 // All of them stand beside the search.
                 let size = layer.page_size();
@@ -549,7 +459,7 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
                 layer.set_reader(None);
                 look(layer, "descale a kettle", KETTLES, cx)?;
-                assert!(layer.wall_state().is_none() && !layer.is_beside());
+                assert!(layer.wall_state().is_none());
                 Ok(())
             })
         })?
@@ -676,42 +586,34 @@ fn tower(
     Ok(card)
 }
 
+fn both(layer: &SearchLayer) -> Option<[Option<CardId>; 2]> {
+    layer.both().map(|both| both.map(Row::card))
+}
+
 #[test]
 fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         let first = tower(layer, "moor", "300 m", cx)?;
+        let lent = layer.lend().expect("it is there");
         look(layer, "descale a kettle", KETTLES, cx)?;
-        let second = tower(layer, "fenn", "150 m", cx)?;
-        let kettle = layer.trail[1].card().unwrap();
         // A list of pages is nothing to hold a tower against.
-        layer.compare(kettle, cx);
-        assert!(layer.both().is_none());
-        layer.compare(first, cx);
-        let both = layer.both().map(|both| both.map(Row::card));
-        assert_eq!(both, Some([Some(second), Some(first)]));
-        assert_eq!(layer.pairs, [[second, first]]);
+        assert!(!layer.can_compare());
+        let second = tower(layer, "fenn", "150 m", cx)?;
+        assert!(layer.can_compare());
+        layer.hold_against(lent, cx);
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         let rows = &layer.laid.halves.as_ref().unwrap().pair.rows;
         assert_eq!((rows[0].amounts, rows[0].share), (true, None));
-        // One of them alone, and back.
+        // This one alone, and back. The other one stands somewhere else.
+        layer.look_at(0, cx);
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         layer.look_at(1, cx);
-        assert_eq!((layer.card(), layer.both().is_none()), (Some(first), true));
-        assert!(layer.back_to_both(cx));
-        let both = layer.both().map(|both| both.map(Row::card));
-        assert_eq!(both, Some([Some(second), Some(first)]));
-        // They fold to one line, which brings both back.
-        layer.fold(cx);
-        assert_eq!(layer.laid.folded.len(), 2);
-        assert!(layer.reopen_card(first, cx) && layer.both().is_some());
-        // The workspace tells of them a moment later, and that is no news.
-        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(layer.pairs, [[second, first]]);
-        let pairs = vec![[second, first]];
-        layer.set_cards(HashMap::new(), Vec::new(), pairs, HashMap::new(), cx);
-        assert!(layer.tied.is_empty() && layer.both().is_some());
+        assert_eq!((layer.card(), both(layer)), (Some(second), None));
+        assert!(layer.back_to_both(cx) && !layer.back_to_both(cx));
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         layer.take_apart(cx);
-        assert!(layer.both().is_none() && layer.pairs.is_empty());
-        layer.fold(cx);
-        assert_eq!(layer.laid.folded.len(), 3);
+        assert_eq!((layer.against(), both(layer)), (None, None));
+        assert_eq!(layer.card(), Some(second));
         Ok(())
     })
 }
@@ -720,17 +622,40 @@ fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()>
 fn the_next_search_comes_beside_the_one_it_is_for() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         tower(layer, "moor", "300 m", cx)?;
-        layer.compare_next();
+        let lent = layer.lend().expect("it is there");
         begin(layer, "fenn", cx);
+        layer.hold_against(lent, cx);
         // The first one stands there while the other is looked for.
         assert!(layer.both().is_some());
         let card = CardId::generate();
         layer.fill(Some(card), found("fenn", KETTLES)?, cx);
         layer.finish(None, cx);
         // Nothing of it can be held against a tower, so it stands alone.
-        assert!(layer.both().is_none() && layer.pairs.is_empty());
+        assert!(layer.both().is_none() && layer.against().is_none());
         assert_eq!(layer.card(), Some(card));
         assert_eq!(pages(layer).len(), 3);
+        Ok(())
+    })
+}
+
+/// It is let go of when the view has gone far from it, and nothing around it
+/// may move once it is back.
+#[test]
+fn a_search_that_comes_back_is_as_large_as_it_was() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let card = look(layer, "descale a kettle", KETTLES, cx)?;
+        let of = |layer: &SearchLayer| (layer.laid.below.clone(), layer.bounds());
+        let before = of(layer);
+        let now = layer.now.as_ref().expect("it is there");
+        let row = Row::stored(
+            card,
+            now.row.search.clone(),
+            now.row.subject.clone().unwrap(),
+        );
+        layer.clear(cx);
+        assert!(!layer.is_shown());
+        layer.show(row, false, ROOM, cx);
+        assert_eq!(of(layer), before);
         Ok(())
     })
 }
@@ -812,13 +737,6 @@ impl SearchLayer {
         Some((page.title.clone(), page.url.to_string()))
     }
 
-    /// Presses the line of the last one that was folded.
-    pub(in crate::shell) fn open_past(&mut self, cx: &mut Context<Self>) {
-        if let Some(last) = self.laid.folded.last().map(|folded| folded.at) {
-            self.press(Spot::Past(last), cx);
-        }
-    }
-
     pub(in crate::shell) fn all_pressable(&self) -> Vec<String> {
         let spots = self.laid.spots.iter();
         spots
@@ -854,7 +772,7 @@ impl SearchLayer {
         let time = time.parse::<jiff::civil::Time>();
         let zone = jiff::tz::TimeZone::system();
         if let (Some(now), Ok(time)) = (&mut self.now, time)
-            && let Ok(at) = rows::today().to_datetime(time).to_zoned(zone)
+            && let Ok(at) = jiff::Zoned::now().date().to_datetime(time).to_zoned(zone)
         {
             now.row.time = at.timestamp().as_millisecond();
             self.lay(cx);
@@ -993,24 +911,6 @@ fn pictures_of_the_steps_come_from_the_page_or_not_at_all() -> anyhow::Result<()
 }
 
 #[test]
-fn steps_that_lost_their_pictures_are_offered_again() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        for (guide, stays) in [(a_shown_guide(1), false), (a_guide(1), true)] {
-            look(layer, "how to descale a kettle", HOW, cx)?;
-            layer.press(Spot::Steps, cx);
-            layer.learned(Some(guide), cx);
-            assert!(layer.has_steps());
-            let how = layer.now.as_mut().map(|now| &mut now.row.how);
-            let how = how.expect("a search is open");
-            how.rest();
-            how.wake(|_| false);
-            assert_eq!(layer.has_steps(), stays);
-        }
-        Ok(())
-    })
-}
-
-#[test]
 fn many_ways_to_do_it_stand_behind_one_more() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         look(layer, "how to descale a kettle", HOW, cx)?;
@@ -1062,7 +962,7 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
             query: "how to descale a kettle".into(),
             mode: Mode::Everything,
         };
-        layer.begin(search, Point::new(40., 60.), Point::new(420., 700.), cx);
+        layer.begin(search, None, None, Point::new(420., 700.), cx);
         layer.fill(None, found("how to descale a kettle", HOW)?, cx);
         layer.finish(None, cx);
         layer.press(Spot::Steps, cx);
@@ -1070,7 +970,7 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
         assert_eq!(layer.alone_at(), Some(0));
         layer.end_alone(cx);
         assert_eq!(steps(layer), 3);
-        // Folded and opened again, all of them are there.
+        // Another one begins with all of it.
         layer.look_alone(Some(1), cx);
         look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
         assert!(!layer.is_alone());

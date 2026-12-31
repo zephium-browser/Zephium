@@ -29,11 +29,9 @@ pub(super) struct Connected {
     /// What was at work for the chat when it was last heard of.
     talks: std::collections::HashSet<p::ResourceId>,
     pub(super) workflow: workflows::Workflow,
-    map: maps::Map,
+    pub(super) map: maps::Map,
     together: kept::Together,
-    /// The search that was open in each workspace when the person left it.
-    pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
-    pub(super) tied: maps::Tied,
+    pub(super) tied: Vec<maps::Tied>,
     lit: steps::Lit,
 
     pub(super) outside: Option<outside::Outside>,
@@ -80,10 +78,11 @@ impl Shell {
         let source = self.pages.borrow().search();
         self.draw_searches(source.is_some());
         let private = self.store.link.private;
-        self.search.update(cx, |layer, _| {
-            layer.offers_agent = !private;
-            layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
-        });
+        let offers = super::searches::Offers {
+            agent: !private,
+            deeper: source.is_some_and(|s| s.offers_deeper()),
+        };
+        self.offer_searches(offers, cx);
         let owner = &self.store.state.downloads.value;
         let loaded = owner.loaded;
         // A background transfer can update the feed before its first page.
@@ -126,7 +125,8 @@ impl Shell {
         self.answer_layer
             .update(cx, |l, cx| l.set_question(None, cx));
         self.set_run(None, window, cx);
-        self.search.update(cx, |l, cx| l.leave(cx));
+        self.leave_searches(cx);
+        self.rows = Default::default();
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
         self.expire_outside(cx);

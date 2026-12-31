@@ -592,9 +592,8 @@ impl Shell {
                 wanted.origin = Point::new(beside.end().x + gap, beside.origin.y);
             }
         }
-        let mut taken = self.search.read(cx).taken();
         let others = self.cards().iter().filter(|c| c.id != id);
-        taken.extend(others.map(|c| c.bounds.rect()));
+        let mut taken: Vec<_> = others.map(|c| c.bounds.rect()).collect();
         taken.extend(self.answer_room(cx));
         let at = zephium_canvas::model::search::free_place(wanted, &taken, gap / 2.);
         if self.place != Place::Canvas {

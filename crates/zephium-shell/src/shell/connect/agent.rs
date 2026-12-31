@@ -68,6 +68,8 @@ pub(in crate::shell) struct Agent {
     /// The pages on the canvas it was asked of. They are read in sight, so
     /// the view stays with them until there is an answer.
     of_pages: Vec<CardId>,
+    /// The row of what it was asked about.
+    pub(in crate::shell) row: Option<p::GroupId>,
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
@@ -235,6 +237,11 @@ impl Shell {
             let asked = |c: &&p::Card| c.kind == p::CardKind::AgentSession(run);
             Some(self.run_cards().values().find(asked)?.id)
         });
+        if !aside {
+            // It goes on in the row of what it is asked about.
+            let about = selected.iter().find_map(|s| self.card(s.card));
+            self.connected.agent.row = about.map(|card| card.group);
+        }
         let pages = &self.store.state.canvas.bindings.pages;
         let of_pages = selected.iter().map(|s| s.card);
         let of_pages = of_pages.filter(|id| !aside && pages.contains(id));
@@ -1146,7 +1153,6 @@ impl Shell {
             return;
         };
         self.earlier_turns(key, parent.origin, cx);
-        let bounds = parent.bounds;
         let parent = parent.id;
         let answer = cards
             .values()
@@ -1336,13 +1342,7 @@ impl Shell {
                 .question
                 .as_ref()
                 .map(|q| q.at)
-                .unwrap_or_else(|| {
-                    self.answer_place(
-                        answer.unwrap_or(parent),
-                        Point::new(bounds.x as f32, bounds.y as f32),
-                        cx,
-                    )
-                }),
+                .unwrap_or_default(),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             done: agent.done,
@@ -1354,12 +1354,15 @@ impl Shell {
             let waits = layer.waits_for_them();
             (layer.question.is_some()).then(|| layer.asked_alone().map(|_| waits))
         };
-        let (was, at) = (alone(self, cx), question.at);
+        let was = alone(self, cx);
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
             l.set_reader(reader);
             l.set_question(Some(question), cx)
         });
+        self.settle_rows(cx);
+        let at = self.answer_layer.read(cx).question.as_ref();
+        let at = at.map_or(Point::default(), |q| q.at);
         // Once the run is at a page, that is what there is to see.
         if was != alone(self, cx)
             && was != Some(None)

@@ -83,24 +83,8 @@ impl EventEmitter<AnswerIntent> for Shell {}
 /// So much of what is left over stands above, and over what is long.
 const ABOVE: f32 = 0.4;
 const OPEN: f32 = 40.;
-/// How far down an answer reaches at least, for what lies beside it.
-const BESIDE: f32 = 900.;
 /// An answer stands no smaller than this, or it could not be read.
 pub(in crate::shell) const READS: f32 = 0.68;
-
-fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
-    taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
-    taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
-    for r in taken {
-        if r.origin.x >= at.x + sheet::WIDTH {
-            break;
-        }
-        if r.end().x > at.x {
-            at.x = r.end().x + 120.;
-        }
-    }
-    at
-}
 
 impl Shell {
     pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
@@ -109,62 +93,10 @@ impl Shell {
         Some(r)
     }
 
-    pub(in crate::shell) fn answer_place(&self, card: CardId, at: Point, cx: &gpui::App) -> Point {
-        let search = self.search.read(cx);
-        let mut taken = search.taken();
-        taken.extend(search.bounds());
-        // The sheet says what a run searched for, and the pages the run opens
-        // come to lie beside it. Neither may push it away.
-        let runs = self.run_cards();
-        let of_run = |c: &crate::model::Card| match runs.get(&c.id) {
-            Some(card) => matches!(card.kind, zephium_host::product::CardKind::Search(_)),
-            None => self.is_run_card(c),
-        };
-        taken.extend(
-            self.cards()
-                .iter()
-                .filter(|c| c.id != card && self.store.subject(c.id).is_none() && !of_run(c))
-                .map(|c| c.bounds.rect()),
-        );
-        let free = clear_place(at, taken.clone());
-        if free == at {
-            return at;
-        }
-        // Something of the person's is in the way, so the pages count too.
-        let pages = self.cards().iter().filter(|c| self.is_run_card(c));
-        taken.extend(
-            pages
-                .filter(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
-                .map(|c| c.bounds.rect()),
-        );
-        clear_place(at, taken)
-    }
-
-    /// Where what comes of asking on is to stand: to the right of the answer,
-    /// past whatever lies there.
+    /// Where what comes of asking on is to stand: to the right of the answer.
     pub(in crate::shell) fn next_turn(&self, cx: &gpui::App) -> Option<Point> {
         let from = self.answer_bounds(cx)?;
-        let at = Point::new(from.end().x + TURN, from.origin.y);
-        let search = self.search.read(cx);
-        let mut taken = search.taken();
-        taken.extend(search.bounds());
-        let laid = self.cards().iter().filter(|c| self.laid(c));
-        taken.extend(laid.map(|c| c.bounds.rect()));
-        // Only what lies beside it is in the way.
-        taken.retain(|r| r.origin.y < at.y + from.size.y.max(BESIDE));
-        Some(clear_place(at, taken))
-    }
-
-    pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
-        let layer = self.answer_layer.read(cx);
-        let Some((card, at)) = layer.place() else {
-            return;
-        };
-        let at = layer.question.as_ref().map_or(at, |q| q.at);
-        let free = self.answer_place(card, at, cx);
-        if free != at {
-            self.answer_layer.update(cx, |l, cx| l.stand_at(free, cx));
-        }
+        Some(Point::new(from.end().x + TURN, from.origin.y))
     }
 
     /// What draws answers and the runs that make them.
@@ -237,24 +169,16 @@ impl Shell {
         let doc = view.map(|v| {
             // It stands at the end of the way that leads to it.
             let at = self.answer_layer.read(cx).at_its_end(&v);
-            let at = at.unwrap_or_else(|| {
-                let at = held
-                    .filter(|(id, _)| *id == v.card)
-                    .map(|(_, at)| at)
-                    .or_else(|| rects.get(&v.card).map(|r| r.origin))
-                    .or_else(|| {
-                        let b = self.run_cards().get(&v.card)?.bounds;
-                        Some(Point::new(b.x as f32, b.y as f32))
-                    })
-                    .unwrap_or_else(|| self.free_spot());
-                self.answer_place(v.card, at, cx)
-            });
+            // Its row says where that is once it is there.
+            let held = held.filter(|(id, _)| *id == v.card).map(|(_, at)| at);
+            let at = at.or(held).unwrap_or_default();
             (v, at)
         });
         self.answer_layer.update(cx, |l, cx| {
             l.set_cards(rects, cx);
             l.set_answer(doc, cx);
         });
+        self.settle_rows(cx);
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
     }
 
@@ -437,20 +361,5 @@ impl Shell {
         }
         cx.emit(i);
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn an_answer_clears_the_map_and_cards_beyond_it() {
-        let start = Point::new(200., 100.);
-        let map = Rect::new(800., 40., 1100., 520.);
-        let kept = Rect::new(1950., 850., 480., 394.);
-        let at = clear_place(start, vec![kept, map]);
-        assert!(at.x > kept.end().x);
-        let opened = Rect::new(at.x + sheet::WIDTH + 160., 0., 1200., 800.);
-        assert_eq!(clear_place(at, vec![opened, kept, map]), at);
     }
 }

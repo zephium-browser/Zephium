@@ -3,7 +3,9 @@
 //! `ZEPHIUM_PICTURES=<directory> cargo test -p zephium-shell --lib pictures -- --ignored`
 //!
 //! `ZEPHIUM_SCENE` keeps the scenes whose name contains it, `ZEPHIUM_LOOK` is
-//! `dark` or `light`, `ZEPHIUM_SIZE` is like `1440x900`. A web page is a plain
+//! `dark` or `light`, `ZEPHIUM_SIZE` is like `1440x900`. `ZEPHIUM_LIFE` is
+//! `day`, `week`, `month` or `year`: every scene then starts from a made-up
+//! person's profile of that size instead of an empty one. A web page is a plain
 //! stand-in here, and the system's window material doesn't show: both are
 //! judged in the running app.
 
@@ -26,6 +28,7 @@ mod field;
 mod first;
 pub(super) mod form;
 mod library;
+mod life;
 pub(super) mod search;
 mod sessions;
 mod settings;
@@ -41,6 +44,9 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("life", life::screens),
+    ("returns", life::returns),
+    ("far", life::far),
     ("bar", bar::scenes),
     ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),

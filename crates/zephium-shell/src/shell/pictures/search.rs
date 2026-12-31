@@ -325,13 +325,13 @@ pub(in crate::shell) fn show(
         matches!(answer, zephium_search::InstantAnswer::Currency { .. })
             .then(|| (query.clone(), answer))
     });
-    let scope = bench.update(|s, _, cx| {
+    let (layer, scope) = bench.update(|s, _, cx| {
         s.field.rate = rate;
         s.begin_search(asked, cx);
         if let Some(time) = time {
             s.search.update(cx, |layer, cx| layer.set_time(time, cx));
         }
-        s.store.scope()
+        (s.search.clone(), s.store.scope())
     })?;
     let runtime = tokio::runtime::Handle::current();
     let product = bench.product.as_ref();
@@ -365,7 +365,7 @@ pub(in crate::shell) fn show(
     let mut looks = looks(name, &subject);
     let leads = leads(name, &subject);
     bench.update(|s, _, cx| {
-        s.search.update(cx, |layer, cx| {
+        layer.update(cx, |layer, cx| {
             if late {
                 looks.iter().for_each(|(url, _)| layer.expect(url.clone()));
             } else {
@@ -374,8 +374,8 @@ pub(in crate::shell) fn show(
                 }
             }
         });
-        s.fill_map(card, prepared, cx);
-        s.search.update(cx, |layer, cx| {
+        s.fill_search(&layer, card, prepared, cx);
+        layer.update(cx, |layer, cx| {
             layer.finish(None, cx);
             for (page, told, image, mark) in leads {
                 let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
@@ -438,7 +438,7 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Two searches beside each other: the field for the second one, both, one of
-/// them alone, and the line they fold to.
+/// them alone, and all of it from far.
 pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
     still(shots)?;
     let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
@@ -451,22 +451,20 @@ pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
             .update(|s, w, cx| s.compare_in_field(card, w, cx))?;
         shots.take(&format!("{one}-2-field"))?;
         shots.bench.update(|s, w, cx| {
-            s.search.update(cx, |layer, _| layer.compare_next());
+            s.compare_next(cx);
             s.field.close(w, cx);
         })?;
         ask(shots.bench, other, None)?;
         shots.take(&format!("{one}-3-both"))?;
         shots.bench.update(|s, _, cx| {
-            s.search.update(cx, |layer, cx| layer.look_at(0, cx));
+            s.search.update(cx, |layer, cx| layer.look_at(1, cx));
         })?;
         shots.take(&format!("{one}-4-alone"))?;
         shots.bench.update(|s, _, cx| {
-            s.search.update(cx, |layer, cx| {
-                layer.back_to_both(cx);
-                layer.fold(cx);
-            });
+            s.search.update(cx, |layer, cx| layer.back_to_both(cx));
+            s.show_all(cx);
         })?;
-        shots.take(&format!("{one}-5-folded"))?;
+        shots.take(&format!("{one}-5-far"))?;
     }
     Ok(())
 }
@@ -784,8 +782,6 @@ fn open_at(
         bench.update(|s, _, cx| {
             s.pages.borrow_mut().pictures.insert(card, large);
             s.board.borrow_mut().media.set_picture(card, small, cx);
-            let seen = crate::shell::board::face::Seen::of(card, &s.board.borrow());
-            s.search.update(cx, |l, _| l.page_comes = seen);
         })?;
     }
     Ok(card)
@@ -845,8 +841,7 @@ pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
             ask(shots.bench, &next, None)?;
             shots.take(&format!("{name}-6"))?;
             shots.bench.update(|s, _, cx| {
-                s.search.update(cx, |l, cx| l.open_past(cx));
-                s.show_search(cx);
+                s.go_to_search(card, cx);
             })?;
             shots.take(&format!("{name}-7"))?;
             continue;
@@ -1064,9 +1059,6 @@ pub(super) fn day(shots: &mut Shots) -> anyhow::Result<()> {
     }
     shots.bench.update(|s, _, cx| s.show_search(cx))?;
     shots.take("open")?;
-    shots.bench.update(|s, _, cx| {
-        s.search.update(cx, |layer, cx| layer.fold(cx));
-    })?;
     shots.bench.update(|s, _, cx| s.show_all(cx))?;
-    shots.take("folded")
+    shots.take("far")
 }

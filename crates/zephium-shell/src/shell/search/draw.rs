@@ -11,7 +11,7 @@ use gpui::{
 use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{cables, heading, lifted, Cable, Scale, Shelf, Shot, Still};
+use zephium_ui::parts::found::{cables, heading, Cable, Scale, Shelf, Shot, Still};
 use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How the canvas lies under the window in this frame.
@@ -21,23 +21,9 @@ pub(super) struct Sight {
     pub seen: Rect,
     pub scale: Scale,
     pub look: Look,
-    /// The page that comes or goes, and how far it is seen.
-    page: Option<(Rect, f32)>,
 }
 
 impl Sight {
-    /// How much of this place no moving page lies over.
-    fn bare(&self, world: Rect) -> f32 {
-        let Some((page, seen)) = self.page else {
-            return 1.;
-        };
-        let (from, to) = (page.origin, page.end());
-        let wide = to.x.min(world.end().x) - from.x.max(world.origin.x);
-        let high = to.y.min(world.end().y) - from.y.max(world.origin.y);
-        let all = (world.size.x * world.size.y).max(1.);
-        1. - seen * (wide.max(0.) * high.max(0.) / all).min(1.)
-    }
-
     pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
@@ -51,12 +37,6 @@ pub(super) fn placed(el: Div, r: Rect) -> Div {
         .top(px(r.origin.y))
         .w(px(r.size.x))
         .h(px(r.size.y))
-}
-
-/// How much of a line that goes under the field is still seen.
-fn clear_of_field(line: Rect) -> f32 {
-    let field = f32::from(zephium_ui::tokens::size::field_bar());
-    ((line.center().y - field) / (line.size.y / 2.)).clamp(0., 1.)
 }
 
 impl SearchLayer {
@@ -128,12 +108,14 @@ impl SearchLayer {
     }
 
     pub(super) fn shelf(&self, spot: Spot) -> Shelf {
-        let main = self.laid.main.map(|(_, id)| id);
-        let is_main = || self.thing(spot).is_some_and(|thing| Some(thing.0) == main);
+        let is_open = || {
+            self.thing(spot)
+                .is_some_and(|thing| self.opened.contains_key(&thing.0))
+        };
         Shelf {
             open: match spot {
                 Spot::Page(_) | Spot::Jump(_) | Spot::Side(..) | Spot::Shot(_) => {
-                    main.is_some() && is_main()
+                    !self.opened.is_empty() && is_open()
                 }
                 Spot::Day(day) => self.now.as_ref().is_some_and(|now| now.day == day),
                 _ => false,
@@ -164,18 +146,6 @@ impl SearchLayer {
         let scale = sight.scale;
         let dark = sight.look.is_dark();
         let tuned = |icon: Arc<RenderImage>| self.icons.tune(icon, dark);
-        if let Spot::Past(i) = spot {
-            if i == self.trail.len() {
-                let (_, count) = self.laid.earlier?;
-                let line = self.earlier_line(count, scale);
-                return Some((line, "Searches before today".into()));
-            }
-            let folded = self.laid.folded.iter().find(|f| f.at == i)?;
-            let mut strip = self.strip(i, folded.follows, scale)?;
-            strip.marks = strip.marks.into_iter().map(tuned).collect();
-            let name = strip.name.clone();
-            return Some((strip.into_any_element(), name));
-        }
         if self.laid.halves.is_some() && !matches!(spot, Spot::Foot(_)) {
             return self.half_face(spot, shelf, scale, &sight.look);
         }
@@ -328,7 +298,6 @@ impl SearchLayer {
             | Spot::Cast(_)
             | Spot::Turn(_)
             | Spot::Foot(_)
-            | Spot::Past(_)
             | Spot::Half(_)
             | Spot::Held(..)
             | Spot::Step(_)
@@ -363,7 +332,6 @@ impl SearchLayer {
                 && let Some(el) = self.form_told(told, at.size, sight.scale, &sight.look, cx)
             {
                 let seen = come * if is_new { comes } else { 1. };
-                let seen = seen * sight.bare(place);
                 let el = placed(div(), sight.at(place)).opacity(seen).child(el);
                 out.push(el.into_any_element());
             }
@@ -538,15 +506,6 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
-            // What was read before stays where it is. None of its lines is cut
-            // by the field.
-            let clear = match spot {
-                Spot::Past(_) => clear_of_field(sight.at(rect)),
-                _ => 1.,
-            };
-            if clear <= 0. {
-                continue;
-            }
             let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
@@ -554,14 +513,13 @@ impl SearchLayer {
                 self.sharpen(spot, cx);
             }
             let seen = match spot {
-                Spot::Past(_) => clear,
                 Spot::Name | Spot::Half(_) => 1.,
                 _ if self
                     .laid
                     .leaves()
                     .is_some_and(|was| was.comes.contains(&id)) =>
                 {
-                    come * comes * sight.bare(rect)
+                    come * comes
                 }
                 _ => come,
             };
@@ -578,85 +536,7 @@ impl SearchLayer {
             );
         }
         self.wall_things(sight, &mut out, cx);
-        self.tucked_pages(sight, &mut out, cx);
-        out.extend(self.moving_page(sight, cx));
         out
-    }
-
-    /// The pages in the lines of the folded searches. They go under the field
-    /// with their line, so they are drawn with it.
-    fn tucked_pages(&self, sight: &Sight, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
-        let Some(board) = &self.board else { return };
-        for &card in &self.laid.tucked {
-            let id = crate::shell::canvas_id(card);
-            let Some(place) = self.canvas.read(cx).shown(id) else {
-                continue;
-            };
-            let at = sight.at(place);
-            let clear = clear_of_field(at);
-            if clear <= 0. || !sight.seen.overlaps(place) {
-                continue;
-            }
-            let Some(page) = crate::shell::board::face::Seen::of(card, &board.borrow()) else {
-                continue;
-            };
-            let (near, look) = (sight.camera.zoom(), sight.look);
-            // So small, a picture says it without a frame.
-            let picture = page.picture.clone().filter(|_| place.size.x < 180.);
-            let corner = match picture {
-                Some(_) => zephium_ui::tokens::radius::badge(),
-                None => zephium_ui::tokens::radius::card(),
-            };
-            let corner = sight.scale.of(corner);
-            let paint = move |at, _: (), w: &mut Window, cx: &mut gpui::App| match picture {
-                Some(picture) => {
-                    let all = gpui::Corners::all(corner);
-                    crate::shell::paint::cover(w, at, all, picture)
-                }
-                None => page.paint(at, near, &look, w, cx),
-            };
-            let page = gpui::canvas(|_, _, _| (), paint).size_full();
-            let page = lifted(corner, &sight.look).size_full().child(page);
-            out.push(
-                placed(div(), at)
-                    .opacity(clear)
-                    .child(page)
-                    .into_any_element(),
-            );
-        }
-    }
-
-    /// The page that was closed goes back to what it was opened from, as it
-    /// was seen last. One that comes lies over everything on its way.
-    fn moving_page(&mut self, sight: &Sight, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.laid.goes.is_some() && self.laid.going().is_none() {
-            let picture = self.laid.goes.take()?.seen?.picture?;
-            cx.drop_image(picture, None);
-            return None;
-        }
-        let corner = sight.scale.of(zephium_ui::tokens::radius::card());
-        let (page, ground) = match &self.laid.goes {
-            Some(goes) => (goes.seen.clone(), lifted(corner, &sight.look)),
-            None if self.laid.passed().is_some() => {
-                let ground = div().rounded(corner).bg(sight.look.tone.raised);
-                (Some(self.page_comes.clone()?), ground)
-            }
-            None => {
-                self.page_comes = None;
-                return None;
-            }
-        };
-        let (at, seen) = sight.page?;
-        let (near, look) = (sight.camera.zoom(), sight.look);
-        let page = page.map(|page| {
-            let paint = move |at, _: (), w: &mut Window, cx: &mut gpui::App| {
-                page.paint(at, near, &look, w, cx)
-            };
-            gpui::canvas(|_, _, _| (), paint).size_full()
-        });
-        let page = ground.size_full().children(page);
-        let page = placed(div(), sight.at(at)).opacity(seen).child(page);
-        Some(page.into_any_element())
     }
 
     /// Holds on to what is drawn, so its pictures stay.
@@ -740,22 +620,20 @@ impl Render for SearchLayer {
             seen: camera.visible(view),
             scale: Scale(camera.zoom()),
             look,
-            page: self.laid.going().or_else(|| {
-                let (card, _) = self.laid.main.filter(|_| self.laid.passed().is_some())?;
-                let id = crate::shell::canvas_id(card);
-                Some((self.canvas.read(cx).shown(id)?, 1.))
-            }),
         };
         let canvas = self.canvas.read(cx);
-        if let Some(id) = self.card()
-            && self.unseen()
-            && canvas.entered().is_none()
-            && !canvas.travelling()
-            && self.open_in(sight.seen)
+        let is_there = canvas.entered().is_none() && !canvas.travelling();
+        let top = self
+            .bounds()
+            .map(|r| Rect::new(r.origin.x, r.origin.y, 1., 1.));
+        let is_seen = top.is_some_and(|top| sight.seen.overlaps(top));
+        if is_there
+            && is_seen
             && self.sheet().is_some()
+            && self.card().is_some()
+            && let Some(now) = &mut self.now
         {
-            self.presented.push_front(id);
-            self.presented.truncate(256);
+            now.presented = true;
         }
         self.reads.calm = look.reduce_motion;
         let travels = self.canvas.read(cx).travelling();
