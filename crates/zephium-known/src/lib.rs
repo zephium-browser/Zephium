@@ -56,6 +56,8 @@ pub struct Known {
     told: Once<Option<Fact>>,
     /// Whether questions in code are asked: [`now::STACK_ON`].
     asks_stack: bool,
+    /// Whether Poland's air is asked for: [`now::GIOS_ON`].
+    asks_gios: bool,
     /// Whether the forecast is asked: [`weather::FORECAST_ON`].
     forecast: bool,
     #[cfg(test)]
@@ -77,6 +79,7 @@ impl Known {
             weathers: Once::default(),
             told: Once::default(),
             asks_stack: now::STACK_ON,
+            asks_gios: now::GIOS_ON,
             forecast: weather::FORECAST_ON,
             #[cfg(test)]
             clock: None,

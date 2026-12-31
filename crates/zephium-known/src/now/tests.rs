@@ -372,6 +372,59 @@ async fn the_known_holes_of_a_version_are_listed_with_what_fixes_them() {
     assert_eq!(asked(&known).len(), 4);
 }
 
+#[tokio::test]
+async fn the_air_is_the_nearest_stations_last_hour() {
+    let known = known(vec![
+        (&["/stations/json"], recorded!("air-stations.json")),
+        (
+            &["/airquality/json", "date_from=2026-12-30"],
+            recorded!("air-berlin.json"),
+        ),
+    ]);
+    let question = about("air quality berlin", "DE", "en").unwrap();
+    let fact = known.fact(&question, "en").await.unwrap();
+    assert_eq!(fact.name, "Air: Berlin");
+    assert_eq!(fact.is, "good");
+    assert!(
+        fact.also.starts_with("measured at 15:00, Berlin "),
+        "{}",
+        fact.also
+    );
+    assert_eq!(rows(&fact)[0], ("PM2.5", "3 µg/m³, very good"));
+    assert_eq!(fact.from[0].name, "Umweltbundesamt, dl-de/by-2-0");
+}
+
+#[tokio::test]
+async fn old_air_is_not_told_and_polands_is_not_asked_for_yet() {
+    let mut known = known(vec![
+        (&["/stations/json"], recorded!("air-stations.json")),
+        (&["/airquality/json"], recorded!("air-old.json")),
+        (&["/station/findAll"], recorded!("air-gios-stations.json")),
+        (&["/aqindex/getIndex/"], recorded!("air-gios.json")),
+    ]);
+    let berlin = about("feinstaub berlin", "DE", "de").unwrap();
+    assert_eq!(known.fact(&berlin, "de").await, None);
+    // Two stations are tried, no more.
+    assert_eq!(asked(&known).len(), 3);
+
+    let krakow = about("jakość powietrza w krakowie", "PL", "pl").unwrap();
+    assert_eq!(
+        krakow,
+        About::Air {
+            place: "Kraków".into()
+        }
+    );
+    assert_eq!(known.fact(&krakow, "pl").await, None);
+    assert_eq!(asked(&known).len(), 3);
+
+    known.asks_gios = true;
+    // Asked for in another language, so that the silence just kept is not told.
+    let fact = known.fact(&krakow, "en").await.unwrap();
+    assert_eq!(fact.is, "good");
+    assert_eq!(fact.from[0].name, "GIOŚ");
+    assert_eq!(rows(&fact)[0], ("PM2.5", "very good"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "asks the real sources"]
 async fn live() {
@@ -418,4 +471,6 @@ const LIVE: &[(&str, &str)] = &[
     ("tokio-rs/tokio releases", "en"),
     ("lodash 4.17.15 vulnerability", "en"),
     ("django 4.2.0 podatności", "pl"),
+    ("air quality berlin", "en"),
+    ("luftqualität münchen", "de"),
 ];

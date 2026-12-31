@@ -6,12 +6,14 @@ use serde::Serialize;
 
 use crate::words::fold;
 
+mod air;
 mod code;
 mod days_off;
 mod food;
 mod private;
 mod release;
 mod support;
+mod town;
 mod weak;
 mod word;
 
@@ -159,13 +161,14 @@ pub fn about(words: &str, country: &str, language: &str) -> Option<About> {
         return food::food(words);
     }
     let country = country.to_ascii_uppercase();
-    let rules: [Rule; 9] = [
+    let rules: [Rule; 10] = [
         |words, country, _| days_off::shops(Asked::new(words), country),
         |words, country, _| days_off::school(Asked::new(words), country),
         |words, country, _| days_off::holidays(Asked::new(words), country),
         |words, _, _| support::support(words),
         |words, _, _| release::release(words),
         |words, _, _| weak::weak(words),
+        |words, _, _| air::air(words),
         |words, _, _| code::trouble(words),
         |words, _, _| word::meaning(words),
         |words, _, _| food::food(words),

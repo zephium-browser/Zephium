@@ -1,6 +1,7 @@
 //! The one door to living answers: kept for as long as they stay true, asked
 //! once however many ask, and given up after three seconds.
 
+mod air;
 mod code;
 mod food;
 mod holidays;
@@ -30,6 +31,8 @@ use crate::{
 /// Stack Exchange binds whoever uses its API to an API agreement. That is the
 /// owner's to accept, and until then nothing is sent there.
 pub(crate) const STACK_ON: bool = false;
+/// The same for GIOŚ: using its API is taken as accepting its terms.
+pub(crate) const GIOS_ON: bool = false;
 const WAIT: Duration = Duration::from_secs(3);
 const HOUR: i64 = 60 * 60;
 /// How long "there is no such thing" is believed.
@@ -141,6 +144,7 @@ impl Known {
                 version,
                 ecosystem,
             } => weak::holes(&self.net, package, version, ecosystem, tongue).await,
+            About::Air { place } => air::now(self, place, tongue).await,
             About::Trouble { words } if self.asks_stack => {
                 code::answered(&self.net, words, tongue).await
             }
