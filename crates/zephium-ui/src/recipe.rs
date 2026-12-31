@@ -368,6 +368,26 @@ impl Recipe {
     }
 }
 
+/// Move towards black just far enough, keeping the hue of coloured words.
+#[cfg(any(windows, test))]
+fn light_ink(mut faint: Hsla, ground: Hsla) -> Hsla {
+    if ratio(ground, faint) >= 4.5 {
+        return faint;
+    }
+    let mut strong = faint.alpha(1.);
+    strong.l = 0.;
+    for _ in 0..10 {
+        let mut mid = faint.alpha((faint.a + strong.a) / 2.);
+        mid.l = (faint.l + strong.l) / 2.;
+        if ratio(ground, mid) >= 4.5 {
+            strong = mid;
+        } else {
+            faint = mid;
+        }
+    }
+    strong
+}
+
 /// Leave two steps above secondary for names, then two more for primary.
 #[cfg(any(windows, test))]
 pub(crate) fn acrylic_words(look: &mut Look) {
@@ -389,12 +409,26 @@ pub(crate) fn acrylic_words(look: &mut Look) {
             ground = bg;
         }
     }
-    let check = |ink| readable(ink, dark, ground, 4.5);
+    let check = |ink| {
+        if dark {
+            readable(ink, true, ground, 4.5)
+        } else {
+            light_ink(ink, ground)
+        }
+    };
     let ink = &mut look.ink;
     let gap = 2. * INK_STEP;
     let strongest = ink.secondary.alpha(1. - 2. * gap);
-    let target = ratio(ground, strongest).clamp(4.5, 5.5);
-    ink.secondary = readable(ink.secondary, dark, ground, target);
+    if dark {
+        let target = ratio(ground, strongest).clamp(4.5, 5.5);
+        ink.secondary = readable(ink.secondary, true, ground, target);
+    } else {
+        ink.secondary = check(ink.secondary);
+        // Leave room for quiet words to read on the bare wash.
+        for quiet in [ink.tertiary, ink.hint] {
+            ink.secondary.a = ink.secondary.a.max(light_ink(quiet, bare).a + gap);
+        }
+    }
     ink.secondary.a = ink.secondary.a.min(strongest.a);
     ink.name = check(ink.name);
     ink.name.a = ink.name.a.clamp(ink.secondary.a + gap, 1. - gap);
@@ -744,10 +778,36 @@ mod tests {
     }
 
     #[test]
-    fn a_point_less_loses_secondary_text() {
+    fn light_acrylic_keeps_the_ordinary_ink_where_it_reads() {
+        let mut look = Look::new(Mode::Light);
+        ORIGINAL.apply_on(&mut look, false, true);
+        let plain = look.ink;
+        acrylic_words(&mut look);
+        assert_eq!(look.sidebar_cover, 0.50);
+        assert_eq!(look.ink.primary, plain.primary);
+        assert_eq!(look.ink.name, plain.name);
+        let wash = crate::material::Frame::of(&look).cover;
+        let bare = look.acrylic_base(0.).blend(wash);
+        for quiet in [look.ink.tertiary, look.ink.hint] {
+            assert!(ratio(bare, quiet.alpha(quiet.a - 0.001)) < 4.5);
+        }
+        let pressed = bare.blend(look.fill.quiet_pressed);
+        for mut text in [
+            look.accent.text,
+            look.status.good.text,
+            look.status.wait.text,
+            look.status.bad.text,
+        ] {
+            text.l += 0.001;
+            assert!(ratio(pressed, text) < 4.5);
+        }
+    }
+
+    #[test]
+    fn secondary_ink_needs_its_wash_on_pressed_and_selected_rows() {
         for (mode, warmth, tint, at_cover, below) in [
-            (Mode::Light, Warmth::Cool, None, 4.514, 4.462),
-            (Mode::Light, Warmth::Cool, Some([126, 100]), 4.513, 4.460),
+            (Mode::Light, Warmth::Cool, None, 4.501, 4.473),
+            (Mode::Light, Warmth::Cool, Some([126, 100]), 4.503, 4.476),
             (Mode::Dark, Warmth::Sage, None, 4.523, 4.465),
         ] {
             let mut look = Look::new(mode);
@@ -764,14 +824,22 @@ mod tests {
                 (0., look.fill.quiet_pressed)
             };
             let base = look.acrylic_base(desktop);
-            let secondary = |mut look: Look| {
-                acrylic_words(&mut look);
-                let wash = crate::material::Frame::of(&look).cover;
+            let secondary = |look: &Look| {
+                let wash = crate::material::Frame::of(look).cover;
                 ratio(base.blend(wash).blend(row), look.ink.secondary)
             };
-            let actual = secondary(look);
-            look.sidebar_cover -= 0.01;
-            let lower = secondary(look);
+            let mut thinner = look;
+            thinner.sidebar_cover -= 0.01;
+            acrylic_words(&mut look);
+            check_words(&look, desktop);
+            if look.is_dark() {
+                acrylic_words(&mut thinner);
+            } else {
+                // Light ink still has room to darken. Keep it fixed here.
+                thinner.ink.secondary = look.ink.secondary;
+            }
+            let actual = secondary(&look);
+            let lower = secondary(&thinner);
             assert!(actual >= 4.5 && (actual - at_cover).abs() < 0.001);
             assert!(lower < 4.5 && (lower - below).abs() < 0.001);
         }
