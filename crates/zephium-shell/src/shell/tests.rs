@@ -4162,13 +4162,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
-                // Opened in one go they are one subject, which has a row too.
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                let pages = inside.flat_map(|r| match r.inside.is_empty() {
-                    true => vec![r],
-                    false => r.inside,
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
                 });
-                pages.map(|r| r.key).collect::<Vec<_>>()
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
