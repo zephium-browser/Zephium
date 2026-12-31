@@ -73,7 +73,7 @@ impl Shell {
             ..own
         };
         self.running = running;
-        self.island.open = false;
+        self.capsule.open = false;
         cx.notify();
         true
     }

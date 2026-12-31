@@ -7,12 +7,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
-        let (over, run) = self.over_island(wide, window, cx);
+        let (over, run) = self.holds(wide, window, cx);
         if over == Over::Voice {
             return (over, run);
         }
         let Some(status) = self.focus_status() else {
-            self.island.focus_open = false;
+            self.capsule.focus_open = false;
             return (over, run);
         };
         let needs = matches!(over, Over::Asks(_) | Over::Voice)
@@ -26,13 +26,13 @@ impl Shell {
                             | RunLine::NotSetUp { .. }
                     )
                 );
-        if needs && self.island.over != over && self.island.over != Over::FocusSheet {
-            self.island.focus_open = false;
+        if needs && self.capsule.over != over && self.capsule.over != Over::FocusSheet {
+            self.capsule.focus_open = false;
         }
         if over == Over::Nothing {
-            self.island.open = false;
+            self.capsule.open = false;
         }
-        let open = self.island.focus_open;
+        let open = self.capsule.focus_open;
         let (icon, label) = if self.focus_paused() {
             (Sign::Play, "Resume focus")
         } else {
@@ -55,16 +55,16 @@ impl Shell {
                         .flex_wrap()
                         .gap(space::s6())
                         .child(
-                            Button::new("island-pause", label)
+                            Button::new("focus-pause", label)
                                 .sign(icon)
                                 .on_press(self.on_shell(cx, |s, _, cx| s.toggle_focus(cx))),
                         )
                         .child(
-                            Button::new("island-end", "End focus")
+                            Button::new("focus-over", "End focus")
                                 .on_press(self.on_shell(cx, |s, _, cx| s.end_focus(cx))),
                         )
                         .child(
-                            Button::icon("island-time", Sign::Settings, "Focus settings").on_press(
+                            Button::icon("focus-time", Sign::Settings, "Focus settings").on_press(
                                 self.on_shell(cx, |s, _, cx| {
                                     s.open_run(false, cx);
                                     s.bring(super::super::places::Panel::Time, cx)
@@ -89,12 +89,12 @@ impl Shell {
                 .h(size::control_l() + space::s4())
                 .child(
                     div().min_w_0().flex_shrink(1.).one_line().child(
-                        Button::new("island-focus", line)
+                        Button::new("focus-line", line)
                             .sign(Sign::Clock)
                             .kind(ButtonKind::Bare)
                             .on_press(self.on_shell(cx, |s, _, cx| {
-                                s.island.open = false;
-                                s.island.focus_open = true;
+                                s.capsule.open = false;
+                                s.capsule.focus_open = true;
                                 cx.notify()
                             })),
                     ),
@@ -118,7 +118,7 @@ impl Shell {
                 )
         };
         let mut both = div().flex().flex_col().items_center();
-        if needs || self.island.open {
+        if needs || self.capsule.open {
             both = both.children(run).child(focus)
         } else {
             both = both.child(focus).children(run)

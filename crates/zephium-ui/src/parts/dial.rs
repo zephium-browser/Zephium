@@ -278,6 +278,7 @@ impl RenderOnce for Dial {
                         warm,
                         tones: [look.fill.slab_off, look.fill.slab_off],
                         lean: minutes / HOUR * 2. * PI,
+                        part: 1.,
                     },
                     &look,
                     window,

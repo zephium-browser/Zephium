@@ -209,13 +209,14 @@ impl Shell {
     pub(super) fn render_aside(
         &mut self,
         whole: gpui::Size<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.tools.aside.part() <= 0. {
             return None;
         }
         let card = self.aside_at(whole);
-        let content = self.speaking_place(card.size, cx);
+        let content = self.speaking_place(card.size, window, cx);
         #[cfg(test)]
         let content = super::pictures::form::side(cx).unwrap_or(content);
         let el = div().absolute().inset_0().child(
@@ -264,6 +265,8 @@ fn open_field_clears_the_face_before_the_windows_buttons() {
                     over,
                     open: 1.,
                     piece: Some(size::field_piece().0),
+                    tab: None,
+                    grown: px(0.),
                     corners: (None, Some(captions)),
                     right_control: Some(face.left()),
                     ends: None,

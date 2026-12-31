@@ -149,6 +149,28 @@ pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> im
         .aria_label(name)
 }
 
+/// The same with no air of its own: its first letter stands where any other
+/// text would, and it is as high as its lines.
+pub fn lines(
+    state: &Entity<TextareaState>,
+    name: impl Into<SharedString>,
+    step: crate::tokens::Step,
+) -> impl IntoElement {
+    let size = gpui_component::Size::XSmall;
+    let aside = size.input_px();
+    div().mx(-aside).child(
+        Textarea::new(state)
+            .appearance(false)
+            .bordered(false)
+            .px_0()
+            .py_0()
+            .with_size(size)
+            .text_size(step.size)
+            .line_height(step.line)
+            .aria_label(name),
+    )
+}
+
 /// A single line until the text wraps. The state owns the row limits.
 pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
     Textarea::new(state)

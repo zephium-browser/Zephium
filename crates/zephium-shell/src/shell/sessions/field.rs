@@ -656,7 +656,9 @@ impl Shell {
             );
         }
         let names = names.map(IntoElement::into_any_element).into_iter();
+        let focus = input.clone();
         let field = Composer {
+            id: "session-words".into(),
             waits: before,
             along,
             names: (names.chain(meets.map(IntoElement::into_any_element))).collect(),
@@ -666,7 +668,11 @@ impl Shell {
                 .into_iter()
                 .map(IntoElement::into_any_element)
                 .collect(),
+            writes: false,
             bare: true,
+            focus: Some(std::rc::Rc::new(move |window, cx| {
+                focus.update(cx, |input, cx| input.focus(window, cx))
+            })),
         };
         Some(
             div()

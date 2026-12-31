@@ -89,11 +89,36 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
 
+/// Whose words they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum Whose {
+    /// They typed them.
+    Typed,
+    /// They said them, and that is what was heard.
+    Spoken,
+    /// They were offered, or a conversation made them of what was said.
+    #[default]
+    Put,
+}
+
+/// What goes along with something that is said to the agent.
+#[derive(Clone, Default)]
+pub(in crate::shell) struct With {
+    pub selected: Vec<runs::Selection>,
+    pub whose: Whose,
+    /// It is answered where the agent stands, and not on the canvas.
+    pub aside: bool,
+    /// They said that it is to be done on the page in front.
+    pub does: bool,
+    /// The piece of that page they pointed at.
+    pub picked: Option<runs::Picked>,
+}
+
 /// Something they asked, to be begun with.
 pub(in crate::shell) struct Later {
     words: String,
     resume: Option<runs::Key>,
-    with: (Vec<runs::Selection>, bool, bool),
+    with: With,
 }
 /// So many of them wait their turn. Each takes a moment to begin.
 const MOST_LATER: usize = 4;
@@ -140,19 +165,24 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let aside = resume.is_some_and(|key| self.is_talk(key.run));
-        self.begin_agent(words, resume, (vec![], false, aside), window, cx);
+        let with = With {
+            aside,
+            ..Default::default()
+        };
+        self.begin_agent(words, resume, with, window, cx);
     }
 
     pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        (selected, typed, aside): (Vec<runs::Selection>, bool, bool),
+        with: With,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(condition) = crate::shell::watch::request(&words)
-            && let Some(id) = selected
+            && let Some(id) = with
+                .selected
                 .first()
                 .map(|v| v.card)
                 .or_else(|| self.open_page_id())
@@ -174,9 +204,16 @@ impl Shell {
             return self.connected.later.push_back(Later {
                 words,
                 resume,
-                with: (selected, typed, aside),
+                with,
             });
         }
+        let With {
+            selected,
+            whose,
+            aside,
+            does,
+            picked,
+        } = with;
         let page = selected
             .first()
             .map(|s| s.card)
@@ -240,11 +277,11 @@ impl Shell {
         let of_pages = of_pages.filter(|id| !aside && pages.contains(id));
         self.connected.agent.of_pages = of_pages.collect();
         let request = runs::Request {
-            spoken: false,
-            does: false,
-            picked: None,
+            spoken: whose == Whose::Spoken,
+            does: does && page.is_some(),
+            picked: picked.filter(|_| page.is_some()),
             words: words.clone(),
-            typed,
+            typed: whose == Whose::Typed,
             selected,
             beside: page.is_some(),
             aside,
@@ -259,6 +296,9 @@ impl Shell {
             let request = match ask {
                 RunAsk::Start(r) => r,
                 _ => runs::Request {
+                    spoken: false,
+                    does: false,
+                    picked: None,
                     words: words.clone(),
                     typed: false,
                     selected: vec![],
@@ -308,7 +348,9 @@ impl Shell {
             return;
         }
         let all = std::mem::take(&mut self.connected.later);
-        let said = all.into_iter().filter(|one| one.with.2 && one.with.1);
+        let said = all
+            .into_iter()
+            .filter(|one| one.with.aside && one.with.whose == Whose::Typed);
         let said: Vec<_> = said.map(|one| one.words).collect();
         if !said.is_empty() && self.aside_out() {
             self.write_here(&said.join("\n"), w, cx);
@@ -320,7 +362,7 @@ impl Shell {
         &mut self,
         card: CardId,
         words: String,
-        typed: bool,
+        whose: Whose,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -336,7 +378,12 @@ impl Shell {
             changed,
             quote: None,
         };
-        self.begin_agent(words, None, (vec![selected], typed, false), w, cx)
+        let with = With {
+            selected: vec![selected],
+            whose,
+            ..Default::default()
+        };
+        self.begin_agent(words, None, with, w, cx)
     }
 
     /// Whether this is the answer in front, and it asks them something.
@@ -454,7 +501,7 @@ impl Shell {
                 );
                 if let Some(card) = agent.answer.filter(|_| full) {
                     let words = words.clone();
-                    return self.ask_on(card, words, true, w, cx);
+                    return self.ask_on(card, words, Whose::Typed, w, cx);
                 }
                 self.draw_answer(cx);
             }
@@ -887,7 +934,7 @@ impl Shell {
             E::Delete => C::Delete,
             E::Irreversible => C::Irreversible,
             E::Enter => C::Enter,
-            E::Local => C::Irreversible,
+            E::Local => C::Local,
             E::Here => C::Here,
         };
         let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
@@ -1625,7 +1672,7 @@ impl Shell {
     ) {
         let card = match i {
             AnswerIntent::Seen => {
-                self.island.had = self.running.as_ref().map(|run| run.view.id);
+                self.capsule.had = self.running.as_ref().map(|run| run.view.id);
                 return cx.notify();
             }
             AnswerIntent::Search(id) => return self.open_run_map(*id, cx),
@@ -1699,7 +1746,13 @@ impl Shell {
                 if *typed && self.waits_for_reply(*card, cx) {
                     return self.go_through_again(words.clone(), w, cx);
                 }
-                return self.ask_on(*card, words.clone(), *typed, w, cx);
+                return {
+                    let whose = match typed {
+                        true => Whose::Typed,
+                        false => Whose::Put,
+                    };
+                    self.ask_on(*card, words.clone(), whose, w, cx)
+                };
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
@@ -1866,7 +1919,11 @@ fn what_is_asked_too_soon_comes_right_after() -> anyhow::Result<()> {
     super::super::bench::run(|b| {
         b.update(|s, w, cx| {
             let scope = s.store.state.canvas.scope;
-            let talk = (vec![], true, true);
+            let talk = With {
+                whose: Whose::Typed,
+                aside: true,
+                ..Default::default()
+            };
             s.toggle_talk(w, cx);
             s.keep_speaking(w, cx);
             for words in ["The first question", "The second question"] {

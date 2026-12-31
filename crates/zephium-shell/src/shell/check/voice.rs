@@ -1,7 +1,7 @@
 //! Exercise shortcut dispatch, the island, input handler and run admission.
 //! Speech and agent replies are scripted. No device or speech permissions.
 use super::*;
-use island::Voice;
+use capsule::Voice;
 use std::sync::Mutex;
 use zephium_host::voice::{Control, Conversation, Fault, Listener, Stop, Utterance};
 #[cfg(windows)]
@@ -16,7 +16,7 @@ pub(super) struct Script {
 
 impl Script {
     pub(super) fn listening(&self, s: &Shell) -> bool {
-        matches!(s.island.voice, Some(Voice::Listening(_)))
+        matches!(s.capsule.voice, Some(Voice::Listening(_)))
             && self.input.lock().is_ok_and(|i| i.is_some())
             && self.stopped.lock().is_ok_and(|stop| stop.is_none())
             && !s.voice.settings_requested
@@ -80,7 +80,7 @@ impl<H: Capture> Check<'_, H> {
     // No transcript, draft, page data or keys in diagnostics.
     pub(super) fn voice_seen(&mut self, step: &str) -> Result<()> {
         self.update(|s, w, cx| {
-            let state = match &s.island.voice {
+            let state = match &s.capsule.voice {
                 None => "idle",
                 Some(Voice::Listening(_)) => "listening",
                 Some(Voice::Finishing) => "finishing",
@@ -153,7 +153,7 @@ impl<H: Capture> Check<'_, H> {
         self.voice_release()?;
         self.voice_step("voice tapped", |s| {
             s.voice.held.is_none()
-                && matches!(s.island.voice, Some(Voice::Listening(_)))
+                && matches!(s.capsule.voice, Some(Voice::Listening(_)))
                 && script.input.lock().is_ok_and(|i| i.is_some())
         })
         .await?;
@@ -178,7 +178,7 @@ impl<H: Capture> Check<'_, H> {
             "Bitte kürze die Einleitung und behalte die Namen und Ortsangaben am Ende bei. Grüße aus Łódź, Саша"
         )?;
         self.voice_step("voice listening", |s| {
-            matches!(s.island.voice, Some(Voice::Listening(_)))
+            matches!(s.capsule.voice, Some(Voice::Listening(_)))
                 && s.voice.held.is_some()
                 && script.input.lock().is_ok_and(|i| i.is_some())
         })
@@ -186,13 +186,13 @@ impl<H: Capture> Check<'_, H> {
         script.partial()?;
         self.picture("voice-words", None).await?;
         let tail = self.update(|s, _, cx| {
-            matches!(&s.island.voice, Some(Voice::Listening(line))
+            matches!(&s.capsule.voice, Some(Voice::Listening(line))
                 if line.read(cx).words.ends_with("Grüße aus Łódź, Саша"))
         })?;
         ensure!(record("voice words", tail));
         self.voice_release()?;
         self.voice_step("voice released", |s| {
-            s.island.voice.is_none()
+            s.capsule.voice.is_none()
                 && s.voice.held.is_none()
                 && script
                     .stopped
@@ -207,7 +207,7 @@ impl<H: Capture> Check<'_, H> {
         let cancelled = self.tapped_turn("Do not insert this").await?;
         self.key("escape")?;
         self.voice_step("voice discarded", |s| {
-            s.island.voice.is_none()
+            s.capsule.voice.is_none()
                 && cancelled
                     .stopped
                     .lock()
@@ -226,12 +226,12 @@ impl<H: Capture> Check<'_, H> {
         self.voice_down("")?;
         self.voice_release()?;
         self.voice_step("voice device lost", |s| {
-            matches!(s.island.voice, Some(Voice::Issue(Fault::DeviceLost)))
+            matches!(s.capsule.voice, Some(Voice::Issue(Fault::DeviceLost)))
         })
         .await?;
         self.picture("voice-device", None).await?;
         self.key("escape")?;
-        self.voice_step("voice dismissed", |s| s.island.voice.is_none())
+        self.voice_step("voice dismissed", |s| s.capsule.voice.is_none())
             .await?;
         #[cfg(windows)]
         self.windows_voice().await?;

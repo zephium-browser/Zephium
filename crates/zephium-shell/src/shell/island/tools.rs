@@ -93,17 +93,6 @@ impl Shell {
         .anchor(Anchor::BottomLeft)
     }
 
-    /// The field, ready to ask an agent.
-    pub(super) fn asks(&self, cx: &mut Context<Self>) -> Button {
-        Button::icon("island-agent", Sign::Agent, "Ask an agent")
-            .help_above()
-            .on_press(self.on_shell(cx, |this, window, cx| {
-                this.new_field(window, cx);
-                this.field.agent = Some(true);
-                this.suggest(cx);
-            }))
-    }
-
     /// The coding agents of this computer, joined to one. It opens the choice
     /// of who is told what to do.
     pub(super) fn starts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

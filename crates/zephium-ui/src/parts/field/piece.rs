@@ -15,7 +15,7 @@ use crate::sign::{Glyph, Sign};
 use crate::tokens::{size, space, text, ActiveLook, Depth};
 
 /// Between the piece's edge and what is on it.
-fn around() -> Pixels {
+pub(super) fn around() -> Pixels {
     (size::field_piece().1 - size::control_m()) / 2.
 }
 
@@ -32,6 +32,8 @@ pub struct Piece {
     left: Vec<AnyElement>,
     middle: Option<AnyElement>,
     right: Vec<AnyElement>,
+    /// How much of what stands at its sides is seen.
+    sides: Option<f32>,
 }
 
 impl Piece {
@@ -50,10 +52,16 @@ impl Piece {
         self.right.push(right.into_any_element());
         self
     }
+    pub fn sides(mut self, part: f32) -> Self {
+        self.sides = Some(part);
+        self
+    }
     /// One thing alone stands in the middle.
     pub fn draw(self) -> Div {
+        let part = self.sides.unwrap_or(1.);
         let side = || {
             div()
+                .opacity(part)
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -66,9 +74,13 @@ impl Piece {
             .size_full()
             .px(around())
             .gap(space::s4())
-            .child(side().children(self.left))
+            .child(side().when(part > 0., |el| el.children(self.left)))
             .children(self.middle.map(|middle| div().flex_none().child(middle)))
-            .child(side().justify_end().children(self.right))
+            .child(
+                side()
+                    .justify_end()
+                    .when(part > 0., |el| el.children(self.right)),
+            )
     }
 }
 

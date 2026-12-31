@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use gpui::Context;
 use zephium_canvas::model::{Camera, Point, Rect};
-use zephium_ui::parts::island::Island;
 use zephium_ui::tokens::{motion, space};
 
 use super::{camera, Place, Shell};
@@ -78,7 +77,7 @@ impl Shell {
     /// The room what is asked has, over the bar as it is at rest. What stands
     /// there is laid out for it once, whatever grows out of the bar.
     pub(super) fn room(&self) -> Point {
-        self.area_over(Island::foot()).free.size
+        self.area().free.size
     }
 
     pub(super) fn stands(&self, at: Asked, cx: &gpui::App) -> Option<Camera> {

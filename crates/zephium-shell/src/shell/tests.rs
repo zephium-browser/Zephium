@@ -3518,7 +3518,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
         b.update(|s, _, cx| s.face_answer(cx))?;

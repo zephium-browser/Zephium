@@ -224,7 +224,7 @@ fn a_forgotten_microphone_stops_but_not_beside_an_agent_at_work() -> anyhow::Res
             s.live_event(tick(), w, cx);
             assert!(s.voice.live.is_none());
             assert!(matches!(
-                s.island.voice,
+                s.capsule.voice,
                 Some(Voice::Disconnected(
                     "It was quiet, so I stopped listening.",
                     "",

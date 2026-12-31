@@ -31,6 +31,7 @@ pub(super) use layer::SessionLayer;
 #[cfg(test)]
 pub(super) use model::Copy;
 pub(super) use model::{known, maker_of, Work};
+pub(super) use point::called;
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -414,7 +415,10 @@ impl Shell {
             return;
         }
         let on = |bounds: gpui::Bounds<gpui::Pixels>| bounds.contains(&e.position);
-        if self.island_bounds.is_some_and(on) || on(self.field_bounds) {
+        if self.island_bounds.is_some_and(on)
+            || self.capsule.bounds.is_some_and(on)
+            || on(self.field_bounds)
+        {
             return;
         }
         let at = self.drop_world(e.position, cx);

@@ -8,7 +8,7 @@ use super::pictures::PRODUCT;
 use super::{act, press, Workspace};
 use zephium_ui::parts::field::piece::{gap, Choice, Piece, Return};
 use zephium_ui::parts::field::under::{Hit as Line, Hits};
-use zephium_ui::parts::field::{Field, Hang, Rest, Writing};
+use zephium_ui::parts::field::{Field, Hang, Rest, Words, Writing};
 use zephium_ui::parts::{
     site, Body, Button, ButtonKind, Lead, Menu, MenuItem, Opens, Segment, Segmented,
 };
@@ -264,7 +264,7 @@ impl Workspace {
             keys: Some("⌘L".into()),
         };
         let writing = Writing {
-            input: self.input.clone(),
+            input: Words::Line(self.input.clone()),
             typed,
             hint: HINT.into(),
         };

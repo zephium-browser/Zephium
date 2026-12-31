@@ -675,9 +675,9 @@ impl Shell {
 
     /// What is said now is written down.
     fn hears(&self) -> bool {
-        use super::island::Voice;
+        use super::capsule::Voice;
         matches!(
-            self.island.voice,
+            self.capsule.voice,
             Some(Voice::Listening(_) | Voice::Finishing)
         )
     }

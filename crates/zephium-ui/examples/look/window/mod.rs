@@ -644,6 +644,8 @@ impl Render for Workspace {
             whole: well,
             open,
             piece: Some(size::field_piece().0),
+            tab: None,
+            grown: px(0.),
             beside: px(0.),
             over: None,
             corners: (None, None),

@@ -130,7 +130,7 @@ pub struct Selection {
 
 /// A piece of a page, as the page itself gave it. Both are page data: neither
 /// is ever read as something the person said.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Picked {
     pub selector: String,

@@ -4,6 +4,7 @@ mod said;
 mod view;
 mod work;
 use crate::pages::runs::Selection;
+use crate::shell::connect::agent::{Whose, With};
 use status::RunLine;
 use view::Snapshot;
 use zephium_host::voice::live::{Action, Event, Failure, Session, Status};
@@ -173,7 +174,7 @@ fn issue(f: Failure) -> &'static str {
         Failure::Limit => "This talk reached its limit.",
         Failure::Protocol => "Live voice couldn’t continue.",
         Failure::Device(Fault::Unsupported) => "Choose a microphone with echo cancellation.",
-        Failure::Device(f) => island::voice::help(f).0,
+        Failure::Device(f) => capsule::voice::help(f).0,
         Failure::Quiet => "It was quiet, so I stopped listening.",
         Failure::Stopped => "Voice stopped.",
     }
@@ -508,7 +509,7 @@ impl Shell {
                 self.cancel_voice(cx);
                 if reason != Failure::Stopped {
                     let setting = match reason {
-                        Failure::Device(f @ Fault::MicrophoneDenied) => island::voice::help(f).1,
+                        Failure::Device(f @ Fault::MicrophoneDenied) => capsule::voice::help(f).1,
                         _ => "",
                     };
                     let again = match reason {
@@ -777,9 +778,13 @@ impl Shell {
                     if self.hands_on(text).is_some() {
                         return Status::Unavailable;
                     }
-                    self.converse(Some(text.to_owned()), w, cx);
+                    self.converse(Some((text.to_owned(), Whose::Put)), w, cx);
                 } else if !self.replies(text, w, cx) {
-                    let about = (turn.selected, false, self.aside_out());
+                    let about = With {
+                        selected: turn.selected,
+                        aside: self.aside_out(),
+                        ..Default::default()
+                    };
                     self.begin_agent(text.to_owned(), None, about, w, cx);
                 }
                 if self.question_serial == serial {

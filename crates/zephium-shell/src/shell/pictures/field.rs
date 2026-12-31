@@ -29,7 +29,7 @@ const PAGES: [(&str, &str, &str); 5] = [
     ("https://en.wikipedia.org/wiki/Warsaw", "Warsaw", "warsaw"),
 ];
 
-fn models() -> Vec<Model> {
+pub(super) fn models() -> Vec<Model> {
     use Level::*;
     let all = || vec![Low, Medium, High, XHigh, Max];
     let model = |id: &str, name: &str, maker, about: &str, plan: &str, recommended, levels| Model {

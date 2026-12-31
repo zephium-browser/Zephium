@@ -23,6 +23,7 @@ use super::{side, Shell};
 use crate::model::{Ask, CanvasBounds as _, Intent, ResourceId, WorkspaceId};
 
 /// What an empty workspace remembers while it is one.
+#[derive(Default)]
 pub(super) struct Blank {
     /// The notes written last, for the workspace they were asked for.
     notes: Option<(WorkspaceId, Vec<NoteSummary>)>,
@@ -35,22 +36,6 @@ pub(super) struct Blank {
     sheet: Bounds<Pixels>,
     /// It is on its way from there to its place on the canvas.
     rise: Option<Rise>,
-    /// How far the papers have made room for what stands at the bottom.
-    sink: Opening,
-}
-
-impl Default for Blank {
-    fn default() -> Self {
-        Self {
-            notes: None,
-            listing: None,
-            name: None,
-            brought: None,
-            sheet: Bounds::default(),
-            rise: None,
-            sink: Opening::rise(),
-        }
-    }
 }
 
 struct Rise {
@@ -322,7 +307,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         // Nobody takes what is out of sight.
-        if self.blank.name.is_some() || self.blank.sink.heads_open() {
+        if self.blank.name.is_some() {
             return false;
         }
         let things = self.at_hand(cx);

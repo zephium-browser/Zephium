@@ -11,9 +11,9 @@ use gpui::{
 };
 
 use super::{flyout, Fold, Handler, Held, OpensAt, Tooltip, Touch, Typed as _};
-use crate::material::{focus_ring, Edge, Lit as _, Reach, Relief};
+use crate::material::{focus_ring, written, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, radius, size, space, text, ActiveLook as _, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
 /// One of what a task has or could have: quiet until it is known.
 #[derive(IntoElement)]
@@ -335,7 +335,7 @@ impl RenderOnce for Adding {
         let edge = look.edge(Relief::Raised, Reach::Panel);
         let lit = edge.gain(look.edge.hover_gain);
         let edge = if self.writes {
-            Edge::closed(look.focus.opacity(0.7), line::edge())
+            written(&look)
         } else {
             warm.edge(edge, lit, lit)
         };

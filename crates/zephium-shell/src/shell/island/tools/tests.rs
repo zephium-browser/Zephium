@@ -44,9 +44,9 @@ fn press(b: &mut Bench, position: Point<Pixels>) -> anyhow::Result<()> {
 fn first_tool(b: &mut Bench) -> anyhow::Result<Point<Pixels>> {
     let (view, high) = b.update(|s, w, _| (s.area().view, w.viewport_size().height))?;
     let half = if view.size.x >= f32::from(size::named_room()) {
-        space::s24() * 5.
+        space::s24() * 5. - space::s16()
     } else {
-        space::s24() * 4.
+        space::s24() * 4. - space::s16()
     };
     Ok(point(
         Pixels::from(view.center().x) - half,
