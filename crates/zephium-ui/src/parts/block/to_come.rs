@@ -10,6 +10,8 @@ use gpui::{IntoElement, RenderOnce};
 pub enum Form {
     /// Things beside each other, each with its picture.
     Tiles(usize),
+    /// One of so many large, and the others under it.
+    First(usize),
     /// Days, or whatever goes on in columns.
     Columns(usize),
     /// Lines under each other, with what each comes to at their end.
@@ -38,6 +40,7 @@ impl Form {
     fn high(self) -> f32 {
         match self {
             Self::Tiles(_) => TILE,
+            Self::First(n) => Choice::least(n),
             Self::Columns(_) => 300.,
             Self::Lines(n) => n as f32 * LINE,
             Self::Ground => 440.,
@@ -81,6 +84,38 @@ impl RenderOnce for ToCome {
                 };
                 let row = div().flex().gap(s.at(APART));
                 row.children((0..n).map(tile))
+            }
+            Form::First(n) => {
+                let apart = 12.;
+                let others = n.saturating_sub(1).max(1) as f32;
+                let high = Choice::least(1);
+                let under = Choice::least(n) - high - apart;
+                let wide = (self.wide - apart * (others - 1.)) / others;
+                let large = div()
+                    .w(s.at(self.wide))
+                    .h(s.at(high))
+                    .p(s.at(6.))
+                    .rounded(s.of(radius::card()))
+                    .bg(quiet)
+                    .flex()
+                    .gap(s.at(28.))
+                    .child(field(self.wide * 0.48, high - 12.))
+                    .child(
+                        div()
+                            .pt(s.at(28.))
+                            .flex()
+                            .flex_col()
+                            .gap(s.at(14.))
+                            .children([0.3, 0.22, 0.26].map(|part| words(self.wide * part))),
+                    );
+                let small = |_| field(wide, under).rounded(s.of(radius::card()));
+                let small = div().flex().gap(s.at(apart)).children((1..n).map(small));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.at(apart))
+                    .child(large)
+                    .when(n > 1, |el| el.child(small))
             }
             Form::Columns(n) => {
                 let wide = (self.wide - 28. * (n as f32 - 1.)) / n as f32;

@@ -126,6 +126,7 @@ pub(in crate::shell) fn maker(of: WorkModelProvider) -> Maker {
 /// How thorough, in words: its name, and what it means.
 pub(in crate::shell) fn level(id: &str) -> (&'static str, &'static str) {
     match id {
+        "none" | "minimal" => ("At once", "Hardly thinks before it answers"),
         "low" => ("Quick", "Answers right away"),
         "medium" => ("Medium", "Quick and considered"),
         "high" => ("Thorough", "Thinks it through first"),
@@ -654,7 +655,11 @@ impl Shell {
         let coders = self.working.installed.len();
         let models = self.field.models.models().len().min(FIRST + 1) + 1;
         let groups = 2 + usize::from(coders > 0);
-        Minds::height(groups, models + 1 + coders)
+        Minds::height(
+            Some(self.thinking_steps().len()),
+            groups,
+            models + 1 + coders,
+        )
     }
 
     /// The choice itself, in place of what the words lead to.
@@ -680,12 +685,12 @@ impl Shell {
                 })
             };
         Minds {
-            deep: kit::Deep {
+            deep: Some(kit::Deep {
                 name: name.into(),
                 about: about.into(),
                 at: self.thinks_at(&steps),
                 stops: steps.len(),
-            },
+            }),
             groups: groups.collect(),
             find: Some(choice.find.clone()),
             finding: !choice.find.read(cx).value().is_empty(),

@@ -47,9 +47,8 @@ impl Shell {
             side(well.size.width).max(1.),
             side(well.size.height).max(1.),
         );
-        // Clear of the field hanging from the top edge, with what is out of
-        // it, and of the island.
-        let field = size::field_bar() + size::field_piece().1;
+        // Clear of the field hanging from the top edge, and of the island.
+        let field = size::field_bar();
         let (air, top) = (side(space::s32()), side(field + space::s16()));
         let foot = air.max(side(Island::foot() + space::s16() * 2.));
         let free = Rect::new(

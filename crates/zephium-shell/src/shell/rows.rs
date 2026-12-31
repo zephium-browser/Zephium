@@ -264,6 +264,11 @@ impl Shell {
             let whose = [Some(work.card), Some(first), work.page];
             began.extend(whose.into_iter().flatten().map(|of| (of, canvas_id(first))));
         }
+        for parts in sessions.parts.values() {
+            let known = canvas.run_cards.get(&parts.card);
+            let row = known.map_or(COMES, |card| self.row_it_joins(card.group));
+            stand(row, canvas_id(parts.card), parts.wants(cx));
+        }
         if let Some(begins) = &sessions.begins {
             let row = begins.row.map_or(COMES, |group| self.row_it_joins(group));
             stand(row, BEGINS, SESSION);
@@ -283,7 +288,8 @@ impl Shell {
                 id if id <= Id::from(u64::MAX) => (COMES, 0),
                 id => {
                     let card = CardId::from(id);
-                    let by = self.card(card).map(|card| card.origin);
+                    let by = self.card(card).or_else(|| canvas.run_cards.get(&card));
+                    let by = by.map(|card| card.origin);
                     let by = by.and_then(|by| match by {
                         m::Origin::Agent(by) => began.get(&by),
                         _ => None,
@@ -374,8 +380,7 @@ impl Shell {
         let asked = self.answer_at_hand().and_then(|run| self.run_card(run));
         let of = asked.or_else(|| {
             let id = place?;
-            let card = self.run_cards().get(&id).or_else(|| self.card(id));
-            card
+            self.run_cards().get(&id).or_else(|| self.card(id))
         });
         let row = self.connected.agent.row.or(of.map(|card| card.group));
         let id = of.map(|card| card.id).or(place).map_or(ANSWER, canvas_id);
@@ -436,8 +441,10 @@ impl Shell {
             let by = at.origin - all.origin;
             layer.update(cx, |layer, cx| layer.shift(by, cx));
         }
-        let works = self.session_layer.read(cx).works.iter();
-        let works = works.filter_map(|w| Some((w.card, laid.things.get(&canvas_id(w.card))?)));
+        let sessions = self.session_layer.read(cx);
+        let works = sessions.works.iter().map(|w| w.card);
+        let works = works.chain(sessions.parts.values().map(|parts| parts.card));
+        let works = works.filter_map(|card| Some((card, laid.things.get(&canvas_id(card))?)));
         let works: Vec<_> = works.map(|(card, at)| (card, *at)).collect();
         let begins = laid.things.get(&BEGINS).copied();
         self.session_layer.update(cx, |l, cx| {

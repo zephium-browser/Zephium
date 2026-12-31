@@ -1,4 +1,6 @@
+mod able;
 mod activity;
+pub use able::{able, Able};
 pub mod changes;
 pub use activity::{grouped, Activity, ActivityLine};
 pub mod bounds;
@@ -7,7 +9,7 @@ mod locate;
 mod login;
 mod pictures;
 mod process;
-pub use locate::{installed, AcpProgram, NativeConfig};
+pub use locate::{build, installed, only_in, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
 pub use process::{
     groups::{install as install_process_groups, shutdown_helpers},

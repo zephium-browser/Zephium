@@ -23,10 +23,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// What a workspace is called that this was made in: the few things that
-    /// are held beside each other, or what the first of the parts is.
+    /// are held beside each other, or what the first of the parts is. Only in
+    /// words they used themselves.
     pub(super) fn made_name(&self) -> Option<String> {
         const MOST: usize = 40;
-        let fits = |name: &String| !name.is_empty() && name.chars().count() <= MOST;
+        let fits = |name: &String| {
+            let is_short = !name.is_empty() && name.chars().count() <= MOST;
+            is_short && self.state.may_name(name)
+        };
         let all = self.answer().made();
         let first = (all.iter()).find(|m| !matches!(m.what, blocks::What::Control(_)))?;
         let beside = matches!(first.what, blocks::What::Compare(_)).then(|| {
@@ -122,10 +126,72 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) fn found_out(&mut self, all: Vec<(Want, Got)>) {
+        let mut bare = vec![];
         for (want, got) in all {
+            let is_shown = matches!(&got, Got::Thing(thing) if !thing.pictures.is_empty());
+            if let Want::Thing { name, .. } = &want
+                && !is_shown
+            {
+                bare.push(name.clone());
+            }
             self.state.answer.take_in(want, got);
         }
+        // The one they are to look at first comes before the others.
+        bare.sort_by_key(|name| !self.is_first(name));
+        for name in bare {
+            self.look_for(name);
+        }
         self.events.push(Event::Made);
+    }
+
+    /// Whether this one stands large, before others it was chosen from.
+    fn is_first(&self, name: &str) -> bool {
+        let mut made = self.answer().made().iter();
+        made.any(|made| match &made.what {
+            blocks::What::Choose(choose) => {
+                let first = choose.items.get(choose.taken);
+                first.is_some_and(|item| item.is().name == name)
+            }
+            blocks::What::Thing(one) => one.item.is().name == name,
+            _ => false,
+        })
+    }
+
+    /// Looks for how a thing looks by its name, where it stands to be seen
+    /// and nobody who knows of it has a picture. Each comes by itself. It is
+    /// the person's own engine that is asked, so it is asked seldom, and the
+    /// last time is for one that stands large.
+    fn look_for(&mut self, name: String) {
+        const MOST: usize = 3;
+        let stands = |made: &blocks::Made| {
+            let is_seen = !matches!(made.what, blocks::What::Costs(_));
+            is_seen && made.items().iter().any(|item| item.is().name == name)
+        };
+        let is_look = |want: &&Want| matches!(want, Want::Picture { .. });
+        let had = self.asked_for.iter().filter(is_look).count();
+        let looks = had < MOST - usize::from(!self.is_first(&name))
+            && self.answer().made().iter().any(stands)
+            && !self.is_shown_by_a_page(&name);
+        let want = Want::Picture { name };
+        match looks {
+            true => self.find_out(vec![want]),
+            false => self.state.answer.take_in(want, Got::Nothing),
+        }
+    }
+
+    /// Whether a page that is about this thing and none beside it shows it.
+    fn is_shown_by_a_page(&self, name: &str) -> bool {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let others: Vec<_> = items.map(|item| item.is().name.as_str()).collect();
+        let is_other = |title: &str| {
+            let mut others = others.iter().filter(|other| !blocks::about(other, name));
+            others.any(|other| blocks::about(title, other))
+        };
+        let mut pages = self.state.sources.iter().filter(|s| s.pictured());
+        pages.any(|s| {
+            let title = s.page.as_ref().map(|(_, title)| title.as_str());
+            title.is_some_and(|title| blocks::about(title, name) && !is_other(title))
+        })
     }
 
     /// Takes in what is still on its way, and goes on without the rest.
@@ -139,6 +205,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.answer.drop_loose_controls();
         self.state.answer.plan(vec![]);
+        self.prefer_seen();
+    }
+
+    /// One that nobody can show does not stand large where another can be
+    /// seen, unless the sentence over them is about it.
+    fn prefer_seen(&mut self) {
+        let (blocks, sources) = (self.answer().blocks(), &self.state.sources);
+        let layout = answer::layout::Layout::of(blocks, sources, &self.state.request.words);
+        let head = layout.head.unwrap_or_default();
+        let board = self.answer().board(false);
+        let is_seen = |item: &blocks::Item| {
+            let known = board.thing(item).is_some_and(|t| !t.pictures.is_empty());
+            known || !board.seen(item).is_empty() || self.is_shown_by_a_page(&item.name)
+        };
+        let has_price = |item: &blocks::Item| board.price(item) != blocks::Cell::None;
+        let better = |made: &blocks::Made| {
+            let blocks::What::Choose(choose) = &made.what else {
+                return None;
+            };
+            let first = choose.items.get(choose.taken)?.is();
+            if is_seen(first) || blocks::about(&head, &first.name) {
+                return None;
+            }
+            let mut all = choose.items.iter().map(blocks::Item::is);
+            let other = all.position(|item| is_seen(item) && has_price(item) >= has_price(first));
+            Some((made.id.clone(), other?))
+        };
+        let better: Vec<_> = self.answer().made().iter().filter_map(better).collect();
+        for (id, at) in better {
+            self.state.answer.take(&id, at);
+        }
     }
 
     /// What they speak, as far as they said it.
@@ -203,34 +300,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn over_blocks(&self, text: &str) -> String {
         // One that was told so and wrote a page all the same is cut to this.
         let long = self.shortened && text.len() > 700 && self.builds();
-        if !self.has_made() && !long {
-            return text.to_owned();
+        match self.has_made() || long {
+            true => over(text),
+            false => text.to_owned(),
         }
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        let taken = lines.clone().find(|l| l.starts_with("by:"));
-        let mut lines = lines
-            .by_ref()
-            .filter(|l| !l.starts_with("by:") && !l.starts_with(['|', '`', '>', '!', '-', '*']));
-        let Some(first) = lines.next() else {
-            return String::new();
-        };
-        let head = first.trim_start_matches('#').trim();
-        let (head, rest) = match first.starts_with('#') {
-            true => (head, ""),
-            // It forgot to say which one is the sentence.
-            false => sentence(head),
-        };
-        let mut out = format!("# {}", within(head, HEAD));
-        let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
-        if !under.is_empty() {
-            out.push_str("\n\n");
-            out.push_str(&within(under, WHY));
-        }
-        if let Some(taken) = taken {
-            out.push_str("\n\n");
-            out.push_str(taken);
-        }
-        out
     }
 
     /// What each block comes to, for the writer.
@@ -247,31 +320,70 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Figures over the blocks that neither stand in them nor on a page.
     pub(super) fn made_up(&self, text: &str) -> Vec<String> {
-        let shown = self.answer().board(false).says();
-        let words = self.state.words();
-        let plain = [plainly(&shown), plainly(&words)];
-        let said = |figure: &str| {
-            let alone = plainly(figure);
-            let there = |all: &String| {
-                all.split_whitespace()
-                    .any(|w| figures_of(w) == figures_of(&alone))
-            };
-            (!figures_of(&alone).is_empty() && plain.iter().any(there))
-                || contains_value(&shown, figure)
-                || contains_value(&words, figure)
-                || (self.state.sources.iter()).any(|s| contains_value(&s.text, figure))
-        };
-        let line = text.lines().filter(|l| !l.starts_with("by:"));
-        let parts = line.flat_map(|l| l.split_whitespace());
-        let figure = |w: &str| {
-            let w = w.trim_matches(|c: char| !c.is_alphanumeric() && !"€$£%°".contains(c));
-            // One or two of something is counted at a glance.
-            (w.chars().filter(char::is_ascii_digit).count() > 1).then(|| w.to_owned())
-        };
-        let mut out: Vec<_> = parts.filter_map(figure).filter(|f| !said(f)).collect();
-        out.dedup();
-        out
+        made_up(
+            self.answer(),
+            &self.state.sources,
+            &self.state.words(),
+            text,
+        )
     }
+}
+
+/// The sentence over the parts and what is said under it, out of all that
+/// was written for it.
+pub(super) fn over(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let taken = lines.clone().find(|l| l.starts_with("by:"));
+    let mut lines = lines
+        .by_ref()
+        .filter(|l| !l.starts_with("by:") && !l.starts_with(['|', '`', '>', '!', '-', '*']));
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let head = first.trim_start_matches('#').trim();
+    let (head, rest) = match first.starts_with('#') {
+        true => (head, ""),
+        // It forgot to say which one is the sentence.
+        false => sentence(head),
+    };
+    let mut out = format!("# {}", within(head, HEAD));
+    let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
+    if !under.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&within(under, WHY));
+    }
+    if let Some(taken) = taken {
+        out.push_str("\n\n");
+        out.push_str(taken);
+    }
+    out
+}
+
+/// Figures over the parts that neither stand in them nor on a page.
+pub(super) fn made_up(answer: &Answer, sources: &[Source], words: &str, text: &str) -> Vec<String> {
+    let shown = answer.board(false).says();
+    let plain = [plainly(&shown), plainly(words)];
+    let said = |figure: &str| {
+        let alone = plainly(figure);
+        let there = |all: &String| {
+            all.split_whitespace()
+                .any(|w| figures_of(w) == figures_of(&alone))
+        };
+        (!figures_of(&alone).is_empty() && plain.iter().any(there))
+            || contains_value(&shown, figure)
+            || contains_value(words, figure)
+            || (sources.iter()).any(|s| contains_value(&s.text, figure))
+    };
+    let line = text.lines().filter(|l| !l.starts_with("by:"));
+    let parts = line.flat_map(|l| l.split_whitespace());
+    let figure = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric() && !"€$£%°".contains(c));
+        // One or two of something is counted at a glance.
+        (w.chars().filter(char::is_ascii_digit).count() > 1).then(|| w.to_owned())
+    };
+    let mut out: Vec<_> = parts.filter_map(figure).filter(|f| !said(f)).collect();
+    out.dedup();
+    out
 }
 
 /// Without what only sets the thousands apart: "1,500 zł" and "1 500" are

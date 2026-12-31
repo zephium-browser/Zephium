@@ -18,12 +18,6 @@ use zephium_control::{
 };
 
 const SKILL: &str = include_str!("skill.md");
-fn skill() -> String {
-    format!(
-        "{SKILL}\n## What put can draw\n\n{}",
-        zephium_control::catalog::FORMS
-    )
-}
 /// As much as one answer may cost whoever reads it.
 const TEXT: usize = 24 * 1024;
 
@@ -103,7 +97,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             return Ok(());
         }
         Command::Skill { install: None } => {
-            io::stdout().write_all(skill().as_bytes())?;
+            io::stdout().write_all(SKILL.as_bytes())?;
             return Ok(());
         }
         Command::Skill {
@@ -112,7 +106,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             let folder = folder.join("zephium");
             std::fs::create_dir_all(&folder)?;
             let path = folder.join("SKILL.md");
-            std::fs::write(&path, skill())?;
+            std::fs::write(&path, SKILL)?;
             writeln!(io::stdout(), "{}", path.display())?;
             return Ok(());
         }
@@ -222,6 +216,19 @@ mod tests {
         // Enough of a shell for the guide's own examples.
         let line = line.split("  #").next().unwrap_or_default();
         let mut words = Vec::new();
+        // What stands in single quotes is one word, whatever is in it.
+        if let Some((before, rest)) = line.split_once('\'') {
+            let (word, after) = rest.split_once('\'').expect("two of them");
+            words.extend(before.split_whitespace().map(str::to_owned));
+            words.push(word.to_owned());
+            let after = after.split('"').enumerate();
+            words.extend(after.flat_map(|(i, part)| match i % 2 {
+                1 => vec![part.to_owned()],
+                _ => part.split_whitespace().map(str::to_owned).collect(),
+            }));
+            let cli = Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line}: {e}"));
+            return cli.command.call(|| Ok(String::new())).unwrap();
+        }
         for (i, part) in line.split('"').enumerate() {
             if i % 2 == 1 {
                 words.push(part.to_owned());

@@ -673,7 +673,11 @@ impl Sessions {
         Ok(())
     }
 
-    pub fn configure(&mut self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
+    pub async fn configure(
+        &mut self,
+        key: Session,
+        change: agent::ConfigChange,
+    ) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
@@ -685,13 +689,34 @@ impl Sessions {
             agent::ConfigChange::Mode(mode) => Some(mode.clone()),
             _ => None,
         };
+        // Kept before it holds: what it may do is never more after a start
+        // than what was said last.
+        let less = mode.as_ref().is_some_and(super::careful);
+        if let Some(mode) = mode.clone().filter(|_| less) {
+            self.keep_way(key, mode).await?;
+        }
         self.host
             .configure(&id, change)
             .map_err(|_| Error::Invalid)?;
-        if let Some((live, mode)) = self.live.get_mut(&id).zip(mode) {
-            live.mode = mode;
+        if let Some(mode) = mode {
+            if !less {
+                self.keep_way(key, mode.clone()).await?;
+            }
+            if let Some(live) = self.live.get_mut(&id) {
+                live.mode = mode;
+            }
         }
         Ok(())
+    }
+
+    async fn keep_way(&self, key: Session, mode: agent::ModeId) -> Result<(), Error> {
+        let keep = move |w: &mut crate::Worker| {
+            w.session(key)?;
+            let record = w.records.sessions.get_mut(&key.run).ok_or(Error::Missing)?;
+            record.conversation.way = Some(super::Way::Said(mode));
+            Ok(())
+        };
+        self.product.on_worker(keep).await
     }
     pub async fn message(
         &mut self,

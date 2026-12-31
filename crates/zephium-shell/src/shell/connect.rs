@@ -139,6 +139,7 @@ impl Shell {
     pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_agent(window, cx);
         self.tell_visits(cx);
+        self.tell_parts(cx);
         self.follow_road(cx);
         self.project_workflow(window, cx);
         self.find_sight(cx);
@@ -182,6 +183,7 @@ impl Shell {
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
         let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
+        self.read_coders();
         self.find_agents(cx);
         self.read_sessions(cx);
         self.connected.listener = Some(cx.spawn(async move |this, cx| loop {

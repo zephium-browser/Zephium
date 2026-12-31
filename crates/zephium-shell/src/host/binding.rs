@@ -577,6 +577,9 @@ impl Shell {
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
+            if before.value(Preference::Coders) != now.value(Preference::Coders) {
+                self.read_coders();
+            }
             if before.value(Preference::Width) != now.value(Preference::Width) {
                 self.read_width(&now.value(Preference::Width), cx);
             }

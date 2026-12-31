@@ -117,9 +117,33 @@ pub struct Conversation {
     /// Where the talk stood when each turn ended, the last turn last.
     #[serde(default)]
     pub points: Vec<(agent::TurnId, String)>,
+    /// How much it may do. It comes back with no more. None in what was kept
+    /// before this was, and then it asks.
+    #[serde(default)]
+    pub way: Option<Way>,
     /// What a program that came in by itself said about its work.
     #[serde(default)]
     pub told: Vec<String>,
+}
+
+/// How it came to be how much one may do.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Way {
+    /// Nobody said anything, so it begins as one does there by itself.
+    Itself,
+    Said(agent::ModeId),
+}
+
+impl Way {
+    /// How it has to ask when it comes back, unless it may begin by itself.
+    pub fn asks(way: Option<&Self>) -> Option<agent::ModeId> {
+        match way {
+            None => Some(agent::ModeId("ask".into())),
+            Some(Self::Said(mode)) if careful(mode) => Some(mode.clone()),
+            // That it need not ask was said for that time only.
+            Some(Self::Itself | Self::Said(_)) => None,
+        }
+    }
 }
 
 /// A turn whose changes the person took back.
@@ -318,7 +342,7 @@ pub use conversation::*;
 pub mod words;
 
 /// Whether it still asks before it changes anything.
-fn careful(mode: &agent::ModeId) -> bool {
+pub fn careful(mode: &agent::ModeId) -> bool {
     matches!(mode.0.as_str(), "ask" | "default" | "plan" | "read_only")
 }
 
@@ -1279,6 +1303,10 @@ impl Sessions {
         if spec.mode.0 == "edits" && guarded {
             return Err(Error::Invalid);
         }
+        let way = match chosen {
+            true => Way::Said(spec.mode.clone()),
+            false => Way::Itself,
+        };
         let mut place = spec.place;
         if place == Place::OwnCopy && or_there && self.product.shelf.is_none() {
             (place, spec.place) = (Place::Folder, Place::Folder);
@@ -1431,6 +1459,7 @@ impl Sessions {
                     .conversation;
                 conversation.folder = Some(folder);
                 conversation.place = place;
+                conversation.way = Some(way);
                 if let Some((id, copy, original, native)) = resumed {
                     conversation.copy_id = Some(id);
                     conversation.folder = original;

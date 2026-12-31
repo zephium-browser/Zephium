@@ -158,9 +158,6 @@ fn page_in(view: &NSView) -> Option<Retained<NSView>> {
 
 /// A layer put straight into another fades in and out unless told not to.
 fn at_once(change: impl FnOnce()) {
-    // This opens the turn's own transaction. Without one the change would go
-    // to the screen by itself, before what is drawn around the page.
-    CATransaction::setDisableActions(CATransaction::disableActions());
     CATransaction::begin();
     CATransaction::setDisableActions(true);
     change();

@@ -7,7 +7,7 @@ use zephium_host::cards::outside::protocol::{
     self as agent, Answer, NativeId, SessionEvent, State,
 };
 use zephium_host::cards::outside::{
-    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges,
+    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges, Way,
 };
 
 use protocol::changes::repository::Undo;
@@ -23,6 +23,8 @@ pub(in crate::shell) struct Live {
     pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
+    /// How much it may do, as it is kept.
+    way: Option<Way>,
     /// The model it said it began with.
     pub(super) model: Option<String>,
     /// Where it works, which may be a copy of the folder it works for.
@@ -47,6 +49,21 @@ pub(in crate::shell) struct Live {
     pub(super) given: Vec<Given>,
     /// The page it made, and the task that shows it anew.
     pub(super) made: super::made::Made,
+}
+
+/// Said once, as that it asks is kept from then on.
+const ASKS_NOW: &str = "It asks first from now on. How much it was allowed before is not known.";
+
+impl Live {
+    /// How it asks when it goes on, and whether that is only because nobody
+    /// knows what it was told and it would not have asked by itself.
+    fn comes_back(&self) -> (Option<agent::ModeId>, bool) {
+        let by_itself = self.place == agent::Place::OwnCopy && agent::reads_little(&self.provider);
+        (
+            Way::asks(self.way.as_ref()),
+            self.way.is_none() && by_itself,
+        )
+    }
 }
 
 /// So many things are taken in at once before they are drawn.
@@ -111,6 +128,7 @@ impl Shell {
             };
             if let Some(live) = self.working.live.get_mut(&key.card) {
                 live.folder = actual.clone();
+                live.way = told.way;
                 self.session_layer.update(cx, |l, cx| {
                     l.change(
                         key.card,
@@ -152,6 +170,7 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
+                    way: told.way,
                     model: None,
                     place: told.place,
                     folder: actual,
@@ -285,6 +304,7 @@ impl Shell {
     pub(in crate::shell) fn leave_sessions(&mut self, cx: &mut Context<Self>) {
         self.working.live.clear();
         self.working.visits.clear();
+        self.working.told_parts.clear();
         self.working.chosen = None;
         self.working.reading = None;
         self.session_layer.update(cx, |l, cx| l.clear(cx));
@@ -295,6 +315,7 @@ impl Shell {
         self.settle_rows(cx);
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.tell_beside(cx);
+        self.tell_parts(cx);
     }
 
     /// Everything it tells, from what is known now until it is gone. Where
@@ -380,6 +401,10 @@ impl Shell {
         let card = key.card;
         for event in events {
             self.session_named(card, event);
+        }
+        let begun = |e: &Arc<SessionEvent>| matches!(**e, SessionEvent::Started { .. });
+        if events.iter().any(begun) {
+            self.keep_coders(cx);
         }
         // Words alone change nothing around the canvas.
         let quiet = events
@@ -605,6 +630,12 @@ impl Shell {
                     return s.notice("This can be changed once it has its answer.", cx);
                 }
                 s.working.keep_set(&provider, &change);
+                s.keep_coders(cx);
+                if let agent::ConfigChange::Mode(mode) = &change
+                    && let Some(live) = s.working.live.get_mut(&card)
+                {
+                    live.way = Some(Way::Said(mode.clone()));
+                }
                 s.session_layer.update(cx, |l, cx| {
                     l.change(card, |w| w.configured(&change), cx);
                 });
@@ -904,6 +935,7 @@ impl Shell {
             .read(cx)
             .work(card)
             .map(|w| w.items.clone());
+        let (asks, unknown) = live.comes_back();
         self.launch_session(
             Starting {
                 place: Some(live.place),
@@ -912,8 +944,8 @@ impl Shell {
                 launch: agent::Launch::Continue(native),
                 model: None,
                 effort: None,
-                mode: None,
-                begins: None,
+                mode: asks.clone(),
+                begins: asks,
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
@@ -921,6 +953,9 @@ impl Shell {
             },
             cx,
         );
+        if unknown {
+            self.notice(ASKS_NOW, cx);
+        }
     }
 
     /// Puts what began this turn into the line, to say it differently.
@@ -979,6 +1014,7 @@ impl Shell {
         };
         let (key, place, provider) = (live.key, live.place, live.provider.clone());
         let (home, copy) = (live.home.clone(), live.folder.clone());
+        let (asks, unknown) = live.comes_back();
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
             return;
@@ -1016,8 +1052,8 @@ impl Shell {
                         launch,
                         model: None,
                         effort: None,
-                        mode: None,
-                        begins: None,
+                        mode: asks.clone(),
+                        begins: asks,
                         words,
                         given,
                         instead: Some((key, before)),
@@ -1025,6 +1061,9 @@ impl Shell {
                     },
                     cx,
                 );
+                if unknown {
+                    s.notice(ASKS_NOW, cx);
+                }
             });
         })
         .detach();
@@ -1131,7 +1170,6 @@ impl Shell {
         let (model, effort) = (model.or(set.model), effort.or(set.effort));
         let plain = model.is_none() && matches!(launch, agent::Launch::New { .. });
         // Every maker names asking first in its own way.
-        let mode = mode.or(set.mode);
         let chosen = mode.clone();
         let mode = mode.unwrap_or_else(|| {
             let asks = match provider {
@@ -1224,7 +1262,13 @@ impl Shell {
                 _ => None,
             };
             let (review, changes) = review.unzip();
+            let freely = chosen.as_ref().is_some_and(|m| m.0 == "edits");
+            let there = (provider.clone(), folder.clone());
             let started = async {
+                // What was said before it was known where it is to work.
+                if freely && !outside.begins(there.0, there.1, Some(place)).await.may {
+                    return Err("Nobody edits freely in this folder. Let it ask first.");
+                }
                 let spec = agent::StartSpec {
                     id: agent::SessionId(
                         u128::from_be_bytes(zephium_core::product::ResourceId::generate().bytes())

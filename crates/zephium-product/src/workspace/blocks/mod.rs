@@ -10,11 +10,13 @@ mod tests;
 mod tools;
 mod value;
 mod want;
+mod words;
 mod work;
 mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub use value::{figure, key, priced, Number, Value, THEIRS};
-pub use want::{Got, Want};
+pub use want::{about, Got, Want};
+pub(crate) use words::written;
 pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
 

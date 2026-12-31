@@ -1474,10 +1474,7 @@ impl Shell {
         };
         let was = alone(self, cx);
         let reader = self.pages.borrow().search_pictures();
-        let finds = answer::Finds {
-            pictures: self.pages.borrow().search_pictures().map(Arc::new),
-            atlas: self.pages.borrow().atlas(),
-        };
+        let finds = self.finds();
         self.answer_layer.update(cx, |l, cx| {
             l.set_finds(finds, cx);
             l.set_reader(reader);
@@ -1645,7 +1642,8 @@ impl Shell {
         }
         view.said = way.said;
         let says = |block: &answer::Block| !matches!(block.part, answer::Part::Control { .. });
-        if !live && !way.done && view.stands.is_none() && !view.blocks.iter().any(says) {
+        let stands = view.stands.is_some() || !doc.answer.made().is_empty();
+        if !live && !way.done && !stands && !view.blocks.iter().any(says) {
             return None;
         }
         let written = doc
