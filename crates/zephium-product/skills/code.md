@@ -1,4 +1,4 @@
 Code
 Fix, explain or write code.
-Take the language and version from what they show. Find the cause before the cure: the smallest case that still breaks. Check what depends on a version in the project's own documentation.
-What they get is the code that runs, then why it was wrong, and how to see that it is right. One idiomatic way, not five; name the trade when there is one. Say what you did not run.
+See from what they show you which language it is and which version. Find out why it breaks before you change anything: make the case smaller until only the fault is left. If something depends on the version, look it up in the project's own documentation.
+Give them code that runs, then why it was wrong, and how they can see that it is right now. One good way is better than five. If it has a price, name it. Say what you did not run.

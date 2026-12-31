@@ -1,6 +1,6 @@
-//! Where the parts of a form stand. A thing is on the left, and what there is
-//! of it goes out to the right over one trunk. A question is a line of words
-//! with three pages under it.
+//! Where the parts of a form stand. A thing is on the left, or a question with
+//! the page that answers it, and what there is of it goes out to the right over
+//! one trunk.
 
 use crate::{Point, Rect};
 
@@ -35,6 +35,9 @@ pub struct Frame {
     pub one: bool,
     /// It stands beside something that was opened from it.
     pub slim: bool,
+    /// What is on the left is read from above, and what goes out from it begins
+    /// as high.
+    pub level: bool,
 }
 
 /// How wide the thing is at most beside what was opened from it, and in a
@@ -75,6 +78,7 @@ impl Frame {
                 tight,
                 one: true,
                 slim: false,
+                level: false,
             };
         }
         let (share, lane) = match (seen, tight) {
@@ -96,6 +100,29 @@ impl Frame {
             tight,
             one: false,
             slim: false,
+            level: false,
+        }
+    }
+
+    /// The same for something that is read on the left.
+    pub fn read(self) -> Self {
+        let lane = self.x - self.left;
+        let more = match self.one {
+            true => 0.,
+            false => (self.wide * 0.05).round(),
+        };
+        let right = self.right - more;
+        Self {
+            left: self.left + more,
+            x: if self.one {
+                0.
+            } else {
+                self.left + more + lane
+            },
+            right,
+            half: ((right - self.gap) / 2.).floor(),
+            level: true,
+            ..self
         }
     }
 
@@ -230,10 +257,15 @@ pub fn fan(from: Point, trunk: f32, to: &[Point]) -> Vec<Vec<Point>> {
 pub fn form(plan: &FormPlan) -> FormPlace {
     let frame = plan.frame;
     let thing: f32 = plan.blocks.iter().map(|(air, high)| air + high).sum();
+    // The first of the lines goes straight out from the first line of words.
+    let down = match frame.level && !frame.one {
+        true => (plan.leaves.2 - NAME / 2.).max(0.),
+        false => 0.,
+    };
     let left = if frame.one {
         (plan.high - thing - APART[0]).max(0.)
     } else {
-        plan.high
+        plan.high - down
     };
     // Rather close than one less of them.
     let shares = APART.map(|apart| (share(left, &plan.limbs, apart), apart));
@@ -249,10 +281,10 @@ pub fn form(plan: &FormPlan) -> FormPlace {
     let limbs: f32 = highs.iter().sum::<f32>() + apart * highs.len().saturating_sub(1) as f32;
     let whole = match frame.one {
         true => thing + limbs + APART[0],
-        false => thing.max(limbs),
+        false => thing.max(limbs + down),
     };
     let top = ((plan.high - whole) * 0.44).max(0.);
-    let middle = |high: f32| match frame.one {
+    let middle = |high: f32| match frame.one || frame.level {
         true => top,
         false => top + (whole - high) / 2.,
     };
@@ -268,7 +300,7 @@ pub fn form(plan: &FormPlan) -> FormPlace {
         .collect();
     let mut y = match frame.one {
         true => y + APART[0],
-        false => middle(limbs),
+        false => middle(limbs) + down,
     };
     let mut meets = Vec::new();
     let places = plan.limbs.iter().zip(rows).map(|(limb, n)| {
@@ -394,158 +426,8 @@ pub fn wall_row(shapes: &[f32], wide: f32, most: f32, gap: f32) -> (f32, Vec<(f3
     (high.floor(), places.collect())
 }
 
-/// What stands over the pages of a question, and what each page needs.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ShelfPlan {
-    pub frame: Frame,
-    pub high: f32,
-    /// Where the first line of the words ends, and the middle of it.
-    pub title: Point,
-    /// How high the words are with what stands under them.
-    pub head: f32,
-    pub clips: usize,
-    /// The heights of the short rows beside them.
-    pub rows: Vec<f32>,
-    /// What each of the pages would need to say all it has.
-    pub pages: Vec<f32>,
-    /// And what is over that much is not shown.
-    pub least: f32,
-    /// What is sold hangs under them, below its name.
-    pub goods: Option<Goods>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Goods {
-    pub count: usize,
-    /// How high one is over how wide, and what its words add.
-    pub shape: (f32, f32),
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ShelfPlace {
-    pub clips: Vec<Rect>,
-    pub rows: Vec<Rect>,
-    pub pages: Vec<Rect>,
-    pub goods: Option<(Rect, Vec<Rect>)>,
-    pub cables: Vec<Vec<Point>>,
-    pub size: Point,
-}
-
-/// One that is sold is never narrower than this in a row of them.
-const SOLD: f32 = 148.;
-const NEARLY: f32 = 56.;
 /// The words of a still under it.
 pub const CLIP_WORDS: f32 = 24.;
-/// What the words of a question leave of their column, for the line that goes
-/// out from them.
-pub const LEAD: f32 = 40.;
-
-pub fn shelf(plan: &ShelfPlan) -> ShelfPlace {
-    let Frame {
-        wide, gap, tight, ..
-    } = plan.frame;
-    let mut out = ShelfPlace::default();
-    let across = match plan.pages.len() {
-        _ if plan.frame.one => 1,
-        n => n.clamp(1, 3),
-    };
-    let column = ((wide - gap * 2.) / 3.).floor();
-    let page = ((wide - gap * (across as f32 - 1.)) / across as f32).floor();
-    let aside = !plan.frame.one && (plan.clips > 0 || !plan.rows.is_empty());
-    let mut under = plan.head;
-    // The stills and the rows share what is right of the words.
-    let mut x = column + gap;
-    if aside && plan.clips > 0 {
-        let clips = plan.clips.min(2);
-        let inner = if tight { 12. } else { 16. };
-        let still = ((column - inner) / 2.).floor();
-        let high = (still * 9. / 16.).round() + CLIP_WORDS;
-        let at = |i: usize| Rect::new(x + (still + inner) * i as f32, 4., still, high);
-        out.clips = (0..clips).map(at).collect();
-        under = under.max(4. + high);
-        x += if clips == 1 { still } else { column } + gap;
-    }
-    if aside && !plan.rows.is_empty() {
-        let mut y = 0.;
-        let most = under.max(if tight { 96. } else { 124. });
-        for high in &plan.rows {
-            if y + high > most + 4. && !out.rows.is_empty() {
-                break;
-            }
-            out.rows.push(Rect::new(x, y, wide - x, *high));
-            y += high;
-        }
-        under = under.max(y);
-    }
-    let top = under + if tight { 28. } else { 38. };
-    // Each ends where it has said all of it, or where the window does.
-    let room = (plan.high - top).max(plan.least);
-    let mut y = top;
-    for row in plan.pages.chunks(across) {
-        let mut highs: Vec<f32> = row.iter().map(|high| high.min(room)).collect();
-        let most = highs.iter().copied().fold(0., f32::max);
-        for high in &mut highs {
-            // Two that are nearly as long end together.
-            *high = if most - *high < NEARLY { most } else { *high };
-        }
-        let at = |(i, high): (usize, &f32)| Rect::new((page + gap) * i as f32, y, page, *high);
-        out.pages.extend(highs.iter().enumerate().map(at));
-        y += most + gap;
-    }
-    y -= gap;
-    if aside && across == 3 {
-        let level = plan.title.y;
-        let from = Point::new(plan.title.x.min(column - LEAD) + 14., level);
-        let trunk = column + gap / 2.;
-        let turn = top - if tight { 13. } else { 18. };
-        let ends = out.pages.iter().skip(1).rev();
-        out.cables = ends
-            .map(|page| {
-                let x = page.center().x;
-                vec![
-                    from,
-                    Point::new(trunk, level),
-                    Point::new(trunk, turn),
-                    Point::new(x, turn),
-                    Point::new(x, top - 3.),
-                ]
-            })
-            .collect();
-    }
-    out.size = Point::new(wide, y.max(under));
-    if let Some(goods) = plan.goods {
-        let is_hung = !out.cables.is_empty();
-        let x = if is_hung { column + gap + GOODS_IN } else { 0. };
-        let y = out.size.y + if tight { 30. } else { 40. };
-        let space = 12.;
-        let own = wide - x;
-        let across = ((own + space) / (SOLD + space)).floor().clamp(2., 6.);
-        let one = ((own - space * (across - 1.)) / across).floor();
-        let one = one.min(SOLD * 1.4);
-        let high = (one * goods.shape.0 + goods.shape.1).round();
-        let row = y + NAME + UNDER;
-        let at = |i: usize| Rect::new(x + (one + space) * i as f32, row, one, high);
-        let all = (0..goods.count.min(across as usize)).map(at).collect();
-        out.goods = Some((Rect::new(x, y, own, NAME), all));
-        out.size.y = row + high;
-        if is_hung {
-            let trunk = column + gap / 2.;
-            let level = plan.title.y;
-            let from = Point::new(plan.title.x.min(column - LEAD) + 14., level);
-            let name = y + NAME / 2.;
-            out.cables.push(vec![
-                from,
-                Point::new(trunk, level),
-                Point::new(trunk, name),
-                Point::new(x - 10., name),
-            ]);
-        }
-    }
-    out
-}
-
-/// How far what hangs under the pages stands from the line it hangs on.
-const GOODS_IN: f32 = 16.;
 
 #[cfg(test)]
 mod tests {
@@ -637,47 +519,21 @@ mod tests {
     }
 
     #[test]
-    fn the_pages_of_a_question_end_with_the_window_or_with_their_words() {
-        let plan = |pages: Vec<f32>| ShelfPlan {
-            frame: Frame::of(1107., false),
-            high: 735.,
-            title: Point::new(380., 26.),
-            head: 94.,
-            clips: 2,
-            rows: vec![32.; 6],
-            pages,
-            least: 260.,
-            goods: None,
-        };
-        let long = shelf(&plan(vec![900., 700., 300.]));
-        assert!((long.size.y - 735.).abs() < 1.);
-        assert_eq!(long.cables.len(), 2);
-        let short = shelf(&plan(vec![300., 280., 200.]));
-        let highs: Vec<f32> = short.pages.iter().map(|page| page.size.y).collect();
-        assert_eq!(highs, [300., 300., 200.]);
-        let film = shelf(&ShelfPlan {
-            clips: 1,
-            ..plan(vec![300., 280., 200.])
-        });
-        assert!((film.rows[0].origin.x - film.clips[0].end().x) < 24.);
-        let one = shelf(&plan(vec![300.]));
-        assert_eq!(one.pages.len(), 1);
-        assert!(one.cables.is_empty());
-        // What is sold stands clear of the pages, on a line of its own.
-        for room in [560., 804., 1107., 1600.] {
-            let sold = shelf(&ShelfPlan {
-                frame: Frame::of(room, false),
-                goods: Some(Goods {
-                    count: 4,
-                    shape: (0.74, 46.),
-                }),
-                ..plan(vec![300., 280., 200.])
+    fn a_question_and_what_goes_out_from_it_begin_together() {
+        for room in [804., 1107., 1600.] {
+            let frame = Frame::of(room, false).read();
+            assert!(frame.left > Frame::of(room, false).left);
+            let place = form(&FormPlan {
+                frame,
+                high: 735.,
+                blocks: vec![(0., 94.), (26., 610.)],
+                leaves: (0, 240., 31.),
+                limbs: vec![limb(4, 44., 2), limb(1, 120., 1)],
             });
-            let (name, row) = sold.goods.unwrap();
-            assert!(row.len() >= 2 && row.iter().all(|one| one.size.x >= 120.));
-            assert!(row[row.len() - 1].end().x <= sold.size.x + 0.5);
-            assert!(sold.pages.iter().all(|page| page.end().y < name.origin.y));
-            assert!(sold.size.y >= row[0].end().y);
+            let name = place.limbs[0].name;
+            assert!((name.center().y - place.blocks[0].origin.y - 31.).abs() < 1.);
+            // The first line goes straight out.
+            assert_eq!(place.cables[0].len(), 2);
         }
     }
 

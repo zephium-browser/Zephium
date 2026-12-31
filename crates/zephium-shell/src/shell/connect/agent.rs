@@ -1645,7 +1645,8 @@ impl Shell {
         }
         view.said = way.said;
         let says = |block: &answer::Block| !matches!(block.part, answer::Part::Control { .. });
-        if !live && !way.done && view.stands.is_none() && !view.blocks.iter().any(says) {
+        let stands = view.stands.is_some() || !doc.answer.made().is_empty();
+        if !live && !way.done && !stands && !view.blocks.iter().any(says) {
             return None;
         }
         let written = doc

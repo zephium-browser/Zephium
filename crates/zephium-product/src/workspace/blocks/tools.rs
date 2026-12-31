@@ -122,7 +122,7 @@ pub fn tools() -> Vec<ToolSpec> {
     );
     add(
         "choose",
-        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Seen with their pictures, rating, price and place. Give each one to three facts that decide, the same for all, in a few characters: \"Weight\": \"254 g\". The first is the one you would take; they take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
+        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. Give each one to three facts that decide, the same for all, in a few characters: \"Weight\": \"254 g\". They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),

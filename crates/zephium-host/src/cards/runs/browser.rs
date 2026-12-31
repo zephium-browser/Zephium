@@ -784,7 +784,7 @@ impl w::Host for Host {
     async fn know(&self, key: Key, wants: Vec<w::blocks::Want>) -> Vec<w::blocks::Got> {
         let known = self.runs.search.known.as_ref();
         match known.filter(|_| self.runs.check(key).is_ok()) {
-            Some(known) => super::known::ask(known, &wants).await,
+            Some(known) => super::known::ask(known, Some(&self.runs.search), &wants).await,
             None => vec![],
         }
     }

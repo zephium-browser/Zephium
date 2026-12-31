@@ -23,10 +23,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// What a workspace is called that this was made in: the few things that
-    /// are held beside each other, or what the first of the parts is.
+    /// are held beside each other, or what the first of the parts is. Only in
+    /// words they used themselves.
     pub(super) fn made_name(&self) -> Option<String> {
         const MOST: usize = 40;
-        let fits = |name: &String| !name.is_empty() && name.chars().count() <= MOST;
+        let fits = |name: &String| {
+            let is_short = !name.is_empty() && name.chars().count() <= MOST;
+            is_short && self.state.may_name(name)
+        };
         let all = self.answer().made();
         let first = (all.iter()).find(|m| !matches!(m.what, blocks::What::Control(_)))?;
         let beside = matches!(first.what, blocks::What::Compare(_)).then(|| {
@@ -122,10 +126,55 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) fn found_out(&mut self, all: Vec<(Want, Got)>) {
+        let mut bare = vec![];
         for (want, got) in all {
+            let is_shown = matches!(&got, Got::Thing(thing) if !thing.pictures.is_empty());
+            if let Want::Thing { name, .. } = &want
+                && !is_shown
+            {
+                bare.push(name.clone());
+            }
             self.state.answer.take_in(want, got);
         }
+        for name in bare {
+            self.look_for(name);
+        }
         self.events.push(Event::Made);
+    }
+
+    /// Looks for how a thing looks by its name, where it stands to be seen
+    /// and nobody who knows of it has a picture. Each comes by itself.
+    fn look_for(&mut self, name: String) {
+        const MOST: usize = 8;
+        let stands = |made: &blocks::Made| {
+            let is_seen = !matches!(made.what, blocks::What::Costs(_));
+            is_seen && made.items().iter().any(|item| item.is().name == name)
+        };
+        let is_look = |want: &&Want| matches!(want, Want::Picture { .. });
+        let had = self.asked_for.iter().filter(is_look).count();
+        let looks = had < MOST
+            && self.answer().made().iter().any(stands)
+            && !self.is_shown_by_a_page(&name);
+        let want = Want::Picture { name };
+        match looks {
+            true => self.find_out(vec![want]),
+            false => self.state.answer.take_in(want, Got::Nothing),
+        }
+    }
+
+    /// Whether a page that is about this thing and none beside it shows it.
+    fn is_shown_by_a_page(&self, name: &str) -> bool {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let others: Vec<_> = items.map(|item| item.is().name.as_str()).collect();
+        let is_other = |title: &str| {
+            let mut others = others.iter().filter(|other| !blocks::about(other, name));
+            others.any(|other| blocks::about(title, other))
+        };
+        let mut pages = self.state.sources.iter().filter(|s| s.pictured());
+        pages.any(|s| {
+            let title = s.page.as_ref().map(|(_, title)| title.as_str());
+            title.is_some_and(|title| blocks::about(title, name) && !is_other(title))
+        })
     }
 
     /// Takes in what is still on its way, and goes on without the rest.

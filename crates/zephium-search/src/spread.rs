@@ -26,6 +26,8 @@ pub struct Piece {
     pub url: Option<Url>,
     pub title: String,
     pub site: String,
+    /// A few of its words, where it is something to read.
+    pub said: Option<String>,
     /// What is known of it where it is a video.
     pub clip: Option<Arc<crate::Clip>>,
     /// As small as it stands beside the others, with the size of the whole.
@@ -45,6 +47,7 @@ impl Piece {
             url: Some(clip.url.clone()),
             title: clip.title.clone(),
             site: clip.site.clone(),
+            said: None,
             clip: Some(Arc::new(clip.clone())),
             picture: clip.picture.clone(),
             full: None,
@@ -69,7 +72,10 @@ impl Piece {
             length: None,
             picture: page.picture.clone(),
         };
-        Self::of_clip(&clip)
+        Self {
+            said: page.text.clone(),
+            ..Self::of_clip(&clip)
+        }
     }
 
     /// One the page of results has already.
@@ -81,6 +87,7 @@ impl Piece {
             site: host.trim_start_matches("www.").to_owned(),
             title: title.unwrap_or_else(|| shot.name.clone()),
             url,
+            said: None,
             clip: None,
             picture: Some(shot.picture.clone()),
             full: None,
@@ -158,6 +165,7 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
             url: Some(public(&raw.url)?),
             title: words(&raw.title, 300),
             site: words(&raw.site, 100),
+            said: None,
             clip: None,
             picture: (picture.scheme() == "https").then_some(Picture {
                 url: picture,
