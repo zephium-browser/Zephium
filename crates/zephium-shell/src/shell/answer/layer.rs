@@ -558,8 +558,15 @@ impl AnswerLayer {
         cx.notify();
     }
 
+    /// The same run is called by another number from here on.
+    pub(in crate::shell) fn goes_by(&mut self, run: u64) {
+        if let Some((number, _)) = &mut self.now {
+            *number = run;
+        }
+    }
+
     /// Where the run stands, which the card of the question says too.
-    pub(super) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
         if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
             self.unfolded = false;
             self.failures = false;

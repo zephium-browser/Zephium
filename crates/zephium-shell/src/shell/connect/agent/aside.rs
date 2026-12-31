@@ -34,6 +34,14 @@ impl Shell {
         self.run_cards().values().any(|card| !self.is_of_chat(card))
     }
 
+    /// The one that works on the canvas, also while the chat has another.
+    pub(super) fn canvas_agent(&self) -> Option<&Agent> {
+        match self.connected.agent.aside {
+            true => self.connected.behind.as_ref().map(|behind| &behind.0),
+            false => Some(&self.connected.agent),
+        }
+    }
+
     /// The chat takes the agent. What the canvas had stays there as it is.
     pub(super) fn turn_aside(&mut self, cx: &mut Context<Self>) {
         if self.connected.agent.permission.is_some() {
@@ -94,10 +102,8 @@ impl Shell {
         }
         if !row.aside && !row.beside {
             // It is to stand on the canvas, and does so from here on.
+            self.take_to_hand(Some(key.run), cx);
             self.connected.behind = None;
-            self.show_answer(None, cx);
-            self.answer_layer
-                .update(cx, |l, cx| l.set_question(None, cx));
             let agent = &mut self.connected.agent;
             (agent.aside, agent.faces) = (false, true);
             (agent.projected, agent.page) = (None, None);

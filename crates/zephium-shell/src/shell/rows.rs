@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{Context, Task, Window};
+use gpui::{Context, Entity, Task, Window};
 use zephium_canvas::model::rows::{lay, Distance, Laid, Row, Thing, Wants};
 use zephium_canvas::model::{Camera, Id, Point, Rect};
 
+use super::answer::AnswerLayer;
 use super::board::{PAGE, READ_WIDE};
 use super::{canvas_id, Shell};
 use crate::model::{self as m, Bounds, CanvasBounds as _, CardId, CardKind, GroupId, PlacedBy};
@@ -49,6 +50,8 @@ struct Returns {
 const COMES: Id = Id::MAX;
 /// The answer that is worked on, before it has its card.
 const ANSWER: Id = Id::MAX - 1;
+/// A question with its answer that was not read yet.
+const ASKED: Wants = Wants::new(960., 420.);
 /// A search nobody measured yet.
 const SEARCH: Wants = Wants::new(1028., 640.);
 /// A note stands beside pages, and is read from as far as they are.
@@ -69,8 +72,12 @@ impl Shell {
         let laid = lay(&order);
         self.rearrange(&laid, cx);
         self.place_layers(&laid, cx);
-        let read = self.answer_layer.read(cx).seats().to_vec();
-        self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
+        let layers: Vec<_> = self.answer_layers().cloned().collect();
+        let mut read = Vec::new();
+        for layer in &layers {
+            read.extend_from_slice(layer.read(cx).seats());
+            layer.update(cx, |l, cx| l.have_seats(cx));
+        }
         let mut seats: HashMap<CardId, Bounds> = (laid.things.iter())
             .filter(|(id, _)| self.card(CardId::from(**id)).is_some())
             .map(|(id, rect)| (CardId::from(*id), Bounds::from_rect(*rect)))
@@ -169,8 +176,8 @@ impl Shell {
             };
             rows.entry(row).or_default().push(thing);
         };
-        let taken: HashSet<CardId> = (self.answer_layer.read(cx).seats().iter())
-            .map(|(card, _)| *card)
+        let taken: HashSet<CardId> = (self.answer_layers())
+            .flat_map(|layer| layer.read(cx).seats().iter().map(|(card, _)| *card))
             .collect();
         for card in self.cards() {
             let id = card.id;
@@ -207,6 +214,18 @@ impl Shell {
         }
         if let Some((id, row, all)) = self.answer_stands(cx) {
             stand(row, id, size(all.size));
+        }
+        for asked in self.asked_here().iter().filter(|asked| !asked.unsure) {
+            let there = self
+                .stood_run(asked.run)
+                .and_then(|layer| layer.read(cx).span(cx));
+            let known = there.map(|all| all.size);
+            let known = known.or_else(|| self.rows.sizes.get(&asked.card).copied());
+            stand(
+                self.row_it_joins(asked.group),
+                canvas_id(asked.card),
+                known.map_or(ASKED, size),
+            );
         }
         let sessions = self.session_layer.read(cx);
         for work in &sessions.works {
@@ -308,17 +327,26 @@ impl Shell {
     pub(super) fn answer_stands(&self, cx: &gpui::App) -> Option<(Id, Id, Rect)> {
         let layer = self.answer_layer.read(cx);
         let all = layer.span(cx)?;
-        let card = layer.place().map(|(card, _)| card);
-        let of = card.and_then(|id| self.run_cards().get(&id).or_else(|| self.card(id)));
+        let place = layer.place().map(|(card, _)| card);
+        let asked = self.answer_at_hand().and_then(|run| self.run_card(run));
+        let of = asked.or_else(|| {
+            let id = place?;
+            let card = self.run_cards().get(&id).or_else(|| self.card(id));
+            card
+        });
         let row = self.connected.agent.row.or(of.map(|card| card.group));
-        let id = card.map_or(ANSWER, canvas_id);
+        let id = of.map(|card| card.id).or(place).map_or(ANSWER, canvas_id);
         Some((id, row.map_or(COMES, |group| self.row_it_joins(group)), all))
     }
 
     /// It came out larger than its row was told, and the ones under it make
     /// room.
-    pub(super) fn answer_grew(&mut self, cx: &mut Context<Self>) {
-        let Some((id, _, all)) = self.answer_stands(cx) else {
+    pub(super) fn answer_grew(&mut self, layer: &Entity<AnswerLayer>, cx: &mut Context<Self>) {
+        let of = match *layer == self.answer_layer {
+            true => self.answer_stands(cx).map(|(id, _, all)| (id, all)),
+            false => (self.stands_under(layer)).zip(layer.read(cx).span(cx)),
+        };
+        let Some((id, all)) = of else {
             return;
         };
         let known = self.rows.laid.things.get(&id);
@@ -350,6 +378,19 @@ impl Shell {
             let by = at.origin - all.origin;
             self.answer_layer
                 .update(cx, |layer, cx| layer.shift(by, cx));
+        }
+        let others: Vec<_> = self.answer_layers().skip(1).cloned().collect();
+        for layer in others {
+            let Some(id) = self.stands_under(&layer) else {
+                continue;
+            };
+            let (at, all) = (laid.things.get(&id), layer.read(cx).span(cx));
+            let Some((at, all)) = at.zip(all) else {
+                continue;
+            };
+            self.rows.sizes.insert(CardId::from(id), all.size);
+            let by = at.origin - all.origin;
+            layer.update(cx, |layer, cx| layer.shift(by, cx));
         }
         let works = self.session_layer.read(cx).works.iter();
         let works = works.filter_map(|w| Some((w.card, laid.things.get(&canvas_id(w.card))?)));
@@ -387,10 +428,12 @@ impl Shell {
     fn show_ground(&mut self, cx: &mut Context<Self>) {
         let searches = self.searches.iter();
         let clear = searches.filter_map(|s| s.layer.read(cx).clearing());
-        let answer = self.answer_layer.read(cx);
-        let clear: Vec<Rect> = clear.chain(answer.clearing()).collect();
-        let read: HashSet<CardId> = answer.seated_pages().collect();
-        let unread = answer.unread().clone();
+        let answers = || self.answer_layers().map(|layer| layer.read(cx));
+        let clear: Vec<Rect> = clear
+            .chain(answers().filter_map(AnswerLayer::clearing))
+            .collect();
+        let read: HashSet<CardId> = answers().flat_map(AnswerLayer::seated_pages).collect();
+        let unread: HashSet<CardId> = answers().flat_map(AnswerLayer::unread).copied().collect();
         let pages = self.cards().iter();
         let pages = pages.filter(|card| matches!(card.kind, CardKind::Page(_)));
         let wide = |card: &m::Card| {

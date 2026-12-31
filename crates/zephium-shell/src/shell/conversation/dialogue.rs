@@ -474,6 +474,11 @@ impl Turn {
 }
 
 impl Dialogue {
+    /// The words of an answer are drawn by whatever draws the one at hand.
+    pub fn draw_with(&mut self, answers: Entity<AnswerLayer>) {
+        self.answers = answers;
+    }
+
     pub fn new(answers: Entity<AnswerLayer>, board: Rc<RefCell<Board>>) -> Self {
         Self {
             answers,

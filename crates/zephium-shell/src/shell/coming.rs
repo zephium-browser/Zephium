@@ -186,7 +186,8 @@ impl Shell {
             self.answer_stands(cx).filter(|_| is_own).map(|at| at.0)
         };
         let card = self.working.card_of(run).map(canvas_id);
-        let id = card.or_else(own)?;
+        let stood = || self.run_card(run).map(|card| canvas_id(card.id));
+        let id = card.or_else(own).or_else(stood)?;
         self.rows.laid.things.contains_key(&id).then_some(id)
     }
 

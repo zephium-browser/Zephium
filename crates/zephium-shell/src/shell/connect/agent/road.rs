@@ -48,7 +48,12 @@ impl Shell {
         self.work.coders.iter().flatten().next()
     }
 
-    pub(super) fn road_view(&self, doc: &runs::Document, open: bool) -> Option<Arc<RoadView>> {
+    pub(super) fn road_view(
+        &self,
+        doc: &runs::Document,
+        open: bool,
+        id: p::ResourceId,
+    ) -> Option<Arc<RoadView>> {
         let road = doc.road.as_ref()?;
         let agent = &self.connected.agent;
         let items = &agent.road.items;
@@ -65,7 +70,6 @@ impl Shell {
             !road.tasks.is_empty() && (!read || (0..road.legs.len()).any(|i| item(i).is_some()));
         let today = self.today();
         let coder = self.some_coder();
-        let id = agent.key?.run;
         let legs = road.legs.iter().enumerate().map(|(i, leg)| {
             let doer = &leg.step.assignment.doer;
             let title = leg.step.title.clone().into();
