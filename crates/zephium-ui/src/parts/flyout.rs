@@ -67,6 +67,18 @@ pub fn menus_open() -> bool {
     })
 }
 
+/// Whether one of them is out and the pointer is not in any. What it rests on
+/// is known by then, and help would lie over it.
+pub(super) fn menus_elsewhere(window: &Window) -> bool {
+    let at = window.mouse_position();
+    MENUS.with_borrow(|menus| {
+        let there = menus.iter().filter_map(Weak::upgrade);
+        let mut out = there.map(|menu| menu.get()).filter(|menu| !menu.is_empty());
+        let first = out.next();
+        first.is_some_and(|menu| !menu.contains(&at)) && out.all(|menu| !menu.contains(&at))
+    })
+}
+
 /// Where a control that opens something at a place stands: a button at the end
 /// of a row, a chip. The second value records it, laid over the control.
 pub(super) fn opener(id: &ElementId, window: &mut Window, cx: &mut App) -> (Spot, AnyElement) {

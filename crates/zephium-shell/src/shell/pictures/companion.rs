@@ -67,6 +67,13 @@ pub(super) fn field(shots: &mut Shots) -> anyhow::Result<()> {
         s.field.models.know(Some(field::models()));
     })?;
     shots.take("01-rest")?;
+    // Somebody comes to it, and goes again.
+    let line = shots.bench.read(|s| s.field_bounds.center());
+    shots.point(line)?;
+    shots.film_every("01-comes", 12, super::frame() * 2)?;
+    shots.take("01-near")?;
+    shots.point(gpui::Point::default())?;
+    shots.film_every("01-goes", 14, super::frame() * 2)?;
     tell(shots, |s, w, cx| s.new_field(w, cx))?;
     shots.film_every("02-opens", 9, super::frame() * 2)?;
     shots.take("03-search")?;

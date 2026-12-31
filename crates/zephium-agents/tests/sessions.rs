@@ -1938,3 +1938,59 @@ async fn codex_takes_a_refusal_of_what_is_not_needed_as_cannot() {
     assert_eq!(inner.parent.as_deref(), Some(&ItemId("sub".into())));
     f.host.stop(&f.id).await;
 }
+
+#[tokio::test]
+async fn a_program_says_its_models_before_anything_is_said_to_it() {
+    let asked = async |provider: Provider, script: &str| {
+        let f = Fixture::new(provider.clone(), script);
+        let config = NativeConfig {
+            codex: Some(f.program.clone()),
+            claude: Some(f.program.clone()),
+            ..Default::default()
+        };
+        able(&config, &provider).await.unwrap()
+    };
+    let named = |able: &Able| {
+        let each = able.can.models.iter();
+        let each = each.map(|m| (m.id.clone(), m.label.clone(), m.about.clone()));
+        each.collect::<Vec<_>>()
+    };
+    let is = |id: &str, label: &str, about: &str| (id.into(), label.into(), about.into());
+    // The scripts hold nothing beyond this: a talk that began would fail.
+    let codex = r#"{"read":{"/method":"initialize"},"reply":{"userAgent":"fixture"}}
+{"read":{"/method":"initialized"}}
+{"read":{"/method":"model/list"},"reply":{"data":[{"model":"one","displayName":"One","description":"Quick","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"model":"two","displayName":"Two","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}
+{"read":{"/method":"config/read"},"reply":{"config":{"model":null}}}"#;
+    let told = asked(Provider::Codex, codex).await;
+    assert_eq!(
+        named(&told),
+        [is("one", "One", "Quick"), is("two", "Two", "")]
+    );
+    assert_eq!(told.model.as_deref(), Some("two"));
+    assert_eq!(told.can.efforts, ["low", "high"]);
+    assert_eq!(told.can.models[0].efforts, ["low"]);
+    let claude = r#"{"read":{"/request/subtype":"initialize"},"emit":{"type":"control_response","response":{"subtype":"success","request_id":"z1","response":{"models":[{"value":"default","displayName":"Default","description":"Two · For most work"},{"value":"one","displayName":"One","description":"Quick"}]}}}}"#;
+    let told = asked(Provider::Claude, claude).await;
+    let all = [
+        is("default", "Default", "Two · For most work"),
+        is("one", "One", "Quick"),
+    ];
+    assert_eq!(named(&told), all);
+    assert_eq!(told.model.as_deref(), Some("default"));
+}
+
+#[tokio::test]
+async fn one_that_nobody_is_signed_in_to_is_not_asked() {
+    for provider in [Provider::Codex, Provider::Claude] {
+        // It has no script, so it could not even begin.
+        let f = Fixture::new(provider.clone(), "");
+        fs::remove_file(f.program.with_extension("jsonl")).unwrap();
+        fs::write(f.program.with_extension("out"), "").unwrap();
+        let config = NativeConfig {
+            codex: Some(f.program.clone()),
+            claude: Some(f.program.clone()),
+            ..Default::default()
+        };
+        assert_eq!(able(&config, &provider).await, Err(Failure::SignedOut));
+    }
+}

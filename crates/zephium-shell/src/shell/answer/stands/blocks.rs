@@ -55,7 +55,7 @@ pub struct Finds {
 impl AnswerView {
     /// What stands over the blocks: the sentence it comes to, or until there
     /// is one, what is being done.
-    fn head(&self) -> (Head, bool) {
+    pub(in crate::shell) fn head(&self) -> (Head, bool) {
         let layout = self.stands.as_ref();
         let says = layout.and_then(|l| l.head.clone());
         let works = self.next.is_some();

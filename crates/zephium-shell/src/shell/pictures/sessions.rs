@@ -35,6 +35,8 @@ impl Teller {
             each.map(|m| agent::ModelChoice {
                 id: (*m).into(),
                 label: (*m).into(),
+                about: String::new(),
+                efforts: vec![],
             })
             .collect::<Vec<_>>()
         };

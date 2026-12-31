@@ -231,6 +231,8 @@ pub(super) fn window_saved(
     private: bool,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
+    // No test and no picture can start a coding agent of this computer.
+    zephium_host::cards::outside::protocol::only_in(vec![]);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

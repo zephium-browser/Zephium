@@ -989,6 +989,27 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         self.wake(key, None).await
     }
 
+    /// Whether a program from outside does this work.
+    pub async fn outside(&self, key: Key) -> Result<bool> {
+        let View::Task(task) = self.product.read(key.scope(), Query::Task(key.run)).await? else {
+            return Err(Error::Missing);
+        };
+        Ok(task.context.owner == Owner::OutsideAgent(key.run))
+    }
+
+    /// What the person changes in what such a program put up. There is nothing
+    /// to wake for it.
+    pub async fn by_hand(&self, key: Key, hand: &Hand) -> Result<()> {
+        require(self.outside(key).await?)?;
+        let mut state = self.load(key).await?;
+        require(state.status.closed() && !state.dispatching)?;
+        state.answer.by_hand(hand)?;
+        (state.answer).refresh(&state.sources, &state.request.words)?;
+        let previous = state.generation;
+        state.generation += 1;
+        self.host.replace(key, previous, encoded(&state)?).await
+    }
+
     /// Goes on with what it asked before it began, or with a finished answer
     /// that they changed something about. That one changes where it stands.
     pub async fn reply(&self, key: Key, reply: Reply) -> Result<Run<H>> {

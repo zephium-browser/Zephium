@@ -33,6 +33,15 @@ fn main() {
         );
         return;
     }
+    let signed_out = path.with_extension("out").exists();
+    if signed_out && args == ["login", "status"] {
+        println!("Not logged in");
+        process::exit(1);
+    }
+    if signed_out && args == ["auth", "status"] {
+        println!("{}", json!({"loggedIn":false}));
+        return;
+    }
     if args == ["login", "status"] {
         println!("Logged in");
         return;

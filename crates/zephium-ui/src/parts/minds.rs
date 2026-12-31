@@ -76,7 +76,8 @@ pub struct Presses {
 
 #[derive(IntoElement)]
 pub struct Minds {
-    pub deep: Deep,
+    /// None while nobody knows it.
+    pub deep: Option<Deep>,
     pub groups: Vec<Group>,
     /// None where there are too few of them to look for one.
     pub find: Option<Entity<InputState>>,
@@ -109,15 +110,23 @@ fn title() -> Pixels {
     text::small().line + space::s8() + space::s4()
 }
 
-fn head() -> Pixels {
-    space::s8() + text::title().line + text::small().line + Tuner::height() + space::s16()
+/// There is nothing to turn where it sets its own pace.
+fn head(stops: Option<usize>) -> Pixels {
+    let Some(stops) = stops else {
+        return Pixels::ZERO;
+    };
+    let tuner = match stops > 1 {
+        true => Tuner::height() + space::s4(),
+        false => Pixels::ZERO,
+    };
+    space::s8() + text::title().line + text::small().line + tuner + space::s12()
 }
 
 impl Minds {
     /// Whatever is typed, it keeps the height of all of them.
-    pub fn height(groups: usize, minds: usize) -> Pixels {
+    pub fn height(stops: Option<usize>, groups: usize, minds: usize) -> Pixels {
         let all = title() * groups as f32 + row() * minds as f32;
-        pad() * 2. + head() + all.min(row() * SEEN)
+        pad() * 2. + head(stops) + all.min(row() * SEEN)
     }
 
     /// How high it is while there is nobody to choose.
@@ -125,7 +134,7 @@ impl Minds {
         size::site() * 0.72
     }
 
-    fn head(&self, cx: &mut App) -> impl IntoElement {
+    fn head(&self, known: &Deep, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let settings = self.presses.settings.clone();
         let deep = self.presses.deep.clone();
@@ -137,14 +146,14 @@ impl Minds {
                     .one_line()
                     .step(text::title())
                     .text_color(look.ink.primary)
-                    .child(self.deep.name.clone()),
+                    .child(known.name.clone()),
             )
             .child(
                 div()
                     .one_line()
                     .step(text::small())
                     .text_color(look.ink.secondary)
-                    .child(self.deep.about.clone()),
+                    .child(known.about.clone()),
             );
         // What is typed stands where it says how thorough, and nowhere else
         // before there is any of it.
@@ -182,23 +191,23 @@ impl Minds {
                     .size(ButtonSize::Small)
                     .on_press(move |window, cx| settings(window, cx))
             }));
-        let tuner = (self.deep.stops > 1).then(|| {
+        let tuner = (known.stops > 1).then(|| {
             Tuner::new(
                 "deep",
-                format!("How thorough: {}", self.deep.name),
-                self.deep.at,
-                self.deep.stops,
+                format!("How thorough: {}", known.name),
+                known.at,
+                known.stops,
             )
             .on_change(move |at, window, cx| deep(at, window, cx))
             .into_any_element()
         });
         div()
             .flex_none()
-            .h(head())
+            .h(head(Some(known.stops)))
             .px(space::s8())
             .pt(space::s8())
             .child(line)
-            .child(div().h(Tuner::height()).mt(space::s4()).children(tuner))
+            .children(tuner.map(|tuner| div().h(Tuner::height()).mt(space::s4()).child(tuner)))
     }
 
     fn typed(&self) -> Option<impl IntoElement> {
@@ -208,6 +217,7 @@ impl Minds {
             .py_0()
             .h(text::body().line)
             .text_size(text::body().size)
+            .line_height(text::body().line)
             .aria_label("Find a model");
         Some(find)
     }
@@ -426,7 +436,7 @@ impl RenderOnce for Minds {
             .p(pad())
             .flex()
             .flex_col()
-            .child(self.head(cx))
+            .children(self.deep.as_ref().map(|deep| self.head(deep, cx)))
             .child(self.all(window, cx))
             .into_any_element()
     }
