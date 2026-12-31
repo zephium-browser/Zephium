@@ -370,8 +370,7 @@ impl Shell {
         let asked = self.answer_at_hand().and_then(|run| self.run_card(run));
         let of = asked.or_else(|| {
             let id = place?;
-            let card = self.run_cards().get(&id).or_else(|| self.card(id));
-            card
+            self.run_cards().get(&id).or_else(|| self.card(id))
         });
         let row = self.connected.agent.row.or(of.map(|card| card.group));
         let id = of.map(|card| card.id).or(place).map_or(ANSWER, canvas_id);
