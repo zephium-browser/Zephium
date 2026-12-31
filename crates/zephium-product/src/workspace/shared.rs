@@ -118,10 +118,13 @@ fn both_sides_have_each_ability_or_a_reason() {
         results: true,
         unnamed: true,
         memories: true,
+        own_skills: true,
         others: true,
         acts: true,
         last: false,
         stronger: false,
+        from_itself: false,
+        says: false,
     };
     let request = Request {
         spoken: false,
@@ -147,6 +150,10 @@ fn both_sides_have_each_ability_or_a_reason() {
     let all = turn.tools.iter().chain(&apart.tools);
     let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
     for tool in &ours {
+        // What stands on a canvas is put up from one list by everybody.
+        if super::blocks::is_block(tool) || *tool == "begin" {
+            continue;
+        }
         assert!(
             SAME.iter().any(|(name, _)| name == tool)
                 || ONLY_OURS.iter().any(|(name, _)| tool.starts_with(name)),

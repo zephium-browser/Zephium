@@ -33,6 +33,7 @@ pub(crate) mod icons;
 pub mod island;
 mod layers;
 mod links;
+pub mod made;
 mod menu;
 mod navigation;
 mod note;

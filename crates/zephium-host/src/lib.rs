@@ -42,6 +42,10 @@ pub mod documents;
 pub mod launch;
 pub use zephium_updater as updater;
 pub mod bookmarks;
+/// Small maps, drawn by ourselves.
+pub mod maps {
+    pub use zephium_atlas::{Atlas, Drawn, Frame, Inks, Name, NameKind, CREDIT};
+}
 /// What another launcher exported.
 pub use zephium_import::launcher as exported;
 pub mod clipboard;

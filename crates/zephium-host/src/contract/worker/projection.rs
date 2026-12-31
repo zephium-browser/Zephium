@@ -194,6 +194,9 @@ impl Worker {
             {
                 state.wants.insert(id, wants);
             }
+            if let Some(why) = row.failed {
+                state.failed.insert(id, why);
+            }
             state.tasks.insert(id, (row.task, row.workspace));
         }
         let View::Knowledge(facts) = self.service.read(scope, Query::Knowledge).await? else {

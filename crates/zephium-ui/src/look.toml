@@ -143,6 +143,16 @@ tile_on = "white 0.085"
 # The chosen row, while chosen_row is.
 slip = "white 0.075"
 
+[dark.map]
+land = "grey 24"
+water = "#1a2a38"
+green = "#1b231d"
+built = "grey 29"
+road = "grey 46"
+main_road = "grey 74"
+rail = "grey 48"
+edge = "grey 84"
+
 [dark.status]
 good = { solid = "#45b37a", text = "#62c894", wash = 0.15 }
 wait = { solid = "#e0a13e", text = "#ebb45c", wash = 0.15 }
@@ -266,6 +276,16 @@ tile_hover = "white 1"
 tile_pressed = "black 0.07"
 tile_on = "grey 232"
 slip = "white 0.92"
+
+[light.map]
+land = "#f4f2ed"
+water = "#c5d5e0"
+green = "#e4e9d9"
+built = "#eae7e0"
+road = "grey 255"
+main_road = "grey 255"
+rail = "#d3cfc7"
+edge = "#b0aaa0"
 
 [light.status]
 good = { solid = "#2c8f5b", text = "#1f7549", wash = 0.11 }

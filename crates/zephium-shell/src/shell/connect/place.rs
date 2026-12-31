@@ -247,7 +247,9 @@ impl Shell {
             })
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
+                let failed = state.attention.failed.get(&id);
                 let state_of = match t.state {
+                    T::Waiting if failed.is_some() => TaskState::Failed,
                     T::Done => TaskState::Done,
                     T::Cancelled => TaskState::Stopped,
                     T::Running => TaskState::Running,
@@ -256,6 +258,7 @@ impl Shell {
                     T::Ready | T::Inbox => TaskState::Ready,
                 };
                 let detail = match t.state {
+                    T::Waiting if let Some(why) = failed => why,
                     T::Cancelled => "Stopped",
                     T::Waiting => "Paused",
                     T::NeedsYou if !t.run => "Ready to tick off?",

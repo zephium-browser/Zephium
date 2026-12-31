@@ -29,7 +29,11 @@ WITH finished AS (
     UNION ALL SELECT * FROM history
     ORDER BY id DESC LIMIT 1000
 ), rows AS (
-    SELECT *,0 AS sequence,NULL AS finished,NULL AS summary,NULL AS picture FROM ordinary
+    SELECT *,0 AS sequence,NULL AS finished,
+        -- A run that stopped by itself says why.
+        CASE WHEN run=1 AND state='waiting' THEN
+            (SELECT substr(r.result ->> '$.summary',1,240) FROM runs r WHERE r.id=ordinary.id) END AS summary,
+        NULL AS picture FROM ordinary
     UNION ALL
     SELECT r.id,r.title,r.state,r.context,1,r.review,recent.changed,r.finished,
         CASE WHEN r.review THEN substr(r.result ->> '$.summary',1,240) END,

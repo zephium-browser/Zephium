@@ -10076,6 +10076,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-atlas"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "tokio",
+ "url",
+ "zephium-public-fetch",
+]
+
+[[package]]
 name = "zephium-blocker"
 version = "0.1.0"
 dependencies = [
@@ -10290,6 +10305,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "flate2",
+ "futures-util",
  "html5ever 0.39.0",
  "image",
  "indexmap",
@@ -10318,6 +10334,7 @@ dependencies = [
  "zephium-account",
  "zephium-agentic",
  "zephium-agents",
+ "zephium-atlas",
  "zephium-blocker",
  "zephium-blocker-service",
  "zephium-control",
@@ -10326,6 +10343,7 @@ dependencies = [
  "zephium-engine",
  "zephium-find",
  "zephium-import",
+ "zephium-known",
  "zephium-page-assist",
  "zephium-product",
  "zephium-public-fetch",
@@ -10357,6 +10375,25 @@ dependencies = [
  "url",
  "zephium-core",
  "zeroize",
+]
+
+[[package]]
+name = "zephium-known"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "httpdate",
+ "jiff 0.2.39",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "unicode-normalization",
+ "url",
+ "zephium-core",
+ "zephium-public-fetch",
 ]
 
 [[package]]

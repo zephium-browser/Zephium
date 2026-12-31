@@ -16,6 +16,7 @@ use super::*;
 use gpui::canvas;
 
 mod beside;
+pub(super) mod blocks;
 mod by;
 mod choice;
 pub(super) mod comes;

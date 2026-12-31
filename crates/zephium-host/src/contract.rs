@@ -170,6 +170,8 @@ pub struct Attention {
     pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
     /// What coding agents wait for, in a line. It is allowed where they work.
     pub wants: IndexMap<ResourceId, String>,
+    /// Runs that stopped by themselves, and why.
+    pub failed: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.

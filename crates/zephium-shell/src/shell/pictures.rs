@@ -18,6 +18,7 @@ use zephium_ui::Appearance;
 mod answers;
 mod bar;
 mod blank;
+pub(super) mod blocks;
 mod chat;
 mod coders;
 mod companion;
@@ -132,6 +133,7 @@ const SCENES: &[(&str, Play)] = &[
     ("guided", search::guided),
     ("first", first::scenes),
     ("form", form::scenes),
+    ("blocks", blocks::scenes),
     ("upgrade", first::upgrade),
     ("exported", first::exported),
     ("faces", settings::faces),

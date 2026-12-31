@@ -4,6 +4,7 @@
 use super::conversation::Reply;
 use super::*;
 use crate::workspace::answer::written;
+use crate::workspace::blocks;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
 use futures_util::future::BoxFuture;
 use std::{collections::HashMap, time::Instant};
@@ -25,6 +26,11 @@ const READS: usize = 3;
 const MAX_OPENED: u8 = 8;
 /// So often it may do something once its time to look is over.
 const MAX_PUTS: u8 = 2;
+/// How often it may look further after the first pages, before a canvas.
+const ROUNDS: u8 = 1;
+/// More words than this nobody reads on a canvas.
+const LONG: usize = 700;
+const TOO_LONG: &str = "They have a canvas before them and read no texts there. Put what you found up in the parts it is made for, all in this turn, and then write your one sentence. If they asked for a text itself, it is a letter.";
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -62,15 +68,19 @@ pub(super) struct Work {
     /// for that either.
     pub(super) fresh: Vec<(CardId, Citation)>,
     glances: JoinSet<Glance>,
+    /// What the app finds out for the blocks, beside all else.
+    pub(super) known: JoinSet<Vec<(blocks::Want, blocks::Got)>>,
 }
 
 impl Work {
     pub(super) fn clear(&mut self) {
         let looks = std::mem::take(&mut self.looks);
         let glances = std::mem::take(&mut self.glances);
+        let known = std::mem::take(&mut self.known);
         let fresh = std::mem::take(&mut self.fresh);
         *self = Self {
             glances,
+            known,
             fresh,
             looks,
             ..Self::default()
@@ -86,6 +96,7 @@ enum Next {
     Landed(Box<Landed>),
     Looked(CardId, Citation, Shown),
     Glanced(Glance),
+    Known(Vec<(blocks::Want, blocks::Got)>),
     Late,
 }
 
@@ -100,6 +111,12 @@ pub(super) struct Turn {
     offer: Option<(usize, WorkModelToolCall)>,
     alone: Option<Tool>,
     pub(super) received: usize,
+    /// Searches that came with the beginning, for they have replies of their own.
+    begun: Vec<WorkModelToolCall>,
+    /// It looks something up after it had read the first pages.
+    looks_on: bool,
+    /// What would look further before anything stands there.
+    held: Vec<(usize, WorkModelToolCall)>,
     /// It asked for something to answer from, so its words are not the answer.
     gathers: bool,
     /// A part it showed was refused.
@@ -110,6 +127,42 @@ pub(super) struct Turn {
     asks: bool,
     next_text: Option<Instant>,
     last: bool,
+}
+
+/// What the beginning asks for besides its places: every search, and what
+/// they can move themselves, which hangs on no page. Each runs as if it had
+/// been called by itself.
+fn beside_the_beginning(call: &mut WorkModelToolCall) -> Vec<WorkModelToolCall> {
+    const MOST: usize = 6;
+    let Some(all) = call.arguments.as_object_mut() else {
+        return vec![];
+    };
+    let mut take = |name: &str| match all.remove(name) {
+        Some(Value::Array(list)) => list,
+        _ => vec![],
+    };
+    let searches = take("searches").into_iter().take(MOST);
+    let mut out: Vec<_> = searches.map(|args| ("web_search", args)).collect();
+    let parts = take("parts");
+    const CALLED: [&str; 4] = ["block", "part", "kind", "type"];
+    for part in parts.iter().filter_map(Value::as_object) {
+        let control = CALLED
+            .iter()
+            .any(|name| part.get(*name) == Some(&json!("control")));
+        if control && part.contains_key("value") {
+            let mut args = part.clone();
+            args.retain(|name, _| name != "of" && !CALLED.contains(&&**name));
+            out.push(("control", Value::Object(args)));
+        }
+    }
+    all.insert("parts".into(), Value::Array(parts));
+    let calls = out.into_iter().enumerate();
+    let one = |(n, (name, arguments)): (usize, (&str, Value))| WorkModelToolCall {
+        id: format!("{}_{n}", call.id),
+        name: name.into(),
+        arguments,
+    };
+    calls.map(one).collect()
 }
 
 /// The writer's second look at its own page.
@@ -306,6 +359,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Next::Looked(card, n, shown)
                 }
                 Some(Ok(glance)) = self.work.glances.join_next() => Next::Glanced(glance),
+                Some(Ok(known)) = self.work.known.join_next() => Next::Known(known),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -334,6 +388,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Model(usage));
                     self.glanced(card, n, &said);
                 }
+                Ok(())
+            }
+            Next::Known(known) => {
+                self.found_out(known);
                 Ok(())
             }
             Next::Late => self.give_up_waiting().await,
@@ -983,11 +1041,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 results: self.host.reads_results(),
                 unnamed: self.state.chat.unnamed,
                 memories: !self.state.chat.memories.is_empty(),
+                own_skills: !self.state.chat.closed.is_empty(),
                 others: !self.state.chat.others.is_empty(),
                 hands: self.host.has_hands() && self.state.request.typed,
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
+                says: self.only_says(),
+                from_itself: self.builds()
+                    && self.pages() == 0
+                    && !self.answer().planned().is_empty(),
             },
             &self.state.request,
         )
@@ -998,10 +1061,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// stronger model reads what was found and writes. What is the person's
     /// own stays with the model they talk to.
     fn writer<'a>(&mut self, lead: &'a LeadModel) -> &'a LeadModel {
-        let stronger = lead
-            .page
-            .as_deref()
-            .filter(|_| !self.private() && self.state.searches() > 1 && self.pages() > 1);
+        let stronger = lead.page.as_deref().filter(|_| {
+            let weighs = self.state.searches() > 1 && self.pages() > 1;
+            !self.private() && weighs && !self.only_says()
+        });
         if std::mem::replace(&mut self.state.chat.stronger, stronger.is_some())
             != stronger.is_some()
         {
@@ -1065,6 +1128,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             offer: None,
             alone: None,
             received: 0,
+            begun: vec![],
+            looks_on: false,
+            held: vec![],
             gathers: false,
             refused: false,
             complete: false,
@@ -1080,6 +1146,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         };
         turn.received += 1;
+        // What is looked up from the beginning runs as if each search had
+        // been called by itself beside it.
+        let mut beside = vec![];
+        let again = call.name == "begin"
+            && (self.state.searches() > 0 || !self.answer().planned().is_empty());
+        if call.name == "begin" && !again {
+            beside = beside_the_beginning(&mut call);
+        }
         let mut reply = Reply {
             id: call.id.clone(),
             body: json!("Done"),
@@ -1116,6 +1190,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             call.arguments["id"] = json!(id);
         }
         let shows = call.name.starts_with("show_");
+        if again {
+            reply.refuse("It has begun. Put the parts up as you have them, and look up what is missing with web_search.");
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
+        }
         if turn.asks {
             // Nothing is done beside a question.
             reply.refuse("They were asked first. Wait for what they say.");
@@ -1142,6 +1222,29 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         );
         if self.stands && looks {
             reply.refuse("They are reading your answer already, and it stays as it is. End here.");
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
+        }
+        // They wait before empty places. What the pages carry comes first,
+        // and what is looked up besides runs beside it.
+        let looks_on = self.builds()
+            && self.pages() > 1
+            && matches!(
+                call.name.as_str(),
+                "web_search" | "read_results" | "web_fetch"
+            );
+        if looks_on && self.looked >= ROUNDS {
+            reply.refuse("You have looked twice, and they wait. What you have is what there is: put up what is still missing from it, leave out what no page gives, and end.");
+            turn.gathers = true;
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
+        }
+        turn.looks_on |= looks_on;
+        if looks_on && !self.stands_something() && !self.urged {
+            turn.gathers = true;
+            turn.held.push((turn.replies.len(), call));
             turn.replies.push(reply);
             self.turn = Some(turn);
             return Ok(());
@@ -1193,7 +1296,26 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         turn.refused |= shows && reply.error;
         turn.complete |= complete && !reply.error;
         turn.replies.push(reply);
+        if self.stands_something() {
+            self.look_further(&mut turn).await?;
+        }
+        turn.begun.extend(beside.iter().cloned());
         self.turn = Some(turn);
+        for call in beside {
+            Box::pin(self.call(call)).await?;
+        }
+        Ok(())
+    }
+
+    /// Looks up what was held back until something stood there.
+    async fn look_further(&mut self, turn: &mut Turn) -> Result<()> {
+        for (at, call) in std::mem::take(&mut turn.held) {
+            let reply = &mut turn.replies[at];
+            match model::parse(call) {
+                Ok(tool) => self.carry(tool, reply).await?,
+                Err(reason) => reply.refuse(&reason),
+            }
+        }
         Ok(())
     }
 
@@ -1424,6 +1546,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.carry(Tool::Publish { block }, &mut turn.replies[i])
                 .await?;
         }
+        self.looked += u8::from(turn.looks_on && turn.held.is_empty());
+        if !turn.held.is_empty() {
+            self.urged = true;
+            self.trace(|| "nothing stood there yet, told so".into());
+            for (at, _) in std::mem::take(&mut turn.held) {
+                turn.replies[at].refuse("They have waited and nothing stands there yet. First put up what these pages carry, in this turn, with the amounts they give; after it, in the same turn, look for what is still missing.");
+            }
+        }
         let text = ended
             .assistant
             .iter()
@@ -1438,22 +1568,55 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // Stream deltas preview a turn. A tool call can replace that draft
         // entirely, including when it published the answer itself.
         let text = if text.is_empty() && turn.received == 0 {
-            partial.as_str()
+            partial
         } else {
-            text.as_str()
+            text
         };
+        let text = self.over_blocks(&text);
+        let text = text.as_str();
         // Words beside a search announce it. The answer is what is written
         // once nothing more is asked for.
         let answers = !turn.gathers && !turn.asks && !text.trim().is_empty();
         let silent = !answers && turn.replies.is_empty();
-        let bare =
-            answers && !turn.last && !self.stands && self.unread() && written::composes(text);
+        let bare = answers
+            && !self.has_made()
+            && !turn.last
+            && !self.stands
+            && self.unread()
+            && written::composes(text);
         // Nobody has seen it yet, so it can still be sent back.
         let hidden = !self.stands && !turn.last && !turn.refused && !bare;
         let cut = ended.cut && hidden;
         let mut back = None;
         let mut second = None;
-        if (answers || silent) && !bare && !cut {
+        let long = answers && self.builds() && !self.has_made() && text.len() > LONG;
+        if long && hidden && !std::mem::replace(&mut self.shortened, true) {
+            self.trace(|| "a text on the canvas, told so".into());
+            back = Some(speech::Back::Again(format!(
+                "{TOO_LONG} {}",
+                speech::UNSEEN
+            )));
+        } else if self.has_made() {
+            if answers {
+                let wrong = self.made_up(text);
+                let other = self.other_language(text).filter(|_| hidden);
+                if let Some(other) = other {
+                    self.trace(|| "another language, told so".into());
+                    back = Some(speech::Back::Again(format!("{other} {}", speech::UNSEEN)));
+                } else if !wrong.is_empty() && hidden && !self.recounted {
+                    self.recounted = true;
+                    self.trace(|| "figures over it stand nowhere, told so".into());
+                    back = Some(speech::Back::Again(format!(
+                        "{} in your words stands in none of the parts and on no page. What the parts come to now: {}. Write your words again with the figures that stand there. {}",
+                        wrong.join(", "),
+                        self.sums(),
+                        speech::UNSEEN,
+                    )));
+                } else {
+                    self.show(text).await?;
+                }
+            }
+        } else if (answers || silent) && !bare && !cut {
             let draft = self.draft(text)?;
             back = self
                 .sent_back(&draft, text, true)
@@ -1481,9 +1644,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         let mut seen = std::collections::HashSet::new();
+        let begun = turn.begun.drain(..).map(WorkModelPart::ToolCall);
         let parts: Vec<_> = ended
             .assistant
             .into_iter()
+            .chain(begun)
             .filter(|p| match p {
                 WorkModelPart::ToolCall(c) => {
                     turn.replies.iter().any(|r| r.id == c.id)
@@ -1599,6 +1764,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.closing = true;
                 return Ok(());
             }
+            self.all_found_out().await;
             match self.execute(Tool::Finish {}).await {
                 Ok(()) => return Ok(()),
                 Err(Error::Invalid | Error::Capacity) => {}
@@ -1616,10 +1782,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) fn has_answer(&self) -> bool {
-        self.answer()
-            .blocks()
-            .iter()
-            .any(|b| !matches!(b.part, Part::Control { .. }))
+        self.answer().shows()
             || self.state.record.iter().any(|a| {
                 matches!(
                     a,

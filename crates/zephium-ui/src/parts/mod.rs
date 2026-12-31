@@ -6,6 +6,7 @@ mod announce;
 pub mod answer;
 mod ask;
 pub mod beside;
+pub mod block;
 mod button;
 pub mod capsule;
 pub mod card;

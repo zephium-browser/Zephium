@@ -153,6 +153,8 @@ impl Edit<'_> {
         require(
             result.is_none()
                 || state == TaskState::Done
+                // Why it stopped by itself.
+                || state == TaskState::Waiting && t.context.owner == Owner::Agent
                 || matches!(t.context.owner, Owner::Workflow(_)),
         )?;
         if let Some(board) = &result {

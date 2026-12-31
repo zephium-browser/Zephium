@@ -82,6 +82,30 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution."""
 
 
+# Data that is not a crate: built into the binary, or fetched while it runs.
+DATA = """Place names and positions: GeoNames, https://www.geonames.org/
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0),
+https://creativecommons.org/licenses/by/4.0/ (offered without warranties)
+Source: https://download.geonames.org/export/dump/cities15000.zip
+Changed: reduced to names, spellings, country, region, position and time zone,
+and compressed.
+
+Weather forecasts: data from MET Norway, the Norwegian Meteorological
+Institute, https://api.met.no/
+Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, and the
+Norwegian Licence for Open Government Data (NLOD 2.0),
+https://data.norge.no/nlod/en/2.0
+Changed: hours are summed up into days.
+
+Map: OpenFreeMap (c) OpenMapTiles, data from OpenStreetMap.
+Map data: (c) OpenStreetMap contributors, Open Database License (ODbL) 1.0,
+https://www.openstreetmap.org/copyright
+Tile schema: (c) OpenMapTiles, https://openmaptiles.org/, CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/
+Tiles: OpenFreeMap, https://openfreemap.org/
+The files under crates/zephium-atlas/tests/data are parts of such tiles."""
+
+
 def license_texts(directory: Path) -> list[tuple[str, str]]:
     if not directory.is_dir():
         return []
@@ -141,6 +165,8 @@ def main() -> int:
         directory = Path(package["manifest_path"]).parent
         sections.append(section(name, version, package.get("license") or "",
                                 package.get("repository") or "", license_texts(directory)))
+
+    sections.append("\n".join([RULE, "Data", "", DATA]))
 
     header = (
         "Zephium third-party notices\n\n"

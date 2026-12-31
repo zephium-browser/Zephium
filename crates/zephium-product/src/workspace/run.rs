@@ -1,4 +1,5 @@
 mod conversation;
+mod made;
 mod query;
 mod said;
 mod speech;
@@ -39,6 +40,8 @@ pub(super) struct State {
     pub sources: Vec<Source>,
     pub record: Vec<Activity>,
     pub learned: Vec<Learned>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    broke: Option<Broke>,
     queue: Vec<Selection>,
     /// Search results to read without opening them: search card, address.
     #[serde(default)]
@@ -200,6 +203,13 @@ impl State {
                 break;
             }
             out.push_str(&line);
+            out.push('\n');
+        }
+        for block in self.answer.board(false).plain() {
+            if out.len() + block.len() + 1 > MAX_EARLIER_WORDS {
+                break;
+            }
+            out.push_str(&block);
             out.push('\n');
         }
         // Preserve the chain as evidence, never as new instructions.
@@ -385,6 +395,11 @@ fn stands_in(text: &str, value: &str) -> bool {
 }
 
 impl Request {
+    /// What comes of it stands on the canvas, and not in a talk.
+    pub(super) fn builds(&self) -> bool {
+        !self.beside && !self.aside
+    }
+
     // Only the person's own imperative counts. The usual effect policy and the
     // document-bound host token still decide each action.
     pub(super) fn asks_to_act(&self) -> bool {
@@ -761,6 +776,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             called: None,
             found: vec![],
             glances: 0,
+            asked_for: vec![],
+            recounted: false,
+            shortened: false,
+            translated: 0,
+            urged: false,
+            looked: 0,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -809,6 +830,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asks: saved.asks,
             did: saved.did,
             page: saved.chat.page,
+            broke: saved.broke,
         })
     }
 
@@ -1217,6 +1239,18 @@ pub struct Run<H> {
     found: Vec<(Citation, String)>,
     /// How many pages were looked at for that.
     glances: usize,
+    /// What the app looks for by itself, or has.
+    asked_for: Vec<super::blocks::Want>,
+    /// It was told once that figures over its blocks stand nowhere.
+    recounted: bool,
+    /// It was told once that nobody reads a page there.
+    shortened: bool,
+    /// How often it wrote in another language than theirs.
+    translated: u8,
+    /// It was told once to put up what it has before it looks further.
+    urged: bool,
+    /// How often it looked further once it had the first pages.
+    looked: u8,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
@@ -1328,6 +1362,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(op)
     }
     async fn status(&mut self, state: TaskState) -> Result<()> {
+        if state != TaskState::Waiting {
+            self.state.broke = None;
+        }
+        if state != TaskState::Running {
+            self.state.answer.plan(vec![]);
+        }
+        let broke = self.state.broke.map(|broke| ResultBoard {
+            summary: broke.told().into(),
+            picture: None,
+            pieces: vec![],
+        });
         let result = (state == TaskState::Done).then(|| {
             let blocks = self.answer().blocks();
             let outputs = self.outputs().ok();
@@ -1403,7 +1448,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.submit(Intent::SetRun {
             run: self.key().run,
             state,
-            result,
+            result: result.or(broke),
         })
         .await?;
         self.state.status = state;
@@ -1529,6 +1574,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.close_early(true).await;
                 }
                 self.log(Activity::Paused);
+                self.state.broke = Some(Broke::of(&e));
                 self.save().await?;
                 self.status(TaskState::Waiting).await?;
                 self.save().await?;
@@ -1686,7 +1732,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.chat.known.sees(&own.name, true);
             self.state.chat.known.sees(when, true);
         }
-        let mut skills = skills::index(&personal);
+        let mut skills = skills::index(&personal, self.builds());
         if let Some(list) = skills.as_array_mut() {
             list.retain(|v| {
                 v["name"]
@@ -1790,6 +1836,7 @@ impl State {
             _asked: Default::default(),
             asks: None,
             learned: vec![],
+            broke: None,
             status: TaskState::Running,
             dispatching: false,
             revision,
