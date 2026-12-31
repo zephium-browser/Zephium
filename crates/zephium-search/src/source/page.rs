@@ -270,12 +270,7 @@ impl HiddenPage<'_> {
         }
         let mut original = original.clone();
         let asked = original.request.clone();
-        if kind == Kind::Image {
-            let sort =
-                crate::form::Form::of(&crate::Sheet::new(&original), crate::form::Computer::here())
-                    .sort;
-            original.request.query = crate::spread::pictures_of(&asked, sort);
-        }
+        original.request.query = original.spread_query(kind);
         let tab = self.read_tab(&original, kind).await?;
         let mut pieces = tab.pieces.clone();
         // What was only read of the rows.
@@ -371,6 +366,25 @@ impl HiddenPage<'_> {
             layer,
             tiles,
         })
+    }
+}
+
+impl Subject {
+    fn spread_query(&self, kind: Kind) -> String {
+        if kind != Kind::Image {
+            return self.request.query.clone();
+        }
+        let sort =
+            crate::form::Form::of(&crate::Sheet::new(self), crate::form::Computer::here()).sort;
+        crate::spread::pictures_of(&self.request, sort)
+    }
+
+    /// The same tab the wall asked for, opened by the person.
+    pub fn spread_page(&self, kind: Kind) -> Option<Url> {
+        let mut request = self.request.clone();
+        request.query = self.spread_query(kind);
+        request.parts = vec![kind];
+        request.engine_page(self.engine()?)
     }
 }
 

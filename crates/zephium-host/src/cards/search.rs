@@ -1087,7 +1087,55 @@ pub struct SearchView<'a> {
     pub subject: &'a Subject,
 }
 
+/// A blank page keeps the temporary store between the answer and its tabs.
+#[cfg(windows)]
+pub struct SearchSession {
+    engine: Arc<WebviewEngine>,
+    id: ItemId,
+}
+
+#[cfg(windows)]
+impl Drop for SearchSession {
+    fn drop(&mut self) {
+        let _ = self.engine.close(self.id);
+    }
+}
+
 impl WorkspaceSearch {
+    #[cfg(windows)]
+    pub async fn hold_answer(&self, item: ItemId, request: &Request) -> Option<SearchSession> {
+        let search = &self.search;
+        if search.private
+            || request.depth != Depth::Engine
+            || !request.parts.is_empty()
+            || !search.visible.active_scope(self.scope)
+            || self.scope.profile != search.partition.profile()
+            || !search.ready.load(Ordering::Acquire)
+            || !search.can_map()
+        {
+            return None;
+        }
+        let id = ItemId::generate();
+        let (ready, opened) = oneshot::channel();
+        let opened_store = search
+            .engine
+            .hold_search_store(item, id, search.partition, move || {
+                let _ = ready.send(());
+            });
+        if !opened_store {
+            return None;
+        }
+        let session = SearchSession {
+            engine: search.engine.clone(),
+            id,
+        };
+        tokio::time::timeout(Duration::from_secs(2), opened)
+            .await
+            .ok()?
+            .ok()?;
+        Some(session)
+    }
+
     /// Called only on an explicit open. The temporary view never
     /// belongs to a card, so its intermediate URL cannot enter history.
     pub async fn follow_result(&self, subject: &Subject, link: &url::Url) -> Option<url::Url> {

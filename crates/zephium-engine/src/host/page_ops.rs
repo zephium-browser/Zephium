@@ -2,6 +2,8 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
+#[cfg(windows)]
+use zephium_core::ports::engine::Partition;
 use zephium_core::ports::engine::{
     DocumentReadId, DocumentReadRefusal, DocumentSnapshot, EngineEvent, FindRequest,
     HistoryEntries, HistoryRequestId, PageHtml, ZoomRequestId,
@@ -12,6 +14,48 @@ use super::{EngineHost, ObservedView};
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
 
 type HtmlRead = Result<(String, bool), DocumentReadRefusal>;
+
+#[cfg(windows)]
+fn holds_search_store(
+    partition: Partition,
+    source: Option<(&Partition, &super::EventPermit)>,
+    token: &Arc<AtomicBool>,
+) -> bool {
+    source.is_some_and(|(owner, permit)| *owner == partition && permit.matches_token(token))
+}
+
+#[cfg(windows)]
+impl crate::WebviewEngine {
+    /// Keep a temporary search's store alive before its last page closes.
+    pub fn hold_search_store(
+        &self,
+        from: ItemId,
+        id: ItemId,
+        partition: Partition,
+        ready: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        if !matches!(partition, Partition::Ephemeral(_))
+            || crate::store_allows_extensions(partition)
+        {
+            return false;
+        }
+        let Some(token) = crate::lock_retirement_gate(&self.retirement).active_item(from) else {
+            return false;
+        };
+        self.queue_view(id, partition, move |host, active| {
+            let current = |host: &EngineHost| {
+                let permit = host.views.get(&from).map(|view| &view.event_permit);
+                holds_search_store(partition, host.partitions.get(&from).zip(permit), &token)
+            };
+            if current(host) {
+                host.create_view(id, partition, "about:blank", Rect::default(), active);
+                if current(host) && host.views.contains_key(&id) {
+                    ready();
+                }
+            }
+        })
+    }
+}
 
 struct HtmlReply<F: FnOnce(HtmlRead)>(Mutex<Option<F>>);
 
@@ -583,6 +627,26 @@ impl EngineHost {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn a_search_keeps_only_the_store_of_the_page_that_answered() {
+        use crate::host::EventPermit;
+        use zephium_core::ids::ProfileId;
+
+        let own = Partition::Ephemeral(ProfileId::generate());
+        let other = Partition::Ephemeral(ProfileId::generate());
+        let token = Arc::new(AtomicBool::new(true));
+        let permit = EventPermit::bound(&token);
+        let page = Some((&own, &permit));
+        assert!(holds_search_store(own, page, &token));
+        assert!(!holds_search_store(other, page, &token));
+        assert!(!holds_search_store(own, None, &token));
+        let replacement = Arc::new(AtomicBool::new(true));
+        assert!(!holds_search_store(own, page, &replacement));
+        permit.revoke();
+        assert!(!holds_search_store(own, page, &token));
+    }
+
     #[test]
     fn html_evaluation_settles_once_when_the_native_callback_is_dropped() {
         let mut answers = Vec::new();

@@ -192,6 +192,11 @@ impl Shell {
         let light = self.page_coming(window, cx);
         let covers = if opens { hang.sheet() } else { hang.bounds() };
         let on = self.lies_on(&hang, window, cx);
+        #[cfg(windows)]
+        let field = match &on {
+            Under::Own => zephium_ui::material::acrylic::on_material(|| field.into_any_element()),
+            Under::Page(_) => field.into_any_element(),
+        };
         #[cfg(feature = "measure")]
         super::super::measure::field(hang.bounds(), cx);
         Drawn {

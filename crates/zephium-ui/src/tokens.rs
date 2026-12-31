@@ -310,6 +310,18 @@ fn window_buttons() -> [Hsla; 3] {
 impl Global for Look {}
 
 impl Look {
+    /// Measured the active sidebar over black and white on Windows 11,
+    /// then took out the wash. Allow for error towards less contrast.
+    #[cfg(any(windows, test))]
+    pub(crate) fn acrylic_base(&self, desktop: f32) -> Hsla {
+        let (black, white) = if self.is_dark() {
+            (54. + 4., 147. + 4.)
+        } else {
+            (133.5 - 2., 226.5 - 2.)
+        };
+        gpui::opaque_grey((black + (white - black) * desktop) / 255., 1.)
+    }
+
     pub fn new(mode: Mode) -> Self {
         let file = now();
         let look = match mode {
@@ -436,6 +448,10 @@ pub trait ActiveLook {
 
 impl ActiveLook for App {
     fn look(&self) -> Look {
+        #[cfg(windows)]
+        if let Some(look) = crate::material::acrylic::current(self) {
+            return look;
+        }
         self.try_global::<Look>()
             .copied()
             .unwrap_or_else(|| Look::new(Mode::Dark))

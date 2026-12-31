@@ -315,7 +315,7 @@ impl SearchLayer {
 
     /// A page of the engine lies with the search it is opened from, as every
     /// other page does, and is there only once.
-    fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
+    pub(super) fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
         let Some(now) = &self.now else { return };
         cx.emit(Chosen {
             key: super::key(page.as_str()),

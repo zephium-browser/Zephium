@@ -956,7 +956,7 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
                         layer.prime(url, image, cx);
                     }
                     let found = search::reads::Prepared::new(subject);
-                    layer.fill_wall(ticket, Some((spread.pieces, found)), cx);
+                    layer.fill_wall(ticket, Ok((spread.pieces, found)), cx);
                 });
             })?;
             shots.take(&format!("{name}-4"))?;

@@ -12,6 +12,8 @@
 //! radius and light, pixel by pixel, and kept as a small picture. An edge is
 //! then four fills and four pictures, whatever its size.
 
+#[cfg(windows)]
+pub mod acrylic;
 mod corners;
 
 use gpui::{

@@ -22,6 +22,8 @@ pub(in crate::shell) struct Map {
     waits: Option<(CardId, Task<()>)>,
     /// That page with everything it found, as it was after their answer.
     answered: Option<zephium_search::ResultsPage>,
+    #[cfg(windows)]
+    session: Option<zephium_host::cards::SearchSession>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
     /// Reads all the pictures or videos of what was found.
@@ -218,6 +220,10 @@ impl Shell {
                     this.extra_failed(extra, cx);
                 }
                 let problem = result.err();
+                #[cfg(windows)]
+                if problem.is_some() {
+                    this.connected.map.session = None;
+                }
                 use zephium_search::{Error, Wall};
                 let needs_page = matches!(
                     problem,
@@ -354,12 +360,24 @@ impl Shell {
             let Some(found) = host.read_open(item, &request).await else {
                 continue;
             };
+            #[cfg(windows)]
+            let session = host.hold_answer(item, &request).await;
             let gone = this.update_in(cx, |this, window, cx| {
                 // Whoever looks at something else by now is not called away.
                 let is_here = this.waits_on(page) && this.place.card() == Some(page);
+                #[cfg(windows)]
+                let is_here = is_here
+                    && this.pages.borrow().owns_item(page, item)
+                    && this
+                        .page_url(page)
+                        .is_some_and(|url| url == found.url.as_str());
                 if is_here {
                     this.connected.map.answered = Some(found);
                     this.leave_card(true, window, cx);
+                    #[cfg(windows)]
+                    if this.connected.map.task.is_some() {
+                        this.connected.map.session = session;
+                    }
                 }
                 is_here
             });
@@ -406,6 +424,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.connected.map.task = None;
+        #[cfg(windows)]
+        if self.connected.map.current != card {
+            self.connected.map.session = None;
+        }
         self.connected.map.current = card;
         // Each search reads within its own bounds, so an opened one does not
         // go on with what the last one left.
@@ -465,6 +487,10 @@ impl Shell {
             }
             // The open search was closed. The others stay where they are.
             self.connected.map.current = None;
+            #[cfg(windows)]
+            {
+                self.connected.map.session = None;
+            }
             self.link_search(cx);
         }
         let link = &self.store.link;
@@ -670,15 +696,15 @@ impl Shell {
         let (host, subject, ticket) = (self.search_source(), e.subject.clone(), e.ticket);
         self.connected.map.spreads = Some(cx.spawn(async move |this, cx| {
             let found = match host {
-                Some(host) => host.spread(&subject, kind).await.ok(),
-                None => None,
+                Some(host) => host.spread(&subject, kind).await,
+                None => Err(zephium_search::Error::Unavailable),
             };
             let found = match found {
-                Some((spread, subject)) => {
+                Ok((spread, subject)) => {
                     let prepare = async move { (spread.pieces, Prepared::new(subject)) };
-                    Some(cx.background_executor().spawn(prepare).await)
+                    Ok(cx.background_executor().spawn(prepare).await)
                 }
-                None => None,
+                Err(error) => Err(error),
             };
             let _ = this.update(cx, |s, cx| {
                 s.search

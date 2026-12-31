@@ -265,9 +265,20 @@ pub(in crate::shell) struct SideLayer(pub(super) gpui::WeakEntity<Shell>);
 
 impl Render for SideLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0
-            .update(cx, |s, cx| s.render_side(window, cx))
-            .unwrap_or_else(|_| div().into_any_element())
+        let draw = || {
+            self.0
+                .update(cx, |s, cx| s.render_side(window, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        };
+        #[cfg(windows)]
+        {
+            zephium_ui::material::acrylic::on_material(draw)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut draw = draw;
+            draw()
+        }
     }
 }
 

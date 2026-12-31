@@ -16,6 +16,9 @@ use zephium_ui::sign::Sign;
 pub(super) const OWN: i32 = 56;
 
 impl SearchLayer {
+    pub(super) const CONSENT: &str =
+        "Your search engine needs your consent before showing results.";
+
     pub(super) fn wall(&self) -> Option<&'static str> {
         use zephium_search::Wall;
         let State::Failed(Error::Wall(wall)) = self.now.as_ref()?.state else {
@@ -23,7 +26,7 @@ impl SearchLayer {
         };
         Some(match wall {
             Wall::Challenge => "Your search engine needs to check that you’re human.",
-            Wall::Consent => "Your search engine needs your consent before showing results.",
+            Wall::Consent => Self::CONSENT,
             Wall::LoginRequired => "Your search engine asks you to sign in.",
             Wall::Denied => "Your search engine blocked this search.",
             Wall::Unreadable => "Zephium couldn’t read the results. You can open them directly.",

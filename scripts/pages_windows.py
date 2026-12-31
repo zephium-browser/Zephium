@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager, ExitStack
 import subprocess
+import time
 
 from check_pages import (CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Disturbed,
                          Evidence, Host, Top, require)
@@ -92,7 +93,9 @@ class Tree:
             birth = stamp[0].dwHighDateTime << 32 | stamp[0].dwLowDateTime
             path = c.create_unicode_buffer(32768)
             size = dword(len(path))
-            require(image_name(process, 0, path, c.byref(size)), "process identity")
+            # Windows keeps no name for a process that ends right here. It still counts.
+            named = image_name(process, 0, path, c.byref(size))
+            require(named or wait(process, 0) == 0, "process identity")
             self.browser_seen |= path.value.lower().endswith("\\msedgewebview2.exe")
             require(len(self.pinned) < 256, "process limit")
             self.stack.callback(close, process)
@@ -104,10 +107,14 @@ class Tree:
                 close(process)
 
     def members(self):
-        rows = Members()
-        require(query(self.job, 3, c.byref(rows), c.sizeof(rows), None)
-                and rows.assigned == rows.count <= len(rows.pids), "incomplete process list")
-        return set(rows.pids[:rows.count])
+        # While a process ends, the count and the list differ for a moment.
+        for _ in range(20):
+            rows = Members()
+            if (query(self.job, 3, c.byref(rows), c.sizeof(rows), None)
+                    and rows.assigned == rows.count <= len(rows.pids)):
+                return set(rows.pids[:rows.count])
+            time.sleep(0.005)
+        require(False, "incomplete process list")
 
     def refresh(self):
         for pid in self.members():
