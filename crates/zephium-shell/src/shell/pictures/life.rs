@@ -156,7 +156,10 @@ pub(super) fn home(shots: &mut Shots) -> anyhow::Result<()> {
         s.side.list.scroll_to_bottom();
         cx.notify();
     })?;
-    shots.take("07-end")
+    shots.take("07-end")?;
+    shots.bench.update(|s, _, cx| s.show_bell(cx))?;
+    shots.rest()?;
+    shots.take("08-bell")
 }
 
 /// Every tool in the card before anything is in it, on the first day or, with

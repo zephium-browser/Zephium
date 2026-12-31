@@ -586,7 +586,10 @@ impl Sidebar {
             el = el.mates(row.beside.iter().map(mate).collect());
         }
         if let Some(run) = row.run {
-            el = el.run(run);
+            el = el.run(match &row.asks {
+                Some(who) => Lead::By(run, who.clone()),
+                None => Lead::Run(run),
+            });
         }
         if let Some(open) = row.arrow {
             el = el.group(open);

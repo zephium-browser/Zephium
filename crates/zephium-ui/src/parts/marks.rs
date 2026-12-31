@@ -471,8 +471,21 @@ impl Lead {
                 )
                 .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
-            Self::By(_, who) => slot
+            Self::By(run, who) => slot
+                .relative()
                 .child(img(who).flex_none().size(size::icon_l()))
+                .when(run == RunState::Waiting, |el| {
+                    // It asks: the one thing here that has a colour.
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(-space::s2())
+                            .right(-space::s2())
+                            .size(space::s6())
+                            .rounded_full()
+                            .bg(look.status.wait.solid),
+                    )
+                })
                 .into_any_element(),
         }
     }

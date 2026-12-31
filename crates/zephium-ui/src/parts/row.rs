@@ -203,7 +203,7 @@ pub struct TabRow {
     /// A count or a time at the end.
     end: Option<SharedString>,
     /// An agent works in it.
-    run: Option<RunState>,
+    run: Option<Lead>,
     chosen: bool,
     /// Where a group's arrow points; `None` for a row that holds nothing.
     open: Option<bool>,
@@ -325,7 +325,8 @@ impl TabRow {
         self
     }
     /// The state of an agent in it, at its end.
-    pub fn run(mut self, run: RunState) -> Self {
+    /// Its state, as a mark or as who does it.
+    pub fn run(mut self, run: Lead) -> Self {
         self.run = Some(run);
         self
     }
@@ -537,8 +538,10 @@ impl RenderOnce for TabRow {
         // With the pointer here, the state of its agent is said in words.
         let no_actions = self.actions.is_empty();
         let depth = self.hangs.as_ref().map_or(0, Twig::depth);
-        let end = match (self.run, here) {
-            (Some(run), true) if self.actions.is_empty() => Some(run.word().into()),
+        let end = match (&self.run, here) {
+            (Some(Lead::Run(run) | Lead::By(run, _)), true) if self.actions.is_empty() => {
+                Some(run.word().into())
+            }
             (_, true) => None,
             (_, false) => self.end,
         };
@@ -586,9 +589,9 @@ impl RenderOnce for TabRow {
                         div()
                             .one_line()
                             .step(text::small())
-                            // What waits for the person is seen from afar.
-                            .text_color(match self.run {
-                                Some(RunState::Waiting) => look.status.wait.text,
+                            // What waits for the person is a little brighter.
+                            .text_color(match &self.run {
+                                Some(Lead::By(RunState::Waiting, _)) => look.ink.secondary,
                                 _ => look.ink.tertiary,
                             })
                             .child(about),
@@ -649,7 +652,7 @@ impl RenderOnce for TabRow {
                 )
             })
             .when_some(self.run.filter(|_| !here || no_actions), |el, run| {
-                el.child(Lead::Run(run).draw(sign_ink, &look))
+                el.child(run.draw(sign_ink, &look))
             })
             .when_some(self.open, |el, open| {
                 el.child(Self::arrow(&self.id, open, self.fold, &look))

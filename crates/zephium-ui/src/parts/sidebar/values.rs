@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    point, px, AnyElement, App, ElementId, KeyDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Window,
+    point, px, AnyElement, App, ElementId, KeyDownEvent, Pixels, Point, RenderImage, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::parts::{AppIcon, Changed, Cover, Handler, Lead, RunState};
@@ -127,6 +128,8 @@ pub struct SidebarRow {
     pub end: Option<SharedString>,
     /// An agent that works in it, or is it.
     pub run: Option<RunState>,
+    /// Who asks there, seen instead of a mark.
+    pub asks: Option<Arc<RenderImage>>,
     /// What is open in this window.
     pub chosen: bool,
     /// Part of the canvas selection, independently of navigation.
@@ -157,6 +160,7 @@ impl SidebarRow {
             marks: Vec::new(),
             end: None,
             run: None,
+            asks: None,
             chosen: false,
             selected: false,
             strong: false,

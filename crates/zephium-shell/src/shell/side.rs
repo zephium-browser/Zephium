@@ -386,6 +386,10 @@ impl Shell {
         row.described = workspace.day.is_none() && workspace.name.is_empty();
         row.strong = here;
         row.run = run;
+        row.asks = match run.map(creature::leads) {
+            Some(Lead::By(RunState::Waiting, who)) => Some(who),
+            _ => None,
+        };
         row.end = day.and_then(|day| short_day(&day.to_string()));
         row
     }
