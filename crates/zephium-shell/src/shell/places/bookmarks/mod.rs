@@ -247,7 +247,19 @@ impl Shell {
         }
     }
 
-    pub(in crate::shell) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
+    /// The one of that page, where it is kept, goes as it does by a press.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn kept_page(&self, url: &str) -> Option<BookmarkNode> {
+        let mut all = self.kept_list()?.rows.iter();
+        all.find(|node| node.url.as_deref() == Some(url)).cloned()
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn let_kept_go(&mut self, node: BookmarkNode, cx: &mut Context<Self>) {
+        self.remove_kept(node, cx);
+    }
+
+    pub(super) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(node) = self.everyday.kept.nodes.get(row).cloned() {
             self.remove_kept(node, cx);
         }

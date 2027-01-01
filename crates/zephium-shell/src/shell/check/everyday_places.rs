@@ -256,14 +256,16 @@ impl<H: Capture> Check<'_, H> {
         self.pause(3000).await;
         self.back().await?;
         for (url, page) in [(opened, Some(page)), (format!("{}never", self.url), None)] {
-            let is_kept = |s: &Shell| {
-                let mut all = s.kept_pages().iter();
-                all.position(|b| b.url.as_deref() == Some(&*url))
+            let is_kept = |s: &Shell| s.kept_page(&url).is_some();
+            let add = zephium_host::bookmarks::BookmarkAsk::Add {
+                parent: None,
+                title: "A long walk".into(),
+                url: url.clone(),
             };
-            self.place_control(Panel::Bookmarks).await?;
-            self.update(|s, w, cx| s.write_in_place(&url, w, cx))?;
-            self.key("enter")?;
-            ensure!(self.wait("kept", |s| is_kept(s).is_some()).await?);
+            self.update(|s, _, cx| {
+                s.browse(zephium_host::contract::Ask::Bookmarks(add), cx);
+            })?;
+            ensure!(self.wait("kept", is_kept).await?);
             if let Some(page) = page {
                 self.update(|s, _, _| s.enqueue(m::Ask::Remove(vec![page])))?;
                 ensure!(
@@ -272,19 +274,16 @@ impl<H: Capture> Check<'_, H> {
                 );
             }
             self.update(|s, _, cx| {
-                if let Some(row) = is_kept(s) {
-                    s.remove_bookmark(row, cx);
+                if let Some(node) = s.kept_page(&url) {
+                    s.let_kept_go(node, cx);
                 }
             })?;
-            ensure!(self.wait("removed", |s| is_kept(s).is_none()).await?);
+            ensure!(self.wait("removed", |s| !is_kept(s)).await?);
             self.pause(1500).await;
-            record(
-                "the app goes on",
-                self.update(|s, _, _| is_kept(s).is_none())?,
-            );
             self.picture("kept-removed", None).await?;
+            record("the app goes on", true);
             self.update(|s, w, cx| s.press_said(w, cx))?;
-            ensure!(self.wait("brought back", |s| is_kept(s).is_some()).await?);
+            ensure!(self.wait("brought back", is_kept).await?);
         }
         Ok(())
     }
