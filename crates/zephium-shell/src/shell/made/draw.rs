@@ -146,6 +146,7 @@ enum Drawn {
     Pictures(Pictures),
     Curve(Curve),
     Table(Table),
+    Due(Due),
     Dial(Dial, bool),
 }
 
@@ -170,6 +171,7 @@ impl Drawn {
             Self::Pictures(it) => (Pictures::WIDE, it.height()),
             Self::Curve(it) => (Curve::WIDE, it.height()),
             Self::Table(it) => (it.wide, it.height()),
+            Self::Due(it) => (it.wide(), it.height(cx)),
             Self::Dial(_, choice) => (DIAL, if *choice { 60. } else { 76. }),
         }
     }
@@ -194,6 +196,7 @@ impl Drawn {
             Self::Pictures(it) => it.into_any_element(),
             Self::Curve(it) => it.into_any_element(),
             Self::Table(it) => it.into_any_element(),
+            Self::Due(it) => it.into_any_element(),
             Self::Dial(it, _) => div().w(s.at(DIAL)).child(it).into_any_element(),
         }
     }
@@ -212,6 +215,7 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
         "map" => (Form::Ground, super::ground::SIZE.0),
         "films" | "pictures" => (Form::First(2), Pictures::WIDE),
         "table" => (Form::Lines(7), PLAIN),
+        "due" => (Form::Columns(3), PLAIN),
         "curve" => (Form::Ground, Curve::WIDE),
         "works" => (Form::Drawing, DRAWING),
         "compare" => (Form::Lines(5), Duel::WIDE),
@@ -355,7 +359,9 @@ impl MadeView {
     fn alone(&self, title: &str, name: &str) -> bool {
         let items = self.made.iter().flat_map(|made| made.items());
         let mut others = items.map(|i| i.is().name.as_str());
-        about(title, name) && !others.any(|o| !about(o, name) && about(title, o))
+        about(title, name)
+            && !blocks::ranks(title)
+            && !others.any(|o| !about(o, name) && about(title, o))
     }
 
     fn drawn(
@@ -856,11 +862,76 @@ impl MadeView {
                     scale: s,
                 })
             }
+            What::Due(due) => {
+                let today = jiff::Zoned::now().date();
+                let on = |day: jiff::civil::Date| -> SharedString {
+                    let form = match day.year() == today.year() {
+                        true => "%a %-d %B",
+                        false => "%a %-d %B %Y",
+                    };
+                    day.strftime(form).to_string().into()
+                };
+                let first = due.first().unwrap_or(today);
+                let id = self.made.iter().position(|m| m.id == made.id).unwrap_or(0);
+                let dial = due.open.then(|| {
+                    let [min, max] = due.range(today);
+                    let span = (max - min) as f32;
+                    let month = |n: i64| -> SharedString {
+                        let day = today
+                            .checked_add(jiff::Span::new().days(n - blocks::Due::number(today)));
+                        let day = day.unwrap_or(today).strftime("%-d %B").to_string();
+                        day.into()
+                    };
+                    let (block, mover) = (made.id.clone(), self.mover.clone());
+                    let mover = mover.filter(|_| does.is_some());
+                    Dial {
+                        id: id as u16,
+                        name: due.says.clone().into(),
+                        setting: Setting::Along {
+                            at: (blocks::Due::number(first) - min) as f32 / span,
+                            shown: on(first),
+                            ends: (month(min), month(max)),
+                            step: 1. / span,
+                        },
+                        change: Rc::new(move |to: f32, _: &mut Window, cx: &mut App| {
+                            let to = min + (to * span).round() as i64;
+                            if let Some(mover) = &mover {
+                                let _ = mover
+                                    .update(cx, |this, cx| this.turn(&block, Turn::Set(to), cx));
+                            }
+                        }),
+                        scale: s,
+                    }
+                });
+                let begins = (!due.open).then(|| DueDay {
+                    when: on(first),
+                    name: due.says.clone().into(),
+                    note: "".into(),
+                    of: Whose::default(),
+                });
+                let main = usize::from(begins.is_some());
+                let then = due.then.iter().map(|falls| DueDay {
+                    when: due.day(falls).map(on).unwrap_or_default(),
+                    name: told(&falls.name),
+                    note: told(&falls.note),
+                    of: self.whose(falls.page),
+                });
+                Drawn::Due(Due {
+                    name,
+                    days: begins.into_iter().chain(then).collect(),
+                    main,
+                    dial,
+                    does,
+                    scale: s,
+                })
+            }
             What::Letter(letter) => Drawn::Letter(Letter {
                 to: letter.to.clone().into(),
                 subject: letter.subject.clone().into(),
                 body: letter.body.clone().into(),
+                copied: self.copied.as_ref().is_some_and(|(of, _)| *of == made.id),
                 wide: LETTER,
+                does,
                 scale: s,
             }),
             What::Thing(one) => {

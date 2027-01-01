@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::material::{Lit as _, Reach, Relief};
+use crate::parts::answer::Act;
+use crate::sign::Sign;
 use crate::tokens::line;
 use gpui::{HighlightStyle, IntoElement, RenderOnce, StyledText};
 
@@ -11,7 +13,10 @@ pub struct Letter {
     pub to: SharedString,
     pub subject: SharedString,
     pub body: SharedString,
+    /// It was copied a moment ago.
+    pub copied: bool,
     pub wide: f32,
+    pub does: Option<Does>,
     pub scale: Scale,
 }
 
@@ -89,6 +94,22 @@ impl RenderOnce for Letter {
                 .child(words)
         });
         let body: Vec<_> = body.collect();
+        // It is taken from here to wherever it is sent from.
+        let copy = self.does.clone().map(|does| {
+            let act = match self.copied {
+                true => Act::done("Copied"),
+                false => {
+                    let copy =
+                        Rc::new(move |w: &mut Window, cx: &mut App| does(Deed::Look(0), w, cx));
+                    Act::new("Copy", copy).sign(Sign::Copy).bare()
+                }
+            };
+            div()
+                .absolute()
+                .top(s.at(6.))
+                .right(s.at(8.))
+                .child(act.draw("letter-copy", &look, s))
+        });
         div()
             .w(s.at(self.wide))
             .bg(look.fill.card)
@@ -99,6 +120,7 @@ impl RenderOnce for Letter {
             .children(row("To", &self.to))
             .children(row("Subject", &self.subject))
             .child(div().px(s.at(IN)).py(s.at(TOP)).children(body))
+            .children(copy)
     }
 }
 

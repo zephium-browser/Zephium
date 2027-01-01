@@ -17,7 +17,7 @@ mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub(in crate::workspace) use value::says_nothing;
 pub use value::{figure, in_order, key, lasts, priced, Number, Value, THEIRS};
-pub use want::{about, is_sign, same_model, Clip, Got, Want};
+pub use want::{about, is_sign, ranks, same_model, Clip, Got, Want};
 pub(crate) use words::written;
 pub use work::{distance, Amount, Board, Cell, Courses, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
@@ -81,6 +81,7 @@ pub enum What {
     Pictures(Show),
     Curve(Curve),
     Table(Table),
+    Due(Due),
 }
 
 impl What {
@@ -106,6 +107,7 @@ impl What {
             Self::Pictures(_) => "pictures",
             Self::Curve(_) => "curve",
             Self::Table(_) => "table",
+            Self::Due(_) => "due",
         }
     }
 }
@@ -688,6 +690,75 @@ pub struct FindOut {
     pub said: Vec<usize>,
 }
 
+/// When something is due, and what follows if nothing comes: days that all
+/// count from one. That one they set themselves where they never said it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Due {
+    /// What happens on the day they count from: "You moved out".
+    pub says: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    /// Nobody said that day, so it can be set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// It is still to come.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
+    pub then: Vec<Falls>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Falls {
+    pub months: u16,
+    pub days: u16,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+const FIRST_DAY: jiff::civil::Date = jiff::civil::date(1970, 1, 1);
+
+impl Due {
+    /// How far the day can be set, behind today and ahead of it.
+    pub fn range(&self, today: jiff::civil::Date) -> [i64; 2] {
+        let now = Self::number(today);
+        match self.ahead {
+            true => [now - 31, now + 184],
+            false => [now - 184, now + 31],
+        }
+    }
+
+    /// A day as the number it is set by.
+    pub fn number(day: jiff::civil::Date) -> i64 {
+        let since = FIRST_DAY.until(day).unwrap_or_default();
+        since.get_days().into()
+    }
+
+    pub fn first(&self) -> Option<jiff::civil::Date> {
+        self.on.parse().ok()
+    }
+
+    fn set(&mut self, to: i64) -> Option<()> {
+        let to = i32::try_from(to).ok().filter(|_| self.open)?;
+        let day = FIRST_DAY.checked_add(jiff::Span::new().try_days(to).ok()?);
+        self.on = day.ok()?.to_string();
+        Some(())
+    }
+
+    /// The day something falls on.
+    pub fn day(&self, falls: &Falls) -> Option<jiff::civil::Date> {
+        let after = jiff::Span::new().try_months(falls.months).ok()?;
+        let month = self.first()?.checked_add(after).ok()?;
+        month
+            .checked_add(jiff::Span::new().try_days(falls.days).ok()?)
+            .ok()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Letter {
@@ -729,7 +800,7 @@ pub struct Steps {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Turn {
-    /// In millionths.
+    /// In millionths, or a day by its number.
     Set(i64),
     Swap {
         item: usize,
@@ -892,6 +963,7 @@ impl Made {
     pub fn turn(&mut self, turn: &Turn) -> Option<()> {
         match (&mut self.what, turn) {
             (What::Control(control), Turn::Set(to)) => control.set(*to),
+            (What::Due(due), Turn::Set(to)) => due.set(*to)?,
             (What::Set(_) | What::Costs(_), Turn::Swap { item, now }) => {
                 let item = self.items_mut().get_mut(*item)?;
                 (*now <= item.others.len()).then(|| item.now = *now)?;

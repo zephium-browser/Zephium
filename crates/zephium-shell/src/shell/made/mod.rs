@@ -49,6 +49,8 @@ pub struct Head {
 
 /// From the head to the first block.
 const UNDER: f32 = 44.;
+/// How long a letter says that it was copied.
+const COPIED: Duration = Duration::from_secs(2);
 /// The least room for what is said over it.
 pub(in crate::shell) const CROWN: f32 = 760.;
 pub(in crate::shell) use lay::BESIDE;
@@ -80,6 +82,8 @@ pub struct MadeView {
     open: HashMap<String, usize>,
     /// The column a table is ordered by, and whether from the most down.
     sorted: HashMap<String, (usize, bool)>,
+    /// The letter that was copied a moment ago, until that is no more said.
+    copied: Option<(String, gpui::Task<()>)>,
     /// As it was last laid out. What waits for something has no place yet.
     laid: Vec<Option<Rect>>,
     /// Itself, for what is moved by hand.
@@ -131,6 +135,7 @@ impl MadeView {
             ended: None,
             open: HashMap::new(),
             sorted: HashMap::new(),
+            copied: None,
             laid: vec![],
             mover: Some(cx.entity().downgrade()),
         }
@@ -453,6 +458,20 @@ impl MadeView {
             }
             return;
         }
+        if let What::Letter(letter) = &self.made[at].what {
+            let words = gpui::ClipboardItem::new_string(letter.body.clone());
+            cx.write_to_clipboard(words);
+            let said = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(COPIED).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copied = None;
+                    cx.notify();
+                });
+            });
+            self.copied = Some((block.to_owned(), said));
+            cx.notify();
+            return;
+        }
         match deed {
             Deed::Swap { part, by } => {
                 let Some(item) = self.made[at].items().get(part) else {
@@ -538,6 +557,7 @@ impl MadeView {
         match &made.what {
             What::Journey(journey) => page(journey.ways.get(n)?.page),
             What::Table(table) => page(table.rows.get(n)?.page),
+            What::Due(due) => page(due.then.get(n.checked_sub(usize::from(!due.open))?)?.page),
             What::Films(_) | What::Pictures(_) => {
                 Some(self.board().shown(made)?.get(n)?.url.clone())
             }

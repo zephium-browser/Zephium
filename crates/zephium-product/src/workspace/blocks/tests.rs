@@ -689,3 +689,67 @@ fn what_stands_under_each_other_is_ordered_by_how_much_it_is() {
         assert_eq!(mixed, all);
     }
 }
+
+#[test]
+fn a_page_that_ranks_shows_no_thing() {
+    for title in [
+        "Ranking pralek ładowanych od góry: Electrolux EW7T4272P wygrywa",
+        "TOP 10 pralek 2026",
+        "Best top-loading washing machines",
+        "Electrolux EW7T vs AEG LTR7",
+        "Najlepsze pralki do 2000 zł",
+    ] {
+        assert!(ranks(title), "{title}");
+    }
+    for title in [
+        "Electrolux EW7T4272P - najlepsza cena, opinie",
+        "AEG LTR7E373AP, top-loader washing machine | Best Buy",
+        "Test: Beko TB622EBCWPL",
+    ] {
+        assert!(!ranks(title), "{title}");
+    }
+}
+
+#[test]
+fn what_is_due_counts_from_a_day_they_can_set() {
+    let put = |args| {
+        call(
+            "due",
+            &args,
+            Evidence::new(&[], "my landlord keeps my deposit"),
+        )
+    };
+    let then = json!([
+        {"months":1,"days":15,"name":"Hand it to the court"},
+        {"months":1,"name":"Your money is due","page":1}]);
+    let mut made = put(json!({"id":"days","says":"You moved out","then":then}))
+        .unwrap()
+        .made;
+    made.turn(&Turn::Set(Due::number(jiff::civil::date(2027, 1, 31))))
+        .unwrap();
+    let What::Due(due) = &made.what else { panic!() };
+    let days: Vec<_> = due
+        .then
+        .iter()
+        .map(|falls| due.day(falls).unwrap().to_string())
+        .collect();
+    // A month after the last of January is the last of February.
+    assert_eq!(days, ["2027-02-28", "2027-03-15"]);
+    // The day they said is theirs, and stays.
+    let said = json!({"id":"days","says":"You moved out","on":"2026-12-01","then":then});
+    let mut said = put(said).unwrap().made;
+    assert!(said.turn(&Turn::Set(20_000)).is_none());
+    // How long something may take is a rule, and has its page.
+    let then = json!([{"months":1,"name":"Your money is due"}]);
+    assert!(put(json!({"id":"days","says":"You moved out","then":then})).is_err());
+}
+
+#[test]
+fn a_letter_nobody_asked_for_is_one_to_send() {
+    let words = "my landlord keeps my deposit";
+    let put = |args| call("letter", &args, Evidence::new(&[], words)).map(|_| ());
+    put(json!({"id":"letter","to":"[name]","body":"Please send back my deposit by [day]."}))
+        .unwrap();
+    assert!(put(json!({"id":"letter","body":"What one should know about deposits."})).is_err());
+    assert!(put(json!({"id":"letter","to":"You","body":"Deposits are ".repeat(100)})).is_err());
+}

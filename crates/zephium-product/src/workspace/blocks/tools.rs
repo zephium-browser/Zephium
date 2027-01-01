@@ -269,14 +269,27 @@ pub fn tools() -> Vec<ToolSpec> {
         about,
         "about",
     );
+    let falls = object(
+        json!({"months":integer,"days":integer,"name":{"type":"string","description":"What is then, two to six words: \"Your money is due\", \"Send the second letter\", \"Hand it to the court\""},"note":{"type":"string","description":"What they do on that day if nothing came, or what it costs, up to twelve words"},"page":integer}),
+        "name",
+    );
+    add(
+        "due",
+        "Days that count from one: when something is due, until when they can still do it, and what comes next if nothing happens. The app works the dates out. on only if they said that day; else they set it themselves, and every other day follows. ahead if it is still to come. months and days both count from that first day. The page is the one that says how long it may take.",
+        json!({"says":{"type":"string","description":"What happened or happens on the first day, as they would say it, two to five words: \"You moved out\""},"on":day,"ahead":{"type":"boolean"},"then":list(&falls)}),
+        "says then",
+    );
     add(
         "letter",
-        "A text they asked you to write: a letter, a mail, a message, a speech, a script. Whole and ready to use. What only they know stands as [what belongs there]. Never to explain or report something.",
+        "A text they asked you to write: a letter, a mail, a message, a speech, a script. Or, without asked, the one they have to send to get what they came for: up to a hundred words, to whom, in the language of whoever reads it. Whole and ready to send: what they said stands in it, what only they know as [what belongs there], in the language of the letter. Never to explain or report something.",
         json!({"asked":{"type":"string","description":"The words with which they asked for a text, copied from what they said"},"to":string,"subject":string,"body":string}),
-        "asked body",
+        "body",
     );
     out
 }
+
+/// As long as a letter may be that nobody asked for and that has to be sent.
+const SENT: usize = 1100;
 
 /// So much is read beside a step. Beyond it, it is a text.
 const HOW: usize = 180;
@@ -331,8 +344,9 @@ pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told
                 .to_lowercase()
         };
         let asked = plain(&letter.asked);
-        if asked.len() < 3 || !plain(seen.words).contains(&asked) {
-            return Err("They asked for no text. Show it in the other parts, and say the rest in your one sentence.".into());
+        let is_asked = asked.len() > 2 && plain(seen.words).contains(&asked);
+        if !is_asked && (letter.to.trim().is_empty() || letter.body.len() > SENT) {
+            return Err("They asked for no text. Only what they have to send stands as one: to somebody, and no longer than a hundred words. Show all else in the other parts.".into());
         }
     }
     made.hold(&seen);
@@ -566,6 +580,21 @@ impl Made {
                 for step in &mut steps.steps {
                     line(&mut step.does);
                     shorten(&mut step.how, HOW);
+                }
+            }
+            What::Due(due) => {
+                within("then", due.then.len(), 1, 4)?;
+                line(&mut due.says);
+                for falls in &mut due.then {
+                    line(&mut falls.name);
+                    line(&mut falls.note);
+                }
+                if due.then.iter().all(|falls| falls.page.is_none()) {
+                    return Err("how long it may take is a rule: give the page that says it".into());
+                }
+                due.then.sort_by_key(|falls| (falls.months, falls.days));
+                if due.first().is_none() {
+                    (due.open, due.on) = (true, jiff::Zoned::now().date().to_string());
                 }
             }
             What::Letter(letter) => {

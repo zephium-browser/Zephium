@@ -245,6 +245,24 @@ impl Board<'_> {
                     add(&mut out, &joined(&all, ". "));
                 }
             }
+            What::Due(due) => {
+                let set = if due.open {
+                    " They can set that day."
+                } else {
+                    ""
+                };
+                add(&mut out, &format!("{}: {}.{set}", due.says, due.on));
+                for falls in &due.then {
+                    let on = due.day(falls).map_or(String::new(), |day| day.to_string());
+                    add(
+                        &mut out,
+                        &called(
+                            &on,
+                            &joined(&[falls.name.clone(), falls.note.clone()], ". "),
+                        ),
+                    );
+                }
+            }
             What::Letter(letter) => {
                 let text = truncate(&letter.body, TEXT).0;
                 let all = [

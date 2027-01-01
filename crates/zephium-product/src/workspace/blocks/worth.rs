@@ -545,6 +545,12 @@ impl Made {
         match &self.what {
             What::Compare(compare) => out.extend(compare.by.iter().map(|m| m.name.as_str())),
             What::Control(control) => out.push(&control.says),
+            What::Due(due) => {
+                out.push(&due.says);
+                for falls in &due.then {
+                    out.extend([falls.name.as_str(), &falls.note]);
+                }
+            }
             What::Days(days) => {
                 for day in &days.days {
                     out.extend([day.name.as_str(), day.about.as_str()]);

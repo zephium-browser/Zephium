@@ -227,6 +227,53 @@ pub fn about(title: &str, name: &str) -> bool {
     !name.is_empty() && there * 3 >= name.len() * 2 && name.iter().filter(is_model).all(has)
 }
 
+/// Whether a page with this title holds many against each other. Its picture is
+/// a drawing of its own, or any of them, even where it names only one.
+pub fn ranks(title: &str) -> bool {
+    const MANY: [&str; 14] = [
+        "ranking",
+        "bestenliste",
+        "zestawienie",
+        "porownanie",
+        "vergleich",
+        "comparatif",
+        "comparativa",
+        "confronto",
+        "comparison",
+        "compared",
+        "versus",
+        "vs",
+        "top",
+        "roundup",
+    ];
+    const MOST: [&str; 8] = [
+        "best",
+        "beste",
+        "besten",
+        "najlepsze",
+        "najlepszy",
+        "najlepsza",
+        "meilleurs",
+        "mejores",
+    ];
+    // "Best price" is said by who sells one.
+    const SOLD: [&str; 9] = [
+        "buy", "price", "prices", "deal", "deals", "cen", "preis", "prix", "ofert",
+    ];
+    let words: Vec<String> = { title.split(|c: char| !c.is_alphanumeric()) }
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase().chars().map(bare).collect())
+        .collect();
+    words.iter().enumerate().any(|(n, word)| {
+        let next = words.get(n + 1).map_or("", String::as_str);
+        match word.as_str() {
+            "top" => next.parse::<u8>().is_ok(),
+            word if MANY.contains(&word) => true,
+            word => MOST.contains(&word) && !SOLD.iter().any(|sold| next.starts_with(*sold)),
+        }
+    })
+}
+
 /// Whether the picture a page names is its sign, or stands for all its pages
 /// alike: that shows nothing of what the page is about.
 pub fn is_sign(picture: &str) -> bool {
