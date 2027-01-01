@@ -85,6 +85,25 @@ const ONLY_THEIRS: &[(Name, &str)] = &[
     ),
 ];
 
+/// Something for every field a schema names.
+fn of_its_own_kind(schema: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{json, Value};
+    if let Some(one) = schema["enum"].as_array().and_then(|all| all.first()) {
+        return one.clone();
+    }
+    match schema["type"].as_str() {
+        Some("object") => {
+            let fields = schema["properties"].as_object().into_iter().flatten();
+            let fields = fields.map(|(name, of)| (name.clone(), of_its_own_kind(of)));
+            Value::Object(fields.collect())
+        }
+        Some("array") => json!([of_its_own_kind(&schema["items"])]),
+        Some("integer" | "number") => json!(1),
+        Some("boolean") => json!(true),
+        _ => json!("one"),
+    }
+}
+
 #[test]
 fn both_sides_have_each_ability_or_a_reason() {
     let lead = LeadModel {
@@ -150,6 +169,19 @@ fn both_sides_have_each_ability_or_a_reason() {
     let (_, apart) = model::turn(&lead, vec![], &without, &request);
     let all = turn.tools.iter().chain(&apart.tools);
     let ours: Vec<_> = all.map(|t| t.name.as_str()).collect();
+    // What a tool asks for it also takes.
+    for tool in turn.tools.iter().chain(&apart.tools) {
+        let mut arguments = of_its_own_kind(&tool.schema);
+        // The run takes this one out before anything reads the rest.
+        arguments.as_object_mut().unwrap().remove("complete");
+        let call = WorkModelToolCall {
+            id: "1".into(),
+            name: tool.name.clone(),
+            arguments,
+        };
+        let why = model::parse(call).err().unwrap_or_default();
+        assert!(!why.contains("unknown field"), "{}: {why}", tool.name);
+    }
     let mut parts = false;
     for tool in &ours {
         // What stands on a canvas is put up from one list by everybody.

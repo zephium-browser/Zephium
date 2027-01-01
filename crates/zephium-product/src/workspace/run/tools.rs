@@ -1306,6 +1306,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Begin {
+                means: _,
                 parts,
                 guide,
                 needs,
