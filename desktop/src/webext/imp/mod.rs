@@ -441,7 +441,7 @@ impl WebExtensions {
                 Original::Zip(bytes) => {
                     archive::extract(bytes, &staged, &limits).map_err(|e| e.to_string())?;
                     if cfg!(target_os = "windows") {
-                        restore_zip_key(&staged, &packages.join(&entry.package), &entry.id)?;
+                        restore_installed_key(&staged, &packages.join(&entry.package), &entry.id)?;
                     }
                 }
                 Original::Folder(path) => {
@@ -482,9 +482,9 @@ impl WebExtensions {
     }
 }
 
-/// The original ZIP predates any key stamped into the installed copy.
+/// The original ZIP or developer folder lacks the key stamped into the installed copy.
 /// Never invent a new identity or copy any other installed manifest fields.
-fn restore_zip_key(staged: &Path, installed: &Path, expected: &str) -> Result<(), String> {
+fn restore_installed_key(staged: &Path, installed: &Path, expected: &str) -> Result<(), String> {
     let manifest = Manifest::load(staged).map_err(|e| e.to_string())?;
     if let Some(id) = install::manifest_key_id(&manifest) {
         return if id.as_str() == expected {

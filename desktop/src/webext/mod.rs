@@ -80,6 +80,9 @@ struct Entry {
     source: String,
     #[serde(default)]
     prepared_digest: String,
+    /// Profile-local lookup for Windows developer folders without a manifest key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    developer_folder: Option<String>,
     /// Compatibility layer the package was prepared with.
     compat: String,
     /// Compatibility layer WebKit last started the background with.
