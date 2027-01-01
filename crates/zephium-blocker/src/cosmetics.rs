@@ -289,7 +289,9 @@ impl CosmeticPolicy {
     /// One more policy beside the one pages use: it is never looked up as that.
     pub(crate) fn compile_beside(source: &str) -> Result<Arc<Self>, CosmeticError> {
         let data = Self::read([(source, crate::ScriptletTrust::Plain)])?;
-        Self::build(data, None)
+        let policy = Self::build(data, None)?;
+        policy.release_encoding();
+        Ok(policy)
     }
 
     /// As [`Self::compile`], with each source's scriptlet trust.
