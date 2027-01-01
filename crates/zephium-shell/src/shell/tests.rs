@@ -5032,6 +5032,41 @@ fn a_newer_notice_takes_the_place_of_the_older() -> anyhow::Result<()> {
     })
 }
 
+/// The key for it takes back what was said last, until something else is done.
+#[test]
+fn undo_takes_back_what_the_notice_says() -> anyhow::Result<()> {
+    run(|b| {
+        let notes = notes(b, 1)?;
+        let back = std::rc::Rc::new(std::cell::Cell::new(0));
+        b.update(|s, w, cx| {
+            let sign = zephium_ui::sign::Sign::Delete;
+            let says = |s: &mut Shell, cx: &mut Context<Shell>| {
+                let back = back.clone();
+                let undo = move |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                    back.set(back.get() + 1);
+                    s.unsay(cx);
+                };
+                s.say(sign, "Removed", Some(("Undo", std::rc::Rc::new(undo))), cx);
+            };
+            says(s, cx);
+            s.undo(w, cx);
+            assert!(back.get() == 1 && !s.says("Removed"));
+            assert!(!s.undo_said(w, cx), "it is taken back once");
+            says(s, cx);
+            let (id, at) = notes[0];
+            s.enqueue(m::Ask::Place(vec![(
+                id,
+                Bounds {
+                    x: at.x + 900,
+                    ..at
+                },
+            )]));
+            assert!(!s.undo_said(w, cx), "the note was moved after it");
+            assert_eq!(back.get(), 1);
+        })
+    })
+}
+
 /// A private window has no history, and that is not a fault.
 #[test]
 fn history_in_a_private_window_is_calm() -> anyhow::Result<()> {

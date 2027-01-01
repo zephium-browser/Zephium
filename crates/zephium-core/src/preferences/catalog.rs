@@ -189,6 +189,7 @@ catalog! {
         PageWords "history.page-words" Switch, PreferenceValue::Switch(true) => "Find pages in history and bookmarks by the words on them.";
         ClearOnQuit "privacy.clear-on-quit" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=4 && v.lines().all(|l|super::CLEARED.contains(&l)) => "Choose what is cleared when Zephium quits.";
         KeepPasswords "passwords.offer" Switch, PreferenceValue::Switch(true) => "Offer to save a password after you sign in to a site.";
+        SystemTold "notice.system-told" Text, PreferenceValue::Text(String::new()), check=|v| v.len() <= 64 => "Remember which update of the system was mentioned.";
         Updates "updates.auto-check" Switch, PreferenceValue::Switch(true) => "Check for new versions automatically.";
     }
     "Performance" {

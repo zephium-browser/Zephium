@@ -45,6 +45,8 @@ pub enum MadeIntent {
 pub struct Head {
     pub says: SharedString,
     pub why: SharedString,
+    /// What nobody found of it, as we say it ourselves.
+    pub open: SharedString,
 }
 
 /// From the head to the first block.
@@ -400,6 +402,7 @@ impl MadeView {
         Crown {
             says: self.head.says.clone(),
             why: self.head.why.clone(),
+            open: self.head.open.clone(),
             works: self.works,
             wide: wide.unwrap_or(0.).max(CROWN),
             scale: s,

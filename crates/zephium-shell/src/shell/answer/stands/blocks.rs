@@ -29,6 +29,8 @@ pub struct Blocks {
     pub planned: Vec<Planned>,
     /// In which order all of it stands.
     pub order: Vec<Planned>,
+    /// What nobody found of it, as the app says it under the words.
+    pub open: SharedString,
 }
 
 impl Blocks {
@@ -41,6 +43,7 @@ impl Blocks {
                 got: got.to_vec(),
                 planned: planned.to_vec(),
                 order: doc.answer.order().to_vec(),
+                open: doc.answer.still_open().unwrap_or_default().into(),
             })
         })
     }
@@ -72,6 +75,11 @@ pub struct Finds {
 }
 
 impl AnswerView {
+    pub(in crate::shell::answer) fn still_open(&self) -> SharedString {
+        let made = self.made.as_ref();
+        made.map(|made| made.open.clone()).unwrap_or_default()
+    }
+
     /// What stands over the blocks: the sentence it comes to, or until there
     /// is one, what is being done.
     pub(in crate::shell) fn head(&self) -> (Head, bool) {
@@ -87,6 +95,7 @@ impl AnswerView {
                     why: why
                         .map(|w| zephium_host::cards::runs::regional(&w).into())
                         .unwrap_or_default(),
+                    open: self.still_open(),
                 };
                 (head, false)
             }
@@ -123,6 +132,7 @@ impl AnswerLayer {
         Head {
             says: "This is how far it came".into(),
             why,
+            ..Head::default()
         }
     }
 
@@ -166,6 +176,7 @@ impl AnswerLayer {
                 got,
                 planned,
                 order,
+                ..
             } = (*blocks).clone();
             view.announce(planned, order);
             view.show(head, made, got, sources, works, cx);

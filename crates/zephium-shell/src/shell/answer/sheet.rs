@@ -348,7 +348,10 @@ impl AnswerLayer {
         self.holds(sheet, cx)
             .id("answer")
             .role(gpui::Role::Article)
-            .aria_label(doc.name())
+            .aria_label(match doc.still_open() {
+                open if open.is_empty() => doc.name(),
+                open => format!("{}. {open}", doc.name()).into(),
+            })
     }
 
     /// What was asked, and the pages that lead from it to the answer.

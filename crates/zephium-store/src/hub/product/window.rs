@@ -798,7 +798,13 @@ impl Edit<'_> {
                           WHERE workspace=?1 AND placements.changed=?2)",
                         params![w.to_string(), self.next],
                     )?;
-                    Ok(())
+                    // So it is one of their pages, as one they pressed is.
+                    db.execute(
+                        "UPDATE placements SET kept=1 WHERE workspace=?1 AND changed=?2
+                         AND card IN (SELECT id FROM cards WHERE kind ->> '$.Page' IS NOT NULL)",
+                        params![w.to_string(), self.next],
+                    )?;
+                    home::name(db, w)
                 } else {
                     self.note(w, None, text, Some(bounds), origin)
                 }

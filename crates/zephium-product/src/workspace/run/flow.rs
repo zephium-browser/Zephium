@@ -49,7 +49,7 @@ pub(super) enum Landed {
     /// The answer read a second time against its pages.
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
     /// What was made, read once as they will read it.
-    Read(Option<(WorkUsage, model::eyes::Read)>),
+    Read(Option<(WorkUsage, Option<model::eyes::Read>)>),
     /// Whether a line is all they want.
     Which(Option<(WorkUsage, bool)>),
 }
@@ -941,10 +941,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Ok(())
             }
             Landed::Read(read) => {
-                let read = read.map(|(usage, read)| {
+                let read = read.and_then(|(usage, read)| {
                     self.log(Activity::Model(usage));
                     read
                 });
+                let came = read.is_some();
                 let words = self.state.chat.page.clone();
                 let read = read.unwrap_or_default();
                 self.trace(|| format!("they would read: {read:?}"));
@@ -957,6 +958,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                     None => {
                         self.leave_idle_lines(&read.idle).await?;
+                        if came {
+                            self.leave_what_is_unknown().await?;
+                        }
                         return self.settle(&[]).await;
                     }
                 };

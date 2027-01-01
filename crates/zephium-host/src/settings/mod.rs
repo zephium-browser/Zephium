@@ -53,7 +53,7 @@ impl Settings {
                 }
                 OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup
                 | StartupPages | Home | NewPage | Archive | Models | SidebarRows | Tools
-                | Retention | Minutes | Goal | ClearOnQuit => {}
+                | Retention | Minutes | Goal | ClearOnQuit | SystemTold => {}
             }
         }
         Self {

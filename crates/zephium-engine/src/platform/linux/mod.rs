@@ -1440,8 +1440,10 @@ mod tests {
         let reviewed_at = zephium_core::webkitgtk::SECURITY_FLOOR_PUBLISHED_UNIX_SECONDS;
         assert!(enforce_runtime_version((2, 52, 6), reviewed_at).is_err());
         assert!(enforce_runtime_version((2, 53, 92), reviewed_at).is_err());
+        assert!(enforce_runtime_version((2, 54, 3), reviewed_at).is_err());
+        let [major, minor, patch] = zephium_core::webkitgtk::LATEST_REVIEWED;
         assert_eq!(
-            enforce_runtime_version((2, 54, 1), reviewed_at),
+            enforce_runtime_version((major, minor, patch), reviewed_at),
             Ok(zephium_core::runtime_security::RuntimeSecurityAdvisories::new())
         );
         assert!(enforce_runtime_version((2, 55, 0), reviewed_at).is_err());
@@ -1492,10 +1494,12 @@ mod tests {
             || None,
         )
         .is_ok());
+        let [major, minor, patch] = zephium_core::webkitgtk::LATEST_REVIEWED;
         assert_eq!(
             enforce_runtime_version(
-                (2, 54, 1),
-                zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
+                (major, minor, patch),
+                zephium_core::webkitgtk::SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS
+                    + zephium_core::runtime_security::RUNTIME_REVIEW_GRACE_SECONDS,
             ),
             Ok(
                 zephium_core::runtime_security::RuntimeSecurityAdvisories::from_advisory(
