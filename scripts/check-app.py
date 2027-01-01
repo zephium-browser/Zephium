@@ -572,7 +572,7 @@ PARTS = {
         "the first is at work", "the second waits", "the second starts after the first", "nobody is let in from outside",
         "the agent has what was given", "still there", "still says what was taken back",
     ),
-    "again": ("what was found is there", "its pictures are there", "asked once"),
+    "again": ("what was found is there", "its pictures are there", "nothing was asked again"),
     "live": (
         "live search 1",
     ),
@@ -603,6 +603,9 @@ def required_steps(only):
         if only == "hand":
             steps += ("the day before is seen", "looking changes nothing", "a press brings it back",
                       "the canvas is what it was", "one undo brings today back")
+        if only == "again":
+            steps = {"first": ("something was found", "a private window", "the same was found there"),
+                     "left": ("something was found",)}.get(os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
         if only == "agent" and not asked:
             steps += ("not set up",)
         if only == "voice" and windows:
@@ -804,9 +807,10 @@ def main():
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
     if only == "again":
-        # A search, and the app closed and opened again on it.
-        os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot")
-        return walked(binary, out, ("first", "back"), "ZEPHIUM_CHECK_AGAIN")
+        # A search, and the app closed and opened again on it. Then one more,
+        # and the app is closed the moment it is found.
+        os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
+        return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
         stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
                   **{one: (one,) for one in ("on", "table", "chosen", "short")}}
@@ -858,7 +862,24 @@ def documents(binary, out):
     return report(out, "".join(walk.log), walk.status, {}, None)
 
 
-def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
+def kept(folder):
+    """What is known of two searches, and nothing of the one in a private window."""
+    from contextlib import closing
+    import sqlite3
+
+    files = list(folder.rglob("product-*.sqlite"))
+    if len(files) != 1:
+        print("FAIL no record of the searches", flush=True)
+        return 1
+    with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        searches = db.execute("SELECT count(*) FROM cards WHERE json_type(kind, '$.Search') IS NOT NULL").fetchone()[0]
+        pictures = db.execute("SELECT count(*) FROM found_pictures GROUP BY card").fetchall()
+    good = searches == 2 and all(0 < n <= 4 for n, in pictures)
+    print("PASS" if good else "FAIL", f"kept {searches} searches with {[n for n, in pictures]} pictures", flush=True)
+    return int(not good)
+
+
+def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK", then=None):
     """One start for each list of steps, all on one throwaway profile."""
     failed = 0
     with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
@@ -869,9 +890,12 @@ def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
         # One site for all of them: a page that comes back is still there.
         with environment(out) as env:
             for n, steps in enumerate(walks, 1):
+                os.environ[tells] = steps
                 start = out / str(n)
                 start.mkdir(parents=True)
                 failed |= run(binary, start, env=dict(env, **{tells: steps}, ZEPHIUM_CHECK_OUT=str(start)))
+        if then:
+            failed |= then(folder)
     return failed
 
 
