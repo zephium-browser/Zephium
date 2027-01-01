@@ -585,6 +585,32 @@ mod tests {
         asking.since = Instant::now() - Duration::from_secs(9);
     }
 
+    #[test]
+    fn a_command_is_answered_anywhere_only_where_all_of_it_is_read() {
+        let mut work = Work::new(card(), &agent::Provider::Codex, "", "");
+        wants(&mut work, r#"/bin/zsh -lc "rg tide""#);
+        let plainly = work.plainly().unwrap();
+        // In the words of the section, without the shell it goes through.
+        assert_eq!(plainly.asks, "Wants to run rg tide");
+        assert_eq!(work.tells(Reading::Far).unwrap().exact, "rg tide");
+        let names: Vec<_> = plainly.answers.iter().map(|(name, ..)| &**name).collect();
+        assert_eq!(names.first(), Some(&"Run it"));
+        assert!(work.asks_this(&plainly.request));
+        // It asks something else by the time the press arrives.
+        let other = Request {
+            id: RequestId("2".into()),
+            ..work.request().unwrap().clone()
+        };
+        work.asks(other, Some(Path::new(HERE)));
+        assert!(!work.asks_this(&plainly.request));
+        // More than one line shows is looked at first.
+        let lines = "cat <<'E'\none\ntwo\nthree\nfour\nfive\nsix\nseven\nE";
+        for more in [lines, &format!("echo {}", "tide ".repeat(400))] {
+            wants(&mut work, more);
+            assert!(work.plainly().is_none(), "{more}");
+        }
+    }
+
     /// Opens it, does `also`, and says yes. What is open then?
     fn after_yes(
         b: &mut crate::shell::bench::Bench,

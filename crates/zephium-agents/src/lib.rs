@@ -7,6 +7,7 @@ pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
 mod login;
+pub use login::sign_in_command;
 mod pictures;
 mod process;
 pub use locate::{build, installed, only_in, AcpProgram, NativeConfig};

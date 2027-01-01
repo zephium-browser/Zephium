@@ -47,6 +47,8 @@ pub(in crate::shell) struct Live {
     looking: Option<Task<()>>,
     /// What it was given here, for as long as it is known.
     pub(super) given: Vec<Given>,
+    /// The last that was said to it, and with what.
+    pub(super) asked: Option<(String, Vec<Given>)>,
     /// The page it made, and the task that shows it anew.
     pub(super) made: super::made::Made,
 }
@@ -57,7 +59,7 @@ const ASKS_NOW: &str = "It asks first from now on. How much it was allowed befor
 impl Live {
     /// How it asks when it goes on, and whether that is only because nobody
     /// knows what it was told and it would not have asked by itself.
-    fn comes_back(&self) -> (Option<agent::ModeId>, bool) {
+    pub(super) fn comes_back(&self) -> (Option<agent::ModeId>, bool) {
         let by_itself = self.place == agent::Place::OwnCopy && agent::reads_little(&self.provider);
         (
             Way::asks(self.way.as_ref()),
@@ -145,6 +147,10 @@ impl Shell {
             let folder = folder.map(|f| f.to_string_lossy().into_owned());
             let mut work = Work::new(key.card, &provider, &title, folder.as_deref().unwrap_or(""));
             work.root = actual.clone();
+            self.working.will_be(&mut work, &provider);
+            if let Some(asks) = Way::asks(told.way.as_ref()) {
+                work.mode = super::model::mode_name(&work.can, &asks.0);
+            }
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
@@ -185,6 +191,7 @@ impl Shell {
                     undone: untold,
                     looking: None,
                     given: vec![],
+                    asked: None,
                     made: before.made,
                 },
             );
@@ -261,6 +268,8 @@ impl Shell {
         });
         self.working.live.remove(&come.before);
         if let Some(live) = self.working.live.get_mut(&card) {
+            let said = Some(come.words).filter(|words| !words.is_empty());
+            live.asked = said.map(|words| (words, come.given.clone()));
             live.given = come.given;
         }
         self.place_sessions(cx);
@@ -634,11 +643,14 @@ impl Shell {
             return;
         };
         let (key, provider) = (live.key, live.provider.clone());
+        let work = self.session_layer.read(cx).work(card);
+        // One that does not run is told it when it goes on.
+        let rests = !live.here || work.is_some_and(|w| matches!(w.state, State::Failed(_)));
         // The field says how it works, so it says it only once that is so.
         cx.spawn(async move |this, cx| {
             let done = outside.act(key, Action::Configure(change.clone())).await;
             let _ = this.update(cx, |s, cx| {
-                if done.is_err() {
+                if done.is_err() && !rests {
                     return s.notice("This can be changed once it has its answer.", cx);
                 }
                 s.working.keep_set(&provider, &change);
@@ -723,6 +735,7 @@ impl Shell {
         let pages = super::given::pages(&given);
         let scope = self.store.scope().0;
         let kept = SharedString::from(words.clone());
+        let asked = (words.clone(), given.clone());
         if queue {
             let kept = kept.clone();
             self.session_layer
@@ -762,6 +775,7 @@ impl Shell {
                     if let Some(live) = s.working.live.get_mut(&card) {
                         live.undone.retain(|f| !undone.contains(f));
                         live.given.extend(had);
+                        live.asked = Some(asked);
                     }
                     let told = |w: &mut Work| {
                         w.unread.retain(|u| !pages.contains_key(&u.page));
@@ -924,7 +938,13 @@ impl Shell {
     }
 
     /// Goes on where an agent stopped that no longer runs.
-    fn go_on(&mut self, card: CardId, words: String, given: Vec<Given>, cx: &mut Context<Self>) {
+    pub(super) fn go_on(
+        &mut self,
+        card: CardId,
+        words: String,
+        given: Vec<Given>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(live) = self.working.live.get(&card) else {
             return;
         };
@@ -1012,7 +1032,7 @@ impl Shell {
 
     /// Goes on from before what was said there, in a new talk that takes the
     /// place of this one. This one is put away and can be brought back.
-    fn go_on_anew(
+    pub(super) fn go_on_anew(
         &mut self,
         (card, at): (CardId, usize),
         words: String,
@@ -1212,6 +1232,7 @@ impl Shell {
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
                 work.root = Some(folder.clone());
                 work.state = State::Starting(agent::Phase::Launching);
+                self.working.will_be(&mut work, &provider);
                 work.reads = pages.len();
                 let over = over.and_then(|card| self.run_cards().get(&card));
                 let row = over.map(|card| card.group).or(self.row_given(&given));
@@ -1334,6 +1355,7 @@ impl Shell {
                             before: here,
                             follows,
                             plain,
+                            words: kept,
                             given,
                         };
                         s.session_started(key, instead, come, cx);

@@ -421,7 +421,6 @@ impl SessionLayer {
                 look::words(words, text::small(), 2, look.ink.secondary, s).into_any_element(),
             );
         }
-        let on = self.tells(move || SessionIntent::GoOn(card), cx);
         // Something has to be put right first, and then it is tried again.
         let again = matches!(
             failure,
@@ -431,11 +430,45 @@ impl SessionLayer {
                 | agent::Failure::FolderMissing
                 | agent::Failure::BringsSetup
         );
-        let name = if again { "Try again" } else { "Go on" };
-        let mut ways = vec![Button::new(("session-on", card_number(card)), name)
-            .size(ButtonSize::Small)
-            .kind(ButtonKind::Main)
-            .on_press(move |w, cx| on(w, cx))];
+        let n = card_number(card);
+        let way = |id: &'static str, name: SharedString, does: SessionIntent, cx: &mut _| {
+            let does = self.tells(move || does.clone(), cx);
+            Button::new((id, n), name)
+                .size(ButtonSize::Small)
+                .on_press(move |w, cx| does(w, cx))
+        };
+        let signs = (*failure == agent::Failure::SignedOut).then_some(work.signs);
+        let mut ways = match (signs, again) {
+            (Some(SignsIn::Now), _) => {
+                let stop = SessionIntent::SignIn(card, false);
+                vec![way("session-signs", "Stop waiting".into(), stop, cx)]
+            }
+            (Some(_), _) => {
+                let begin = SessionIntent::SignIn(card, true);
+                vec![way("session-signs", "Sign in".into(), begin, cx).kind(ButtonKind::Main)]
+            }
+            (None, true) => vec![],
+            (None, false) => {
+                let on = SessionIntent::GoOn(card);
+                vec![way("session-on", "Go on".into(), on, cx).kind(ButtonKind::Main)]
+            }
+        };
+        if let Some(SignsIn::Failed(Some(command))) = signs {
+            let copy = SessionIntent::Copy(command.into());
+            ways.push(way("session-command", "Copy the command".into(), copy, cx));
+        }
+        if again && signs != Some(SignsIn::Now) {
+            let on = way(
+                "session-on",
+                "Try again".into(),
+                SessionIntent::Again(card),
+                cx,
+            );
+            ways.push(match signs {
+                Some(_) => on,
+                None => on.kind(ButtonKind::Main),
+            });
+        }
         // Where this one cannot, another one may.
         let blocked = matches!(
             failure,
@@ -446,7 +479,7 @@ impl SessionLayer {
                 | agent::Failure::NotInstalled
                 | agent::Failure::BringsSetup
         );
-        if blocked {
+        if blocked && signs != Some(SignsIn::Now) {
             for (i, other) in self.others.iter().enumerate() {
                 let (maker, who) = super::model::known(other);
                 if maker == work.maker {
@@ -473,7 +506,7 @@ impl SessionLayer {
                     look.ink.primary,
                     s,
                 ))
-                .child(div().flex().gap(space::s6()).children(ways))
+                .child(div().flex().flex_wrap().gap(space::s6()).children(ways))
                 .into_any_element(),
         )
     }

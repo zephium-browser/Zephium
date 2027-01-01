@@ -64,6 +64,15 @@ impl Teller {
         }
     }
 
+    /// One that says nothing by itself.
+    pub fn of(work: Work) -> Self {
+        Self {
+            work,
+            seq: 0,
+            turn: 0,
+        }
+    }
+
     pub fn turn(&self) -> TurnId {
         TurnId(self.turn.to_string())
     }

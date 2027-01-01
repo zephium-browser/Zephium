@@ -151,7 +151,7 @@ pub(super) struct Work {
     left: Option<i64>,
     away: Option<i64>,
     key: Option<(p::Scope, p::Revision, Date, Option<Date>)>,
-    spans: Vec<p::WorkSpan>,
+    pub spans: Vec<p::WorkSpan>,
     /// The same of a day further away, while the hours show it.
     shown: Option<(Date, Vec<p::WorkSpan>)>,
     /// What was given to somebody and is not over, or was not long ago.

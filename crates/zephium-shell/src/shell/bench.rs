@@ -100,7 +100,10 @@ impl Bench {
 
     #[cfg(test)]
     /// Does this in the store, past what a window may ask for.
-    fn stores(&mut self, edit: m::Intent) -> anyhow::Result<Vec<zephium_core::product::Change>> {
+    pub(super) fn stores(
+        &mut self,
+        edit: m::Intent,
+    ) -> anyhow::Result<Vec<zephium_core::product::Change>> {
         use zephium_host::product::{CanvasEdit, Error};
         let told = |e: Error| anyhow::anyhow!("{e:?}");
         let product = self.product.clone();

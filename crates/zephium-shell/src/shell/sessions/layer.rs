@@ -54,6 +54,10 @@ pub enum SessionIntent {
     /// Lets another one look over it, or go on with it.
     Over(CardId, protocol::Provider),
     GoOn(CardId),
+    /// Says once more what nothing came of.
+    Again(CardId),
+    /// Signs them in with its own program, or no longer waits for that.
+    SignIn(CardId, bool),
     /// The one that waits for this one, from 0, starts now or not at all.
     Next(CardId, usize, bool),
     /// Speaks of a place in a file.

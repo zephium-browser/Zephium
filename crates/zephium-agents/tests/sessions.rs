@@ -1994,3 +1994,39 @@ async fn one_that_nobody_is_signed_in_to_is_not_asked() {
         assert_eq!(able(&config, &provider).await, Err(Failure::SignedOut));
     }
 }
+
+#[tokio::test]
+async fn a_person_signs_in_with_the_program_itself() {
+    let signed = |f: &Fixture| f.program.with_extension("signed").exists();
+    // Nobody is signed in, and one that ran out while it still says so.
+    for out in [true, false] {
+        let f = Fixture::new(Provider::Claude, "");
+        if out {
+            fs::write(f.program.with_extension("out"), "").unwrap();
+        }
+        let (page, named) = tokio::sync::oneshot::channel();
+        let done = f.host.sign_in(Provider::Claude, page).await;
+        assert_eq!((done, signed(&f)), (Ok(()), true));
+        // It opens the page itself.
+        assert!(named.await.is_err());
+        let status = f.host.provider_status(&Provider::Claude).await.unwrap();
+        assert!(matches!(status.signed_in, SignedIn::Yes(_)));
+    }
+    let f = Fixture::new(Provider::Claude, "");
+    fs::write(f.program.with_extension("refuses"), "").unwrap();
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Err(Failure::SignedOut), false));
+
+    let script = r#"{"read":{"/method":"initialize"},"reply":{"userAgent":"fixture"}}
+{"read":{"/method":"initialized"}}
+{"read":{"/method":"account/login/start"},"reply":{"loginId":"one","authUrl":"https://sign-in.example/start"}}
+{"emit":{"method":"account/login/completed","params":{"loginId":"other","success":false}}}
+{"emit":{"method":"account/login/completed","params":{"loginId":"one","success":true}}}
+{"expect_eof":true}"#;
+    let f = Fixture::new(Provider::Codex, script);
+    let (page, named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Codex, page).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(named.await.as_deref(), Ok("https://sign-in.example/start"));
+}

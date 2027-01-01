@@ -506,6 +506,9 @@ impl Shell {
             };
             let (asks, means, answers) = match plainly {
                 Some((card, it)) => {
+                    // Where running it is no matter of course, not running it
+                    // stands first.
+                    let usual = it.answers.iter().any(|(_, usual, _)| *usual);
                     let each = it.answers.into_iter().map(|(name, usual, at)| {
                         let kind = match usual {
                             true => ButtonKind::Usual,
@@ -513,7 +516,11 @@ impl Shell {
                         };
                         (name, kind, Act::Allow(card, it.request.clone(), at))
                     });
-                    (it.asks, it.means, each.collect())
+                    let mut each: Vec<_> = each.collect();
+                    if usual {
+                        each.reverse();
+                    }
+                    (it.asks, it.means, each)
                 }
                 None => (asks, means, open()),
             };

@@ -89,6 +89,7 @@ pub(in crate::shell) struct Work {
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
     pub sending: Option<SharedString>,
+    pub signs: super::SignsIn,
     /// The person answered, and it has not said yet that it heard.
     pub answered: bool,
     /// What it changed in its last turn can be taken back.
@@ -558,11 +559,79 @@ pub(super) fn fits(can: &mut agent::Capabilities, model: Option<&String>) {
 }
 
 /// What a program calls the model it takes by itself.
-pub(super) const USUAL: &str = "default";
+const USUAL: &str = "default";
+
+/// One model as a person looks for it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Listed {
+    pub id: String,
+    pub name: SharedString,
+    pub about: Option<SharedString>,
+    /// A newer one of its kind is there.
+    pub older: bool,
+}
+
+/// What a program can take, each once: the one it takes by itself first, and
+/// those a newer one took the place of last.
+pub(super) fn listed(models: &[agent::ModelChoice]) -> Vec<Listed> {
+    let (usual, others): (Vec<_>, Vec<_>) = models.iter().partition(|m| m.id == USUAL);
+    let mut all: Vec<Listed> = vec![];
+    for model in usual.into_iter().chain(others) {
+        let name = called(model);
+        if all.iter().any(|known| known.name == *name) {
+            continue;
+        }
+        let about = match behind(model) {
+            Some(_) => model.about.split_once(" · ").map_or("", |(_, about)| about),
+            None => &model.about,
+        };
+        let about = about.trim().trim_end_matches('.');
+        all.push(Listed {
+            id: model.id.clone(),
+            name: name.to_owned().into(),
+            about: (!about.is_empty()).then(|| about.to_owned().into()),
+            older: false,
+        });
+    }
+    let kinds: Vec<_> = all.iter().map(|one| kind(&one.name)).collect();
+    for (one, (of, which)) in all.iter_mut().zip(&kinds) {
+        one.older = kinds
+            .iter()
+            .any(|(kind, newer)| kind == of && newer > which);
+    }
+    all.sort_by_key(|one| one.older);
+    all
+}
+
+/// What it is of, and which one of those: "Opus 4.6" is the 4.6 of Opus.
+fn kind(name: &str) -> (String, Vec<u32>) {
+    let (mut of, mut which) = (String::new(), vec![]);
+    for word in name.split([' ', '-']) {
+        let numbers: Result<Vec<u32>, _> = word.split('.').map(str::parse).collect();
+        match numbers {
+            Ok(numbers) if which.is_empty() => which = numbers,
+            _ => {
+                of.push_str(&word.to_lowercase());
+                of.push(' ');
+            }
+        }
+    }
+    (of, which)
+}
+
+/// Its name with which one it is, wherever its program says that.
+fn called(model: &agent::ModelChoice) -> &str {
+    let label = model.label.trim();
+    let numbered = |name: &str| name.contains(|c: char| c.is_ascii_digit());
+    match behind(model) {
+        Some(name) if model.id == USUAL || !numbered(label) && name.starts_with(label) => name,
+        _ => label,
+    }
+}
 
 /// The model behind one that only stands for another, as its maker says it:
 /// "Opus 4.6 · For most work".
-pub(super) fn behind(model: &agent::ModelChoice) -> Option<&str> {
+fn behind(model: &agent::ModelChoice) -> Option<&str> {
     let (name, _) = model.about.split_once(" · ")?;
     (name.len() <= 32).then_some(name)
 }
@@ -570,8 +639,7 @@ pub(super) fn behind(model: &agent::ModelChoice) -> Option<&str> {
 /// What a model is called. Never the name programs know it by.
 pub(super) fn model_name(can: &agent::Capabilities, id: &str) -> SharedString {
     match can.models.iter().find(|m| m.id == id) {
-        Some(m) if m.id == USUAL => behind(m).unwrap_or(&m.label).to_owned().into(),
-        Some(m) if !m.label.trim().is_empty() => m.label.clone().into(),
+        Some(m) if !called(m).is_empty() => called(m).to_owned().into(),
         _ => spoken(id).into(),
     }
 }
@@ -665,6 +733,7 @@ impl Work {
             reads: 0,
             unread: vec![],
             sending: None,
+            signs: Default::default(),
             older: vec![],
             serves: None,
             page: None,
@@ -1026,7 +1095,18 @@ impl Work {
             return "It stopped before this was done".into();
         }
         match failure {
-            F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
+            F::SignedOut => match self.signs {
+                SignsIn::No => format!("{who} is signed out").into(),
+                SignsIn::Now => format!(
+                    "Sign in to {who} in the page that came up. It goes on by itself after that"
+                )
+                .into(),
+                SignsIn::Failed(None) => format!("The sign-in to {who} did not finish").into(),
+                SignsIn::Failed(Some(command)) => format!(
+                    "The sign-in to {who} did not finish. In a terminal “{command}” does the same"
+                )
+                .into(),
+            },
             F::UsageLimit {
                 resets_at: Some(at),
             } => match until(at, &jiff::Zoned::now()) {
@@ -1414,6 +1494,45 @@ mod tests {
         ] {
             assert_eq!(model_name(&Default::default(), id), said);
         }
+    }
+
+    #[test]
+    fn a_model_stands_once_and_an_older_one_behind_the_new() {
+        let model = |id: &str, label: &str, about: &str| agent::ModelChoice {
+            id: id.into(),
+            label: label.into(),
+            about: about.into(),
+            efforts: vec![],
+        };
+        let all = [
+            model("opus", "Opus 5.5", "Opus 5.5 · For complex work"),
+            model("default", "Default", "Opus 5.5 · For complex work."),
+            model("sonnet-5", "Sonnet 5", ""),
+            model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers"),
+            model("haiku-4-5", "Haiku 4.5", "Fast"),
+            model("sonnet", "Sonnet 5.5", "For most work"),
+            model("sol", "GPT-6.2 Sol", ""),
+            model("luna", "GPT-6 Luna", ""),
+        ];
+        let listed = listed(&all);
+        let told = listed.iter().map(|l| (&*l.id, &*l.name, l.older));
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                ("default", "Opus 5.5", false),
+                ("haiku", "Haiku 5.5", false),
+                ("sonnet", "Sonnet 5.5", false),
+                ("sol", "GPT-6.2 Sol", false),
+                ("luna", "GPT-6 Luna", false),
+                ("sonnet-5", "Sonnet 5", true),
+                ("haiku-4-5", "Haiku 4.5", true),
+            ]
+        );
+        assert_eq!(listed[0].about.as_deref(), Some("For complex work"));
+        assert_eq!(
+            listed[1].about.as_deref(),
+            Some("Fastest for quick answers")
+        );
     }
 
     #[test]
