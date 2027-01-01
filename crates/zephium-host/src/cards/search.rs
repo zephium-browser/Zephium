@@ -791,7 +791,7 @@ impl Search {
         let clip = |piece: zephium_search::Piece| {
             // What the page of results itself drew is gone with it, and the
             // address of a film is none of its still.
-            let film = piece.clip.is_some().then(|| piece.url.as_ref()).flatten();
+            let film = piece.url.as_ref().filter(|_| piece.clip.is_some());
             let still = film.and_then(zephium_search::still_of);
             let small = piece.picture.as_ref().map(|p| &p.url);
             let small = small.filter(|url| Some(*url) != piece.url.as_ref());
