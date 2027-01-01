@@ -862,7 +862,11 @@ impl MadeView {
                     name,
                     steps: steps_of.collect(),
                     done: steps.done,
-                    wide: if is_typed { LETTER } else { BY_HAND },
+                    // What they came for is as wide as the sentence over it.
+                    wide: match is_typed || self.grand(made) {
+                        true => LETTER,
+                        false => BY_HAND,
+                    },
                     does,
                     scale: s,
                 })

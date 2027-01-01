@@ -73,7 +73,9 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
         }
         let fits = bottom + UNDER + wish.high <= TALL;
         if !first && (!fits || (wish.begins && bottom > BEGUN)) {
-            left = right + BESIDE;
+            // The sentence stands over the first one, and nothing begins under
+            // its end.
+            left = right.max(super::CROWN) + BESIDE;
             right = left;
             bottom = 0.;
         }
@@ -118,6 +120,12 @@ mod tests {
                 assert!(!a.overlaps(*b), "{a:?} {b:?}");
             }
         }
+        // Nothing begins under the sentence that stands over a narrow one.
+        let narrow = lay(&[
+            wish(620., 900., false, false),
+            wish(520., 400., false, true),
+        ]);
+        assert_eq!(narrow[1].origin.x, super::super::CROWN + BESIDE);
         // Two controls beside each other, and what hangs on them below.
         assert_eq!(whole[1].origin.y, 0.);
         assert_eq!(whole[2].origin, Point::new(0., 128.));
