@@ -536,6 +536,7 @@ PARTS = {
         "reordered by keyboard", "formatted note", "matching task count", "board columns",
         "time recorded today", "earlier time report", "saved typed bookmark",
     ),
+    "kept": ("kept", "its page closed", "removed", "the app goes on", "brought back"),
     "card": (
         "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
         "tool by a press", "words in the card", "words hold it", "goes by escape",
@@ -872,10 +873,11 @@ def kept(folder):
         print("FAIL no record of the searches", flush=True)
         return 1
     with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        searches = db.execute("SELECT count(*) FROM cards WHERE json_type(kind, '$.Search') IS NOT NULL").fetchone()[0]
-        pictures = db.execute("SELECT count(*) FROM found_pictures GROUP BY card").fetchall()
-    good = searches == 2 and all(0 < n <= 4 for n, in pictures)
-    print("PASS" if good else "FAIL", f"kept {searches} searches with {[n for n, in pictures]} pictures", flush=True)
+        searches = [words for words, in db.execute(
+            "SELECT title FROM cards WHERE json_type(kind, '$.Search') IS NOT NULL")]
+        pictures = [n for n, in db.execute("SELECT count(*) FROM found_pictures GROUP BY card")]
+    good = len(searches) == 2 and all(0 < n <= 4 for n in pictures)
+    print("PASS" if good else "FAIL", f"kept {searches} with {pictures} pictures", flush=True)
     return int(not good)
 
 
@@ -987,7 +989,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again"):
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again", "kept"):
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")

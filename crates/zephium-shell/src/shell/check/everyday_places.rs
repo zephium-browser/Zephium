@@ -246,4 +246,46 @@ impl<H: Capture> Check<'_, H> {
         self.key("escape")?;
         Ok(())
     }
+
+    /// A bookmark goes and comes back: first one whose page was opened and is
+    /// closed, then one of a page that stood nowhere but there.
+    pub(super) async fn kept_goes(&mut self) -> Result<()> {
+        self.host()?.borrow_mut().hold_active();
+        let opened = format!("{}long", self.url);
+        let page = self.enter(&opened).await?;
+        self.pause(3000).await;
+        self.back().await?;
+        for (url, page) in [(opened, Some(page)), (format!("{}never", self.url), None)] {
+            let is_kept = |s: &Shell| {
+                let mut all = s.kept_pages().iter();
+                all.position(|b| b.url.as_deref() == Some(&*url))
+            };
+            self.place_control(Panel::Bookmarks).await?;
+            self.update(|s, w, cx| s.write_in_place(&url, w, cx))?;
+            self.key("enter")?;
+            ensure!(self.wait("kept", |s| is_kept(s).is_some()).await?);
+            if let Some(page) = page {
+                self.update(|s, _, _| s.enqueue(m::Ask::Remove(vec![page])))?;
+                ensure!(
+                    self.wait("its page closed", |s| s.card(page).is_none())
+                        .await?
+                );
+            }
+            self.update(|s, _, cx| {
+                if let Some(row) = is_kept(s) {
+                    s.remove_bookmark(row, cx);
+                }
+            })?;
+            ensure!(self.wait("removed", |s| is_kept(s).is_none()).await?);
+            self.pause(1500).await;
+            record(
+                "the app goes on",
+                self.update(|s, _, _| is_kept(s).is_none())?,
+            );
+            self.picture("kept-removed", None).await?;
+            self.update(|s, w, cx| s.press_said(w, cx))?;
+            ensure!(self.wait("brought back", |s| is_kept(s).is_some()).await?);
+        }
+        Ok(())
+    }
 }

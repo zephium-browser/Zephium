@@ -247,7 +247,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(node) = self.everyday.kept.nodes.get(row).cloned() {
             self.remove_kept(node, cx);
         }
