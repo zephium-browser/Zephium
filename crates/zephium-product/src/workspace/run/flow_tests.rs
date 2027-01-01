@@ -2678,7 +2678,8 @@ async fn what_can_be_seen_stands_large() {
         ("# Take the Hidden Kettle for its slow pour", 0),
     ] {
         let pick = json!({"id":"kettle","title":"Kettles","items":[
-            {"name":"Hidden Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"}]});
+            {"name":"Hidden Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"},
+            {"name":"Hidden Pot","why":"Holds more"}]});
         let replies = vec![(0, vec![("choose", pick)]), (0, vec![("say", json!(says))])];
         let (_dir, _service, mut run, lead, _script) = run(replies).await;
         through(&mut run, &lead).await;
@@ -2738,7 +2739,7 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
 #[tokio::test]
 async fn a_thing_nobody_has_a_picture_of_is_looked_for() {
     let pick = json!({"id":"kettle","title":"Kettles","items":[
-        {"name":"Harbour Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"}]});
+        {"name":"Harbour Kettle","facts":{"Holds":"1 l"}},{"name":"Tide Kettle","facts":{"Holds":"2 l"}}]});
     let costs = json!({"id":"sum","title":"In all","items":[
         {"name":"Coffee","price":"€9"},{"name":"Filters","price":"€4"}]});
     let first = vec![("choose", pick), ("costs", costs)];

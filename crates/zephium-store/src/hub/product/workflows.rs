@@ -170,6 +170,7 @@ impl Edit<'_> {
                 )?;
             }
             require(text(&board.summary, 8192) && board.pieces.len() <= 64)?;
+            require(board.shows.len() <= 4 && board.shows.iter().all(|at| text(&at.url, 2048)))?;
         }
         if let Owner::Workflow(workflow) = t.context.owner {
             let previous = detail(db, self.scope.space, workflow)?;

@@ -245,6 +245,9 @@ pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
 pub fn regional(text: &str) -> String {
     static REGION: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| sys_locale::get_locale().unwrap_or_else(|| "en".into()));
+    let person = zephium_search::Person::here();
+    let theirs = person.map(|person| person.text(text, false));
+    let text = theirs.as_deref().unwrap_or(text);
     format_text(text, true, &REGION, true)
 }
 
@@ -276,7 +279,46 @@ fn in_groups(here: &str) -> Option<&str> {
     currency(unit).then(|| &here[..end])
 }
 
+/// "PLN 470" and "470 PLN" as they are written where one pays with it.
+fn coined(here: &str, region: &str) -> Option<(String, usize)> {
+    const COINS: [(&str, &str); 6] = [
+        ("PLN", "zł"),
+        ("zł", "zł"),
+        ("CZK", "Kč"),
+        ("Kč", "Kč"),
+        ("HUF", "Ft"),
+        ("Ft", "Ft"),
+    ];
+    let coin = |text: &str| COINS.iter().find(|(coin, _)| text.starts_with(coin));
+    let blank = |text: &str| {
+        let first = text.chars().next();
+        let first = first.filter(|c| matches!(c, ' ' | '\u{a0}' | '\u{202f}'));
+        first.map_or(0, char::len_utf8)
+    };
+    let ahead = coin(here);
+    let from = ahead.map_or(0, |(coin, _)| coin.len() + blank(&here[coin.len()..]));
+    let raw = in_groups(&here[from..]).or_else(|| digits(&here[from..]))?;
+    let mut end = from + raw.len();
+    let (_, sign) = match ahead {
+        Some(ahead) => ahead,
+        None => {
+            end += blank(&here[end..]);
+            let after = coin(&here[end..])?;
+            end += after.0.len();
+            after
+        }
+    };
+    if word(here[end..].chars().next()) {
+        return None;
+    }
+    let number = formula::exact(formula::amount(raw)?)?;
+    Some((format!("{} {sign}", display("", &number, region)), end))
+}
+
 fn figure(here: &str, region: &str) -> Option<(String, usize)> {
+    if let Some(paid) = coined(here, region) {
+        return Some(paid);
+    }
     if !here.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
@@ -526,6 +568,11 @@ mod tests {
         }
         assert_eq!(local("Model 3 100 km", "en-US"), "Model 3 100 km");
         assert_eq!(local("644,10 zł", "en-US"), "644.10 zł");
+        assert_eq!(
+            local("852 PLN, from PLN 1,470 or zł 470", "en-US"),
+            "852 zł, from 1,470 zł or 470 zł"
+        );
+        assert_eq!(local("1 880 PLN", "pl-PL"), "1\u{a0}880 zł");
     }
 
     #[test]

@@ -489,6 +489,15 @@ impl MadeView {
         ends
     }
 
+    /// How far to the right each of them reaches, whatever stands over it or
+    /// under it, and how large it is drawn. What they say stands over all.
+    pub(in crate::shell) fn parts(&self) -> Vec<(f32, f32)> {
+        let by = |i: usize| self.made.get(i).map_or(1., |made| self.by(made));
+        let parts = self.laid.iter().enumerate();
+        let parts = parts.filter_map(|(i, r)| Some((r.as_ref()?.end().x, by(i))));
+        std::iter::once((CROWN, 1.)).chain(parts).collect()
+    }
+
     /// Something in it is on its way, so it has to be drawn again.
     fn moves(&self) -> bool {
         self.looks.arriving()

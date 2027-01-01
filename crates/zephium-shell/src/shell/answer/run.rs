@@ -276,6 +276,8 @@ impl Shell {
     pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
+        // Over one whose row began out of sight lies the way back to there.
+        const NAMED: f32 = 48.;
         let (area, layer) = (self.area(), self.answer_layer.read(cx));
         let seen = area.free.size.x / READS;
         let whole = match layer.before_it() {
@@ -312,12 +314,20 @@ impl Shell {
             // What they said to it stands at its end.
             ends: layer.has_reply(),
         };
-        stand.view(area, |left| match whole.size.x {
-            wide if wide <= sheet::FACT => left * ABOVE,
-            wide if wide >= area.free.size.x => OPEN,
-            // Beside each other they are as high as they will be.
-            _ if layer.is_measured() && layer.is_spread() => (left * ABOVE).min(2. * MOST),
-            _ => (left * ABOVE).min(MOST),
+        let begins = layer.before_it().map(|before| before.origin.x);
+        let least = match begins.is_some_and(|x| x < whole.origin.x) {
+            true => NAMED,
+            false => 0.,
+        };
+        stand.view(area, |left| {
+            let over = match whole.size.x {
+                wide if wide <= sheet::FACT => left * ABOVE,
+                wide if wide >= area.free.size.x => OPEN,
+                // Beside each other they are as high as they will be.
+                _ if layer.is_measured() && layer.is_spread() => (left * ABOVE).min(2. * MOST),
+                _ => (left * ABOVE).min(MOST),
+            };
+            over.max(least)
         })
     }
 

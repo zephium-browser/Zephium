@@ -741,10 +741,9 @@ impl AnswerLayer {
     /// The answer's extent on the canvas, for the camera.
     pub fn bounds(&self) -> Option<Rect> {
         let (view, at) = self.doc.as_ref()?;
-        let size = self
-            .extent
-            .get()
-            .unwrap_or_else(|| super::sheet::guess(view));
+        let known = || self.of_blocks.as_ref().map(|kept| kept.size);
+        let size = self.extent.get().or_else(known);
+        let size = size.unwrap_or_else(|| super::sheet::guess(view));
         // On its way to another width it already counts as that wide, and the
         // last frame may have caught it there.
         let wide = super::sheet::wide(view).min(self.room);
@@ -767,8 +766,25 @@ impl AnswerLayer {
     pub(in crate::shell) fn whole_in(&self, room: f32) -> f32 {
         let first = self.first_wide();
         let ends = self.ends.borrow();
-        let seen = ends.iter().copied().filter(|end| *end <= room);
-        seen.fold(first, f32::max)
+        let Some(kept) = self
+            .of_blocks
+            .as_ref()
+            .filter(|kept| !kept.parts.is_empty())
+        else {
+            let seen = ends.iter().copied().filter(|end| *end <= room);
+            return seen.fold(first, f32::max);
+        };
+        // What is drawn larger can still be read from further off. Where
+        // something goes on over every end, the widest that has room is seen
+        // whole at least.
+        let all = kept.parts.iter().filter(|(end, by)| *end <= room * by);
+        let all = all.map(|(end, _)| *end);
+        let least = kept.parts[0].0;
+        let clean = all
+            .clone()
+            .filter(|end| *end >= least && ends.contains(end));
+        let seen = clean.reduce(f32::max).or_else(|| all.reduce(f32::max));
+        seen.unwrap_or(first).max(least)
     }
 
     /// Whether something stands beside its first part.

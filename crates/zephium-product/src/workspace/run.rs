@@ -780,6 +780,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             found: vec![],
             glances: 0,
             asked_for: vec![],
+            needs: Default::default(),
             recounted: false,
             shortened: false,
             translated: 0,
@@ -1249,6 +1250,9 @@ pub struct Run<H> {
     glances: usize,
     /// What the app looks for by itself, or has.
     asked_for: Vec<super::blocks::Want>,
+    /// What the choice hangs on for them, and whether a part that answers none
+    /// of it was sent back already.
+    needs: (Vec<String>, bool),
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
     /// It was told once that nobody reads a page there.
@@ -1383,6 +1387,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.answer.plan(vec![]);
         }
         let broke = self.state.broke.map(|broke| ResultBoard {
+            shows: vec![],
             summary: broke.told().into(),
             picture: None,
             pieces: vec![],
@@ -1449,11 +1454,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 ),
                 _ => None,
             });
-            let line = heading
+            // Parts say themselves what they came to.
+            let (line, shows) = self.came_to();
+            let line = line
+                .or(heading)
                 .or(computed)
                 .or(first)
                 .unwrap_or_else(|| self.state.request.words.clone());
             ResultBoard {
+                shows,
                 summary: line.chars().take(240).collect(),
                 picture,
                 pieces: vec![],

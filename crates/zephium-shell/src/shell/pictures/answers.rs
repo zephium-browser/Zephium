@@ -479,6 +479,12 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         // As the product does with a question's first pages.
         s.face_question(Point::new(0., 0.), cx);
     }
+    give(s, kept, cx);
+    s.quiet(cx);
+}
+
+/// Its pictures. Nobody fetches them again here once they were out of sight.
+fn give(s: &mut Shell, kept: &Kept, cx: &mut gpui::Context<Shell>) {
     let looks = kept.looks.clone();
     s.answer_layer.update(cx, |l, cx| {
         l.show_looks(looks);
@@ -486,7 +492,6 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
             view.update(cx, |view, cx| stock.give(view, cx));
         }
     });
-    s.quiet(cx);
 }
 
 /// The same beside an open page, in the narrow panel.
@@ -703,6 +708,8 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
                 At::Asks | At::Begins => s.face_question(Point::new(0., 0.), cx),
                 _ => s.face_answer(cx),
             })?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| give(s, &kept, cx))?;
             // The agent's place is opened beside it, as a person does.
             if std::env::var_os("ZEPHIUM_ASIDE").is_some() {
                 shots.rest()?;

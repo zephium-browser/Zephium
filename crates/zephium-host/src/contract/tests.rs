@@ -1157,6 +1157,7 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    shows: vec![],
                     summary: "Take the ferry".into(),
                     picture: Some(picture),
                     pieces: vec![],

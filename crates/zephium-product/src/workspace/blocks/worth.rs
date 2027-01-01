@@ -58,7 +58,26 @@ fn short(text: &mut String, most: usize) {
 impl Made {
     /// Takes out what is not worth its place, or says why nothing is left.
     pub(super) fn worth(&mut self, seen: &Evidence) -> std::result::Result<(), String> {
+        // The same thing in another colour is no other choice.
+        if let What::Choose(Choose { items, .. }) | What::Compare(Compare { items, .. }) =
+            &self.what
+        {
+            let kinds = items.iter().map(|i| plain_name(&i.name));
+            let kinds: std::collections::HashSet<_> = kinds.collect();
+            if kinds.len() < items.len() {
+                return Err("Two of them are the same thing. Give them others they could take instead, that differ in what matters to them; if only one is right, put it up alone as a thing.".into());
+            }
+        }
         match &mut self.what {
+            What::Thing(one) => {
+                // A name and an opinion, and nothing one could look at, buy
+                // or go to.
+                let item = &one.item;
+                let is_bare = item.price.is_empty() && item.facts.is_empty();
+                if is_bare && item.kind.unwrap_or_default() == Kind::Thing {
+                    return Err("There is nothing in that to look at or to act on. Say which one it is, what it costs or what it can do; if it only means something for a thing that stands there already, it belongs to the facts of that one. Otherwise leave it out: one good part is enough.".into());
+                }
+            }
             What::Costs(costs) => {
                 costs.items.retain(|item| {
                     let priced = !item.price.is_empty();
@@ -89,8 +108,22 @@ impl Made {
                     let own = |item: &Item| {
                         let mut facts = item.facts.iter();
                         facts.any(|(what, v)| key(what) == called && !v.is_empty())
+                            || called == "rating" && !item.rating.is_empty()
                     };
-                    !measure.value.is_empty() || called == "price" || items.iter().any(own)
+                    if !measure.value.is_empty() || called == "price" {
+                        return true;
+                    }
+                    let without: Vec<_> = items.iter().filter(|item| !own(item)).collect();
+                    // A mark that its page does not say was told of already.
+                    if called != "rating" && !without.is_empty() && without.len() < items.len() {
+                        let names: Vec<_> = without.iter().map(|item| item.name.as_str()).collect();
+                        seen.note(format!(
+                            "{}: nothing is said of {}. Say it of each, or leave the measure out",
+                            measure.name,
+                            names.join(", ")
+                        ));
+                    }
+                    without.len() < items.len()
                 });
                 // What is the same for all of them settles nothing.
                 let items = &compare.items;
@@ -112,7 +145,7 @@ impl Made {
                         !same(m)
                     });
                 }
-                if compare.by.is_empty() {
+                if compare.by.is_empty() && compare.then.from.is_empty() {
                     return Err("Nothing here is measured, counted or priced. Compare what stands as a figure or in one or two words, work out for each what it comes to with the figures you read, or show how they differ in another part.".into());
                 }
             }
@@ -120,12 +153,6 @@ impl Made {
                 let per = choose.per.split([',', ';', '(', '—']).next();
                 choose.per = per.unwrap_or_default().trim().to_owned();
                 short(&mut choose.per, PER);
-                // The same thing in another colour is no other choice.
-                let kinds = choose.items.iter().map(|i| plain_name(&i.name));
-                let kinds: std::collections::HashSet<_> = kinds.collect();
-                if kinds.len() < choose.items.len() {
-                    return Err("Two of them are the same thing. Give them others they could take instead, that differ in what matters to them; if only one is right, put it up alone as a thing.".into());
-                }
             }
             What::Works(works) => {
                 short(&mut works.example, HOW);
@@ -188,6 +215,67 @@ impl Made {
         out.join("\n")
     }
 
+    /// Which of what they need this says nothing of.
+    pub(in crate::workspace) fn silent_on<'a>(&self, needs: &'a [String]) -> Vec<&'a str> {
+        let (What::Choose(Choose { items, then, .. }) | What::Compare(Compare { items, then, .. })) =
+            &self.what
+        else {
+            return vec![];
+        };
+        let is_like = |a: &str, b: &str| {
+            let (a, b) = (key(a), key(b));
+            a.contains(&b) || b.contains(&a)
+        };
+        let by = match &self.what {
+            What::Compare(compare) => compare.by.as_slice(),
+            _ => &[],
+        };
+        let priced = items.iter().any(|item| !item.price.is_empty());
+        let weather = !then.from.is_empty();
+        let is_told = |need: &str| {
+            let mut facts = items.iter().flat_map(|item| &item.facts);
+            facts.any(|(name, _)| is_like(name, need))
+                || by.iter().any(|measure| is_like(&measure.name, need))
+                || priced && is_like("price", need)
+                || weather && ["weather", "rain", "warm"].iter().any(|w| is_like(w, need))
+        };
+        let needs = needs.iter().map(String::as_str);
+        needs.filter(|need| !is_told(need)).collect()
+    }
+
+    /// What this has to do with things that stand on the canvas from before:
+    /// they are not put up again. How they differ in something new is told
+    /// without showing them once more.
+    pub(in crate::workspace) fn after(&mut self, before: &[Made]) -> Option<String> {
+        const ALONE: &str = "Those stand on their canvas from before, and stay there. What they ask now is something new: put up what is different because of it, by its own name and with its own picture, such as where they would go or what they would take then. How these differ in one more thing is a compare with nothing but that.";
+        let names = |made: &Made| -> Vec<String> {
+            let all = made.items().iter().map(|item| plain_name(&item.is().name));
+            all.collect()
+        };
+        let own = names(self);
+        let is_there = |had: &&Made| {
+            let had = names(had);
+            own.len() > 1 && own.iter().all(|name| had.contains(name))
+        };
+        let had = before.iter().find(is_there)?;
+        let compare = match &mut self.what {
+            What::Compare(compare) => compare,
+            What::Choose(_) => return Some(ALONE.into()),
+            _ => return None,
+        };
+        let told: Vec<_> = had.items().iter().flat_map(|item| &item.facts).collect();
+        let is_new = |measure: &Measure| {
+            let called = key(&measure.name);
+            called != "price" && !told.iter().any(|(name, _)| key(name) == called)
+        };
+        if !compare.by.iter().any(is_new) {
+            return Some(ALONE.into());
+        }
+        compare.by.retain(is_new);
+        compare.known = true;
+        None
+    }
+
     /// Whether `new` in its place would show the same.
     pub(in crate::workspace) fn same_as(&self, new: &Made) -> bool {
         let told = matches!(
@@ -199,13 +287,90 @@ impl Made {
             && self.stands_for() == new.stands_for()
     }
 
+    fn then(&mut self) -> Option<(&[Item], &mut Then)> {
+        match &mut self.what {
+            What::Choose(choose) => Some((&choose.items, &mut choose.then)),
+            What::Compare(compare) => Some((&compare.items, &mut compare.then)),
+            _ => None,
+        }
+    }
+
+    /// Whether this place is one of those that are chosen from here.
+    pub(in crate::workspace) fn holds_place(&self, place: &str) -> bool {
+        let items = match &self.what {
+            What::Choose(choose) => &choose.items,
+            What::Compare(compare) => &compare.items,
+            _ => return false,
+        };
+        items.len() > 1
+            && (items.iter()).any(|item| item.kind == Some(Kind::Place) && about(place, &item.name))
+    }
+
+    /// They are there on these days. `false` where that was known.
+    pub(in crate::workspace) fn days_at(&mut self, from: &str, to: &str) -> bool {
+        let Some((_, then)) = self.then() else {
+            return false;
+        };
+        let days = Then {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        };
+        std::mem::replace(then, days.clone()) != days
+    }
+
+    /// Somebody who asks of places in a month is there in its middle, as far
+    /// as the weather goes.
+    pub(in crate::workspace) fn in_month(&mut self, days: &Then) {
+        let is_place = |item: &Item| item.kind == Some(Kind::Place);
+        if let Some((items, then)) = self.then()
+            && then.from.is_empty()
+            && items.len() > 1
+            && items.iter().all(is_place)
+        {
+            then.clone_from(days);
+        }
+    }
+
+    /// Takes over the days that were said of these places before, and names
+    /// the part that said them of one alone, which has to go.
+    pub(in crate::workspace) fn take_days(&mut self, others: &[Made]) -> Option<String> {
+        let id = self.id.clone();
+        let had = others.iter().filter(|other| other.id == id);
+        let had = had.filter_map(|other| match &other.what {
+            What::Choose(choose) => Some(choose.then.clone()),
+            What::Compare(compare) => Some(compare.then.clone()),
+            _ => None,
+        });
+        let had = had.into_iter().find(|then| !then.from.is_empty());
+        let alone = others.iter().find_map(|other| match &other.what {
+            What::Weather(sky) if self.holds_place(&sky.place) => {
+                let days = Then {
+                    from: sky.from.clone(),
+                    to: sky.to.clone(),
+                };
+                Some((other.id.clone(), days))
+            }
+            _ => None,
+        });
+        let (_, then) = self.then()?;
+        let (over, days) = alone.map_or((None, None), |(id, days)| (Some(id), Some(days)));
+        if then.from.is_empty()
+            && let Some(days) = had.or(days)
+        {
+            *then = days;
+        }
+        over
+    }
+
     /// Sums that name the one that is taken follow whichever is taken.
     pub(in crate::workspace) fn follow(&mut self, others: &[Made]) {
         for other in others {
-            let What::Choose(choose) = &other.what else {
-                continue;
+            let taken = match &other.what {
+                What::Choose(choose) => choose.items.get(choose.taken),
+                What::Compare(of) => of.items.iter().find(|i| key(&i.id) == key(&of.take)),
+                _ => None,
             };
-            let Some(taken) = choose.items.get(choose.taken).filter(|i| !i.id.is_empty()) else {
+            let Some(taken) = taken.filter(|i| !i.id.is_empty()) else {
                 continue;
             };
             let (from, to) = (format!("{}.", key(&taken.id)), format!("{}.", other.id));
@@ -314,10 +479,11 @@ pub fn begin() -> ToolSpec {
     let names: Vec<_> = tools::tools().iter().map(|t| t.name).collect();
     ToolSpec {
         name: "begin",
-        description: "Your first call, for whatever is more than one line or a text: the parts they will get, one to five, what they came for first, and in the same call everything you look up for them. They see the places at once and each fills when you put it up under the same id. searches stays empty where you know it all. Where they go on from something that stands there, it stays as it is: only the one or two parts that come out different.".into(),
+        description: "Your first call, for whatever is more than one line or a text: the parts they will get, one to three, what they came for first and a second only for what that can't show, and in the same call everything you look up for them. They see the places at once and each fills when you put it up under the same id. searches stays empty where you know it all. Where they go on from something that stands there, it stays as it is: only the one or two parts that come out different.".into(),
         schema: json!({
             "type":"object","additionalProperties":false,"required":["parts","searches"],
             "properties":{
+            "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Where something is chosen: what it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
             "guide":{"type":"string","description":"The name of the guide this kind of work goes by, if one fits"},
             "searches":{"type":"array","maxItems":6,"items":{
                 "type":"object","additionalProperties":false,"required":["query"],
@@ -358,4 +524,56 @@ impl Planned {
             false => Ok(out),
         }
     }
+}
+
+/// The month somebody names, as four days of its middle: "in march".
+pub(in crate::workspace) fn month_meant(words: &str, today: jiff::civil::Date) -> Option<Then> {
+    const NAMES: [&str; 12] = [
+        "january januar styczeń styczniu stycznia janvier enero gennaio",
+        "february februar luty lutym lutego février febrero febbraio",
+        "march märz marzec marcu marca mars marzo",
+        "april kwiecień kwietniu kwietnia avril abril aprile",
+        "mai maj maju maja mayo maggio",
+        "june juni czerwiec czerwcu czerwca juin junio giugno",
+        "july juli lipiec lipcu lipca juillet julio luglio",
+        "august sierpień sierpniu sierpnia août agosto",
+        "september wrzesień wrześniu września septembre septiembre settembre",
+        "october oktober październik październiku października octobre octubre ottobre",
+        "november listopad listopadzie listopada novembre noviembre",
+        "december dezember grudzień grudniu grudnia décembre diciembre dicembre",
+    ];
+    let words = words.to_lowercase();
+    let mut words = words.split(|c: char| !c.is_alphanumeric());
+    let mut before = "";
+    let at = words.find_map(|word| {
+        let is = |names: &&str| names.split(' ').any(|name| name == word);
+        // "May" is a month only where something is in it.
+        let is_may = word == "may" && matches!(before, "in" | "early" | "late" | "mid");
+        before = word;
+        match is_may {
+            true => Some(4),
+            false => NAMES.iter().position(|names| is(&names)),
+        }
+    })?;
+    let month = i8::try_from(at + 1).ok()?;
+    let year = today.year() + i16::from(month < today.month());
+    let day = |day: i8| jiff::civil::Date::new(year, month, day).ok();
+    Some(Then {
+        from: day(13)?.to_string(),
+        to: day(16)?.to_string(),
+    })
+}
+
+#[test]
+fn a_month_is_known_by_its_name() {
+    let today = jiff::civil::date(2027, 4, 2);
+    let from = |words: &str| month_meant(words, today).map(|then| then.from);
+    let next = Some("2028-03-13".to_owned());
+    assert_eq!(
+        from("compare lisbon and porto for a weekend in march"),
+        next
+    );
+    assert_eq!(from("Lizbona czy Porto w marcu?"), next);
+    assert_eq!(from("Rome in May").as_deref(), Some("2027-05-13"));
+    assert_eq!(from("which may be warmer"), None);
 }

@@ -60,10 +60,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn put_up(&mut self, name: &str, args: &Value) -> Result<Value> {
         let words = self.state.words();
         let seen = Evidence::new(&self.state.sources, &words);
-        let Told { mut made, notes } = blocks::call(name, args, seen).map_err(why)?;
+        let Told { mut made, notes } = match self.with_sky(name, args) {
+            Some(told) => told,
+            None => blocks::call(name, args, seen).map_err(why)?,
+        };
+        let over = made.take_days(self.answer().made());
+        let today = jiff::Zoned::now().date();
+        if let Some(days) = blocks::month_meant(&words, today) {
+            made.in_month(&days);
+        }
         made.follow(self.answer().made());
         if let Some(again) = made.again(self.answer().made()) {
             return Err(why(again));
+        }
+        if let Some(there) = made.after(&self.made_before()) {
+            return Err(why(there));
+        }
+        let (needs, told) = (&self.needs.0, self.needs.1);
+        let silent = made.silent_on(needs);
+        let silent = (!silent.is_empty()).then(|| {
+            format!(
+                "They need it for this, and nothing here says how these are at it: {}. Say it of each under that name, from a page you read or one you look up now, and leave out what settles nothing.",
+                silent.join(", ")
+            )
+        });
+        if let Some(silent) = silent
+            .as_ref()
+            .filter(|_| !told && made.silent_on(needs).len() == needs.len())
+        {
+            let silent = silent.clone();
+            self.needs.1 = true;
+            return Err(why(silent));
         }
         // A letter may well be for somebody who speaks another language.
         let letter = matches!(made.what, blocks::What::Letter(_));
@@ -73,7 +100,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let (id, wants) = (made.id.clone(), made.wants());
         let same = (self.answer().made().iter()).any(|old| old.same_as(&made));
         let mut answer = self.answer().clone();
+        if let Some(over) = over {
+            answer.take_down(&over);
+        }
         answer.put_up(made)?;
+        if name == "weather" {
+            answer.expect_no(args["id"].as_str().unwrap_or_default(), &id);
+        }
         self.stand_card().await?;
         self.state.answer = answer;
         self.writes();
@@ -89,6 +122,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !notes.is_empty() {
             told["left_out"] = json!(notes);
         }
+        if let Some(silent) = silent {
+            told["missing"] = json!(silent);
+        }
         if !open.is_empty() {
             told["not_worked_out"] = json!(open);
         }
@@ -96,6 +132,41 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             told["comes_to"] = json!(sum);
         }
         Ok(told)
+    }
+
+    /// The sky over one of several places that are held against each other
+    /// says something only beside that over the others. So it stands with
+    /// them, and is no part of its own.
+    fn with_sky(&self, name: &str, args: &Value) -> Option<Told> {
+        let said = |of: &str| args[of].as_str().unwrap_or_default().trim().to_owned();
+        let (place, from, to) = (said("place"), said("from"), said("to"));
+        if name != "weather" || from.is_empty() || place.is_empty() {
+            return None;
+        }
+        let mut all = self.answer().made().iter();
+        let mut made = all.find(|made| made.holds_place(&place))?.clone();
+        if !made.days_at(&from, &to) {
+            return None;
+        }
+        let note = format!(
+            "The sky over each of them stands in {} now, so it needs no part of its own.",
+            made.id
+        );
+        Some(Told {
+            made,
+            notes: vec![note],
+        })
+    }
+
+    /// The parts of the answers this one goes on from.
+    fn made_before(&self) -> Vec<blocks::Made> {
+        let said = self.state.sources.iter();
+        let said = said.filter(|s| self.state.earlier.cards.contains(&s.card));
+        let lines = said.flat_map(|s| s.text.lines());
+        let parts = lines.filter(|line| line.starts_with('{'));
+        parts
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 
     /// Asks for what the app finds out by itself. A name leaves the browser
@@ -179,19 +250,59 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
     }
 
+    /// What it came to in a few words, for wherever this work is only one of
+    /// many: what is taken and what that costs. And where that can be seen.
+    pub(super) fn came_to(&self) -> (Option<String>, Vec<ShownAt>) {
+        const MOST: usize = 3;
+        let board = self.answer().board(false);
+        let mut made = self.answer().made().iter();
+        let first = made.find(|made| !matches!(made.what, blocks::What::Control(_)));
+        let item = first.and_then(|made| match &made.what {
+            blocks::What::Choose(choose) => choose.items.get(choose.taken),
+            blocks::What::Compare(compare) => compare.items.get(board.taken(made)?),
+            blocks::What::Thing(one) => Some(&one.item),
+            _ => None,
+        });
+        let Some(item) = item.map(blocks::Item::is) else {
+            return (None, vec![]);
+        };
+        let line = match board.price(item).text() {
+            Some(price) => format!("{}, {price}", item.name),
+            None => item.name.clone(),
+        };
+        let page = |(url, _): &(String, String)| ShownAt {
+            url: url.clone(),
+            page: true,
+        };
+        let known = board
+            .thing(item)
+            .into_iter()
+            .flat_map(|thing| &thing.pictures);
+        let known = known.chain(board.seen(item)).map(|url| ShownAt {
+            url: url.clone(),
+            page: false,
+        });
+        let pages = self.pages_of(&item.name).filter_map(|s| s.page.as_ref());
+        let shows = pages.map(page).chain(known).take(MOST).collect();
+        (Some(line), shows)
+    }
+
+    /// The pages with a picture that are about this thing and none beside it.
+    fn pages_of(&self, name: &str) -> impl Iterator<Item = &Source> {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let others: Vec<_> = items.map(|item| item.is().name.clone()).collect();
+        let name = name.to_owned();
+        let is_other = move |title: &str| {
+            let mut others = others.iter().filter(|other| !blocks::about(other, &name));
+            others.any(|other| blocks::about(title, other)) || !blocks::about(title, &name)
+        };
+        let pages = self.state.sources.iter().filter(|s| s.pictured());
+        pages.filter(move |s| s.page.as_ref().is_some_and(|(_, title)| !is_other(title)))
+    }
+
     /// Whether a page that is about this thing and none beside it shows it.
     fn is_shown_by_a_page(&self, name: &str) -> bool {
-        let items = self.answer().made().iter().flat_map(|made| made.items());
-        let others: Vec<_> = items.map(|item| item.is().name.as_str()).collect();
-        let is_other = |title: &str| {
-            let mut others = others.iter().filter(|other| !blocks::about(other, name));
-            others.any(|other| blocks::about(title, other))
-        };
-        let mut pages = self.state.sources.iter().filter(|s| s.pictured());
-        pages.any(|s| {
-            let title = s.page.as_ref().map(|(_, title)| title.as_str());
-            title.is_some_and(|title| blocks::about(title, name) && !is_other(title))
-        })
+        self.pages_of(name).next().is_some()
     }
 
     /// Takes in what is still on its way, and goes on without the rest.

@@ -33,17 +33,18 @@ WITH finished AS (
         -- A run that stopped by itself says why.
         CASE WHEN run=1 AND state='waiting' THEN
             (SELECT substr(r.result ->> '$.summary',1,240) FROM runs r WHERE r.id=ordinary.id) END AS summary,
-        NULL AS picture FROM ordinary
+        NULL AS picture,NULL AS shows FROM ordinary
     UNION ALL
     SELECT r.id,r.title,r.state,r.context,1,r.review,recent.changed,r.finished,
         CASE WHEN r.review THEN substr(r.result ->> '$.summary',1,240) END,
-        CASE WHEN r.review THEN coalesce(r.result ->> '$.picture',r.result ->> '$.pieces[0].picture') END
+        CASE WHEN r.review THEN coalesce(r.result ->> '$.picture',r.result ->> '$.pieces[0].picture') END,
+        CASE WHEN r.review THEN r.result ->> '$.shows' END
     FROM recent JOIN runs r USING(id)
 )
 SELECT t.id,t.title,t.state,t.context,t.run,t.review,
        CASE WHEN length(CAST(u.body AS BLOB))<=?2 THEN u.body END,w.id,
        CASE WHEN w.day IS NOT NULL AND w.name='' THEN 'Today' ELSE w.name END,
-       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday
+       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday,t.shows
 FROM rows t
 LEFT JOIN user_resources u ON t.run=0 AND u.id=t.id
 LEFT JOIN live_workspaces w ON w.id=t.context ->> '$.workspace'

@@ -1288,6 +1288,12 @@ impl Shell {
                     next % threads.len().max(1)
                 })
         };
+        // The page's own words, with their measures before its own.
+        let person = zephium_search::Person::here();
+        let quoted = |words: &String| match person {
+            Some(person) => person.text(words, true),
+            None => words.clone(),
+        };
         let hits: Vec<_> = {
             let board = self.board.borrow();
             let media = &board.media;
@@ -1305,7 +1311,7 @@ impl Shell {
                     thread: thread(from, url, title),
                     says: SharedString::default(),
                     title: title.clone().into(),
-                    found: found.clone().into(),
+                    found: quoted(found).into(),
                     site: media::site_name(url).unwrap_or_default().into(),
                     icon: live
                         .and_then(|card| media.icon(card, host.as_deref()))

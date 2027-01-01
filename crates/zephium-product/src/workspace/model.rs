@@ -80,6 +80,8 @@ pub(super) enum Tool {
         parts: Vec<super::blocks::Planned>,
         #[serde(default)]
         guide: String,
+        #[serde(default)]
+        needs: Vec<String>,
     },
     ProposePlan {
         steps: Vec<road::Proposed>,

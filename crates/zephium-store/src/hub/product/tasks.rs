@@ -403,6 +403,9 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                         line: line.split_whitespace().collect::<Vec<_>>().join(" "),
                         finished_ms: r.get(11)?,
                         picture: r.get::<_, Option<String>>(13)?.map(parse).transpose()?,
+                        shows: (r.get::<_, Option<String>>(18)?)
+                            .and_then(|shows| serde_json::from_str(&shows).ok())
+                            .unwrap_or_default(),
                     })
                 } else {
                     None

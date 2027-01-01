@@ -18,6 +18,7 @@ pub use value::{figure, key, priced, Number, Value, THEIRS};
 pub use want::{about, Got, Want};
 pub(crate) use words::written;
 pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
+pub(in crate::workspace) use worth::month_meant;
 pub use worth::{begin, Planned};
 
 use super::answer::{Citation, Op};
@@ -211,6 +212,19 @@ pub struct Measure {
     /// Worked out for each of them, where no page says it.
     #[serde(skip_serializing_if = "Value::is_empty")]
     pub value: Value,
+    /// The one that is better in it, where that is no figure.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub best: String,
+}
+
+/// The days somebody is at the places that are held against each other.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Then {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +236,14 @@ pub struct Compare {
     /// from what a person sets.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub take: String,
+    /// What a price is for: "a night".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub per: String,
+    #[serde(flatten)]
+    pub then: Then,
+    /// They stand on the canvas from before, so nobody has to see them again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
     /// The one they took themselves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taken: Option<usize>,
@@ -236,8 +258,58 @@ pub struct Choose {
     /// What a price is for: "a night".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub per: String,
+    #[serde(flatten)]
+    pub then: Then,
     #[serde(skip_serializing_if = "is_first")]
     pub taken: usize,
+}
+
+impl Choose {
+    /// Of two, one is not looked at first and the other after it: they are
+    /// held against each other, by all that is said of either.
+    fn of_two(self) -> Compare {
+        let mut by: Vec<Measure> = vec![];
+        let names = self.items.iter().flat_map(|item| &item.facts);
+        // Of what one pays less is better. Of anything else it depends.
+        let is_paid = |name: &str| {
+            self.items.iter().all(|item| {
+                let mut facts = item.facts.iter().filter(|(had, _)| key(had) == key(name));
+                let is_money =
+                    |value: &Value| value.words().split_whitespace().any(money::currency);
+                facts.next().is_some_and(|(_, value)| is_money(value))
+            })
+        };
+        for (name, _) in names {
+            if !by.iter().any(|had| key(&had.name) == key(name)) {
+                by.push(Measure {
+                    name: name.clone(),
+                    better: is_paid(name).then_some(Better::Less),
+                    ..Measure::default()
+                });
+            }
+        }
+        let mut own = |name: &str, better, is_told: &dyn Fn(&Item) -> bool| {
+            if self.items.iter().any(is_told) {
+                by.push(Measure {
+                    name: name.into(),
+                    better: Some(better),
+                    ..Measure::default()
+                });
+            }
+        };
+        own("Rating", Better::More, &|item| !item.rating.is_empty());
+        own("Price", Better::Less, &|item| {
+            !item.price.is_empty() || item.kind == Some(Kind::Ware)
+        });
+        Compare {
+            take: self.items.first().map(Item::called).unwrap_or_default(),
+            items: self.items,
+            by,
+            per: self.per,
+            then: self.then,
+            ..Compare::default()
+        }
+    }
 }
 
 /// Where things are: those of other blocks, and some of its own.

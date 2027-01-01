@@ -106,14 +106,17 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"items":list(&cost),"limit":string}),
         "items",
     );
+    let then = |says: &str| json!({"type":"string","description":says});
+    let from = then("Only for towns and regions, YYYY-MM-DD: the first day they are there. How warm it is and how often it rains then comes by itself for each");
+    let to = then("The last day");
     let measure = object(
-        json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use: \"One charge\", not \"mAh\""},"better":better,"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
+        json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use: \"One charge\", not \"mAh\""},"better":better,"best":{"type":"string","description":"The id of the one that is better in it, where that is no figure"},"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
         "name",
     );
     add(
         "compare",
-        "Two to five things held against each other by what decides for them, three to six measures. Each value stands in the facts of its thing. take is the id of the one to take, or \"least Price\", \"most Battery\" where that follows from what they set.",
-        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string}),
+        "Two to five things held against each other by what decides for them, three to six measures, and always where it is one or the other. Both are seen, with the same rows between them and the better one of each marked. Each value stands in the facts of its thing, one to six words or a figure, and every thing answers every measure. why is when one would take it. take is the id of the one to take, or \"least Price\", \"most Battery\" where that follows from what they set.",
+        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string,"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to}),
         "items by take",
     );
     let rating = (
@@ -122,11 +125,11 @@ pub fn tools() -> Vec<ToolSpec> {
     );
     add(
         "choose",
-        "Two to four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. Give each one to three facts that decide, the same for all, in a few characters: \"Weight\": \"254 g\". They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
+        "Three or four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Of two, put up a compare. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. Give each two to four facts, the same for all, in a few words. First what they need it for, by the names you gave that at the beginning: \"Photos\": \"sharp by day, weak at night\". Never what stands on every page of a shop and settles nothing here. They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
-        )])),"per":{"type":"string","description":"What the price is for: \"a night\""}}),
+        )])),"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to}),
         "items",
     );
     let bar = object(
@@ -264,6 +267,10 @@ pub fn call(name: &str, args: &Json, seen: Evidence) -> std::result::Result<Told
         return Err("give it an id of one word".into());
     }
     made.of = made.of.split('.').map(key).collect::<Vec<_>>().join(".");
+    made.what = match made.what {
+        What::Choose(choose) if choose.items.len() == 2 => What::Compare(choose.of_two()),
+        what => what,
+    };
     made.shape()?;
     if let What::Letter(letter) = &made.what {
         let plain = |s: &str| {
@@ -336,7 +343,8 @@ impl Made {
             What::Compare(compare) => {
                 within("items", compare.items.len(), 2, 5)?;
                 within("by", compare.by.len(), 1, 8)?;
-                compare.taken = None;
+                line(&mut compare.per);
+                (compare.taken, compare.known) = (None, false);
             }
             What::Choose(choose) => {
                 within("items", choose.items.len(), 2, 5)?;
@@ -471,6 +479,30 @@ impl Made {
     }
 
     fn hold(&mut self, seen: &Evidence) {
+        for item in self.items_mut() {
+            item.all_mut(&mut |item| {
+                let name = item.name.clone();
+                for (what, value) in &mut item.facts {
+                    if value.tell_only_what_is_known() {
+                        seen.note(format!("{name}, {what}: left out where it says only that nothing is known of it"));
+                    }
+                }
+                item.facts.retain(|(_, value)| !value.is_empty());
+                item.why = value::known_part(&item.why).unwrap_or_default();
+            });
+        }
+        // What is said of two alike helps nobody to choose between them.
+        let said: Vec<String> = self.items().iter().map(|i| i.why.clone()).collect();
+        for item in self.items_mut() {
+            let of = said.iter().filter(|why| **why == item.why);
+            if !item.why.is_empty() && of.count() > 1 {
+                seen.note(format!(
+                    "{}, why: left out where another says the same",
+                    item.name
+                ));
+                item.why.clear();
+            }
+        }
         let there = |page: &mut Option<Citation>| {
             *page = page.filter(|n| seen.page(*n).is_some());
         };

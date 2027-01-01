@@ -481,6 +481,7 @@ pub(crate) mod tests {
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    shows: vec![],
                     summary: "Compare the last two frames".into(),
                     pieces: vec![],
                     picture: None,

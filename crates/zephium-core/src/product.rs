@@ -499,6 +499,18 @@ pub struct ResultBoard {
     pub picture: Option<ResourceId>,
     pub summary: String,
     pub pieces: Vec<Piece>,
+    /// Where the one thing it came to can be seen, the best place first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<ShownAt>,
+}
+
+/// Where a thing can be seen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ShownAt {
+    pub url: String,
+    /// A page that names a picture of it, and not the picture itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -677,8 +689,11 @@ pub struct FieldEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
+    /// What it came to: "Galaxy A16, 599 zł".
     pub line: String,
     pub picture: Option<ResourceId>,
+    /// Where the thing it came to can be seen, where no picture was kept.
+    pub shows: Vec<ShownAt>,
     pub finished_ms: Option<i64>,
 }
 

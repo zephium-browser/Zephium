@@ -599,15 +599,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|_, w, _| w.resize(small))?;
         self.pause(1200).await;
         self.update(|s, _, cx| {
-            let Some(answer) = s.answer_bounds(cx) else {
-                return;
-            };
-            s.canvas.update(cx, |c, cx| {
-                let high = c.viewport().size.y / c.camera().zoom();
-                let middle = answer.origin.x + answer.size.x / 2.;
-                let to = model::Point::new(middle, answer.origin.y - 72. + high / 2.);
-                c.glide(Camera::new(to, c.camera().zoom()), cx);
-            });
+            s.come_to(crate::shell::rest::Asked::Answer, None, cx);
         })?;
         self.pause(900).await;
         self.picture(&name("narrow"), None).await?;

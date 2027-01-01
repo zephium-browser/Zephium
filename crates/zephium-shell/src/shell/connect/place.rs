@@ -161,7 +161,13 @@ impl Shell {
             .outcomes
             .iter()
             .filter(|_| state.canvas.workspace.day.is_some())
-            .filter_map(|(&run, outcome)| Some((outcome.picture?, run)))
+            // What was kept goes by its own name, what stands elsewhere by
+            // that of the run.
+            .filter_map(|(&run, outcome)| match outcome.picture {
+                Some(picture) => Some((picture, (run, vec![]))),
+                None if outcome.shows.is_empty() => None,
+                None => Some((run, (run, outcome.shows.clone()))),
+            })
             .collect::<HashMap<_, _>>();
         let place = &mut self.connected.place;
         place.loading.retain(|id, _| wanted.contains_key(id));
@@ -174,15 +180,24 @@ impl Shell {
             }
             false
         });
-        for (picture, run) in wanted {
+        for (picture, (run, shows)) in wanted {
             if place.loading.contains_key(&picture) || place.pictures.contains_key(&picture) {
                 continue;
             }
-            let read = self.store.link.outcome_picture(run);
+            let kept = shows
+                .is_empty()
+                .then(|| self.store.link.outcome_picture(run));
+            let reader = self.pages.borrow().search_pictures();
             let limit = self.read_limit.clone();
-            let decode = cx.background_executor().spawn(async move {
+            let read = async move {
                 let _permit = limit.acquire().await.ok()?;
-                media::decode(&read.await.ok()?, 256).map(std::sync::Arc::new)
+                match kept {
+                    Some(read) => media::decode(&read.await.ok()?, 256),
+                    None => seen_at(&reader?, &shows).await,
+                }
+            };
+            let decode = crate::shell::search::reads::beside(LOOKS, async move {
+                read.await.map(std::sync::Arc::new)
             });
             place.loading.insert(
                 picture,
@@ -195,8 +210,9 @@ impl Shell {
                             if let Some(image) = image {
                                 let results = &s.store.state.attention.outcomes;
                                 for task in &mut s.places.tasks.tasks {
-                                    if results.get(&task.id).and_then(|r| r.picture)
-                                        == Some(picture)
+                                    if results
+                                        .get(&task.id)
+                                        .is_some_and(|r| r.picture.unwrap_or(task.id) == picture)
                                         && let Some(row) = &mut task.outcome
                                     {
                                         row.picture = Some(image.clone());
@@ -307,9 +323,10 @@ impl Shell {
                         .get(&id)
                         .map(|result| places::Outcome {
                             line: result.line.clone().into(),
-                            picture: result
-                                .picture
-                                .and_then(|id| self.connected.place.pictures.get(&id)?.clone()),
+                            picture: (self.connected.place.pictures)
+                                .get(&result.picture.unwrap_or(id))
+                                .cloned()
+                                .flatten(),
                             ended_ms: result.finished_ms,
                             when: result.finished_ms.and_then(|ms| when(ms, date, zone?)),
                         }),
@@ -781,4 +798,33 @@ pub(in crate::shell) fn written_task(
             watch: None,
         },
     }
+}
+
+/// How long the picture of something that was found is waited for.
+const LOOKS: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// The first of these places that shows it.
+async fn seen_at(
+    reader: &zephium_search::Pictures,
+    shows: &[p::ShownAt],
+) -> Option<gpui::RenderImage> {
+    for at in shows {
+        let Ok(url) = at.url.parse() else { continue };
+        let picture = match at.page {
+            true => reader.of_page(&url).await.ok(),
+            false => Some(zephium_search::Picture {
+                url,
+                width: None,
+                height: None,
+                shape: None,
+            }),
+        };
+        let Some(picture) = picture else { continue };
+        if let Ok(fetched) = reader.fetch(&picture).await
+            && let Some(image) = media::decode(&fetched.image().bytes, 256)
+        {
+            return Some(image);
+        }
+    }
+    None
 }

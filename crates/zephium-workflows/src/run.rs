@@ -359,6 +359,7 @@ impl<'a> Journal<'a> {
             return Err(Error::Conflict);
         }
         let mut board = detail.last_good.unwrap_or(ResultBoard {
+            shows: vec![],
             picture: None,
             summary: String::new(),
             pieces: vec![],

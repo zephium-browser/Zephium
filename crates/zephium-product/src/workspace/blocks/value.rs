@@ -64,6 +64,20 @@ impl Value {
         }
     }
 
+    /// Takes out where it says that nobody said anything of it. Whether it did.
+    pub(super) fn tell_only_what_is_known(&mut self) -> bool {
+        let Self::Said { text, .. } = self else {
+            return false;
+        };
+        match known_part(text) {
+            Some(known) if known == *text => false,
+            known => {
+                *text = known.unwrap_or_default();
+                true
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Said { text, .. } if text.trim().is_empty())
     }
@@ -381,4 +395,119 @@ pub(super) fn work_out(
         is,
         unit: units.pop().flatten().unwrap_or_default(),
     })
+}
+
+/// What words say, without the parts of them that say that nothing is known:
+/// "Praised by day; at night not tested". `None` where that is all.
+pub(super) fn known_part(text: &str) -> Option<String> {
+    let whole = text.trim();
+    if !says_nothing(whole) {
+        return (!whole.is_empty()).then(|| whole.to_owned());
+    }
+    let parts = whole.split("; ").filter(|part| !says_nothing(part));
+    let left = parts.collect::<Vec<_>>().join("; ");
+    (!left.is_empty()).then_some(left)
+}
+
+fn says_nothing(text: &str) -> bool {
+    const WHOLE: [&str; 13] = [
+        "unknown",
+        "unclear",
+        "unspecified",
+        "no data",
+        "no information",
+        "no details",
+        "n/a",
+        "brak danych",
+        "brak informacji",
+        "nieznan",
+        "keine angabe",
+        "unbekannt",
+        "sin datos",
+    ];
+    const NOT: [&str; 7] = ["not", "never", "nie", "nicht", "non", "no", "pas"];
+    const KNOWN: [&str; 33] = [
+        "assess",
+        "tested",
+        "stated",
+        "evaluat",
+        "isolat",
+        "specif",
+        "mention",
+        "known",
+        "listed",
+        "disclos",
+        "publish",
+        "confirm",
+        "establish",
+        "measured",
+        "rated",
+        "reviewed",
+        "told",
+        "given",
+        "covered",
+        "podan",
+        "określ",
+        "znan",
+        "sprawdz",
+        "bekannt",
+        "angegeben",
+        "getestet",
+        "geprüft",
+        "précis",
+        "indiqu",
+        "testé",
+        "indicad",
+        "especific",
+        "probad",
+    ];
+    let text = text.to_lowercase();
+    // "No comparable fare found".
+    let is_none = ["no ", "none ", "keine ", "brak "]
+        .iter()
+        .any(|no| text.starts_with(no));
+    if is_none && text.trim_end_matches('.').ends_with(" found") {
+        return true;
+    }
+    if WHOLE.iter().any(|said| text.contains(said)) {
+        return true;
+    }
+    let words = text.split_whitespace();
+    let words: Vec<&str> = words
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    let is_not = |w: &str| NOT.contains(&w) || w.ends_with("n't") || w.ends_with("n’t");
+    words.iter().enumerate().any(|(i, word)| {
+        // "No known faults" does say something.
+        let next = words[i + 1..].iter().take(3);
+        let mut next = next.filter(|w| *word != "no" || !w.starts_with("known"));
+        is_not(word) && next.any(|w| KNOWN.iter().any(|known| w.starts_with(known)))
+    })
+}
+
+#[test]
+fn what_nobody_knows_is_not_told() {
+    let known = |text: &str| known_part(text);
+    for nothing in [
+        "Not tested in the cited review",
+        "not separately tested",
+        "Unknown",
+        "wasn't tested",
+        "nie podano",
+        "No comparable Warsaw fare found",
+        "Nicht angegeben",
+        "",
+    ] {
+        assert_eq!(known(nothing), None, "{nothing}");
+    }
+    let half = "Casual photos praised; indoors not isolated";
+    assert_eq!(known(half).as_deref(), Some("Casual photos praised"));
+    for told in [
+        "not available in Poland",
+        "No known faults",
+        "sharp by day, weak at night",
+        "not waterproof",
+    ] {
+        assert_eq!(known(told).as_deref(), Some(told));
+    }
 }
