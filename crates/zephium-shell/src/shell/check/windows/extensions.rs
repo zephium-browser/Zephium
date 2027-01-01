@@ -479,7 +479,7 @@ impl Walk<'_> {
                 .collect();
             observed("its list holds every page that went", lost.is_empty(), lost);
         }
-        let text = self.at(0).update(|s, w, cx| s.check_undo(w, cx))?;
+        let text = self.at(0).update(|s, w, cx| s.undo_said(w, cx))?;
         self.pause(1500).await;
         let back = self.at(0).update(|s, _, _| tree(s))?;
         observed(

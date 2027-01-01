@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use zephium_host::bookmarks::Browser;
-use zephium_host::contract::{Ask, Frame, Outcome, Refusal};
+use zephium_host::contract::{Ask, Frame, Outcome, Refusal, Ticket};
 use zephium_host::owner;
 use zephium_host::settings::SettingChange;
 use zephium_ui::parts::{Button, ButtonSize, Lead, Notice, Typed as _};
@@ -36,6 +36,8 @@ struct Said {
     sign: Sign,
     words: SharedString,
     action: Option<(&'static str, Run)>,
+    /// The last change of the workspace before it.
+    after: Option<Ticket>,
     _leaves: gpui::Task<()>,
 }
 
@@ -214,6 +216,7 @@ impl Shell {
             sign,
             words: words.into(),
             action,
+            after: self.connected.agent.latest.get(),
             _leaves: leaves,
         });
         cx.notify();
@@ -265,9 +268,11 @@ impl Shell {
             .is_some_and(|said| said.words == words)
     }
 
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(("Undo", run)) = self.current_notice().and_then(|s| s.action.clone()) else {
+    /// Takes back what the notice says, where nothing was done since.
+    pub(in crate::shell) fn undo_said(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let latest = self.connected.agent.latest.get();
+        let said = self.current_notice().filter(|said| said.after == latest);
+        let Some(("Undo", run)) = said.and_then(|said| said.action.clone()) else {
             return false;
         };
         run(self, w, cx);
