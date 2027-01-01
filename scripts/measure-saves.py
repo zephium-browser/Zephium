@@ -6,6 +6,7 @@ from statistics import median
 import subprocess
 
 from measure_support import temporary_profile
+import start_app
 
 
 def report(output):
@@ -47,7 +48,7 @@ def main():
         for key in ("ZEPHIUM_BUNDLE_CHECK", "ZEPHIUM_MEASURE_PAIR", "ZEPHIUM_MODEL_ORIGIN"):
             env.pop(key, None)
         result = subprocess.run(
-            [args.shell.resolve(strict=True), "--temporary", "--measure"],
+            start_app.command(args.shell.resolve(strict=True), "--temporary", "--measure"),
             env=env, input=b"saves\nquit\n", stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, timeout=300, check=True,
         )

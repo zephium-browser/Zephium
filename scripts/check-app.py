@@ -21,12 +21,9 @@ import check_outside
 import check_sessions
 import check_windows
 import check_quit
+import start_app
 
 ROOT = Path(__file__).resolve().parents[1]
-KEYCHAIN_REFUSED = """(version 1) (allow default) (deny mach-lookup
-    (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")
-    (global-name "com.apple.securityd.xpc") (global-name "com.apple.securityd.general")
-    (global-name "com.apple.secd") (global-name "com.apple.authd"))"""
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
 <style>
 body{background:#e5efeb;color:#153a34;font:20px system-ui;margin:0}
@@ -948,18 +945,12 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
-        command = [binary, "--temporary", "--check-app"]
+        command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        by_hand = os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across")
-        if by_hand:
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across"):
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")
-        guarded = only_extensions or by_hand
-        if sys.platform == "darwin" and guarded:
-            # An extension that encrypts makes WebKit ask for a login key, and
-            # nothing a hand does in a page has any use for one.
-            command = ["/usr/bin/sandbox-exec", "-p", KEYCHAIN_REFUSED, *command]
         with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
             log = []

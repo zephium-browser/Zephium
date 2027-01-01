@@ -7,6 +7,7 @@ import time
 
 from check_pages import (CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Disturbed,
                          Evidence, Host, Top, require)
+import start_app
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
@@ -277,7 +278,7 @@ class Watch:
 def observe(binary, env):
     with ExitStack() as stack:
         tree = Tree(stack)
-        app = subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
+        app = subprocess.Popen(start_app.command(binary, "--temporary", "--check-app"), env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=4)
         process = int(app._handle)
         try:

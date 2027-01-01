@@ -21,6 +21,7 @@ if sys.platform != "win32":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from measure_support import H, temporary_profile
+import start_app
 
 DWORD, HANDLE, SIZE = c.c_uint32, c.c_void_p, c.c_size_t
 kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -412,7 +413,7 @@ def measure(binary, folder, url):
         env.pop(key, None)
     events = queue.Queue(32)
     states = {}
-    with subprocess.Popen([binary, "--temporary", "--measure"], env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen(start_app.command(binary, "--temporary", "--measure"), env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as app, closing(Tree(app)) as tree:
         try:
             threading.Thread(target=replies, args=(app.stdout, events), daemon=True).start()

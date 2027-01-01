@@ -16,6 +16,7 @@ import threading
 import time
 
 from measure_support import body, temporary_profile
+import start_app
 
 HERE = Path(__file__).resolve().parent
 PERF = runpy.run_path(str(HERE / "perf-report.py"))
@@ -85,7 +86,7 @@ def run(folder, server):
         env.pop(key, None)
     events = queue.Queue(64)
     deadline = time.monotonic() + 85
-    command = [PERF["BINARY"], "--temporary", "--measure", "--measure-background"]
+    command = start_app.command(PERF["BINARY"], "--temporary", "--measure", "--measure-background")
     app = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, text=True, errors="replace")
     tree = None

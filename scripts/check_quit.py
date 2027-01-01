@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 
+import start_app
+
 KINDS = ("nothing", "page", "download", "agent", "recording", "all")
 # Time to reach the quit. A busy machine is slow there, which is no hang.
 REACH = 180
@@ -251,7 +253,7 @@ def run(binary, kind, limit, environment, again=None, *, watch=None):
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=str(folder), TEMP=str(folder))
 
             def start(settings):
-                return subprocess.Popen([binary, "--temporary", "--check-app"], env=settings,
+                return subprocess.Popen(start_app.command(binary, "--temporary", "--check-app"), env=settings,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
             if again is None:
