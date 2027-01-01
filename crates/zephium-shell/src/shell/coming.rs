@@ -1,7 +1,8 @@
 //! What is seen when somebody comes to a canvas: what waits for them or came
 //! and was not seen yet, for that is why they come. Else the view they left,
-//! with the last thing they used in it whole. Who has not been here sees the
-//! subject worked on last, and a piece of what stands over and under it.
+//! and where nothing in it could be read, the last thing they used whole. Who
+//! has not been here sees the subject worked on last, and a piece of what
+//! stands over and under it.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -136,7 +137,7 @@ impl Shell {
             None => wanted.or(leads).or_else(|| self.worked_last(cx)),
         };
         let to = match kept {
-            Some(kept) => self.view_kept(kept, cx),
+            Some(kept) => self.view_kept(kept, covered, cx),
             None => at.and_then(|id| self.view_at_thing(id, cx)),
         };
         let to = to.unwrap_or_else(|| match kept {
@@ -194,13 +195,17 @@ impl Shell {
         })
     }
 
-    /// The view somebody left, wherever what they saw in it stands by now. It
-    /// may have been between two things, so it moves as little as it takes for
-    /// the last one they used to be whole.
-    fn view_kept(&self, kept: m::Camera, cx: &gpui::App) -> Option<Camera> {
+    /// The view somebody left, wherever what they saw in it stands by now.
+    /// Where they could read something in it they left it like that, and under
+    /// an open page nothing moves. It may have been between two things: then it
+    /// moves as little as it takes for the last one they used to be whole.
+    fn view_kept(&self, kept: m::Camera, covered: bool, cx: &gpui::App) -> Option<Camera> {
         let view = self.view_left(kept)?;
         let area = self.area();
         let things = &self.rows.laid.things;
+        if covered || things.values().any(|at| camera::reads(view, *at, area)) {
+            return Some(view);
+        }
         let last = self.worked_last(cx).and_then(|id| things.get(&id));
         let last = last.filter(|at| camera::sees(view, **at, area));
         let seen = || things.get(&self.thing_seen(view)?);
@@ -241,7 +246,7 @@ impl Shell {
             return;
         };
         let to = match stays.kept {
-            Some(kept) => self.view_kept(kept, cx),
+            Some(kept) => self.view_kept(kept, false, cx),
             None => self.view_at_thing(at, cx),
         };
         let Some(to) = to else { return };
@@ -656,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn a_view_left_between_two_things_comes_back_with_the_last_one_whole() -> anyhow::Result<()> {
+    fn a_view_moves_only_where_nothing_in_it_could_be_read() -> anyhow::Result<()> {
         run(|b| {
             asks(b, "inception movie")?;
             asks(b, "wireless earbuds")?;
@@ -678,10 +683,24 @@ mod tests {
                 let id = s.worked_last(cx).expect("it was just asked");
                 let thing = s.rows.laid.things[&id];
                 assert!(camera::shows(Camera::new(last.center(), 1.), thing, area));
-                // The upper edge cuts right through it.
-                let cut = area.view.size.y / 2. - (area.free.origin.y - area.view.origin.y);
-                let between = thing.center() + Point::new(0., cut);
-                assert!(!camera::shows(Camera::new(between, 1.), thing, area));
+                // So much of its foot is under the upper edge.
+                let over = area.view.size.y / 2. - (area.free.origin.y - area.view.origin.y);
+                let foot = |seen: f32| Point::new(thing.center().x, thing.end().y - seen + over);
+                // They read its end, and find it like that. So they do where
+                // a page lies in front of a view in which nothing can be read.
+                let reads = Camera::new(foot(thing.size.y * 0.7), 1.);
+                assert!(!camera::shows(reads, thing, area));
+                leaves(s, reads, cx);
+                assert!(is_same(s.canvas.read(cx).camera(), reads));
+                let between = foot(40.);
+                let kept = m::Camera {
+                    x: between.x as i32,
+                    y: between.y as i32,
+                    zoom_milli: 1000,
+                    at: s.landmark(Camera::new(between, 1.)),
+                };
+                let under = s.view_kept(kept, true, cx).expect("it is there");
+                assert!(is_same(under, Camera::new(between, 1.)));
                 leaves(s, Camera::new(between, 1.), cx);
                 let now = s.canvas.read(cx).camera();
                 assert!(camera::shows(now, thing, area), "{now:?} {thing:?}");

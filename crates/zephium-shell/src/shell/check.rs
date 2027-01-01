@@ -13,6 +13,7 @@ mod front;
 #[cfg(target_os = "macos")]
 mod hand;
 mod home;
+mod left;
 mod live;
 mod look;
 #[cfg(feature = "measure")]
@@ -1050,6 +1051,15 @@ impl<H: Capture> Check<'_, H> {
         self.picture("05-group", None).await?;
         Ok(())
     }
+    /// The same alone, with a page there and a note that is older.
+    async fn notes_among_others(&mut self) -> Result<()> {
+        self.enter(&format!("{}pond", self.url)).await?;
+        self.back().await?;
+        self.update(|s, _, _| s.new_note("An older note".into()))?;
+        ensure!(self.wait("older note", |s| s.cards().len() == 2).await?);
+        self.notes().await
+    }
+
     async fn notes(&mut self) -> Result<()> {
         self.update(|s, w, cx| {
             s.new_field(w, cx);
@@ -1089,13 +1099,13 @@ impl<H: Capture> Check<'_, H> {
         self.key(key!("z"))?;
         self.wait("undo typing", |s| note(s, "Coastal walk").is_some())
             .await?;
+        // The one just written: there may be others, close beside something
+        // that they would give way to.
         let (id, original) = self
             .shell
             .read_with(self.cx, |s, _| {
-                s.cards()
-                    .iter()
-                    .find(|c| matches!(c.kind, CardKind::Note(_)))
-                    .map(|c| (c.id, c.bounds))
+                let id = note(s, "Coastal walk")?;
+                Some((id, s.card(id)?.bounds))
             })?
             .context("missing note")?;
         let moved = Bounds {
@@ -1453,12 +1463,15 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand" | "kept"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand" | "kept" | "left"
+        | "notes"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
             "kept" => check.kept_goes().await,
+            "left" => check.left_as_it_was().await,
+            "notes" => check.notes_among_others().await,
             "card" => check.card().await,
             "stand" => check.stand().await,
             "morning" => check.morning().await,
