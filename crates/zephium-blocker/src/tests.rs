@@ -1612,6 +1612,36 @@ fn the_built_in_marker_runs_beside_the_quick_fixes_edits() {
 }
 
 #[test]
+fn google_is_answered_with_its_own_refusal() {
+    let targets = [
+        #[cfg(feature = "runtime-exact")]
+        CompileTarget::Runtime,
+        #[cfg(feature = "webkit")]
+        CompileTarget::WebKit,
+    ];
+    for target in targets {
+        let list = FilterSource::new(
+            id("easylist"),
+            SourceFormat::Standard,
+            // Only our own rules reach what presses.
+            "||ads.example^\nshop.example##+js(zephium-refuse-cookies, #ask, #yes)\n".into(),
+        );
+        let rules = Compiler::default()
+            .compile(target, vec![list, crate::builtin::source()])
+            .unwrap();
+        let program = rules.cosmetic_policy().unwrap();
+        let program = program.scriptlet_program().unwrap();
+        let calls = program.matches("zephiumRefuseCookies(\"").count();
+        assert_eq!(calls, 2, "{target:?}");
+        assert!(program
+            .contains(r##"zephiumRefuseCookies("#xe7COe:has(#L2AGLb)", "#xe7COe #W0wltc")"##));
+        assert!(program.contains(
+            "[name=\\\"set_eom\\\"][value=\\\"true\\\"]) :is(button, [type=\\\"submit\\\"])"
+        ));
+    }
+}
+
+#[test]
 fn the_built_in_rules_add_no_block() {
     let rules = include_str!("zephium_rules.txt")
         .lines()

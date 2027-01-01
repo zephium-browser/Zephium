@@ -185,16 +185,17 @@ mod tests {
         // Zephium's own nine exceptions compile with the lists where requests
         // carry their page; on Windows that is the view's main document. The
         // Windows matcher drops the regex rules its regex engine cannot compile.
-        // Its YouTube marker rule is a source rule the network matcher does not
-        // take.
+        // Its rules that run a scriptlet, YouTube's marker and the two that
+        // refuse Google's cookies, are source rules the network matcher does
+        // not take.
         let own = 9;
-        let marker = 1;
+        let scriptlets = 3;
         let accepted = if cfg!(target_os = "windows") {
             124_150
         } else {
             124_182
         };
-        assert_eq!(rules.coverage().source_rules, 175_871 + own + marker);
+        assert_eq!(rules.coverage().source_rules, 175_871 + own + scriptlets);
         assert_eq!(rules.coverage().accepted_rules, accepted + own);
         // The quick fixes keep their trust: the marker and the edits it is
         // keyed on both reach the page.

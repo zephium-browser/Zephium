@@ -23,13 +23,16 @@ use zephium_core::{
 use zephium_product::workspace::blocks::{self, Sight};
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
-    come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
-    PageFailure, Reading, Request, ResultReader, ResultsInspection, ResultsPage, ResultsSource,
-    Source, Subject, Suggestion, WebSuggestions,
+    asks_about_cookies, come, inspect_results, Access, Come, ConfiguredServer, Depth, Field,
+    HiddenPage, Offers, PageFailure, Reading, Request, ResultReader, ResultsInspection,
+    ResultsPage, ResultsSource, Source, Subject, Suggestion, WebSuggestions,
 };
 
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
+
+/// How long the page of an engine has to refuse its cookies and go on.
+const REFUSING: Duration = Duration::from_millis(3000);
 
 /// This one soon wants to see a person, and then it is the person's own next
 /// search there that has to prove itself.
@@ -385,8 +388,20 @@ impl Search {
                     (_, true) => 5,
                     _ => 7,
                 };
-                let polling = || started.elapsed() < Duration::from_secs(budget);
+                let (mut until, mut most) = (started + Duration::from_secs(budget), 32);
+                let mut refusing = None;
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
+                let look = |attempt| {
+                    let read = DocumentReadId(attempt);
+                    let dispatch = if wanted > 0 && fixture.is_none() {
+                        this.engine.read_hidden_results(id, read, wanted)
+                    } else {
+                        this.engine.read_document(id, read)
+                    };
+                    (dispatch == NativeDispatch::Scheduled)
+                        .then_some(())
+                        .ok_or(PageFailure::Unavailable)
+                };
                 loop {
                     match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
                         EngineEvent::PresentationPending { .. }
@@ -405,7 +420,10 @@ impl Search {
                                     | DocumentReadRefusal::Evaluation,
                                 ),
                             ..
-                        } if read == DocumentReadId(attempt) && polling() && attempt < 32 => {
+                        } if read == DocumentReadId(attempt)
+                            && tokio::time::Instant::now() < until
+                            && attempt < most =>
+                        {
                             tokio::time::sleep(Duration::from_millis(90)).await;
                         }
                         EngineEvent::DocumentRead { read, result, .. }
@@ -427,7 +445,26 @@ impl Search {
                                 html: doc.html.0,
                                 truncated: doc.truncated,
                             };
-                            zephium_search::check_results_url(engine, &page.url, &query)?;
+                            let asks = match zephium_search::check_results_url(
+                                engine, &page.url, &query,
+                            ) {
+                                Ok(()) => asks_about_cookies(&page.html),
+                                Err(PageFailure::Consent) => true,
+                                Err(why) => return Err(why),
+                            };
+                            // The page refuses by itself and goes on to what
+                            // was looked for, which then has its time.
+                            if asks {
+                                let now = tokio::time::Instant::now();
+                                if now >= *refusing.get_or_insert(now + REFUSING) {
+                                    return Err(PageFailure::Consent);
+                                }
+                                (until, most) = (now + Duration::from_secs(budget), attempt + 33);
+                                tokio::time::sleep(Duration::from_millis(90)).await;
+                                attempt += 1;
+                                look(attempt)?;
+                                continue;
+                            }
                             // It names all of its pictures, so none is drawn.
                             if page.html.contains("</main><!--wall:") {
                                 return Ok((page, vec![]));
@@ -474,7 +511,8 @@ impl Search {
                                     || attempt > *first_tile.get_or_insert(attempt));
                             // Give a committed but empty document a few frames to hydrate.
                             // Never reload it or keep polling a settled, unknown layout.
-                            if !inspection.pending || !polling() || attempt >= 32 || partial {
+                            let over = tokio::time::Instant::now() >= until || attempt >= most;
+                            if !inspection.pending || over || partial {
                                 let is_tiled = wanted > 0 && !inspection.tiles.is_empty();
                                 if let Some(lease) =
                                     lease.take_if(|_| fixture.is_none() && is_tiled)
@@ -510,15 +548,7 @@ impl Search {
                         _ => return Err(PageFailure::Unavailable),
                     }
                     attempt += 1;
-                    let read = DocumentReadId(attempt);
-                    let dispatch = if wanted > 0 && fixture.is_none() {
-                        this.engine.read_hidden_results(id, read, wanted)
-                    } else {
-                        this.engine.read_document(id, read)
-                    };
-                    if dispatch != NativeDispatch::Scheduled {
-                        return Err(PageFailure::Unavailable);
-                    }
+                    look(attempt)?;
                 }
             };
             let page = tokio::select! {

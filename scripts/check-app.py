@@ -611,7 +611,9 @@ def required_steps(only):
             steps += ("the day before is seen", "looking changes nothing", "a press brings it back",
                       "the canvas is what it was", "one undo brings today back")
         if only == "again":
-            steps = {"first": ("something was found", "a private window", "the same was found there"),
+            steps = {"first": ("something was found", "no question about cookies", "a private window",
+                               "the same was found there"),
+                     "own": ("a private window", "its own page shows no question"),
                      "left": ("something was found",)}.get(os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
         if only == "left":
             steps = {"work": ("the work is where it was left",),
@@ -829,6 +831,9 @@ def main():
         # A search, and the app closed and opened again on it. Then one more,
         # and the app is closed the moment it is found.
         os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
+        if os.getenv("ZEPHIUM_CHECK_AGAIN") == "own":
+            # The engine's own first page, and nothing is looked for.
+            return walked(binary, out, ("own",), "ZEPHIUM_CHECK_AGAIN")
         return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
     if only == "left":
         return walked(binary, out, ("first", "work", "read", "behind", "between"), "ZEPHIUM_CHECK_AGAIN")

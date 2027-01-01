@@ -192,6 +192,16 @@ impl<H: Capture> Check<'_, H> {
                 let (titles, _) = private.shows("live-02-d-private", 6000).await?;
                 record("the same was found there", !titles.is_empty());
             }
+            // Only when it is named: nobody there has answered the engine yet.
+            #[cfg(target_os = "macos")]
+            "own" => {
+                let before = self.windows();
+                self.update(|_, w, cx| w.dispatch_action(Box::new(actions::PrivateWindow), cx))?;
+                let private = self.arrives("a private window", before).await?;
+                let mut cx = private.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
+                let mut private = self.within(&private, &mut cx).await?;
+                private.own_page().await?;
+            }
             "left" => {
                 self.finds(other.unwrap_or(one)).await?;
                 let (titles, _) = self.shows("live-01-d-found", 0).await?;
@@ -219,8 +229,53 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    /// The engine's own page, opened as one where nobody was before. It asks
+    /// there as well.
+    #[cfg(target_os = "macos")]
+    async fn own_page(&mut self) -> Result<()> {
+        // What can be seen of its question, how many there are, the answer.
+        const ASKED: &str = r##"(() => {
+            const all = [...document.querySelectorAll("#xe7COe, [role=dialog], dialog[open]")];
+            const there = all.filter((el) => el.checkVisibility());
+            const seen = there.filter((el) => el.checkVisibility({ opacityProperty: true }));
+            const given = /(?:^|; )SOCS=(.{0,4})/.exec(document.cookie)?.[1];
+            return `${seen.length} ${there.length} ${given ?? "-"}`;
+        })()"##;
+        self.host()?.borrow_mut().hold_active();
+        // Nobody is asked anything before a page is seen to come up here.
+        let port = std::env::var("ZEPHIUM_CHECK_PORT")?;
+        self.enter(&format!("http://127.0.0.1:{port}/")).await?;
+        self.update(|s, _, cx| {
+            s.open_page("https://www.google.com/".into(), Origin::Field);
+            cx.notify();
+        })?;
+        let start = Instant::now();
+        let (mut said, mut seen) = (String::new(), false);
+        while start.elapsed() < Duration::from_secs(8) {
+            if let Some(now) = super::windows::words_on("www.google.com", ASKED).await
+                && now != said
+            {
+                println!("SEEN own page {} {now}", start.elapsed().as_millis());
+                seen |= !now.starts_with("0 ");
+                said = now;
+            }
+            self.pause(50).await;
+        }
+        self.picture("live-02-a-own", None).await?;
+        // It notes CAES for "Reject all" and CAIS for "Accept all".
+        record(
+            "its own page shows no question",
+            !seen && said.starts_with("0 0 ") && !said.ends_with("CAIS"),
+        );
+        Ok(())
+    }
+
     async fn finds(&mut self, words: &str) -> Result<()> {
         let mut came = self.look_up(1, words).await?;
+        record(
+            "no question about cookies",
+            !matches!(came, Met::Consent | Met::OwnPage),
+        );
         if matches!(came, Met::Consent | Met::OwnPage) {
             self.pause(1500).await;
             ensure!(reject_all(), "the engine's page is not there");
