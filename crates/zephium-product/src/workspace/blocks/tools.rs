@@ -110,7 +110,7 @@ pub fn tools() -> Vec<ToolSpec> {
     let from = then("Only for towns and regions, YYYY-MM-DD: the first day they are there. How warm it is and how often it rains then comes by itself for each");
     let to = then("The last day");
     let measure = object(
-        json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use: \"One charge\", not \"mAh\""},"better":better,"best":{"type":"string","description":"The id of the one that is better in it, where that is no figure"},"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
+        json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use, one to three words: \"One charge\", not \"mAh\". Never what is compared"},"better":better,"best":{"type":"string","description":"The id of the one that is better in it, where that is no figure"},"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
         "name",
     );
     add(
@@ -125,7 +125,7 @@ pub fn tools() -> Vec<ToolSpec> {
     );
     add(
         "choose",
-        "Three or four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Of two, put up a compare. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. Give each two to four facts, the same for all, in a few words. First what they need it for, by the names you gave that at the beginning: \"Photos\": \"sharp by day, weak at night\". Never what stands on every page of a shop and settles nothing here. They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
+        "Three or four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Of two, put up a compare. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. One without such a reason is left out. Give each two to four facts, the same for all, in a few words. First what they need it for, by the names you gave that at the beginning, and each says how good it is at that: \"Photos\": \"sharp by day, weak at night\", \"Easy to use\": \"three large keys, no menus\". Not what it is or has. Never what stands on every page of a shop and settles nothing here. They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
@@ -176,16 +176,16 @@ pub fn tools() -> Vec<ToolSpec> {
         "ways",
     );
     let stop = object(
-        json!({"at":{"type":"string","description":"10:00, or Evening"},"name":string,"why":string,"page":integer,"price":value,"near":string,"seen":{"type":"boolean","description":"True for a real place that has a name of its own"}}),
+        json!({"at":{"type":"string","description":"10:00, or Evening"},"name":string,"why":{"type":"string","description":"Why there and then, up to eight words"},"open":{"type":"string","description":"When it is open that day, as a page says it: 10:00–18:00. Look it up for every place with doors"},"page":integer,"price":value,"near":string,"seen":{"type":"boolean","description":"True for a real place that has a name of its own"}}),
         "name",
     );
     let days = object(
-        json!({"date":day,"name":string,"about":string,"stops":list(&stop)}),
+        json!({"date":day,"name":string,"about":{"type":"string","description":"What that day is about, two to four words, never a sentence"},"stops":list(&stop)}),
         "stops",
     );
     add(
         "days",
-        "A course of days or weeks: a journey, a week of meals, a way to learn something. With place and dates the weather comes by itself.",
+        "A course of days or weeks: a journey, a week of meals, a way to learn or train something. With place and dates the weather comes by itself, and with stops that are places their pictures and a map of them.",
         json!({"place":string,"days":list(&days)}),
         "days",
     );
@@ -194,7 +194,7 @@ pub fn tools() -> Vec<ToolSpec> {
         "id name what",
     );
     let link = object(
-        json!({"from":string,"to":string,"says":{"type":"string","description":"What goes there, one to three words"}}),
+        json!({"from":string,"to":string,"says":{"type":"string","description":"What goes there, one to three words, up to 20 letters: \"the question\", \"weights\". Longer is not drawn"}}),
         "from to",
     );
     let moment = object(
@@ -478,7 +478,43 @@ impl Made {
             .map(|(_, unit)| unit)
     }
 
+    /// An answer to what they need says how good it is at that, and another
+    /// one stands there for a reason or not at all.
+    fn choose_between(&mut self, handed_back: &[String], seen: &Evidence) {
+        let What::Choose(choose) = &mut self.what else {
+            return;
+        };
+        for item in &mut choose.items {
+            let is = worth::stems(&format!("{} {}", item.name, item.role));
+            let name = item.name.clone();
+            item.facts.retain(|(what, value)| {
+                let figures = value.words().bytes().any(|b| b.is_ascii_digit());
+                let said = worth::stems(value.words());
+                let again = said.iter().filter(|word| is.contains(*word)).count();
+                let echo = !figures && again > 0 && again * 3 >= said.len() * 2;
+                if echo {
+                    seen.note(format!("{name}, {what}: left out, for it only says once more what it is, and not how good it is at that"));
+                }
+                !echo
+            });
+        }
+        let first = choose.items.first().map(|item| item.name.clone());
+        choose.items.retain(|item| {
+            let nothing = item.price.is_empty() && item.facts.is_empty();
+            let goes =
+                nothing && handed_back.contains(&item.name) && first.as_ref() != Some(&item.name);
+            if goes {
+                seen.note(format!(
+                    "{}: left out, for nothing says what would make them take it instead",
+                    item.name
+                ));
+            }
+            !goes
+        });
+    }
+
     fn hold(&mut self, seen: &Evidence) {
+        let mut handed_back = vec![];
         for item in self.items_mut() {
             item.all_mut(&mut |item| {
                 let name = item.name.clone();
@@ -488,7 +524,11 @@ impl Made {
                     }
                 }
                 item.facts.retain(|(_, value)| !value.is_empty());
+                let said = !item.why.is_empty();
                 item.why = value::known_part(&item.why).unwrap_or_default();
+                if said && item.why.is_empty() {
+                    handed_back.push(name);
+                }
             });
         }
         // What is said of two alike helps nobody to choose between them.
@@ -521,6 +561,7 @@ impl Made {
                 }
             });
         }
+        self.choose_between(&handed_back, seen);
         match &mut self.what {
             What::Set(set) | What::Costs(set) => {
                 set.limit.in_money(Some(THEIRS), usual, seen);
@@ -549,6 +590,8 @@ impl Made {
                     there(&mut stop.page);
                     stop.price.in_money(stop.page, usual, seen);
                     stop.price.found(&stop.name, stop.page, seen, false);
+                    stop.open
+                        .on_page(&format!("{}, open", stop.name), stop.page, seen);
                 }
             }
             What::Works(works) => works.parts.iter_mut().for_each(|p| there(&mut p.page)),

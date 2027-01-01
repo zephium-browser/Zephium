@@ -409,7 +409,7 @@ pub(super) fn known_part(text: &str) -> Option<String> {
     (!left.is_empty()).then_some(left)
 }
 
-fn says_nothing(text: &str) -> bool {
+pub(in crate::workspace) fn says_nothing(text: &str) -> bool {
     const WHOLE: [&str; 13] = [
         "unknown",
         "unclear",
@@ -461,7 +461,28 @@ fn says_nothing(text: &str) -> bool {
         "especific",
         "probad",
     ];
+    // The work handed back to whoever asked for it.
+    const BACK: [&str; 15] = [
+        "to investigate",
+        "worth investigating",
+        "to look into",
+        "worth a look",
+        "worth looking",
+        "worth checking",
+        "to research",
+        "to explore",
+        "to consider",
+        "worth considering",
+        "do sprawdzenia",
+        "do rozważenia",
+        "warto sprawdzić",
+        "zu prüfen",
+        "à étudier",
+    ];
     let text = text.to_lowercase();
+    if BACK.iter().any(|said| text.contains(said)) {
+        return true;
+    }
     // "No comparable fare found".
     let is_none = ["no ", "none ", "keine ", "brak "]
         .iter()
@@ -496,6 +517,7 @@ fn what_nobody_knows_is_not_told() {
         "nie podano",
         "No comparable Warsaw fare found",
         "Nicht angegeben",
+        "Alternative to investigate for simpler operation",
         "",
     ] {
         assert_eq!(known(nothing), None, "{nothing}");

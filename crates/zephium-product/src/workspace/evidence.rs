@@ -77,6 +77,18 @@ impl Terms {
         self.1.contains(&name.replace('-', ""))
     }
 
+    /// Whether a page that came with a search is about it at all. One that
+    /// shares nothing but a year or a price with it is about something else.
+    pub(super) fn meets(&self, title: &str, text: &str) -> bool {
+        let tells = |i: &usize| {
+            let word = &self.0[*i];
+            !word.bytes().all(|b| b.is_ascii_digit()) && !asks_price(word)
+        };
+        self.0.len() < 4
+            || self.within(title).iter().any(tells)
+            || self.within(text).iter().filter(|i| tells(i)).count() > 2
+    }
+
     fn within(&self, text: &str) -> Vec<usize> {
         let words: HashSet<String> = split(text).map(|w| stem(&w)).collect();
         (0..self.0.len())

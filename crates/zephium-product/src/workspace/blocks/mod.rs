@@ -14,12 +14,13 @@ mod words;
 mod work;
 mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
+pub(in crate::workspace) use value::says_nothing;
 pub use value::{figure, key, priced, Number, Value, THEIRS};
 pub use want::{about, Got, Want};
 pub(crate) use words::written;
 pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
-pub(in crate::workspace) use worth::month_meant;
 pub use worth::{begin, Planned};
+pub(in crate::workspace) use worth::{month_meant, names};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -40,6 +41,21 @@ pub struct Made {
     pub of: String,
     #[serde(flatten)]
     pub what: What,
+}
+
+impl Made {
+    /// The map the app puts beside a part with places in it.
+    pub(in crate::workspace) fn map_of(id: &str) -> Self {
+        Self {
+            id: "map_of_the_days".into(),
+            title: String::new(),
+            of: id.to_owned(),
+            what: What::Map(Map {
+                shows: vec![id.to_owned()],
+                items: vec![],
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +241,31 @@ pub struct Then {
     pub from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub to: String,
+}
+
+impl Then {
+    /// The month it is in, where it is one.
+    fn month(&self) -> Option<&'static str> {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let of = |day: &str| -> Option<usize> { day.get(5..7)?.parse().ok() };
+        let from = of(&self.from)?;
+        let same = self.to.is_empty() || of(&self.to) == Some(from);
+        let month = from.checked_sub(1).filter(|_| same)?;
+        MONTHS.get(month).copied()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +488,9 @@ pub struct Stop {
     pub page: Option<Citation>,
     #[serde(skip_serializing_if = "Value::is_empty")]
     pub price: Value,
+    /// When one gets in on that day.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub open: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub near: String,
     /// It is a place or a thing of its own that can be shown.

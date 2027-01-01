@@ -324,7 +324,10 @@ fn one_or_the_other_is_held_side_by_side() {
     assert_eq!(
         told,
         [
-            ("Usual then", vec![("10–18 °C", true), ("10–16 °C", false)]),
+            (
+                "Usually in March",
+                vec![("10–18 °C", true), ("10–16 °C", false)]
+            ),
             (
                 "Rain",
                 vec![("3 days in 10", true), ("5 days in 10", false)]
@@ -349,6 +352,28 @@ fn what_they_need_it_for_is_answered() {
     assert_eq!(made.silent_on(&needs), ["Photos", "Large keys"]);
     let made = phones(json!({"Photos":"weak at night","Storage":"128 GB"}));
     assert_eq!(made.silent_on(&needs), ["Large keys"]);
+}
+
+#[test]
+fn a_choice_says_how_good_each_is_at_what_they_need() {
+    let phone = json!({"id":"phone","items":[
+        {"name":"Harbour A16","price":"599 zł","facts":{"Easy to use":"large keys on the first screen"}},
+        {"name":"Tide 8200","role":"Senior-focused alternative","why":"Alternative to investigate for simpler use",
+         "facts":{"Easy to use":"Senior-focused"}},
+        {"name":"Smart 6","price":"499 zł","why":"Costs less and rings louder","facts":{"Photos":"weak at night"}}]});
+    let pages = [page("Harbour A16 599 zł. Smart 6 499 zł.")];
+    let told = put("choose", phone, &pages);
+    let What::Choose(choose) = &told.made.what else {
+        panic!()
+    };
+    let names: Vec<_> = choose.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Harbour A16", "Smart 6"], "{:?}", told.notes);
+    // One of them is open for the one that is to be taken, though the other
+    // answers it.
+    let needs = ["Photos".to_owned(), "Easy to use".to_owned()];
+    assert_eq!(told.made.silent_on(&needs), Vec::<&str>::new());
+    let (item, open) = told.made.open_on(None, &needs).unwrap();
+    assert_eq!((item.name.as_str(), open), ("Harbour A16", vec!["Photos"]));
 }
 
 #[test]

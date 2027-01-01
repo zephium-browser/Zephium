@@ -10,7 +10,7 @@ use zephium_core::spoken::{self, Spoken};
 const REST: Duration = Duration::from_secs(4);
 /// What is said over the blocks: a sentence, and one or two under it.
 const HEAD: usize = 160;
-const WHY: usize = 260;
+const WHY: usize = 210;
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Whether what it makes stands on the canvas as blocks.
@@ -51,6 +51,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn only_says(&self) -> bool {
         let mut last = self.state.sources.iter().skip(self.state.chat.fresh);
         self.builds()
+            && !self.finds
             && self.stands_something()
             && self.answer().planned().is_empty()
             && !last.any(|s| s.page.is_some())
@@ -64,7 +65,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Some(told) => told,
             None => blocks::call(name, args, seen).map_err(why)?,
         };
-        let over = made.take_days(self.answer().made());
+        // Their own map takes the place of ours.
+        let ours = blocks::Made::map_of("").id;
+        let ours = (made.id != ours && matches!(made.what, blocks::What::Map(_))).then_some(ours);
+        let over = made.take_days(self.answer().made()).or(ours);
         let today = jiff::Zoned::now().date();
         if let Some(days) = blocks::month_meant(&words, today) {
             made.in_month(&days);
@@ -132,6 +136,49 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             told["comes_to"] = json!(sum);
         }
         Ok(told)
+    }
+
+    /// The part with a choice in it, and the one that is to be taken.
+    fn choice(&self) -> Option<(&blocks::Made, Option<usize>)> {
+        let board = self.answer().board(false);
+        let mut made = self.answer().made().iter();
+        let is = |m: &&blocks::Made| {
+            matches!(m.what, blocks::What::Choose(_) | blocks::What::Compare(_))
+        };
+        let made = made.find(is)?;
+        Some((made, board.taken(made)))
+    }
+
+    /// A choice is not finished while what it hangs on is open for the one
+    /// they are to take. Then it is looked up, once.
+    pub(super) fn unfinished(&self) -> Option<String> {
+        let (made, taken) = self.choice()?;
+        let (item, open) = made.open_on(taken, &self.needs.0)?;
+        Some(format!(
+            "Not finished. What it hangs on for them, and nothing says it of {}: {}. Look for exactly that now, one search for each and all in this turn: its name and that one thing, in a test or from somebody who lives with it, never in a shop. Then put {} up again with what they say, each in the words of how good it is at that. If another one turns out better, take that one. What nobody says even then is left out and stands in half a sentence of your second line.",
+            item.name,
+            open.join(", "),
+            made.id,
+        ))
+    }
+
+    /// What is wrong with the sentence over a choice: it names the one to
+    /// take and why it is theirs, and never what could not be found.
+    pub(super) fn misses_the_choice(&self, text: &str) -> Option<String> {
+        let (made, taken) = self.choice()?;
+        let item = match &made.what {
+            blocks::What::Choose(choose) => choose.items.get(choose.taken)?.is(),
+            blocks::What::Compare(compare) => compare.items.get(taken?)?,
+            _ => return None,
+        };
+        let head = text.lines().next().unwrap_or_default();
+        let wrong = !blocks::names(head, &item.name) || blocks::says_nothing(head);
+        wrong.then(|| {
+            format!(
+                "The large sentence names the one you would take, {}, and why it is right for this person. What was not found never stands in it: that is half a sentence in the second line.",
+                item.name
+            )
+        })
     }
 
     /// The sky over one of several places that are held against each other
@@ -212,7 +259,27 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         for name in bare {
             self.look_for(name);
         }
+        self.map_the_days();
         self.events.push(Event::Made);
+    }
+
+    /// Where the places of a day are is seen beside it, without anybody asking
+    /// for a map. It needs to be known of two of them at least.
+    fn map_the_days(&mut self) {
+        let is_map = |what: &blocks::What| matches!(what, blocks::What::Map(_));
+        let all = self.answer().made();
+        if all.iter().any(|m| is_map(&m.what))
+            || self.answer().planned().iter().any(|p| p.block == "map")
+        {
+            return;
+        }
+        let days = all.iter().find(|m| matches!(m.what, blocks::What::Days(_)));
+        let Some(days) = days else { return };
+        let map = blocks::Made::map_of(&days.id);
+        let places = self.answer().board(false).places(&map);
+        if places.iter().filter(|place| place.at.is_some()).count() > 1 {
+            let _ = self.state.answer.put_up(map);
+        }
     }
 
     /// Whether this one stands large, before others it was chosen from.
@@ -412,7 +479,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // One that was told so and wrote a page all the same is cut to this.
         let long = self.shortened && text.len() > 700 && self.builds();
         match self.has_made() || long {
-            true => over(text),
+            true => without_the_canvas(&over(text), &self.state.words()),
             false => text.to_owned(),
         }
     }
@@ -468,6 +535,31 @@ pub(super) fn over(text: &str) -> String {
         out.push_str(taken);
     }
     out
+}
+
+/// Nobody speaks of what the answer stands on: "the canvas shows both".
+fn without_the_canvas(text: &str, asked: &str) -> String {
+    const IT: [&str; 4] = ["canvas", "leinwand", "płótn", "полотн"];
+    let speaks = |text: &str| {
+        let text = text.to_lowercase();
+        IT.iter().any(|it| text.contains(it))
+    };
+    if speaks(asked) || !speaks(text) {
+        return text.to_owned();
+    }
+    let line = |line: &str| {
+        if line.starts_with('#') {
+            return line.to_owned();
+        }
+        let sentences = line.split_inclusive(". ").filter(|s| !speaks(s));
+        sentences.collect::<String>().trim_end().to_owned()
+    };
+    text.lines()
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_owned()
 }
 
 /// Figures over the parts that neither stand in them nor on a page.

@@ -2680,7 +2680,9 @@ async fn what_can_be_seen_stands_large() {
         let pick = json!({"id":"kettle","title":"Kettles","items":[
             {"name":"Hidden Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"},
             {"name":"Hidden Pot","why":"Holds more"}]});
-        let replies = vec![(0, vec![("choose", pick)]), (0, vec![("say", json!(says))])];
+        // A sentence that names none of them is sent back, once.
+        let said = (0, vec![("say", json!(says))]);
+        let replies = vec![(0, vec![("choose", pick)]), said.clone(), said];
         let (_dir, _service, mut run, lead, _script) = run(replies).await;
         through(&mut run, &lead).await;
         let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
@@ -2744,7 +2746,8 @@ async fn a_thing_nobody_has_a_picture_of_is_looked_for() {
         {"name":"Coffee","price":"€9"},{"name":"Filters","price":"€4"}]});
     let first = vec![("choose", pick), ("costs", costs)];
     let end = vec![("say", json!("# Take the one that pours slowly"))];
-    let (_dir, _service, mut run, lead, _script) = run(vec![(0, first), (0, end)]).await;
+    let end = (0, end);
+    let (_dir, _service, mut run, lead, _script) = run(vec![(0, first), end.clone(), end]).await;
     through(&mut run, &lead).await;
     let seen = run
         .answer()

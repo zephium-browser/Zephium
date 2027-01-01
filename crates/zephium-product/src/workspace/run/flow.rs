@@ -911,6 +911,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if text.len() < PAGE_LEAST {
             return Err(Error::Invalid);
         }
+        let is_found = matches!(item.kind, CardKind::Search(_))
+            || matches!(item.origin, Origin::Search(_) | Origin::Result(..));
+        if is_found && !terms.meets(&found.title, &text) {
+            self.trace(|| format!("{} is about something else", found.title));
+            return Err(Error::Invalid);
+        }
         // The same article under another address is one source.
         let opening = |t: &str| t.lines().take(6).collect::<String>();
         let same = (self.state.sources.iter())
@@ -1547,6 +1553,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .await?;
         }
         self.looked += u8::from(turn.looks_on && turn.held.is_empty());
+        self.finds &= !turn.looks_on;
         if !turn.held.is_empty() {
             self.urged = true;
             self.trace(|| "nothing stood there yet, told so".into());
@@ -1599,10 +1606,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else if self.has_made() {
             if answers {
                 let wrong = self.made_up(text);
-                let other = self.other_language(text).filter(|_| hidden);
-                if let Some(other) = other {
+                let may = hidden && !self.weighed && !self.spent() && self.pages() > 0;
+                let open = self.unfinished().filter(|_| may);
+                let misses = self.misses_the_choice(text);
+                let misses = misses.filter(|_| hidden && !self.headed);
+                let other = self
+                    .other_language(text)
+                    .filter(|_| hidden && open.is_none());
+                if let Some(open) = open {
+                    (self.weighed, self.finds) = (true, true);
+                    self.looked = self.looked.saturating_sub(1);
+                    self.trace(|| "what it hangs on is open, told so".into());
+                    back = Some(speech::Back::Look(format!("{open} {}", speech::UNSEEN)));
+                } else if let Some(other) = other {
                     self.trace(|| "another language, told so".into());
                     back = Some(speech::Back::Again(format!("{other} {}", speech::UNSEEN)));
+                } else if let Some(misses) = misses {
+                    self.headed = true;
+                    self.trace(|| "the sentence does not say which one, told so".into());
+                    back = Some(speech::Back::Again(format!("{misses} {}", speech::UNSEEN)));
                 } else if !wrong.is_empty() && hidden && !self.recounted {
                     self.recounted = true;
                     self.trace(|| "figures over it stand nowhere, told so".into());
@@ -1724,6 +1746,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     (self.state.chat.whole, self.state.chat.filling) = (true, true);
                     ask
                 }
+                speech::Back::Look(ask) => ask,
                 speech::Back::Again(ask) => {
                     self.trace(|| "nothing of it stood, told so".into());
                     self.empty += 1;

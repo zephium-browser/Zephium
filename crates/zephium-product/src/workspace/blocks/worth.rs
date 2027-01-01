@@ -11,6 +11,20 @@ const HOW: usize = 200;
 /// What a price is for, beside it.
 const PER: usize = 28;
 
+/// The beginnings of its words, which stand for their other forms.
+pub(super) fn stems(text: &str) -> std::collections::HashSet<String> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|w| w.chars().count() > 3);
+    let stem = |w: &str| w.to_lowercase().chars().take(5).collect();
+    words.map(stem).collect()
+}
+
+/// Whether `text` names it, by any of the words that make it this one.
+pub(in crate::workspace) fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (stems(text), stems(name));
+    name.is_empty() || name.iter().any(|word| text.contains(word))
+}
+
 /// What a thing is called without its colour, its size or where it is sold.
 fn plain_name(name: &str) -> String {
     let ends = [" — ", " – ", " - ", " (", ", ", " / "];
@@ -150,6 +164,9 @@ impl Made {
                 }
             }
             What::Choose(choose) => {
+                if choose.items.len() < 2 {
+                    return Err("That leaves one, and nothing to choose between. Of each other one say what would make somebody take it instead and what it costs today, from a page; if there is none, put up the one alone as a thing, with the same facts.".into());
+                }
                 let per = choose.per.split([',', ';', '(', '—']).next();
                 choose.per = per.unwrap_or_default().trim().to_owned();
                 short(&mut choose.per, PER);
@@ -241,6 +258,36 @@ impl Made {
         };
         let needs = needs.iter().map(String::as_str);
         needs.filter(|need| !is_told(need)).collect()
+    }
+
+    /// What it hangs on for them and nothing is said of in the one of several
+    /// that is to be taken.
+    pub(in crate::workspace) fn open_on<'a>(
+        &self,
+        taken: Option<usize>,
+        needs: &'a [String],
+    ) -> Option<(&Item, Vec<&'a str>)> {
+        let item = match &self.what {
+            What::Choose(choose) => choose.items.get(choose.taken)?.is(),
+            What::Compare(compare) => compare.items.get(taken?)?,
+            _ => return None,
+        };
+        let mut alone = self.clone();
+        match &mut alone.what {
+            What::Choose(choose) => choose.items = vec![item.clone()],
+            What::Compare(compare) => {
+                compare.items = vec![item.clone()];
+                // What is only asked is no answer.
+                let said = |m: &Measure| {
+                    let called = key(&m.name);
+                    !m.value.is_empty() || item.facts.iter().any(|(name, _)| key(name) == called)
+                };
+                compare.by.retain(said);
+            }
+            _ => {}
+        }
+        let open = alone.silent_on(needs);
+        (!open.is_empty()).then_some((item, open))
     }
 
     /// What this has to do with things that stand on the canvas from before:

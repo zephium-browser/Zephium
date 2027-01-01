@@ -418,7 +418,6 @@ impl<'a> Board<'a> {
             taken: false,
         };
         let mut out: Vec<Place> = vec![];
-        let mut stops = 0;
         for id in &map.shows {
             let Some(made) = self.block(id) else {
                 continue;
@@ -427,10 +426,9 @@ impl<'a> Board<'a> {
                 let all = days.days.iter().flat_map(|d| &d.stops).enumerate();
                 for (nth, stop) in all.filter(|(_, s)| s.seen) {
                     out.push(Place {
-                        number: Some(stops),
+                        number: Some(0),
                         ..place(&stop.item(&days.place), id, nth)
                     });
-                    stops += 1;
                 }
             }
             for (nth, item) in made.items().iter().enumerate() {
@@ -443,6 +441,11 @@ impl<'a> Board<'a> {
         let own = map.items.iter().enumerate();
         out.extend(own.map(|(nth, item)| place(item, &made.id, nth)));
         without_strays(&mut out);
+        // One that nobody knows the place of leaves no gap in the numbers.
+        let pinned = out.iter_mut().filter(|p| p.number.is_some());
+        let (pinned, bare): (Vec<_>, Vec<_>) = pinned.partition(|p| p.at.is_some() || p.comes);
+        (0..).zip(pinned).for_each(|(n, p)| p.number = Some(n));
+        bare.into_iter().for_each(|p| p.number = None);
         out
     }
 
@@ -536,7 +539,12 @@ impl<'a> Board<'a> {
         let usual = all.iter().flatten().any(|weather| weather.usual);
         // What is pleasant for most, from which either way is worse.
         const MILD: f32 = 23.;
-        let warm = row(if usual { "Usual then" } else { "Weather then" }, &|w| {
+        let named = match (usual, then.month()) {
+            (true, Some(month)) => format!("Usually in {month}"),
+            (true, None) => "Usually then".to_owned(),
+            (false, _) => "Weather then".to_owned(),
+        };
+        let warm = row(&named, &|w| {
             let (low, high) = (mean(&|d| Some(d.low), w)?, mean(&|d| Some(d.high), w)?);
             let text = format!("{low:.0}–{high:.0} °C");
             Some((text, (high.round() - MILD).abs()))
@@ -624,6 +632,24 @@ impl<'a> Board<'a> {
         let whole = |row: &Row| row.cells.iter().all(|c| c.value != Cell::None);
         if !self.works && compare.items.len() == 2 && out.iter().filter(|r| whole(r)).count() > 1 {
             out.retain(whole);
+        }
+        // Nor does one they all answer alike, but what each costs is asked
+        // for, and what is worked out may differ again in a moment.
+        let stays = |row: &Row| {
+            let called = key(&row.name);
+            let worked = compare
+                .by
+                .iter()
+                .any(|m| !m.value.is_empty() && m.name == row.name);
+            worked || matches!(called.as_str(), "price" | "rating")
+        };
+        let alike = |row: &Row| {
+            let mut said = row.cells.iter().map(|c| c.value.text().map(key));
+            let first = said.next().flatten();
+            first.is_some() && said.all(|other| other == first) && !stays(row)
+        };
+        if !self.works && out.iter().filter(|r| !alike(r)).count() > 1 {
+            out.retain(|row| !alike(row));
         }
         out
     }

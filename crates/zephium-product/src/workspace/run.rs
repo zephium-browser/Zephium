@@ -782,6 +782,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asked_for: vec![],
             needs: Default::default(),
             recounted: false,
+            weighed: false,
+            headed: false,
+            finds: false,
             shortened: false,
             translated: 0,
             urged: false,
@@ -1276,6 +1279,12 @@ pub struct Run<H> {
     needs: (Vec<String>, bool),
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
+    /// It was told once what its choice hangs on and nothing is said of.
+    weighed: bool,
+    /// It was told once what the sentence over a choice says.
+    headed: bool,
+    /// It looks for just that now.
+    finds: bool,
     /// It was told once that nobody reads a page there.
     shortened: bool,
     /// How often it wrote in another language than theirs.
