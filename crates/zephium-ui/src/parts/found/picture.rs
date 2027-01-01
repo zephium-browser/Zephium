@@ -138,6 +138,9 @@ fn cover(
             };
             let from = point(over.width * 0.5, over.height * above);
             let bounds = Bounds::new(place.origin + from, whole);
+            // On its own ground it ends without a corner of its own.
+            let is_wide = over.width.max(over.height) * 0.5 >= corner;
+            let corner = if fit && is_wide { px(0.) } else { corner };
             // A picture the window cannot hold now is tried again when drawn.
             let _ = window.paint_image(place, bounds, corner.into(), image, 0, false);
         },
@@ -162,9 +165,10 @@ impl Pane {
         Filled(self, LOSS)
     }
 
-    /// The same, but what stands on an even ground loses nothing of itself.
+    /// The same, but what stands on an even ground loses hardly anything of
+    /// itself. A thin band beside it would look like a frame.
     pub fn whole(self) -> Filled {
-        Filled(self, 0.02)
+        Filled(self, 0.12)
     }
 
     fn drawn(self, fills: bool, most: f32, look: &crate::tokens::Look) -> gpui::Div {

@@ -2,6 +2,7 @@
 //! delivers its ordered updates. Only a trusted, scope-checked host calls here.
 mod answer;
 pub mod blocks;
+mod brief;
 mod call;
 mod comparison;
 mod evidence;
@@ -17,6 +18,7 @@ mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;
+pub use brief::{brief, Sentence};
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;

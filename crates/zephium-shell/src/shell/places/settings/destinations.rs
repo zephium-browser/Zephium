@@ -458,6 +458,18 @@ impl Shell {
                 cx,
             ),
         ));
+        if self.is_on(P::Agents, true) && self.is_on(P::Work, true) {
+            typing.push((
+                "short answer question ai summary sentences overview".into(),
+                self.switch(
+                    P::ShortAnswers,
+                    "Answer questions in two sentences",
+                    self.is_on(P::ShortAnswers, false),
+                    "From the pages a search found. Otherwise only when you ask for it.",
+                    cx,
+                ),
+            ));
+        }
         typing.push((
             "currency exchange rates conversions money".into(),
             self.switch(

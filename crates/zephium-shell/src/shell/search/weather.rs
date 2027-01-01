@@ -50,7 +50,7 @@ impl SearchLayer {
     }
 
     /// The hours of the day that is looked at.
-    pub(super) fn course(&self, scale: Scale) -> Option<Course> {
+    pub(super) fn course(&self, wide: f32, scale: Scale) -> Option<Course> {
         let weather = self.weather()?;
         let day = self.now.as_ref()?.day;
         let hours = weather.course(day);
@@ -87,13 +87,14 @@ impl SearchLayer {
         };
         Some(Course {
             name: name.into(),
+            bare: false,
             moments: hours.iter().enumerate().map(moment).collect(),
             least: match weather.unit {
                 TemperatureUnit::Celsius => 6.,
                 TemperatureUnit::Fahrenheit => 11.,
             },
             rounded: 0.5,
-            wide: self.breadth.list,
+            wide,
             scale,
         })
     }

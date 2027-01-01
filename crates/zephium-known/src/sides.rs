@@ -80,7 +80,8 @@ const NAMES: &[(&str, &str)] = &[
     ("introductory price", "price"),
     ("launch price", "price"),
     ("manufacturers", "manufacturer"),
-    ("system-on-chip", "system on a chip"),
+    ("system-on-chip", "chip"),
+    ("system on a chip", "chip"),
 ];
 
 /// What decides between two things of a kind, the weightiest first. Rows that
@@ -109,7 +110,27 @@ fn order(kind: Kind) -> &'static [&'static str] {
             "platform|operating system",
         ],
         Kind::Place => &["population", "area", "elevation"],
-        _ => &[],
+        // What it is was not said: what its box holds tells it.
+        _ => &[
+            "price",
+            "display",
+            "cpu|processor|system on a chip|chip",
+            "memory|ram",
+            "storage",
+            "rear camera|camera|front camera",
+            "battery",
+            "weight",
+            "population",
+            "area",
+            "elevation",
+            "type",
+            "license|licence",
+            "written in",
+            "latest version",
+            "released|initial release",
+            "developer",
+            "platform|operating system",
+        ],
     }
 }
 
@@ -131,7 +152,7 @@ impl Known {
         if names.iter().any(String::is_empty) {
             return None;
         }
-        let key = kept::key(&("sides/1", fold(&names[0]), fold(&names[1]), kind));
+        let key = kept::key(&("sides/2", fold(&names[0]), fold(&names[1]), kind));
         let now = self.now();
         if let Some((held, true)) = self.kept.get::<Option<Sides>>(&key, now) {
             return held;
@@ -985,7 +1006,7 @@ mod tests {
             names(&phones),
             [
                 "Display",
-                "System on a chip",
+                "Chip",
                 "Storage",
                 "Rear camera",
                 "Front camera",

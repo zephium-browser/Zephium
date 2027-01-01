@@ -9,8 +9,9 @@ use gpui::{
 use std::time::Duration;
 use zephium_host::awake::Awake;
 
+use crate::shell::search::ours::Read;
 use crate::shell::search::reads::Ready;
-use crate::shell::search::Learn;
+use crate::shell::search::{Brief, Learn, Told, Wonder};
 
 /// Whoever has not gone on for so long is not reading any more.
 const READS: Duration = Duration::from_secs(60 * 60);
@@ -54,6 +55,63 @@ impl Shell {
             }
         });
         self.search.update(cx, |l, _| l.learning(reads));
+    }
+
+    /// Asks open sources for what a search does not tell of a thing.
+    pub(in crate::shell) fn know_more(&mut self, wonder: &Wonder, cx: &mut Context<Self>) {
+        let asks = wonder.clone();
+        let Some(host) = self.search_source() else {
+            self.search
+                .update(cx, |l, cx| l.know_things(Told::default(), cx));
+            return;
+        };
+        let search = self.search.downgrade();
+        let reads = cx.spawn(async move |_, cx| {
+            let zone = async { host.zone(asks.town.as_deref()?).await };
+            let rows = async {
+                let (two, kind) = asks.apart.as_ref()?;
+                host.apart(two, *kind).await
+            };
+            let (things, zone, rows) = futures_util::join!(host.things(&asks.things), zone, rows);
+            let (rows, by) = rows.unwrap_or_default();
+            let told = Told {
+                things,
+                zone,
+                rows,
+                by,
+            };
+            let _ = search.update(cx, |l, cx| l.know_things(told, cx));
+        });
+        self.search.update(cx, |l, _| l.wondering(reads));
+    }
+
+    /// Two sentences of ours from the pages of a search. They are read first,
+    /// and where one of them can't be, what was shown of it has to do.
+    pub(in crate::shell) fn tell_in_short(&mut self, brief: &Brief, cx: &mut Context<Self>) {
+        /// A page that takes longer is done without.
+        const PAGE: Duration = Duration::from_secs(4);
+        let (brief, runs) = (brief.clone(), self.runs());
+        let reader = self.pages.borrow().search_pictures();
+        let search = self.search.downgrade();
+        let asks = cx.spawn(async move |_, cx| {
+            let text = async |page: &Read| {
+                let said = async { reader.as_ref()?.text(page.door.as_ref()?).await.ok() };
+                let said = tokio::time::timeout(PAGE, said).await.ok().flatten();
+                let said = said.filter(|said| said.len() > page.passage.len());
+                (
+                    page.title.clone(),
+                    said.unwrap_or_else(|| page.passage.clone()),
+                )
+            };
+            let pages = futures_util::future::join_all(brief.pages.iter().map(text)).await;
+            let said = match runs {
+                Some(runs) => runs.brief(&brief.question, &pages).await,
+                None => None,
+            };
+            let said = said.map(|all| all.into_iter().map(|s| (s.words, s.pages)).collect());
+            let _ = search.update(cx, |l, cx| l.briefed(said, cx));
+        });
+        self.search.update(cx, |l, _| l.briefing(asks));
     }
 
     /// One step has the canvas to itself. Nothing else of it can be pressed.

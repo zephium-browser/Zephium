@@ -558,6 +558,11 @@ impl Goods {
 
     const SHAPE: f32 = 0.74;
 
+    /// How much room its words have.
+    pub fn room(wide: f32) -> f32 {
+        wide - 2. * Self::IN
+    }
+
     fn seen(wide: f32) -> f32 {
         ((wide - 2. * Self::EDGE) * Self::SHAPE).round()
     }
@@ -589,7 +594,7 @@ impl RenderOnce for Goods {
             ..
         } = self.0;
         let corner = s.of(radius::card());
-        let room = wide - 2. * Self::IN;
+        let room = Self::room(wide);
         let line = |words: &SharedString, step, ink| {
             let words = fit(words, step, room, 1, cx);
             say(words, step, 1, ink, s).mx(s.at(Self::IN))
@@ -638,8 +643,10 @@ pub struct Line {
     /// What stands at its end, such as a price.
     pub end: SharedString,
     pub picture: Still,
-    /// Of a story as much is said as two lines hold.
+    /// Of a longer title as much is said as so many lines hold.
     pub most: usize,
+    /// It tells whose it is under its title, with the mark there.
+    pub story: bool,
     pub wide: f32,
     pub shelf: Shelf,
     pub scale: Scale,
@@ -663,21 +670,16 @@ impl Line {
             true => 0.,
             false => Self::SEEN.0 + 14.,
         };
-        let mark = match self.is_story() {
+        let mark = match self.story {
             true => 0.,
             false => SIGN + AFTER_SIGN,
         };
         self.wide - mark - end - seen
     }
 
-    /// It tells whose it is under its title, with the mark there.
-    fn is_story(&self) -> bool {
-        self.most > 1
-    }
-
     /// Whose it is, where that stands beside the title, and what this leaves.
     fn beside(&self, room: f32, cx: &App) -> (SharedString, f32) {
-        if self.said.is_empty() || self.is_story() {
+        if self.said.is_empty() || self.story {
             return (SharedString::default(), room);
         }
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
@@ -725,14 +727,14 @@ impl RenderOnce for Line {
             true => self.by.iter().map(AsRef::as_ref).collect(),
             false => Vec::new(),
         };
-        let own = self.icon.clone().filter(|_| self.is_story());
+        let own = self.icon.clone().filter(|_| self.story);
         let own = own.map(|icon| site_mark(Some(icon), Seen::MARK, &look, s));
         let by = match own.is_some() {
             true => fit_line(&by, text::small(), room - Seen::MARK - 6., cx),
             false => fit_line(&by, text::small(), room, cx),
         };
         let mark = match self.sign {
-            _ if self.is_story() => None,
+            _ if self.story => None,
             Some(sign) => {
                 let sign = Glyph::new(sign).size(s.at(SIGN));
                 Some(sign.color(look.ink.secondary).into_any_element())
@@ -761,7 +763,10 @@ impl RenderOnce for Line {
                             .flex()
                             .items_baseline()
                             .justify_between()
-                            .child(say(title, text::label(), 1, look.ink.primary, s))
+                            .child(
+                                say(title, text::label(), self.most, look.ink.primary, s)
+                                    .max_w(s.at(left)),
+                            )
                             .child(say(beside, text::small(), 1, look.ink.tertiary, s).flex_none()),
                     })
                     .when(!said.is_empty(), |el| {

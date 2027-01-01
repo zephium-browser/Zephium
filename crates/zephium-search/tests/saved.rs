@@ -165,6 +165,15 @@ fn tell(query: &str, sheet: &Sheet) {
             .collect::<Vec<_>>()
     );
     println!(
+        "  by {:?} shared {:?} instead {:?} seek {:?} wonders {:?}",
+        form.by,
+        form.shared,
+        form.instead,
+        sheet.seek,
+        form.wonders(sheet)
+    );
+    println!("  WORDS {}", form.words.as_deref().unwrap_or("-"));
+    println!(
         "  marks {:?} facts {} figures {} reads {:?}",
         form.marks
             .iter()

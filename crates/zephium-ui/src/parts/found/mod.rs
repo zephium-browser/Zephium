@@ -11,6 +11,7 @@ mod fit;
 mod form;
 mod held;
 mod order;
+mod picks;
 mod picture;
 mod read;
 mod sheet;
@@ -31,6 +32,7 @@ pub use form::{
 };
 pub use held::{below, cell, Held, HeldName, DRAWN};
 pub use order::Order;
+pub use picks::Pick;
 pub use picture::{ground_for, Pane, Still, Top};
 pub use read::{PageSeen, Taken};
 pub use sheet::{

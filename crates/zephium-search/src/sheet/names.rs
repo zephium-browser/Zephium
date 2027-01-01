@@ -60,6 +60,14 @@ pub fn is_posts(site: &str) -> bool {
     POSTS.contains(&site)
 }
 
+/// The same name, with the accents that were left out of the other.
+pub(super) fn is_accented(title: &str, name: &str) -> bool {
+    let same = |(a, b): (char, char)| a == b || b.is_ascii_alphabetic() && !a.is_ascii();
+    title.chars().count() == name.chars().count()
+        && title != name
+        && title.chars().zip(name.chars()).all(same)
+}
+
 /// An encyclopedia says what something is before anything else.
 pub fn is_book(site: &str) -> bool {
     matches!(site, "Wikipedia" | "Wikipédia" | "Britannica")

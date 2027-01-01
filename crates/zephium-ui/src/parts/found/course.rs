@@ -33,6 +33,8 @@ pub struct Moment {
 pub struct Course {
     /// What time it is that is shown.
     pub name: SharedString,
+    /// Its name stands over it already.
+    pub bare: bool,
     pub moments: Vec<Moment>,
     /// How far apart the least and the most of the values are at least, so
     /// that a day on which nothing changes looks like one.
@@ -83,6 +85,8 @@ struct Laid {
 }
 
 impl Course {
+    /// What is free over it where its name stands elsewhere.
+    pub const BARE: f32 = TOP - 10.;
     /// As high as a list of eight days beside it.
     pub const HEIGHT: f32 = 264.;
 
@@ -374,7 +378,9 @@ impl RenderOnce for Course {
             .aria_label(spoken)
             .relative()
             .size_full()
-            .child(quiet(self.name, text::label()))
+            .when(!self.bare, |el| {
+                el.child(quiet(self.name.clone(), text::label()))
+            })
             .children(begins)
             .children(falls)
             .when(laid.falls, |el| {
@@ -422,6 +428,7 @@ fn what_stands_at_a_step_fits_there() {
     for (wide, wet) in [(664., 0.), (664., 1.), (400., 1.), (320., 0.4)] {
         let course = Course {
             name: "Today".into(),
+            bare: false,
             moments: (0..24).map(|i| moment(i, wet)).collect(),
             least: 6.,
             rounded: 0.5,

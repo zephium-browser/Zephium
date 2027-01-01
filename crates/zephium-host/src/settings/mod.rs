@@ -46,9 +46,9 @@ impl Settings {
                         values.insert(key, value.clone());
                     }
                 }
-                SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
-                | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
-                | KeepPasswords | PageWords | SessionTools => {
+                SpeakAnswers | CurrencyRates | ShortAnswers | Suggestions | History | Updates
+                | Outside | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks
+                | Pip | KeepPasswords | PageWords | SessionTools => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 OwnSetup | AgentRules | AnswerModel | Thinking | FirstStart | Startup

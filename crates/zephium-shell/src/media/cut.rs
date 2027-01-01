@@ -9,13 +9,20 @@ const NEAR: u8 = 16;
 /// shadow and the soft edge the camera gave it.
 const OWN: f32 = 52.;
 const LIGHT: u32 = 215;
+/// Nothing but a studio is as white as this.
+const WHITE: u8 = 250;
 /// How much around it is left free, of its longer side.
 const AROUND: f32 = 0.07;
+/// How wide a place for a picture is over how high, where a part of a thing
+/// goes on over the edge of it.
+const PLACE: f32 = 1.47;
 
 pub struct Cut {
     pub image: RgbaImage,
     /// How light the thing itself is, from 0 to 1.
     pub light: f32,
+    /// All of it is there, and not a part that goes on over the edge.
+    pub whole: bool,
 }
 
 fn off(p: &Rgba<u8>, ground: [u8; 3]) -> u8 {
@@ -28,6 +35,65 @@ fn off(p: &Rgba<u8>, ground: [u8; 3]) -> u8 {
         })
         .max()
         .unwrap_or(0)
+}
+
+/// At which sides the picture ends before the thing does: left, top, right and
+/// bottom. One that only reaches them, or fills all of it, is there whole.
+fn ends(image: &RgbaImage) -> [bool; 4] {
+    let (w, h) = image.dimensions();
+    let share = |side: &mut dyn Iterator<Item = (u32, u32)>, long: u32| {
+        let own = side.filter(|(x, y)| image.get_pixel(*x, *y)[3] > 24);
+        own.count() as f32 / long as f32
+    };
+    let [left, right] = [0, w - 1].map(|x| share(&mut (0..h).map(|y| (x, y)), h));
+    let [top, bottom] = [0, h - 1].map(|y| share(&mut (0..w).map(|x| (x, y)), w));
+    let is_cut = |side: f32, other: f32| side > 0.3 && other < 0.15;
+    [
+        is_cut(left, right),
+        is_cut(top, bottom),
+        is_cut(right, left),
+        is_cut(bottom, top),
+    ]
+}
+
+/// The ground also shows where one looks through the thing, as in a handle or
+/// under the band of headphones. A white label is a square, and is its own.
+fn holes(image: &RgbaImage, ground: [u8; 3], bare: &mut [bool]) {
+    const FLAT: u8 = 3;
+    let (w, h) = image.dimensions();
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    let mut seen = bare.to_vec();
+    for start in 0..w * h {
+        let (x, y) = (start % w, start / w);
+        if seen[at(x, y)] || off(image.get_pixel(x, y), ground) > FLAT {
+            continue;
+        }
+        let (mut open, mut here) = (vec![(x, y)], Vec::new());
+        let (mut flat, mut from, mut to) = (0, (x, y), (x, y));
+        while let Some((x, y)) = open.pop() {
+            let tone = off(image.get_pixel(x, y), ground);
+            if seen[at(x, y)] || tone > NEAR {
+                continue;
+            }
+            seen[at(x, y)] = true;
+            flat += usize::from(tone <= FLAT);
+            (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
+            here.push(at(x, y));
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let (x, y) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
+                if let (Some(x), Some(y)) = (x.filter(|x| *x < w), y.filter(|y| *y < h)) {
+                    open.push((x, y));
+                }
+            }
+        }
+        let around = (to.0 - from.0 + 1) as usize * (to.1 - from.1 + 1) as usize;
+        let is_hole = here.len() * 50 > bare.len()
+            && flat * 10 > here.len() * 8
+            && here.len() * 10 < around * 8;
+        if is_hole {
+            here.into_iter().for_each(|i| bare[i] = true);
+        }
+    }
 }
 
 /// What is left of `image` with as much around it on every side.
@@ -52,11 +118,28 @@ fn alone(image: &RgbaImage, least: u64) -> Option<Cut> {
         return None;
     }
     let around = (wide.max(high) as f32 * AROUND) as u32;
-    let mut whole = RgbaImage::new(wide + 2 * around, high + 2 * around);
+    let [west, north, east, south] = ends(image);
+    let is_whole = !(west || north || east || south);
+    let free = |is_cut: bool| if is_cut { 0 } else { around };
+    let tall = free(north) + high + free(south);
+    let mut broad = free(west) + wide + free(east);
+    let mut from = free(west);
+    if !is_whole {
+        // What a camera cut off goes on over the edge of its place.
+        let place = broad.max((tall as f32 * PLACE) as u32);
+        from += match (west, east) {
+            (true, _) => 0,
+            (_, true) => place - broad,
+            _ => (place - broad) / 2,
+        };
+        broad = place;
+    }
+    let mut whole = RgbaImage::new(broad, tall);
     let thing = image::imageops::crop_imm(image, left, top, wide, high).to_image();
-    image::imageops::replace(&mut whole, &thing, around.into(), around.into());
+    image::imageops::replace(&mut whole, &thing, from.into(), free(north).into());
     Some(Cut {
         image: whole,
+        whole: is_whole,
         light: (light as f32 / own as f32) / 255.,
     })
 }
@@ -87,10 +170,20 @@ pub fn cut(image: &RgbaImage) -> Option<Cut> {
     }
     tones.sort_unstable_by_key(|t| t.iter().map(|c| u32::from(*c)).sum::<u32>());
     let ground = tones[tones.len() / 2];
+    // Many a shop cuts its pictures so close that the thing touches the edge.
+    let is_white = |x: u32, y: u32| image.get_pixel(x, y).0.iter().all(|c| *c >= WHITE);
+    let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)];
+    let is_bare = corners.iter().filter(|(x, y)| is_white(*x, *y)).count() > 2;
+    let ground = if is_bare { [255; 3] } else { ground };
+    let least = match ground.iter().all(|c| *c >= WHITE) {
+        true if is_bare => 0,
+        true => 50,
+        false => 86,
+    };
     let even = tones
         .iter()
         .filter(|t| off(&Rgba([t[0], t[1], t[2], 255]), ground) <= NEAR);
-    if even.count() * 100 < tones.len() * 86
+    if even.count() * 100 < tones.len() * least
         || ground.iter().map(|c| u32::from(*c)).sum::<u32>() / 3 < LIGHT
     {
         return None;
@@ -110,6 +203,7 @@ pub fn cut(image: &RgbaImage) -> Option<Cut> {
             }
         }
     }
+    holes(image, ground, &mut bare);
     let mut out = image.clone();
     for (x, y, p) in out.enumerate_pixels_mut() {
         if bare[at(x, y)] {
@@ -159,6 +253,10 @@ fn a_thing_leaves_its_ground_and_a_photograph_keeps_it() {
         .image
         .get_pixel(cut.image.width() / 2 - 6, cut.image.height() / 2 - 6);
     assert_eq!(inside[3], 255);
+    // The same where the picture ends with the thing.
+    let close = image::imageops::crop_imm(&thing, 30, 10, 45, 80).to_image();
+    let close = image::imageops::resize(&close, 90, 160, image::imageops::FilterType::Nearest);
+    assert_eq!(super::cut::cut(&close).unwrap().image.get_pixel(0, 0)[3], 0);
     let photo = RgbaImage::from_fn(100, 100, |x, y| Rgba([x as u8 * 2, y as u8 * 2, 90, 255]));
     assert!(super::cut::cut(&photo).is_none());
 }

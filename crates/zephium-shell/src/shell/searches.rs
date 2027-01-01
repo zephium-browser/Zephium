@@ -141,6 +141,14 @@ impl Shell {
                 this.search_in_front(&of, cx);
                 this.learn_steps(e, cx);
             }),
+            cx.subscribe(layer, |this: &mut Self, of: Of, e: &search::Wonder, cx| {
+                this.search_in_front(&of, cx);
+                this.know_more(e, cx);
+            }),
+            cx.subscribe(layer, |this: &mut Self, of: Of, e: &search::Brief, cx| {
+                this.search_in_front(&of, cx);
+                this.tell_in_short(e, cx);
+            }),
             cx.subscribe(layer, |this: &mut Self, of: Of, _: &search::Alone, cx| {
                 this.search_in_front(&of, cx);
                 this.with_window(cx, |this, window, cx| this.follow_alone(window, cx));
