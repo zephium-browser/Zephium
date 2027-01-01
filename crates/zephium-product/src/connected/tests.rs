@@ -1172,7 +1172,7 @@ async fn workspace_turn(
     use zephium_agents as a;
     use zephium_control::{
         grants::FileGrantIssuer,
-        transport::{Identity, RegularProfile},
+        transport::{Identity, Listener, RegularProfile},
     };
     let binaries = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
     let cli = format!("zephium-cli{}", std::env::consts::EXE_SUFFIX);
@@ -1250,9 +1250,10 @@ async fn workspace_turn(
     }]);
     let (stop, shutdown) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
+        let mut listener = Listener::bind(identity).await?;
         server
             .run(
-                identity,
+                &mut listener,
                 "1".into(),
                 profiles,
                 async {
