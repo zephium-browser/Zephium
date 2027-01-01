@@ -540,13 +540,18 @@ impl Shell {
     /// The searches go along with their cards while those move, in the hand
     /// or to another place.
     pub(super) fn follow_cards(&mut self, cx: &mut Context<Self>) {
+        let held = self.canvas.read(cx).in_hand();
+        let onto = held.and_then(|(id, at)| self.compares_with(CardId::from(id), at, cx));
         for stander in &self.searches {
             let card = stander.layer.read(cx).card();
             let Some(at) = card.and_then(|id| self.canvas.read(cx).shown(canvas_id(id))) else {
                 continue;
             };
             let layer = stander.layer.clone();
-            layer.update(cx, |layer, cx| layer.stand_at(at.origin, cx));
+            layer.update(cx, |layer, cx| {
+                layer.stand_at(at.origin, cx);
+                layer.may_take(onto.is_some() && onto == card, cx);
+            });
         }
     }
 

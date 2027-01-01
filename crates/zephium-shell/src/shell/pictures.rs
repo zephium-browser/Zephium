@@ -58,6 +58,7 @@ const SCENES: &[(&str, Play)] = &[
     ("in-hand", life::in_hand),
     ("stopped", life::stopped),
     ("sheets", life::sheets),
+    ("together", search::together),
     ("far", life::far),
     ("home-life", life::home),
     ("empties", life::empties),

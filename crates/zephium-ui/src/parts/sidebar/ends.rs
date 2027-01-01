@@ -25,8 +25,9 @@ impl Render for Ghost {
             .shadow(look.shadow(Depth::Overlay))
             .step(text::label())
             .text_color(look.ink.primary)
+            .max_w(size::card())
             .lit(radius::groove(), look.edge(Relief::Raised, Reach::Panel))
-            .child(self.0.clone())
+            .child(div().min_w_0().one_line().child(self.0.clone()))
     }
 }
 

@@ -548,6 +548,11 @@ impl Canvas {
     pub fn lies(&self, id: Id) -> Option<Rect> {
         self.scene.cards.rect(id)
     }
+    /// The one card somebody is carrying, and where it is now.
+    pub fn in_hand(&self) -> Option<(Id, Rect)> {
+        let id = self.gesture.as_ref()?.carries()?;
+        Some((id, self.scene.cards.rect(id)?))
+    }
     /// A card goes along with something that is moved by hand.
     pub fn carry(&mut self, id: Id, to: Rect, cx: &mut Context<Self>) {
         self.moves.remove(&id);

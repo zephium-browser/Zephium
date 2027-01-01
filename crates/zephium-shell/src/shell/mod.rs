@@ -1697,6 +1697,12 @@ impl Shell {
                     let given = self.given_card(*id);
                     return self.give_session(to, given, window, cx);
                 }
+                // One search pushed onto another is held against it.
+                if let (&[(moved, _)], &[at]) = (moves.as_slice(), at.as_slice())
+                    && let Some(other) = self.compares_with(moved, at, cx)
+                {
+                    return self.hold_beside(other, moved, cx);
+                }
                 let old = self.store.state.canvas.clone();
                 let ticket = self.enqueue(m::Ask::Place(moves.clone()));
                 for (id, bounds) in moves {
