@@ -439,7 +439,10 @@ impl<H: Capture> Check<'_, H> {
                 (_, true) => crate::shell::answer::READS,
                 (_, false) => crate::shell::rest::LEAST,
             };
-            let shown = s.answer_in_sight(cx) && (zoom >= 0.99 || whole && zoom >= least);
+            // What was asked for is not cut through, wherever the rest stands.
+            let main = at
+                .is_none_or(|at| at.origin.x + layer.main_wide() * zoom <= area.free.end().x + 1.);
+            let shown = s.answer_in_sight(cx) && main && (zoom >= 0.99 || whole && zoom >= least);
             let (free, touched) = (area.free, canvas.touched());
             let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
             (shown, how)

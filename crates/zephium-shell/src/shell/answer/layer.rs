@@ -796,6 +796,12 @@ impl AnswerLayer {
         }
     }
 
+    /// How far what was asked for reaches, before all else there is to it.
+    pub(in crate::shell) fn main_wide(&self) -> f32 {
+        let main = self.of_blocks.iter().flat_map(|kept| kept.main());
+        main.map(|(end, _)| end.x).sum()
+    }
+
     /// The same of what stands before it, at its own size.
     pub(in crate::shell) fn reads_beside(&self) -> f32 {
         /// Smaller letters than these are no longer read but guessed.

@@ -506,11 +506,13 @@ impl MadeView {
 
     /// Where each of them ends, whatever stands over it or under it, and how
     /// large its words are beside the smallest there are. What they say stands
-    /// over all.
+    /// over all, and what is moved by hand comes after what it moves.
     pub(in crate::shell) fn parts(&self) -> Vec<(Point, f32)> {
-        let by = |i: usize| self.made.get(i).map_or(1., |made| self.by(made));
-        let parts = self.laid.iter().enumerate();
-        let parts = parts.filter_map(|(i, r)| Some((r.as_ref()?.end(), by(i))));
+        let part = |(made, r): (&Made, &Option<Rect>)| Some((r.as_ref()?.end(), self.by(made)));
+        let all = || self.made.iter().zip(&self.laid);
+        let moved = |(made, _): &(&Made, &Option<Rect>)| !matches!(made.what, What::Control(_));
+        let parts = all().filter(moved).filter_map(part);
+        let parts = parts.chain(all().filter(|of| !moved(of)).filter_map(part));
         let says = f32::from(text::lead().size) / f32::from(text::small().size);
         std::iter::once((Point::new(CROWN, 0.), says))
             .chain(parts)
