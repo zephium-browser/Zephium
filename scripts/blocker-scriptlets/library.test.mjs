@@ -1503,6 +1503,53 @@ const playerText = () => JSON.stringify({
   const reads = (words, wanted) => { for (const one of words) assert.equal(held.c.zephiumChoice(one), wanted, one); };
   reads(['Odrzuć wszystko', 'Alles ablehnen', 'Refuser les témoins', 'Rechazar todas', 'Kun nødvendige cookies', 'Отклонить все', 'すべて拒否', 'Reject all', 'Continue without accepting', 'Nur notwendige Cookies akzeptieren'], 'refuse');
   reads(['Zaakceptuj wszystko', 'Allen zustimmen', 'Accepter les témoins', 'Hyväksy kaikki', 'すべて同意する', 'Accept', 'I agree', 'Yes'], 'accept');
+  vm.runInContext(source('notice.js'), held.c);
+  const refusesCookies = (name, label, before) => held.c.zephiumPlainRefusal(name, label, before);
+  const uses = 'We use cookies to understand how you use this site.';
+  for (const [name, label, before] of [
+    ['cookie-banner', 'Decline', uses],
+    ['onetrust-banner-sdk', 'Deny', 'We and our 812 partners store information on your device, such as cookies.'],
+    ['', 'Reject all', 'Cookies and your privacy. Our partners and we personalise advertising.'],
+    ['', 'Only necessary cookies', 'This website uses cookies.'],
+    ['cookie', 'Ablehnen', 'Wir verwenden Cookies und ähnliche Technologien.'],
+    ['', 'Alle ablehnen', 'Datenschutz: Cookies helfen uns.'],
+    ['', 'Tout refuser', 'Nos 120 partenaires et nous utilisons des cookies.'],
+    ['', 'Rechazar todas', 'Utilizamos cookies propias y de terceros.'],
+    ['', 'Rifiuta tutti', 'Utilizziamo i cookie per la pubblicità.'],
+    ['', 'Alles weigeren', 'Wij gebruiken cookies en vragen je toestemming.'],
+    ['', 'Recusar todos', 'Utilizamos cookies para publicidade.'],
+    ['', 'Odrzuć wszystko', 'Używamy plików cookie, także w celach reklamowych.'],
+    ['', 'Odmítnout vše', 'Používáme soubory cookie.'],
+    ['', 'Avvisa alla', 'Vi använder cookies.'],
+    ['', 'Avvis alle', 'Vi bruker informasjonskapsler.'],
+    ['', 'Afvis alle', 'Vi bruger cookies.'],
+    ['', 'Hylkää kaikki', 'Käytämme evästeitä mainontaan.'],
+    ['cookie-notice', 'Elutasítom', 'Az oldal sütiket használ: hirdetések.'],
+    ['', 'Respinge tot', 'Folosim cookie-uri.'],
+    ['', 'Tümünü reddet', 'Çerezleri reklam için kullanıyoruz.'],
+    ['', 'Απόρριψη όλων', 'Χρησιμοποιούμε cookies.'],
+    ['', 'Отклонить все', 'Мы используем файлы cookie.'],
+    ['', 'Відхилити всі', 'Ми використовуємо файли cookie.'],
+    ['', 'すべて拒否', '当サイトはクッキーを使用します。'],
+    ['', '全部拒绝', '我们使用 Cookie 分析流量。'],
+    ['', '모두 거부', '쿠키를 사용합니다.'],
+  ]) assert.ok(refusesCookies(name, label, before), `${label}: ${before}`);
+  const baking = 'Cookie baking on Friday. 5 pm, in the kitchen. Ann invites you and 4 others.';
+  for (const [name, label, before] of [
+    ['', 'Decline', baking],
+    ['', 'Decline all', baking],
+    ['Cookie baking on Friday', 'Decline', baking],
+    ['', 'Decline', `${uses} Ann wants to be your friend.`],
+    ['', 'Decline invitation', `${uses} Ann invites you.`],
+    ['cookie-order', 'Reject', 'Order 1204: 200 personalised cookies for the cafe, our partner since 2019. Tracking number 88.'],
+    ['cookie-order', 'Reject all', '3 orders of cookies wait. We use butter in our cookies.'],
+    ['cookie-order', 'Decline order', `${uses} Order 1204.`],
+    ['', 'Nein, ablehnen', 'Einladung zum Cookies backen am Freitag.'],
+    ['consent-form', 'Decline', 'Consent to the trip on Friday.'],
+    ['', 'Reject all', 'Changes to this document: 4 suggestions.'],
+  ]) assert.ok(!refusesCookies(name, label, before), `${label}: ${before}`);
+  assert.ok(!held.c.zephiumNoticeProduct('cmp-dialog cmp-menu trusted-list'));
+  assert.ok(held.c.zephiumNoticeProduct('truste_overlay'));
   reads(['Settings', 'Mehr Informationen', 'Close', 'OK', 'Continue', ''], null);
 }
 

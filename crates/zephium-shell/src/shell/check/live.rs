@@ -242,7 +242,8 @@ impl<H: Capture> Check<'_, H> {
         const SAID: &str = r##"(() => {
             const asks = document.querySelector("#onetrust-consent-sdk, .fixture-consent-7");
             scrollTo(0, 400);
-            return `${location.pathname} ${document.title}|${!!asks?.checkVisibility()}|${scrollY > 0}`;
+            const title = frames.length ? frames[0].document.title || "nothing" : document.title;
+            return `${location.pathname} ${title}|${!!asks?.checkVisibility()}|${scrollY > 0}`;
         })()"##;
         let words = |script: String| async move {
             super::windows::words_on("127.0.0.1", &script)
@@ -256,7 +257,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(4000).await;
         let mut said = std::collections::BTreeMap::new();
         for kind in [
-            "plain", "late", "pay", "settings", "form", "other", "app", "held",
+            "plain", "late", "unnamed", "framed", "pay", "settings", "form", "other", "invited",
+            "order", "friend", "mail", "app", "menu", "held",
         ] {
             words(format!("location.href = '/asks/{kind}'; ''")).await;
             self.pause(3500).await;
@@ -265,8 +267,10 @@ impl<H: Capture> Check<'_, H> {
             said.insert(kind, now);
         }
         let is = |kind: &str, end: &str| said[kind] == format!("/asks/{kind} {end}");
-        let refused = ["plain", "late"];
-        let left = ["pay", "settings", "form", "other"];
+        let refused = ["plain", "late", "unnamed", "framed"];
+        let left = [
+            "pay", "settings", "form", "other", "invited", "order", "friend", "mail",
+        ];
         record(
             "only a plain question is refused",
             refused.iter().all(|k| said[k].contains(" Reject all|"))

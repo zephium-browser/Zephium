@@ -484,8 +484,9 @@ fn called(which: Library, names: &[String]) -> String {
 /// The program for a question no list knows, which runs in every frame.
 pub(crate) fn question() -> String {
     format!(
-        "(() => {{\n{}\n{}\nzephiumRefuseQuestion();\n}})();\n",
+        "(() => {{\n{}\n{}\n{}\nzephiumRefuseQuestion();\n}})();\n",
         function_text(answers::CHOICE),
+        function_text(answers::NOTICE),
         function_text(answers::QUESTION),
     )
 }

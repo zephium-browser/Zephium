@@ -532,11 +532,15 @@ the page comes again by itself once that is in place.
   Library, and known to these lists only. They store no word that says yes, and
   press only what refuses by its own label, or by the rule's name for it where
   the label says nothing else.
-- On a site no list knows, `zephium-refuse-question` presses a plain "Reject
-  all" once: in something that speaks of cookies, where an acceptance stands
-  beside it. A question with fields, with a price or with the refusal behind
-  settings is left to the person. Where a question is only out of sight and the
-  page is held still behind it, it gives the scrolling back.
+- On a site no list knows, `zephium-refuse-question` presses a plain refusal
+  once. A cookie is also something to bake and to sell, and an invitation can be
+  declined, so the word and two buttons are not enough: the thing has to be
+  named as a cookie notice or the refusal has to say what it refuses, and the
+  text before it has to speak of cookies as sites do (`notice.js`). A frame has
+  to be one for this by its address. A question with fields, with a price or
+  with the refusal behind settings is left to the person. Where our list put a
+  question out of sight and the page is held still behind it, it gives the
+  scrolling back; a page that a menu of its own holds stays as it is.
 
 ## Budgets and evidence
 

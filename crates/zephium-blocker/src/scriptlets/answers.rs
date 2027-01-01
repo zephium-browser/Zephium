@@ -129,5 +129,6 @@ pub(super) const SCRIPTLETS: &[Scriptlet] = &[
 ];
 
 pub(super) const CHOICE: &str = include_str!("choice.js");
+pub(super) const NOTICE: &str = include_str!("notice.js");
 /// Runs on every page after the rules: a question no list knows.
 pub(super) const QUESTION: &str = include_str!("zephium-refuse-question.js");
