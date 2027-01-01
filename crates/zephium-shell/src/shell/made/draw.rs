@@ -421,9 +421,11 @@ impl MadeView {
                         }
                         _ => is.why.clone(),
                     };
+                    let (called, code) = blocks::called(&is.name);
                     Piece {
                         role: item.role.clone().into(),
-                        name: is.name.clone().into(),
+                        name: called.into(),
+                        code: code.into(),
                         why: told(&why),
                         price: match plain {
                             true => val(&board.amount_of(made, item)),
@@ -477,7 +479,8 @@ impl MadeView {
             }
             What::Compare(compare) => {
                 let of = compare.items.iter().enumerate().map(|(i, item)| Held {
-                    name: item.name.clone().into(),
+                    name: blocks::called(&item.name).0.into(),
+                    code: blocks::called(&item.name).1.into(),
                     note: match item.role.is_empty() {
                         true => told(&item.why),
                         false => told(&item.role),
@@ -549,8 +552,10 @@ impl MadeView {
                         .chain(away)
                         .chain(facts)
                         .map(|(name, value)| (name.into(), val(&value)));
+                    let (called, code) = blocks::called(&item.name);
                     Pick {
-                        name: item.name.clone().into(),
+                        name: called.into(),
+                        code: code.into(),
                         role: told(&item.role),
                         why: told(&item.why),
                         rating: val(&board.value(&item.rating, None, Some(item))),
@@ -953,9 +958,11 @@ impl MadeView {
                 {
                     of.name = credit.name.clone().into();
                 }
+                let (called, code) = blocks::called(&item.name);
                 Drawn::One(One {
                     id: 0,
-                    name: item.name.clone().into(),
+                    name: called.into(),
+                    code: code.into(),
                     what: match item.why.is_empty() {
                         true => said(|t| &t.what).into(),
                         false => item.why.clone().into(),

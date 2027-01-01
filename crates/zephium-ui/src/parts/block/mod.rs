@@ -122,6 +122,21 @@ fn name_of(name: &SharedString, look: &Look, s: Scale) -> Option<Div> {
         .then(|| say(name.clone(), text::label(), 1, look.ink.tertiary, s).mb(s.at(UNDER_NAME)))
 }
 
+/// The number of a model, small below what the thing is called.
+fn code(words: &SharedString, look: &Look, s: Scale) -> Option<Div> {
+    let said = || say(words.clone(), text::small(), 1, look.ink.tertiary, s);
+    (!words.is_empty()).then(|| said().mt(s.at(CODE)))
+}
+
+fn code_high(words: &SharedString) -> f32 {
+    match words.is_empty() {
+        true => 0.,
+        false => high(text::small(), 1) + CODE,
+    }
+}
+
+const CODE: f32 = 2.;
+
 fn name_high(name: &SharedString) -> f32 {
     match name.is_empty() {
         true => 0.,

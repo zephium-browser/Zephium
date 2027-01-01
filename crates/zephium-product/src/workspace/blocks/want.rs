@@ -299,16 +299,58 @@ pub fn is_sign(picture: &str) -> bool {
     SIGNS.iter().any(|sign| file.contains(sign))
 }
 
+/// Whether a word is the number a maker gave a model.
+fn is_code(word: &str) -> bool {
+    let digits = word.chars().filter(char::is_ascii_digit).count();
+    word.len() > 4 && digits > 1 && digits < word.len()
+}
+
+/// What one calls a thing, and the number of its model apart from that:
+/// nobody says "Electrolux 600 SensiCare EW6SMB326SP". Where there is only the
+/// maker beside the number, the number is what it is called by.
+pub fn called(name: &str) -> (String, String) {
+    const LONG: usize = 7;
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    let mut code = vec![];
+    while let Some(last) = words.last().map(|w| w.trim_matches(['(', ')', ','])) {
+        if words.len() < 3 || last.len() < LONG || !is_code(last) {
+            break;
+        }
+        code.insert(0, last);
+        words.pop();
+    }
+    let name = words.join(" ");
+    (
+        name.trim_end_matches([',', '-', '–']).trim().to_owned(),
+        code.join(" "),
+    )
+}
+
+#[test]
+fn a_thing_is_called_as_one_calls_it() {
+    for (name, short, code) in [
+        (
+            "Electrolux 600 SensiCare EW6SMB326SP",
+            "Electrolux 600 SensiCare",
+            "EW6SMB326SP",
+        ),
+        ("Bosch Serie 6 (WGG244Z9PL)", "Bosch Serie 6", "WGG244Z9PL"),
+        ("Beko TB622EBCWPL", "Beko TB622EBCWPL", ""),
+        ("Sony WH-1000XM6", "Sony WH-1000XM6", ""),
+        ("Nikon Z50 II", "Nikon Z50 II", ""),
+        ("Hotel Pod Różą", "Hotel Pod Różą", ""),
+    ] {
+        assert_eq!(called(name), (short.to_owned(), code.to_owned()));
+    }
+}
+
 /// Whether two names are of one model, by the code its maker gave it: what is
 /// around that is written in many ways.
 pub fn same_model(one: &str, other: &str) -> bool {
     let codes = |name: &str| -> Vec<String> {
         let parts = name.split(|c: char| !c.is_alphanumeric());
-        let is_code = |w: &&str| {
-            let digits = w.chars().filter(char::is_ascii_digit).count();
-            w.len() > 4 && digits > 1 && digits < w.len()
-        };
-        parts.filter(is_code).map(str::to_lowercase).collect()
+        let codes = parts.filter(|part| is_code(part));
+        codes.map(str::to_lowercase).collect()
     };
     let other = codes(other);
     codes(one).iter().any(|code| other.contains(code))

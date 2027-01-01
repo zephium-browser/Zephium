@@ -11,6 +11,8 @@ use gpui::{relative, IntoElement, RenderOnce};
 #[derive(Clone, Default)]
 pub struct Held {
     pub name: SharedString,
+    /// The number of its model.
+    pub code: SharedString,
     /// Whose it is, or what kind.
     pub note: SharedString,
     /// When one would take it.
@@ -76,7 +78,10 @@ impl Compare {
 
     fn named(&self, cx: &App) -> f32 {
         let room = self.column() - 2. * IN;
-        let name = |h: &Held| high(text::title(), lines(&h.name, text::title(), room, 2, cx));
+        let name = |h: &Held| {
+            let on = lines(&h.name, text::title(), room, 2, cx);
+            high(text::title(), on) + code_high(&h.code)
+        };
         let note = self.of.iter().any(|h| !h.note.is_empty());
         let note = if note {
             high(text::small(), 1) + 2.
@@ -187,6 +192,7 @@ impl RenderOnce for Compare {
                             )
                         }),
                 )
+                .children(code(&held.code, &look, s))
                 .when(!note.is_empty(), |el| {
                     el.child(say(note, text::small(), 1, look.ink.tertiary, s).mt(s.at(2.)))
                 });

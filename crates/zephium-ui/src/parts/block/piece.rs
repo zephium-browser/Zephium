@@ -12,6 +12,8 @@ pub struct Piece {
     /// What it is here for: "Graphics card".
     pub role: SharedString,
     pub name: Val,
+    /// The number of its model.
+    pub code: SharedString,
     /// Why this one, in a line or two.
     pub why: SharedString,
     pub price: Val,
@@ -63,6 +65,7 @@ impl Piece {
         } else {
             34.
         };
+        let name = name + code_high(&self.code);
         EDGE + self.seen() + 12. + role + name + why + foot + 12.
     }
 
@@ -190,6 +193,7 @@ impl RenderOnce for Piece {
                         el.child(role.mb(s.at(2.)))
                     })
                     .child(name)
+                    .children(code(&self.code, &look, s))
                     .when(!why.is_empty(), |el| {
                         let why = say(why, text::small(), WHY, look.ink.secondary, s);
                         el.child(why.mt(s.at(4.)))

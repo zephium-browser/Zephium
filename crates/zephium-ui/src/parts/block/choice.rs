@@ -13,6 +13,8 @@ use gpui::{px, Animation, AnimationExt as _, IntoElement, RenderOnce};
 #[derive(Clone, Default)]
 pub struct Pick {
     pub name: SharedString,
+    /// The number of its model.
+    pub code: SharedString,
     /// Where it is, or what sets it apart.
     pub role: SharedString,
     pub why: SharedString,
@@ -141,7 +143,7 @@ impl Choice {
         let why = lines(&pick.why, text::reading(), room, 4, cx);
         let why = high(text::reading(), why) + if why > 0 { 10. } else { 0. };
         let facts = Self::facts(pick, cx);
-        let told = role + high(text::heading(), name) + why;
+        let told = role + high(text::heading(), name) + code_high(&pick.code) + why;
         let told = match pick.is_seen() {
             true if facts > 0. => told + facts + 18.,
             true => told,
@@ -251,6 +253,7 @@ impl Choice {
             .p(s.at(IN))
             .when(said, |el| el.child(over))
             .child(name)
+            .children(code(&pick.code, look, s))
             .when(!why.is_empty(), |el| {
                 el.child(say(why, text::reading(), 4, look.ink.secondary, s).mt(s.at(10.)))
             })

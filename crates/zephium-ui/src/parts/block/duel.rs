@@ -111,7 +111,7 @@ impl Duel {
             } else {
                 0.
             };
-            high(step, name) + why
+            high(step, name) + code_high(&held.code) + why
         };
         seen + IN + self.of.iter().map(words).fold(0., f32::max) + IN
     }
@@ -221,6 +221,7 @@ impl Duel {
                     .children(tick)
                     .child(say(name, step, most, look.ink.primary, s).text_center()),
             )
+            .children(code(&held.code, look, s))
             .when(!why.is_empty(), |el| {
                 let wide = even(&why, text::body(), self.room(), cx);
                 let why = say(why, text::body(), 3, look.ink.secondary, s).text_center();

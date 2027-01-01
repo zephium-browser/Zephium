@@ -898,8 +898,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // One that was told so and wrote a page all the same is cut to this.
         let long = self.shortened && text.len() > 700 && self.builds();
         match self.has_made() || long {
-            true => without_the_canvas(&over(text), &self.state.words()),
+            true => self.as_one_calls_it(&without_the_canvas(&over(text), &self.state.words())),
             false => text.to_owned(),
+        }
+    }
+
+    /// Without the numbers of models, where a thing has a name beside it.
+    fn as_one_calls_it(&self, text: &str) -> String {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let codes = items.map(|item| blocks::called(&item.is().name).1);
+        let codes: Vec<_> = codes.filter(|code| !code.is_empty()).collect();
+        let (head, under) = text.split_once('\n').unwrap_or((text, ""));
+        let mut short = head.to_owned();
+        for code in &codes {
+            short = short.replace(&format!(" ({code})"), "");
+            short = short.replace(&format!(" {code}"), "");
+        }
+        // Two of one name are told apart by nothing else.
+        let choice = self
+            .answer()
+            .made()
+            .iter()
+            .find(|made| made.items().len() > 1);
+        let same = |made: &blocks::Made| made.named_in(&short) == made.named_in(head);
+        let head = if choice.is_none_or(same) {
+            &short
+        } else {
+            head
+        };
+        match under.is_empty() {
+            true => head.to_owned(),
+            false => format!("{head}\n{under}"),
         }
     }
 

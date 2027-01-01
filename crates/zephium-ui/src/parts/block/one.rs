@@ -9,6 +9,8 @@ use gpui::{IntoElement, RenderOnce};
 pub struct One {
     pub id: usize,
     pub name: SharedString,
+    /// The number of its model.
+    pub code: SharedString,
     /// What it is, in a few words.
     pub what: SharedString,
     pub words: SharedString,
@@ -49,6 +51,7 @@ impl One {
             high(text::title(), 1) + 10.
         };
         told(&self.name, text::heading(), 2, 0.)
+            + code_high(&self.code)
             + told(&self.what, text::body(), 1, 2.)
             + price
             + told(&self.words, text::body(), WORDS, 12.)
@@ -106,6 +109,7 @@ impl RenderOnce for One {
                 el.child(div().h(s.at(seen)).mb(s.at(16.)).child(pane.filled()))
             })
             .child(told(&self.name, text::heading(), 2, look.ink.primary))
+            .children(code(&self.code, &look, s))
             .when(!self.what.is_empty(), |el| {
                 el.child(told(&self.what, text::body(), 1, look.ink.tertiary).mt(s.at(2.)))
             })
