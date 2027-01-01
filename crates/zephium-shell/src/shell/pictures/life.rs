@@ -352,6 +352,27 @@ pub(super) fn returning(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| s.make_offered(w, cx))?;
     shots.rest()?;
     shots.take("02-made")?;
+    // Into the last thing of it. What it began with is left of it.
+    shots.bench.update(|s, _, cx| {
+        let of = s.rows.order.last().map(|row| row.id);
+        s.leave_covers(of, cx);
+    })?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        let row = s.rows.laid.rows.last().map(|row| (row.rect, row.id));
+        let last = row.and_then(|(row, id)| {
+            let things = &s.rows.order.iter().find(|row| row.id == id)?.things;
+            let last = s.rows.laid.things.get(&things.last()?.id)?;
+            let high = row.size.y;
+            Some(Rect::new(last.origin.x, row.origin.y, last.size.x, high))
+        });
+        if let Some(last) = last {
+            let view = crate::shell::camera::fit(last, s.area(), 0.4, 1.);
+            s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+        }
+    })?;
+    shots.rest()?;
+    shots.take("02-into")?;
     shots.bench.update(|s, w, cx| s.undo(w, cx))?;
     shots.rest()?;
     shots.take("03-back")

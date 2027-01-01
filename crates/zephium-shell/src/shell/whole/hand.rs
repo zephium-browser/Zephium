@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, size, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
     Styled as _, Window,
@@ -124,8 +125,13 @@ impl Render for HandLayer {
         let hand = camera.screen(held.hand, view) + off;
         let grip = Point::new(held.grip.x * small.x, held.grip.y * small.y);
         let to = Rect::new(hand.x - grip.x, hand.y - grip.y, small.x, small.y);
-        let part = self.way.part();
-        let at = match held.from.filter(|_| !held.given) {
+        // It fades where the picture itself stands, not on the way there.
+        let seen = (self.way.part() / UNSEEN).min(1.);
+        let part = ((self.way.part() - UNSEEN) / (1. - UNSEEN)).max(0.);
+        let from = held.from.filter(|_| !held.given);
+        // Its ground would darken the picture while one fades over the other.
+        let has_ground = from.is_none() || part > 0.;
+        let at = match from {
             Some(from) => {
                 let from = camera.project(from.translated(held.at.origin), view);
                 between(from.translated(off), to, part)
@@ -138,7 +144,6 @@ impl Render for HandLayer {
             }
         };
         let (inside, said) = self.reads.inside(&held.subject);
-        let seen = (part / UNSEEN).min(1.);
         let words = ((part - WORDS) / (1. - WORDS)).clamp(0., 1.);
         let cover = Cover::new(
             "in-hand",
@@ -165,6 +170,7 @@ impl Render for HandLayer {
                 .opacity(seen)
                 .child(
                     piece(hold, &cx.look())
+                        .when(!has_ground, |el| el.bg(gpui::transparent_black()))
                         .overflow_hidden()
                         .p(around)
                         .w(px(at.size.x) + around * 2.)

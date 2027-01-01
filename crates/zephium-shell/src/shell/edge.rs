@@ -85,7 +85,7 @@ impl Shell {
         let area = self.area();
         let (from, end) = (area.free.origin, area.free.end());
         let high = f32::from(size::control_s());
-        let air = f32::from(space::s8());
+        let (air, near) = (f32::from(space::s8()), f32::from(space::s4()));
         // Further away there is no room for a name between two rows.
         let room = APART * camera.zoom();
         if room < high + air * 2. {
@@ -101,7 +101,9 @@ impl Shell {
         let rows = self.rows.order.iter().filter(|row| row.put.is_none());
         let begun = rows.filter_map(|row| {
             let all = camera.project(self.rows.laid.row(row.id)?.rect, area.view);
-            let top = all.origin.y - (room + high) / 2.;
+            // Between the two rows, or under the field as long as it fits there.
+            let between = all.origin.y - (room + high) / 2.;
+            let top = between.max((from.y + near).min(all.origin.y - high - near));
             if top < from.y || top > end.y {
                 return None;
             }
@@ -113,7 +115,7 @@ impl Shell {
             let first = camera.project(*first, area.view);
             let out = (from.x - first.origin.x) / (first.size.x.min(BEGINS) * 0.5);
             // It comes with the last of the beginning that goes.
-            let seen = ((out - 0.8) / 0.2).clamp(0., 1.) * ((top - from.y) / air).min(1.);
+            let seen = ((out - 0.8) / 0.2).clamp(0., 1.) * ((top - from.y) / near).min(1.);
             if seen <= 0. {
                 return None;
             }
