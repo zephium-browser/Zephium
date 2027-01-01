@@ -25,7 +25,7 @@ fn now() -> i64 {
 
 /// When a card was made is part of what it is called.
 /// When this card came, in milliseconds.
-fn made(card: CardId) -> i64 {
+pub(in crate::shell) fn made(card: CardId) -> i64 {
     let bytes = card.bytes();
     bytes[..6]
         .iter()

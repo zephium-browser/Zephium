@@ -244,8 +244,6 @@ pub(super) struct Laid {
     pub form: Option<super::form::Formed>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
-    /// The names of their rows stand before the columns, or over them.
-    pub before: bool,
     /// How the steps stand, where they do.
     pub steps: super::steps::Form,
     /// The pictures of the band by their place in the sheet, and after them
@@ -633,14 +631,8 @@ impl SearchLayer {
             }
             return cx.notify();
         }
-        if let Some(halves) = &mut self.laid.halves {
-            let mut is_seen = false;
-            for order in &mut halves.order {
-                let before = order.len();
-                order.retain(|(there, _)| there != url);
-                is_seen |= order.len() < before;
-            }
-            if is_seen {
+        if let Some(halves) = &self.laid.halves {
+            if halves.shows(url) {
                 self.lay(cx);
             }
             return;
@@ -1257,14 +1249,15 @@ impl SearchLayer {
     }
 
     /// What is looked at when a search opens: all of its width, down to its
-    /// last row.
+    /// last row. A short one is seen a little over the middle of the window.
     pub fn first_view(&self) -> Option<Rect> {
         let all = self.bounds()?;
+        let over = self.laid.form.as_ref().map_or(0., |formed| formed.over);
         Some(Rect::new(
             all.origin.x - around(),
-            all.origin.y,
+            all.origin.y - over,
             all.size.x + around(),
-            all.size.y,
+            all.size.y + over,
         ))
     }
 

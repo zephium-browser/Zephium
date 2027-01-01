@@ -3,10 +3,10 @@
 
 use super::*;
 use crate::material::{Lit as _, Reach, Relief};
-use crate::parts::found::Pane;
+use crate::parts::found::{site_mark, Pane};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::line;
-use gpui::{px, IntoElement, RenderOnce};
+use gpui::{px, Bounds, IntoElement, RenderOnce};
 
 #[derive(Clone, IntoElement)]
 pub struct Duel {
@@ -27,6 +27,7 @@ const IN: f32 = 20.;
 const SEEN: f32 = 0.628;
 const TICK: f32 = 20.;
 const BETTER: f32 = 14.;
+const FROM: f32 = 14.;
 /// Over and under what one of them answers.
 const AIR: f32 = 11.;
 
@@ -60,8 +61,14 @@ impl Duel {
     fn value(&self) -> f32 {
         let is_judged = self.by.iter().flat_map(|by| &by.cells).any(|c| c.best);
         let marks = if is_judged { 2. * (BETTER + 6.) } else { 0. };
+        let is_from = self.by.iter().flat_map(|by| &by.cells);
+        let from = if is_from.clone().any(|cell| cell.from.is_some()) {
+            FROM + 8.
+        } else {
+            0.
+        };
         // Figures that stand under each other are a little wider.
-        self.room() - marks - 8.
+        self.room() - marks - from - 8.
     }
 
     /// Whether one of them is there to be looked at, or may still be.
@@ -78,6 +85,17 @@ impl Duel {
         self.room() - tick
     }
 
+    /// Both names are as large as their longest word lets them be: one that is
+    /// cut in its middle says less than a small one.
+    fn name_step(&self, cx: &App) -> Step {
+        let wide = self.name_room() * 0.98;
+        let mut words = self.of.iter().flat_map(|held| held.name.split(' '));
+        match words.all(|word| lines(word, text::heading(), wide, 2, cx) < 2) {
+            true => text::heading(),
+            false => text::title(),
+        }
+    }
+
     fn head(&self, cx: &App) -> f32 {
         let seen = if self.is_seen() {
             EDGE + self.seen()
@@ -85,14 +103,15 @@ impl Duel {
             0.
         };
         let words = |held: &Held| {
-            let name = lines(&held.name, text::heading(), self.name_room(), 2, cx).max(1);
+            let step = self.name_step(cx);
+            let name = lines(&held.name, step, self.name_room(), 2, cx).max(1);
             let why = lines(&held.why, text::body(), self.room(), 3, cx);
             let why = if why > 0 {
                 6. + high(text::body(), why)
             } else {
                 0.
             };
-            high(text::heading(), name) + why
+            high(step, name) + why
         };
         seen + IN + self.of.iter().map(words).fold(0., f32::max) + IN
     }
@@ -137,10 +156,29 @@ impl Duel {
         self
     }
 
+    /// Where each of the two stands, and what each of them answers.
+    pub fn places(&self, cx: &App) -> ([Bounds<f32>; 2], Vec<[Bounds<f32>; 2]>) {
+        let side = |at: usize, y: f32, high: f32| {
+            let x = at as f32 * (self.side_wide() + self.asks());
+            Bounds::new(gpui::point(x, y), gpui::size(self.side_wide(), high))
+        };
+        let (top, head) = (name_high(&self.name), self.head(cx));
+        let mut y = top + head;
+        let rows = self.by.iter().map(|by| {
+            let high = self.row(by, cx);
+            let both = [0, 1].map(|at| side(at, y, high));
+            y += high;
+            both
+        });
+        let rows = rows.collect();
+        ([0, 1].map(|at| side(at, top, head)), rows)
+    }
+
     fn side(&self, at: usize, high: f32, look: &Look, cx: &App) -> gpui::AnyElement {
         let (s, held) = (self.scale, &self.of[at]);
-        let name = fit(&held.name, text::heading(), self.name_room(), 2, cx);
-        let most = lines(&held.name, text::heading(), self.name_room(), 2, cx).max(1);
+        let step = self.name_step(cx);
+        let name = fit(&held.name, step, self.name_room(), 2, cx);
+        let most = lines(&held.name, step, self.name_room(), 2, cx).max(1);
         let why = fit(&held.why, text::body(), self.room(), 3, cx);
         let tick = (self.taken == Some(at)).then(|| {
             let tick = Glyph::new(Sign::Tick).size(s.at(14.));
@@ -181,7 +219,7 @@ impl Duel {
                     .items_center()
                     .gap(s.at(8.))
                     .children(tick)
-                    .child(say(name, text::heading(), most, look.ink.primary, s).text_center()),
+                    .child(say(name, step, most, look.ink.primary, s).text_center()),
             )
             .when(!why.is_empty(), |el| {
                 let why = say(why, text::body(), 3, look.ink.secondary, s).text_center();
@@ -210,6 +248,8 @@ impl Duel {
         };
         let better = Glyph::new(Sign::Tick).size(s.at(BETTER));
         let better = better.color(look.ink.primary).into_any_element();
+        let from = cell.from.clone();
+        let from = from.map(|icon| site_mark(Some(icon), FROM, look, s).ml(s.at(2.)));
         let per = (by.loud && cell.value != Val::None && !self.per.is_empty())
             .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
         div()
@@ -225,7 +265,8 @@ impl Duel {
                     .items_center()
                     .gap(s.at(6.))
                     .when(cell.best, |el| el.child(better))
-                    .children(value),
+                    .children(value)
+                    .children(from),
             )
             .children(per)
     }

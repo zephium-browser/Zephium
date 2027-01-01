@@ -236,6 +236,8 @@ pub struct FormPlace {
     pub limbs: Vec<LimbPlace>,
     pub cables: Vec<Vec<Point>>,
     pub size: Point,
+    /// The room over it in which a short one is seen first.
+    pub over: f32,
 }
 
 /// From one point to several over one trunk.
@@ -283,10 +285,9 @@ pub fn form(plan: &FormPlan) -> FormPlace {
         true => thing + limbs + APART[0],
         false => thing.max(limbs + down),
     };
-    let top = ((plan.high - whole) * 0.44).max(0.);
     let middle = |high: f32| match frame.one || frame.level {
-        true => top,
-        false => top + (whole - high) / 2.,
+        true => 0.,
+        false => (whole - high) / 2.,
     };
     let mut y = middle(thing);
     let blocks: Vec<Rect> = plan
@@ -331,7 +332,8 @@ pub fn form(plan: &FormPlan) -> FormPlace {
         blocks,
         limbs: places,
         cables,
-        size: Point::new(frame.wide, (top + whole).max(plan.high.min(top + whole))),
+        size: Point::new(frame.wide, whole),
+        over: ((plan.high - whole) * 0.44).max(0.),
     }
 }
 

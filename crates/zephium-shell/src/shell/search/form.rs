@@ -119,6 +119,8 @@ pub(super) struct Formed {
     pub cables: Vec<Vec<Point>>,
     pub stems: Vec<Vec<Point>>,
     pub size: Point,
+    /// The room over it in which a short one is seen first.
+    pub over: f32,
     /// Where the thing begins, and how much less it says than it could.
     pub top: f32,
     cut: usize,
@@ -495,6 +497,7 @@ impl SearchLayer {
             cables: Vec::new(),
             stems: Vec::new(),
             size: Point::new(frame.left, end),
+            over: was.over,
             top,
             cut,
             own: (0, 0),
@@ -655,6 +658,7 @@ impl SearchLayer {
             cables: place.cables,
             stems: Vec::new(),
             size: place.size,
+            over: place.over,
             top: place.blocks.first().map_or(0., |at| at.origin.y),
             cut,
             own: (0, 0),

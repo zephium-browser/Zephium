@@ -583,9 +583,15 @@ fn a_canvas_is_found_as_they_left_it() {
 #[test]
 fn what_a_search_showed_goes_with_its_time_and_its_sites() {
     use zephium_core::product::FoundPicture;
-    let (_dir, mut store, s) = setup();
+    let (_dir, mut store, mut s) = setup();
+    let named = CanvasEdit::Intent(Intent::CreateWorkspace("Boats".into()));
+    s.workspace = edit(&mut store, s, named).workspace;
     let first = opens(&mut store, s, "https://example.org/a");
-    let second = opens(&mut store, s, "https://example.org/b");
+    let asks = CanvasEdit::Intent(Intent::Open {
+        origin: Origin::Field,
+        content: Open::Search("Kraków".into()),
+    });
+    let second = made(&edit(&mut store, s, asks));
     let picture = |page: Option<&str>| FoundPicture {
         name: "The harbour".into(),
         page: page.map(str::to_owned),
@@ -613,6 +619,18 @@ fn what_a_search_showed_goes_with_its_time_and_its_sites() {
     keep(&mut store, first, 100);
     keep(&mut store, second, 900);
     assert_eq!(left(&mut store, first).len(), 3);
+    // The workspace is known by what it is called after, or else by the first.
+    let sign = |store: &ProductStore| {
+        let all = super::super::tests::snapshot(store, s, day()).active;
+        let here = all.iter().find(|w| Some(w.id) == s.workspace);
+        here.and_then(|w| w.found)
+    };
+    assert_eq!(sign(&store), Some(first));
+    for (name, known) in [("Ola moves to Kraków", second), ("Ola moves", first)] {
+        let named = Intent::RenameWorkspace(name.into());
+        edit(&mut store, s, CanvasEdit::Intent(named));
+        assert_eq!(sign(&store), Some(known));
+    }
     forget(&mut store, Forgotten::Between(50, 200));
     assert!(left(&mut store, first).is_empty());
     assert_eq!(left(&mut store, second).len(), 3);

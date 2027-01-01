@@ -511,6 +511,7 @@ impl ProductService {
     pub async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
         self.on_worker(move |w| {
             let (taken, changed) = w.store.forget_closed(&which)?;
+            w.store.forget_offers(Some(&which), zephium_search::about)?;
             w.changes.extend(changed);
             Ok(taken)
         })
@@ -520,6 +521,11 @@ impl ProductService {
     /// the next one is due.
     pub async fn fold_steps(&self) -> Result<Option<i64>, Error> {
         self.on_worker(move |w| w.store.fold_steps(w.now)).await
+    }
+    /// The words of searches that are nowhere any more are forgotten as well.
+    pub async fn forget_offers(&self) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.forget_offers(None, zephium_search::about))
+            .await
     }
     pub async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
         self.on_worker(move |w| {
@@ -551,6 +557,15 @@ impl ProductService {
     }
     pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.on_worker(move |w| w.store.kept_picture(&url)).await
+    }
+    pub async fn asked_rows(
+        &self,
+        space: SpaceId,
+        since: Date,
+        today: Date,
+    ) -> Result<Vec<AskedRow>, Error> {
+        self.on_worker(move |w| w.store.asked_rows(space, since, today))
+            .await
     }
     /// Whether a subject may be offered as a workspace now. It is on one day.
     pub async fn may_offer(

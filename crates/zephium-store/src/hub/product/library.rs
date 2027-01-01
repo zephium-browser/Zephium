@@ -1,6 +1,7 @@
 //! What history and bookmarks need from the canvas: pages closed lately, the
 //! place a page was left at, and the pictures of kept pages.
 use super::*;
+use std::collections::HashSet;
 use zephium_core::time::site_covers;
 
 /// The pictures of the pages seen last are kept, and all of them together
@@ -159,6 +160,47 @@ impl ProductEdit<'_> {
         .map(|_| ())
     }
 
+    /// What was asked on the days from `since` on and before `today`, the
+    /// oldest first.
+    pub fn asked_rows(
+        &self,
+        space: SpaceId,
+        since: Date,
+        today: Date,
+    ) -> std::result::Result<Vec<AskedRow>, Error> {
+        let read = || {
+            let mut rows = self.tx.prepare_cached(
+                "SELECT w.id,w.day,p.grouping,
+                    coalesce(nullif(trim(max(g.name)),''),(
+                        SELECT trim(f.title) FROM placements q JOIN cards f ON f.id=q.card
+                        WHERE q.workspace=p.workspace AND q.grouping=p.grouping AND q.removed=0
+                          AND trim(f.title)<>''
+                        ORDER BY f.kind ->> '$.Search' IS NULL,q.ordinal,f.id LIMIT 1),''),
+                    count(*)
+                 FROM live_workspaces w JOIN placements p ON p.workspace=w.id AND p.removed=0
+                 JOIN cards c ON c.id=p.card
+                 JOIN card_groups g ON g.workspace=p.workspace AND g.id=p.grouping
+                 WHERE w.space_id=?1 AND w.day>=?2 AND w.day<?3
+                 GROUP BY w.id,p.grouping
+                 HAVING max(c.kind ->> '$.Search' IS NOT NULL
+                    OR c.kind ->> '$.AgentSession' IS NOT NULL)
+                 ORDER BY w.day,min(p.ordinal)",
+            )?;
+            let of = params![space.to_string(), since.to_string(), today.to_string()];
+            let rows = rows.query_map(of, |r| {
+                Ok(AskedRow {
+                    workspace: parse(r.get(0)?)?,
+                    day: parse(r.get(1)?)?,
+                    row: parse(r.get(2)?)?,
+                    name: r.get(3)?,
+                    things: r.get(4)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>>>()
+        };
+        read().map_err(error)
+    }
+
     /// Whether this may be offered as a workspace now, and keeps that it was.
     /// It is on the day it is first asked for, until they say no.
     pub fn may_offer(
@@ -192,6 +234,54 @@ impl ProductEdit<'_> {
             )
             .map(|_| ())
             .map_err(error)
+    }
+
+    /// What was offered is known by the words of a search, and those stay no
+    /// longer than the last search that says them. `about` tells what a search
+    /// is about. Who forgets the page of one search forgets its words with it.
+    pub fn forget_offers(
+        &self,
+        which: Option<&Forgotten>,
+        about: fn(&str) -> String,
+    ) -> std::result::Result<(), Error> {
+        let sweep = || {
+            let mut offered = self
+                .tx
+                .prepare_cached("SELECT space,about FROM subjects_offered")?;
+            let offered = offered.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut offered: HashSet<(String, String)> = offered.collect::<Result<_>>()?;
+            if offered.is_empty() {
+                return Ok(());
+            }
+            let gone = match which {
+                Some(Forgotten::Page { url, .. }) => url::Url::parse(url)
+                    .ok()
+                    .and_then(|url| zephium_core::search::SearchEngine::searched(&url)),
+                _ => None,
+            };
+            let gone = gone.map(|words| about(&words));
+            let mut asked = self.tx.prepare_cached(
+                "SELECT DISTINCT w.space_id,c.title FROM cards c
+                 JOIN placements p ON p.card=c.id AND p.removed=0
+                 JOIN live_workspaces w ON w.id=p.workspace
+                 WHERE c.kind ->> '$.Search' IS NOT NULL",
+            )?;
+            let mut asked = asked.query([])?;
+            while let Some(row) = asked.next()? {
+                let words = about(row.get_ref(1)?.as_str()?);
+                if gone.as_ref() != Some(&words) {
+                    offered.remove(&(row.get(0)?, words));
+                }
+            }
+            for (space, about) in offered {
+                self.tx.execute(
+                    "DELETE FROM subjects_offered WHERE space=?1 AND about=?2",
+                    [space, about],
+                )?;
+            }
+            Ok(())
+        };
+        sweep().map_err(error)
     }
 
     /// Keeps what a search showed first, instead of what was kept of it.

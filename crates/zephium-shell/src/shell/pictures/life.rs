@@ -59,8 +59,10 @@ pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
         let is_page = |c: &&std::sync::Arc<crate::model::Card>| {
             matches!(c.kind, crate::model::CardKind::Page(_))
         };
-        let page = s.cards().iter().find(is_page).map(|c| c.id).unwrap();
-        let near = s.view_at(crate::shell::canvas_id(page)).unwrap();
+        // One in a row that rests has no place of its own.
+        let pages = s.cards().iter().filter(is_page);
+        let mut pages = pages.map(|c| (c.id, s.view_at(crate::shell::canvas_id(c.id))));
+        let (page, near) = pages.find_map(|(id, at)| Some((id, at?))).unwrap();
         s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
         s.close_covers(true, cx);
         s.use_here(Some(page), w, cx);
@@ -136,6 +138,46 @@ pub(super) fn chosen(shots: &mut Shots) -> anyhow::Result<()> {
     }
     shots.take("04-carried")?;
     super::tools::hand(shots, from, false)
+}
+
+/// What nobody was at for a week, and one of it opened.
+pub(super) fn aged(shots: &mut Shots) -> anyhow::Result<()> {
+    workspace(shots, "Pottery", "00-there")?;
+    shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        let rests = s.rows.laid.rows.iter().filter(|row| row.rests);
+        let rests: Vec<_> = rests.map(|row| row.rect).collect();
+        println!("{} of {} rest", rests.len(), s.rows.laid.rows.len());
+        for row in &s.rows.laid.rows {
+            println!("{:?}", row.rect);
+        }
+        if let Some(all) = rests.into_iter().reduce(zephium_canvas::model::Rect::union) {
+            let area = s.area();
+            let zoom = 0.56;
+            let down = area.free.size.y / zoom / 2.;
+            let at = zephium_canvas::model::Point::new(
+                all.origin.x + area.free.size.x / zoom / 2.,
+                all.origin.y + down,
+            );
+            let view = zephium_canvas::model::Camera::new(at, zoom);
+            s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+        }
+    })?;
+    shots.rest()?;
+    shots.take("01-rest")?;
+    shots.bench.update(|s, _, cx| {
+        let rests: Vec<_> = (s.rows.laid.rows.iter())
+            .filter(|row| row.rests)
+            .map(|row| row.id)
+            .collect();
+        if let Some(row) = rests.get(1) {
+            s.open_aged(*row, cx);
+        }
+    })?;
+    shots.film("02-opens", 12)?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("03-open")
 }
 
 /// The workspace as they left it on another day.
@@ -260,6 +302,58 @@ pub(super) fn sheets(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     shots.take("05-afar")
+}
+
+/// A subject that was there on two days before, becomes a workspace, and
+/// goes back.
+pub(super) fn returning(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::model::{Open, Origin};
+    const PAGES: [(&str, &str); 3] = [
+        ("https://www.apple.com/macbook-air/", "MacBook Air"),
+        ("https://frame.work/laptop13", "Framework Laptop 13"),
+        ("https://en.wikipedia.org/wiki/Laptop", "Laptop - Wikipedia"),
+    ];
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    let (here, days) = shots.bench.read(|s| {
+        let days = s.store.state.places.days.iter().take(2);
+        let days: Vec<_> = days.map(|day| day.workspace).collect();
+        (s.workspace(), days)
+    });
+    let all = days.into_iter().rev().chain(here);
+    for (day, (url, title)) in all.zip(PAGES) {
+        shots
+            .bench
+            .update(|s, w, cx| s.enter_workspace(day, w, cx))?;
+        shots.rest()?;
+        let search = search::ask(shots.bench, "best-laptop-for-students", None)?;
+        let page = Open::Page {
+            url: url.into(),
+            title: title.into(),
+        };
+        shots.bench.opens(page, Origin::Card(search))?;
+        shots.rest()?;
+    }
+    let look = |shots: &mut Shots, step: &str| -> anyhow::Result<()> {
+        shots.bench.update(|s, _, cx| {
+            s.quiet(cx);
+            s.close_covers(true, cx);
+            let row = s.rows.laid.rows.last().map(|row| row.rect);
+            if let Some(row) = row {
+                let view = crate::shell::camera::fit(row, s.area(), 0.6, 1.);
+                s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+            }
+        })?;
+        shots.rest()?;
+        shots.rest()?;
+        shots.take(step)
+    };
+    look(shots, "01-offered")?;
+    shots.bench.update(|s, w, cx| s.make_offered(w, cx))?;
+    shots.rest()?;
+    shots.take("02-made")?;
+    shots.bench.update(|s, w, cx| s.undo(w, cx))?;
+    shots.rest()?;
+    shots.take("03-back")
 }
 
 /// Comes back to a workspace, looks at all of it and goes into one subject.
@@ -387,7 +481,7 @@ pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
             });
         let runs = runs.filter(|(_, run)| {
             let row = s.store.state.runs.entries.get(run);
-            row.is_some_and(|row| row.asks.is_none() && !row.live)
+            row.is_some_and(|row| !row.live)
         });
         let (session, run) = runs.max_by_key(|(card, _)| card.changed)?;
         let pages = canvas.cards.iter();
@@ -407,7 +501,7 @@ pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
         canvas.cards = cards.into();
         let row = Arc::make_mut(&mut state.runs).entries.get_mut(&run);
         let row = Arc::make_mut(row?);
-        (row.live, row.answer, row.document) = (false, None, None);
+        (row.asks, row.answer, row.document) = (None, None, None);
         row.state = zephium_core::product::TaskState::Waiting;
         s.follow_stands(cx);
         s.settle_rows(cx);

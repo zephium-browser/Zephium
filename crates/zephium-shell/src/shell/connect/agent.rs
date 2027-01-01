@@ -731,8 +731,12 @@ impl Shell {
     }
 
     /// Whether the canvas shows this card: what an agent read stands there
-    /// only while the answer gives it a place.
+    /// only while the answer gives it a place, and what rests is seen in its
+    /// cover.
     pub(crate) fn laid(&self, card: &crate::model::Card) -> bool {
+        if self.rows.aged.holds(card.id) {
+            return false;
+        }
         self.store.seats.contains_key(&card.id) || !self.read_for_answer(card)
     }
 
@@ -1543,12 +1547,7 @@ impl Shell {
         } else if self.answer_layer.read(cx).doc.is_some() {
             self.show_answer(None, cx)
         } else {
-            let cards = self
-                .cards()
-                .iter()
-                .filter(|c| self.laid(c))
-                .map(|c| (c.id, c.bounds.rect()))
-                .collect();
+            let cards = self.cards_laid();
             self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));
         }
     }

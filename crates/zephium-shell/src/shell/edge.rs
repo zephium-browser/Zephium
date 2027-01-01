@@ -118,6 +118,12 @@ impl Shell {
                 return None;
             }
             let name = self.row_called(row, cx)?;
+            // The same was looked for again in it. Its day tells the first.
+            let cards = self.cards_in(row);
+            let (first, others) = cards.split_first()?;
+            let again = others.iter().any(|card| self.card_row(card).name == name);
+            let day = again.then(|| super::search::made_when(first.id));
+            let name = day.filter(|day| !day.is_empty()).unwrap_or(name);
             Some(Begun {
                 id: row.id,
                 name,

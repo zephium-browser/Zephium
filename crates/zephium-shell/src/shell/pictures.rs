@@ -39,6 +39,7 @@ mod talk;
 mod tools;
 pub(in crate::shell) use tools::task;
 mod voice;
+mod week;
 mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
@@ -47,6 +48,7 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("life", life::screens),
+    ("returning", life::returning),
     ("companion", companion::scenes),
     ("companion-field", companion::field),
     ("companion-voice", companion::voice),
@@ -59,6 +61,8 @@ const SCENES: &[(&str, Play)] = &[
     ("stopped", life::stopped),
     ("sheets", life::sheets),
     ("chosen", life::chosen),
+    ("aged", life::aged),
+    ("week", week::week),
     ("earlier", life::earlier),
     ("together", search::together),
     ("far", life::far),

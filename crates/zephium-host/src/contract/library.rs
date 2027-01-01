@@ -97,8 +97,27 @@ fn bookmarked(store: &dyn Store, profile: ProfileId, url: &str) -> bool {
         BookmarkReply::Entries(rows) if !rows.is_empty())
 }
 
+/// Does what would hold up the one who asks. What a window is asked may be
+/// waited for from anywhere, also from a thread that knows no runtime.
+#[derive(Clone)]
+pub(super) struct Aside(tokio::runtime::Handle);
+
+impl Aside {
+    pub fn here() -> Self {
+        Self(tokio::runtime::Handle::current())
+    }
+
+    async fn does<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        self.0.spawn_blocking(work).await.ok()
+    }
+}
+
 /// Of pages nobody has any more, those that aren't bookmarks either.
 async fn forget_unkept(
+    aside: Aside,
     service: Product,
     store: std::sync::Weak<zephium_store::SqliteStore>,
     profile: ProfileId,
@@ -107,12 +126,12 @@ async fn forget_unkept(
     if left.is_empty() {
         return;
     }
-    let gone = tokio::task::spawn_blocking(move || {
+    let gone = aside.does(move || {
         let store = store.upgrade()?;
         let kept = |url: &String| bookmarked(&*store, profile, url);
         Some(left.into_iter().filter(|url| !kept(url)).collect())
     });
-    if let Ok(Some(gone)) = gone.await {
+    if let Some(Some(gone)) = gone.await {
         let _ = service.forget_pictures(gone).await;
     }
 }
@@ -150,6 +169,7 @@ impl Window {
     {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let Some(service) = service else {
@@ -166,17 +186,17 @@ impl Window {
             let held = service.page_held(url.clone()).await.unwrap_or(false);
             let asked = url.clone();
             let kept = store.clone();
-            let made = tokio::task::spawn_blocking(move || {
+            let made = aside.does(move || {
                 let kept = held || bookmarked(&*kept.upgrade()?, profile, &asked);
                 kept.then(picture).flatten().as_ref().and_then(tile)
             });
-            let Ok(Some(body)) = made.await else {
+            let Some(Some(body)) = made.await else {
                 return false;
             };
             let Ok(left) = service.keep_picture(url, now, body).await else {
                 return false;
             };
-            forget_unkept(service, store, profile, left).await;
+            forget_unkept(aside, service, store, profile, left).await;
             true
         }
     }
@@ -237,11 +257,31 @@ impl Window {
     ) -> impl Future<Output = Option<BookmarkReply>> + Send + 'static + use<> {
         let store = self.export_store.clone();
         let store = self.library().then_some(store);
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let store = store?;
             let read = move || Some(store.upgrade()?.bookmarks(profile, asked));
-            tokio::task::spawn_blocking(read).await.ok()?
+            aside.does(read).await?
+        }
+    }
+
+    /// What was asked on the days from `since` on and before `today`.
+    pub fn asked_rows(
+        &self,
+        since: Date,
+        today: Date,
+    ) -> impl Future<Output = Vec<AskedRow>> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            match service {
+                Some(service) => {
+                    let rows = service.asked_rows(space, since, today).await;
+                    rows.unwrap_or_default()
+                }
+                None => Vec::new(),
+            }
         }
     }
 
@@ -289,11 +329,12 @@ impl Window {
         F: FnOnce() -> Vec<(String, Option<String>, image::RgbaImage)> + Send + 'static,
     {
         let service = self.library().then(|| self.service.clone());
+        let aside = self.aside.clone();
         async move {
             let Some(service) = service else {
                 return false;
             };
-            let made = tokio::task::spawn_blocking(move || {
+            let made = aside.does(move || {
                 let small = |(name, page, picture): (String, Option<String>, image::RgbaImage)| {
                     let body = found(&picture)?;
                     Some(FoundPicture { name, page, body })
@@ -301,8 +342,8 @@ impl Window {
                 pictures().into_iter().filter_map(small).take(4).collect()
             });
             match made.await {
-                Ok(all) => service.keep_found(card, now(), all).await.is_ok(),
-                Err(_) => false,
+                Some(all) => service.keep_found(card, now(), all).await.is_ok(),
+                None => false,
             }
         }
     }
@@ -315,6 +356,7 @@ impl Window {
     ) -> impl Future<Output = Vec<(String, Option<String>, image::RgbaImage)>> + Send + 'static + use<>
     {
         let service = self.library().then(|| self.service.clone());
+        let aside = self.aside.clone();
         async move {
             let Some(service) = service else {
                 return Vec::new();
@@ -323,7 +365,7 @@ impl Window {
             if all.is_empty() {
                 return Vec::new();
             }
-            let drawn = tokio::task::spawn_blocking(move || {
+            let drawn = aside.does(move || {
                 let drawn = all.into_iter().filter_map(|picture| {
                     let image = image::load_from_memory_with_format(
                         &picture.body,
@@ -344,27 +386,27 @@ impl Window {
     ) -> impl Future<Output = Option<image::RgbaImage>> + Send + 'static + use<> {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let service = service?;
             let asked = BookmarkRequest::Picture { url: url.clone() };
-            let own = tokio::task::spawn_blocking(move || {
-                match store.upgrade()?.bookmarks(profile, asked) {
-                    BookmarkReply::Picture(picture) => picture,
-                    _ => None,
-                }
+            let own = aside.does(move || match store.upgrade()?.bookmarks(profile, asked) {
+                BookmarkReply::Picture(picture) => picture,
+                _ => None,
             });
-            let body = match own.await.ok()? {
+            let body = match own.await? {
                 Some(own) => own,
                 None => service.kept_picture(url).await.ok()??,
             };
-            tokio::task::spawn_blocking(move || {
-                let image =
-                    image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).ok()?;
-                (image.width() <= WIDE && image.height() <= HIGH).then(|| image.into_rgba8())
-            })
-            .await
-            .ok()?
+            aside
+                .does(move || {
+                    let image =
+                        image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg)
+                            .ok()?;
+                    (image.width() <= WIDE && image.height() <= HIGH).then(|| image.into_rgba8())
+                })
+                .await?
         }
     }
 
@@ -376,6 +418,7 @@ impl Window {
     ) -> impl Future<Output = ()> + Send + 'static + use<> {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let Some(service) = service else { return };
@@ -385,7 +428,7 @@ impl Window {
                     left.push(url);
                 }
             }
-            forget_unkept(service, store, profile, left).await;
+            forget_unkept(aside, service, store, profile, left).await;
         }
     }
 

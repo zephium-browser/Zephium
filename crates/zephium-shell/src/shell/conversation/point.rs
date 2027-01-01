@@ -147,6 +147,7 @@ impl Shell {
     /// What the pointer is on, on the canvas, lights up in the conversation.
     pub(in crate::shell) fn hear_canvas(&mut self, cx: &mut Context<Self>) {
         self.follow_cards(cx);
+        self.is_at_day(Some(self.canvas.read(cx).camera()));
         self.follow_chosen(cx);
         self.near_searches(cx);
         self.follow_zoom(cx);

@@ -219,6 +219,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Presses what the notice offers.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn press_said(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.current_notice().and_then(|said| said.action.clone());
+        if let Some((_, act)) = action {
+            act(self, window, cx);
+        }
+    }
+
     pub(super) fn say_password_removed(
         &mut self,
         id: u64,

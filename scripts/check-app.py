@@ -536,6 +536,7 @@ PARTS = {
         "reordered by keyboard", "formatted note", "matching task count", "board columns",
         "time recorded today", "earlier time report", "saved typed bookmark",
     ),
+    "kept": ("kept", "its page closed", "removed", "the app goes on", "brought back"),
     "card": (
         "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
         "tool by a press", "words in the card", "words hold it", "goes by escape",
@@ -572,6 +573,7 @@ PARTS = {
         "the first is at work", "the second waits", "the second starts after the first", "nobody is let in from outside",
         "the agent has what was given", "still there", "still says what was taken back",
     ),
+    "again": ("what was found is there", "its pictures are there", "nothing was asked again"),
     "live": (
         "live search 1",
     ),
@@ -602,6 +604,9 @@ def required_steps(only):
         if only == "hand":
             steps += ("the day before is seen", "looking changes nothing", "a press brings it back",
                       "the canvas is what it was", "one undo brings today back")
+        if only == "again":
+            steps = {"first": ("something was found", "a private window", "the same was found there"),
+                     "left": ("something was found",)}.get(os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
         if only == "agent" and not asked:
             steps += ("not set up",)
         if only == "voice" and windows:
@@ -631,7 +636,7 @@ TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "
 def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
-    expected = {f"view-create: {what}": True for what in (
+    expected = {f"view-create: {what}": 2 for what in (
         "WebKit navigation failure stage=provisional domain=NSURLErrorDomain code=-1004",
         "provisional first-load navigation failed before commit")}
     elapsed = "missing"
@@ -658,8 +663,10 @@ def report(out, log, status, samples, windows, *, camera=True):
             continue  # Two of them fail on purpose, and the steps tell which.
         elif "CFPasteboardSetExpirationDate returns error: Pasteboard already has contents" in line:
             continue  # macOS says so of every drag a page begins.
-        elif only == "across" and expected.pop(line.strip(), None):
-            continue  # One page is asked for that nobody answers for, once.
+        elif only == "across" and expected.get(line.strip()):
+            # One page is asked for that nobody answers for, and once more when
+            # it is seen again on the canvas.
+            expected[line.strip()] -= 1
         elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
@@ -716,7 +723,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             header = stream.read(24)
         # A live search is kept as sharp as it was.
         wide = int.from_bytes(header[16:20], "big")
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "asks") else wide != 1500)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "again", "asks") else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -767,6 +774,10 @@ def main():
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target" / profile / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    if only and only not in PARTS and only not in ("quit", "windows") and not only.startswith("native-"):
+        # Never the whole journey instead: that one takes the front.
+        print(f"no part is called {only}")
+        return 1
     if os.name == "nt" and only and only.startswith("native-"):
         import check_native
         return check_native.run(binary, out, only.removeprefix("native-"), environment, Site)
@@ -802,6 +813,11 @@ def main():
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "again":
+        # A search, and the app closed and opened again on it. Then one more,
+        # and the app is closed the moment it is found.
+        os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
+        return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
         stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
                   **{one: (one,) for one in ("on", "table", "chosen", "short")}}
@@ -853,7 +869,26 @@ def documents(binary, out):
     return report(out, "".join(walk.log), walk.status, {}, None)
 
 
-def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
+def kept(folder):
+    """What is known of two searches, and nothing of the one in a private window."""
+    from contextlib import closing
+    import sqlite3
+
+    files = list(folder.rglob("product-*.sqlite"))
+    if len(files) != 1:
+        print("FAIL no record of the searches", flush=True)
+        return 1
+    with closing(sqlite3.connect(files[0].as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        searches = [words for words, in db.execute(
+            "SELECT c.title FROM cards c JOIN placements p ON p.card=c.id "
+            "WHERE json_type(c.kind, '$.Search') IS NOT NULL AND p.removed=0")]
+        pictures = [n for n, in db.execute("SELECT count(*) FROM found_pictures GROUP BY card")]
+    good = len(searches) == 2 and all(0 < n <= 4 for n in pictures)
+    print("PASS" if good else "FAIL", f"kept {searches} with {pictures} pictures", flush=True)
+    return int(not good)
+
+
+def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK", then=None):
     """One start for each list of steps, all on one throwaway profile."""
     failed = 0
     with tempfile.TemporaryDirectory(prefix="zw-", dir="/private/tmp" if sys.platform == "darwin" else None) as temp:
@@ -864,9 +899,12 @@ def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK"):
         # One site for all of them: a page that comes back is still there.
         with environment(out) as env:
             for n, steps in enumerate(walks, 1):
+                os.environ[tells] = steps
                 start = out / str(n)
                 start.mkdir(parents=True)
                 failed |= run(binary, start, env=dict(env, **{tells: steps}, ZEPHIUM_CHECK_OUT=str(start)))
+        if then:
+            failed |= then(folder)
     return failed
 
 
@@ -927,7 +965,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         # What asks the real web goes the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "again", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
             env.update(check_sessions.prepare(out))
@@ -958,7 +996,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across"):
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again", "kept"):
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")

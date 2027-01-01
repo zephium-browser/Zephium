@@ -53,6 +53,31 @@ pub fn reveal(camera: Camera, world: Rect, area: Area) -> Camera {
     Camera::new(camera.center - Point::new(dx, dy).scaled(1. / z), z)
 }
 
+/// The smallest move of `camera` after which `world` is seen whole. It steps
+/// back for that as far as to `least`, and what has no room even then is seen
+/// from where it begins.
+pub fn whole(camera: Camera, world: Rect, area: Area, least: f32) -> Camera {
+    const AIR: f32 = 24.;
+    if shows(camera, world, area) {
+        return camera;
+    }
+    let (free, now) = (area.free, camera.zoom());
+    let wide = (free.size.x - 2. * AIR) / world.size.x;
+    let fits = wide.min((free.size.y - 2. * AIR) / world.size.y);
+    let zoom = if fits >= least { now.min(fits) } else { now };
+    let camera = Camera::new(camera.center, zoom);
+    let at = camera.project(world, area.view);
+    let off = |at: f32, long: f32, from: f32, room: f32| match at {
+        at if at < from + AIR || long > room - 2. * AIR => at - from - AIR,
+        at => (at + long - (from + room - AIR)).max(0.),
+    };
+    let by = Point::new(
+        off(at.origin.x, at.size.x, free.origin.x, free.size.x),
+        off(at.origin.y, at.size.y, free.origin.y, free.size.y),
+    );
+    Camera::new(camera.center + by.scaled(1. / zoom), zoom)
+}
+
 /// Where to look instead when nothing of `all` is in sight: at the nearest of
 /// them, at a size that can be read.
 pub fn found(camera: Camera, all: &[Rect], area: Area) -> Option<Camera> {

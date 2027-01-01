@@ -396,6 +396,7 @@ impl MadeView {
                             note: SharedString::default(),
                             part: cell.part,
                             best: cell.best,
+                            ..Measured::default()
                         })
                         .collect(),
                 });

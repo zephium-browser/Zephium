@@ -737,6 +737,11 @@ impl SearchLayer {
         Some(self.world(self.rect(Spot::Page(n))?).center())
     }
 
+    /// Where on the canvas its name is taken.
+    pub(in crate::shell) fn a_name(&self) -> Option<Point> {
+        Some(self.world(self.rect(Spot::Name)?).center())
+    }
+
     /// Hands the open search to the agent, as its foot does.
     pub(in crate::shell) fn hand_over(&mut self, cx: &mut Context<Self>) {
         let mut below = self.laid.below.iter();

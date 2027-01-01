@@ -247,6 +247,18 @@ impl Shell {
         }
     }
 
+    /// The one of that page, where it is kept, goes as it does by a press.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn kept_page(&self, url: &str) -> Option<BookmarkNode> {
+        let mut all = self.kept_list()?.rows.iter();
+        all.find(|node| node.url.as_deref() == Some(url)).cloned()
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn let_kept_go(&mut self, node: BookmarkNode, cx: &mut Context<Self>) {
+        self.remove_kept(node, cx);
+    }
+
     pub(super) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(node) = self.everyday.kept.nodes.get(row).cloned() {
             self.remove_kept(node, cx);
@@ -264,7 +276,7 @@ impl Shell {
                     }
                     let gone = this.kept_list().map(|v| v.gone.to_vec());
                     let forget = this.store.link.forget_pictures(gone.unwrap_or_default());
-                    cx.background_executor().spawn(forget).detach();
+                    cx.spawn(async move |_, _| forget.await).detach();
                     let undo: Run = Rc::new(|this: &mut Shell, _, cx| {
                         this.unsay(cx);
                         this.keep(BookmarkAsk::Restore, cx);

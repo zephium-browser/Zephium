@@ -492,6 +492,8 @@ impl AnswerLayer {
         sight: &Sight,
         lines: &mut Vec<(bool, Cable)>,
     ) {
+        /// What lies nearer is beside it, and needs no line to say so.
+        const NEAR: f32 = 64.;
         let mut seen = HashSet::new();
         let own = self
             .question
@@ -509,9 +511,9 @@ impl AnswerLayer {
             };
             let y = page.center().y;
             // A page the person put somewhere else stays on its own.
-            let (from, to) = if page.origin.x > paper.end().x + 24. {
+            let (from, to) = if page.origin.x > paper.end().x + NEAR {
                 (page.origin.x - OFF, paper.end().x + OFF)
-            } else if page.end().x + 24. < paper.origin.x {
+            } else if page.end().x + NEAR < paper.origin.x {
                 (page.end().x + OFF, paper.origin.x - OFF)
             } else {
                 continue;

@@ -226,6 +226,13 @@ fn shows(image: &Arc<RenderImage>) -> bool {
     size.width.0.min(size.height.0) >= LEAST
 }
 
+/// How many of them are more than a site's mark.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(in crate::shell) fn how_many_show(pictures: &[(Url, Ready)]) -> usize {
+    let all = pictures.iter().filter(|(_, ready)| shows(&ready.shared()));
+    all.count()
+}
+
 /// The first pictures of a search, for a cover.
 pub(in crate::shell) enum First {
     Drawn(Vec<Arc<RenderImage>>),

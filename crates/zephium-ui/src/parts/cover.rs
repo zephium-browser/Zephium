@@ -1,5 +1,5 @@
-//! One subject seen from far away: what one knows it by, what it is called,
-//! and what came of it.
+//! One subject seen from far away, or at rest in its place: what one knows it
+//! by, what it is called, and what came of it.
 
 use std::sync::Arc;
 
@@ -10,9 +10,10 @@ use gpui::{
     Styled, StyledImage as _, Window,
 };
 
+use super::found::{lines, say, Scale};
 use super::{Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Reach, Relief};
-use crate::tokens::{line as hair, radius, size, space, text, ActiveLook as _, Look};
+use crate::tokens::{line as hair, radius, size, space, text, ActiveLook as _, Look, Step};
 
 /// What one sees of it.
 #[derive(Clone, Default)]
@@ -136,8 +137,12 @@ enum Side {
     RightBottom,
 }
 
-fn piece(picture: Arc<RenderImage>, (wide, high): (Pixels, Pixels), side: Side) -> Div {
-    let round = radius::card();
+fn piece(
+    picture: Arc<RenderImage>,
+    (wide, high): (Pixels, Pixels),
+    side: Side,
+    round: Pixels,
+) -> Div {
     let on = |is: bool| if is { round } else { px(0.) };
     let (left, top, bottom) = match side {
         Side::All => (true, true, true),
@@ -158,8 +163,13 @@ fn piece(picture: Arc<RenderImage>, (wide, high): (Pixels, Pixels), side: Side) 
     div().flex_none().w(wide).h(high).child(seen)
 }
 
-fn pictures(all: Vec<Arc<RenderImage>>, size: Size<Pixels>, alone: f32) -> Div {
-    let gap = space::s2();
+fn pictures(
+    all: Vec<Arc<RenderImage>>,
+    size: Size<Pixels>,
+    alone: f32,
+    (gap, round): (Pixels, Pixels),
+) -> Div {
+    let piece = |one, size, side| piece(one, size, side, round);
     let (wide, high) = (size.width, size.height);
     let first = (wide - gap) * (FIRST + (1. - FIRST) * alone);
     let rest = wide - gap - first;
@@ -189,13 +199,16 @@ fn pictures(all: Vec<Arc<RenderImage>>, size: Size<Pixels>, alone: f32) -> Div {
 fn names(all: Vec<(Option<Arc<RenderImage>>, SharedString)>, high: Pixels, look: &Look) -> Div {
     let (pad, line) = (space::s16(), text::body().line + space::s8());
     let fits = ((high - pad * 2. + space::s8()) / line).floor().max(1.) as usize;
+    // One sign among names without any only makes them start unevenly.
+    let signs = all.iter().take(fits).all(|(mark, _)| mark.is_some());
     let rows = all.into_iter().take(fits).map(|(mark, name)| {
         let mark = mark.map(|mark| img(mark).size(size::favicon()).rounded(radius::mark()));
+        let sign = div().flex_none().size(size::favicon()).children(mark);
         div()
             .flex()
             .items_center()
             .gap(space::s8())
-            .child(div().flex_none().size(size::favicon()).children(mark))
+            .children(signs.then_some(sign))
             .child(div().flex_1().min_w_0().one_line().child(name))
     });
     div()
@@ -209,9 +222,14 @@ fn names(all: Vec<(Option<Arc<RenderImage>>, SharedString)>, high: Pixels, look:
         .children(rows.collect::<Vec<_>>())
 }
 
+/// How much of a line its name has at the most.
+const NAME: f32 = 0.6;
+
 fn table(data: &super::table::TableData, size: Size<Pixels>, look: &Look, window: &Window) -> Div {
     let (pad, line) = (space::s16(), text::body().line + space::s12());
     let (mut left, mut columns) = (size.width - pad * 2., Vec::new());
+    // What a line is called leaves room for what it says.
+    let name = left * NAME;
     for (at, (wide, right)) in super::table::column_widths(data, window)
         .into_iter()
         .enumerate()
@@ -220,8 +238,13 @@ fn table(data: &super::table::TableData, size: Size<Pixels>, look: &Look, window
         if left < px(wide).min(line * 2.) {
             break;
         }
-        columns.push((at, px(wide).min(left), right));
-        left -= px(wide);
+        let most = match at {
+            0 if data.columns.len() > 1 => name,
+            _ => left,
+        };
+        let wide = px(wide).min(most);
+        columns.push((at, wide, right));
+        left -= wide;
     }
     let fits = ((size.height - pad) / line).floor().max(1.) as usize;
     let names = data.columns.iter().map(|column| &column.name).collect();
@@ -252,9 +275,16 @@ fn table(data: &super::table::TableData, size: Size<Pixels>, look: &Look, window
         .children(rows.collect::<Vec<_>>())
 }
 
+/// So many lines say what a text is about.
+const LINES: usize = 6;
+
 fn written(words: SharedString, high: Pixels, look: &Look) -> Div {
-    let (pad, step) = (space::s16(), text::reading());
-    let fits = ((high - pad * 2.) / step.line).floor().max(1.) as usize;
+    let pad = space::s16();
+    let fits = |step: Step| ((high - pad * 2.) / step.line).floor().max(1.) as usize;
+    // Small, so that there is room for what it says.
+    let reads = fits(text::reading()) >= LINES;
+    let step = if reads { text::reading() } else { text::body() };
+    let fits = fits(step);
     div().size_full().p(pad).child(
         div()
             .w_full()
@@ -281,7 +311,9 @@ impl RenderOnce for Cover {
         let inside: AnyElement = match self.inside {
             Inside::Waits => div().into_any_element(),
             Inside::Mark(mark) => super::tile::stand_in(mark, &self.name, (round, px(0.)), &look),
-            Inside::Pictures(all) => pictures(all, self.size, self.alone).into_any_element(),
+            Inside::Pictures(all) => {
+                pictures(all, self.size, self.alone, (space::s2(), round)).into_any_element()
+            }
             Inside::Names(all) => names(all, self.size.height, &look).into_any_element(),
             Inside::Table(data) => table(&data, self.size, &look, window).into_any_element(),
             Inside::Words(words) => written(words, self.size.height, &look).into_any_element(),
@@ -337,6 +369,178 @@ impl RenderOnce for Cover {
                     .when(self.ring, |el| el.child(focus_ring(round, &look))),
             )
             .child(words);
+        touch.wire(el, self.press)
+    }
+}
+
+/// A subject nobody was at for a while, in the place it has on the canvas: its
+/// pictures, and beside them what it is called and what came of it.
+#[derive(IntoElement)]
+pub struct Resting {
+    id: ElementId,
+    size: Size<Pixels>,
+    scale: Scale,
+    pictures: Vec<Arc<RenderImage>>,
+    name: SharedString,
+    words: SharedString,
+    said: SharedString,
+    when: SharedString,
+    marks: Vec<Arc<RenderImage>>,
+    sign: Option<Arc<RenderImage>>,
+    press: Option<Handler>,
+}
+
+/// How wide its pictures are over how high.
+pub const SEEN: f32 = 1.6;
+
+impl Resting {
+    /// `size` as it is seen, and `scale` that of its letters.
+    pub fn new(
+        id: impl Into<ElementId>,
+        size: Size<Pixels>,
+        scale: Scale,
+        name: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            size,
+            scale,
+            pictures: Vec::new(),
+            name: name.into(),
+            words: SharedString::default(),
+            said: SharedString::default(),
+            when: SharedString::default(),
+            marks: Vec::new(),
+            sign: None,
+            press: None,
+        }
+    }
+
+    pub fn pictures(mut self, pictures: Vec<Arc<RenderImage>>) -> Self {
+        self.pictures = pictures;
+        self
+    }
+
+    /// What came of it.
+    pub fn words(mut self, words: impl Into<SharedString>) -> Self {
+        self.words = words.into();
+        self
+    }
+
+    /// Whose it is or how it stands, and when that was.
+    pub fn said(mut self, said: impl Into<SharedString>, when: impl Into<SharedString>) -> Self {
+        (self.said, self.when) = (said.into(), when.into());
+        self
+    }
+
+    pub fn marks(mut self, marks: Vec<Arc<RenderImage>>) -> Self {
+        self.marks = marks;
+        self
+    }
+
+    /// The sign of its site stands where nothing else is to be seen of it.
+    pub fn sign(mut self, sign: Option<Arc<RenderImage>>) -> Self {
+        self.sign = sign;
+        self
+    }
+
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(std::rc::Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for Resting {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, Held::default(), window, cx).part();
+        let warm = touch.warm(window, cx);
+        let (scale, ink) = (self.scale, look.ink);
+        let round = scale.of(radius::card());
+        let level = look.edge(Relief::Level, Reach::Panel);
+        let lit = level.gain(look.edge.hover_gain);
+        let high = self.size.height;
+        let sign = self.sign.filter(|_| self.pictures.is_empty());
+        let has_pictures = !self.pictures.is_empty() || sign.is_some();
+        let seen = has_pictures.then(|| {
+            let around = scale.of(space::s8());
+            let high = high - around * 2.;
+            let size = gpui::size(high * SEEN, high);
+            let inner = (scale.of(space::s2()), round - around);
+            let all = match sign {
+                Some(sign) => {
+                    super::tile::stand_in(Some(sign), &self.name, (inner.1, px(0.)), &look)
+                }
+                None => pictures(self.pictures, size, 0., inner).into_any_element(),
+            };
+            let own = div().flex_none().w(size.width).h(high);
+            own.m(around).mr_0().child(all)
+        });
+        let mark = scale.of(size::icon_s());
+        let marks = self.marks.into_iter().map(|own| {
+            let own = img(own).size(mark).rounded(scale.of(radius::mark()));
+            div().flex_none().size(mark).child(own)
+        });
+        let marks: Vec<_> = marks.collect();
+        let small = |words, color| say(words, text::small(), 1, color, scale);
+        let foot = div()
+            .flex()
+            .items_center()
+            .gap(scale.of(space::s4()))
+            .children(marks)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(small(self.said, ink.tertiary)),
+            )
+            .child(div().flex_none().child(small(self.when, ink.tertiary)));
+        let name = match touch.pointer(cx) {
+            Pointer::Away => ink.name,
+            _ => ink.primary,
+        };
+        let has_words = !self.words.is_empty();
+        // A long name takes a line of what came of it.
+        let ends = if has_pictures { high * SEEN } else { px(0.) };
+        let wide = (self.size.width - ends) / scale.0 - space::s24() * 2.;
+        let named = lines(&self.name, text::title(), wide.into(), 2, cx);
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .px(scale.of(space::s24()))
+            .py(scale.of(space::s16()))
+            .child(say(self.name.clone(), text::title(), 2, name, scale))
+            .when(has_words, |el| {
+                let room = 4 - named;
+                // Several names stand one under the other, each on its line.
+                let all: Vec<&str> = self.words.lines().take(room).collect();
+                let each = if all.len() > 1 { 1 } else { room };
+                let all = all.into_iter().map(|words| {
+                    let words = SharedString::from(words.to_owned());
+                    say(words, text::body(), each, ink.secondary, scale)
+                });
+                let all: Vec<_> = all.collect();
+                el.child(div().pt(scale.of(space::s4())).children(all))
+            })
+            .child(div().flex_1())
+            .child(foot);
+        let el = div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.name)
+            .relative()
+            .flex()
+            .w(self.size.width)
+            .h(high)
+            .rounded(round)
+            .overflow_hidden()
+            .bg(look.tone.raised)
+            .children(seen)
+            .child(words)
+            .child(edge_layer(round, warm.edge(level, lit, lit)));
         touch.wire(el, self.press)
     }
 }

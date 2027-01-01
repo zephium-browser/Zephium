@@ -1,7 +1,9 @@
-//! What is seen when somebody comes to a canvas: the subject they worked on
-//! last, large enough to go on with, and a piece of what stands over and under
-//! it. Whoever has been here finds the view they left, always.
+//! What is seen when somebody comes to a canvas: what waits for them or came
+//! and was not seen yet, for that is why they come. Else the view they left,
+//! with the last thing they used in it whole. Who has not been here sees the
+//! subject worked on last, and a piece of what stands over and under it.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
@@ -38,6 +40,9 @@ pub(super) struct Coming {
     pub turns: Option<bool>,
     /// This row is what they go there for.
     row: Option<GroupId>,
+    /// These questions they were led to already. Who leaves one open and comes
+    /// back comes for something else.
+    met: HashSet<ResourceId>,
 }
 
 /// The view stays at one thing, whatever comes to stand around it.
@@ -80,6 +85,10 @@ impl Coming {
         self.row = row;
     }
 
+    pub fn wanted(&self) -> Option<GroupId> {
+        self.row
+    }
+
     /// What the view stays at, wherever it comes to stand.
     pub fn stays_at(&self) -> Option<Id> {
         self.stays.as_ref().map(|stays| stays.at)
@@ -103,6 +112,8 @@ impl Shell {
 
     /// Finds the view for the canvas that has just opened.
     pub(super) fn frame_cards(&mut self, cx: &mut Context<Self>) {
+        self.let_rest(cx);
+        self.came_to_day();
         // Where the person has not been yet, a run may lead.
         self.lead_view(cx);
         let kept = self.store.state.canvas.workspace.camera;
@@ -111,23 +122,20 @@ impl Shell {
         let row = row.and_then(|row| self.rows.laid.row(self.row_it_joins(row)));
         let row = row.and_then(|row| self.rows.order.iter().find(|r| r.id == row.id));
         let wanted = row.and_then(|row| Some(row.things.first()?.id));
-        let kept = kept.filter(|_| wanted.is_none());
-        // Only where nobody has been, what waits for them comes before what
-        // was done last.
         let covered =
             self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
-        let leads = self.asking_here().first().copied();
-        let leads = leads.filter(|_| !covered && wanted.is_none() && kept.is_none());
+        let leads = self.comes_for();
+        let leads = leads.filter(|_| !covered && wanted.is_none());
         self.coming.leads = leads.map(|run| Leads { run, seen: false });
+        let leads = leads.and_then(|run| self.stands_for(run, cx));
+        let kept = kept.filter(|_| wanted.is_none() && leads.is_none());
         let at = match kept {
             Some(kept) => kept.at.map(|at| canvas_id(at.card)),
-            None => wanted
-                .or_else(|| self.stands_for(leads?, cx))
-                .or_else(|| self.worked_last(cx)),
+            None => wanted.or(leads).or_else(|| self.worked_last(cx)),
         };
         let to = match kept {
-            Some(kept) => self.view_kept(kept),
-            None => at.and_then(|id| self.view_at(id)),
+            Some(kept) => self.view_kept(kept, cx),
+            None => at.and_then(|id| self.view_at_thing(id, cx)),
         };
         let to = to.unwrap_or_else(|| match kept {
             Some(kept) => camera_of(kept),
@@ -143,6 +151,29 @@ impl Shell {
         self.coming.chosen = kept.is_some() || at.is_some();
         self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
         self.unsure = true;
+        self.follow_asking(cx);
+        (self.rows.began, self.rows.zoom) = (None, to.zoom());
+        // They left it from so far away that it was its covers they saw.
+        if to.zoom() < self.least_read() {
+            self.show_far(true, cx);
+        }
+    }
+
+    /// Who waits for an answer here, or else the last that finished and was
+    /// not looked at.
+    fn comes_for(&self) -> Option<ResourceId> {
+        let mut asking = self.asking_here().into_iter();
+        let is_new = |run: &ResourceId| !self.coming.met.contains(run);
+        let asks = asking.find(is_new);
+        asks.or_else(|| {
+            let jobs = self.jobs().into_iter();
+            let here = self.workspace();
+            let ready = jobs.filter(|job| {
+                let is_here = job.place.as_ref().map(|place| place.0) == here;
+                job.at == At::Ready && is_here && self.run_card(job.id).is_some()
+            });
+            ready.map(|job| job.id).filter(is_new).max()
+        })
     }
 
     /// What tells this view when one comes back to it.
@@ -158,8 +189,23 @@ impl Shell {
         })
     }
 
-    /// The view somebody left, wherever what they saw in it stands by now.
-    fn view_kept(&self, kept: m::Camera) -> Option<Camera> {
+    /// The view somebody left, wherever what they saw in it stands by now. It
+    /// may have been between two things, so it moves as little as it takes for
+    /// the last one they used to be whole.
+    fn view_kept(&self, kept: m::Camera, cx: &gpui::App) -> Option<Camera> {
+        let view = self.view_left(kept)?;
+        let area = self.area();
+        let things = &self.rows.laid.things;
+        let last = self.worked_last(cx).and_then(|id| things.get(&id));
+        let last = last.filter(|at| camera::sees(view, **at, area));
+        let seen = || things.get(&self.thing_seen(view)?);
+        Some(match last.or_else(seen) {
+            Some(at) => camera::whole(view, *at, area, LEAST),
+            None => view,
+        })
+    }
+
+    fn view_left(&self, kept: m::Camera) -> Option<Camera> {
         let at = kept.at?;
         let there = self.rows.laid.things.get(&canvas_id(at.card))?.origin;
         let mut view = camera_of(kept);
@@ -190,8 +236,8 @@ impl Shell {
             return;
         };
         let to = match stays.kept {
-            Some(kept) => self.view_kept(kept),
-            None => self.view_at(at),
+            Some(kept) => self.view_kept(kept, cx),
+            None => self.view_at_thing(at, cx),
         };
         let Some(to) = to else { return };
         if is_same(to, stays.view) {
@@ -254,12 +300,17 @@ impl Shell {
             return;
         };
         self.coming.leads = Some(Leads { run, seen: true });
+        self.coming.met.insert(run);
+        // It is before them, so it is no news any more.
+        if self.job_of(run).is_some_and(|job| job.at == At::Ready) {
+            self.enqueue(m::Ask::Edit(p::Intent::Reviewed(run)));
+        }
         let heading = self.canvas.read(cx).heading();
         let rect = self.rows.laid.things[&at];
         let near = heading.zoom() >= LEAST && camera::shows(heading, rect, self.area());
         let view = match near {
             true => heading,
-            false => self.view_at(at).unwrap_or(heading),
+            false => self.view_at_thing(at, cx).unwrap_or(heading),
         };
         // The view may have come here with the canvas. Then it stays.
         self.coming.stays.take_if(|stays| stays.at != at);
@@ -336,7 +387,7 @@ impl Shell {
         near.map(|(id, _)| *id)
     }
 
-    fn worked_last(&self, cx: &gpui::App) -> Option<Id> {
+    pub(super) fn worked_last(&self, cx: &gpui::App) -> Option<Id> {
         let laid = &self.rows.laid.things;
         let there = |id: Id| laid.contains_key(&id).then_some(id);
         // What a run brought stands there as one.
@@ -361,11 +412,22 @@ impl Shell {
     }
 
     /// The row from close by, with what was added to it last.
-    pub(super) fn view_of_row(&self, row: &Stood) -> Camera {
-        let things = &self.rows.laid.things;
+    pub(super) fn view_of_row(&self, row: &Stood, cx: &gpui::App) -> Camera {
         let order = self.rows.order.iter().find(|r| r.id == row.id);
-        let last = order.and_then(|r| things.get(&r.things.last()?.id));
-        self.view_of(row, last.copied().unwrap_or(row.rect))
+        let last = order.and_then(|r| self.view_at_thing(r.things.last()?.id, cx));
+        last.unwrap_or_else(|| self.view_of(row, row.rect))
+    }
+
+    /// This thing from close by. An answer is seen as it is when it comes.
+    pub(super) fn view_at_thing(&self, id: Id, cx: &gpui::App) -> Option<Camera> {
+        let is_at_hand = self.answer_stands(cx).is_some_and(|at| at.0 == id);
+        let mut layers = self.answer_layers();
+        let answer = layers.find(|layer| match **layer == self.answer_layer {
+            true => is_at_hand,
+            false => self.stands_under(layer) == Some(id),
+        });
+        let answer = answer.and_then(|layer| self.view_of_answer(layer, cx));
+        answer.or_else(|| self.view_at(id))
     }
 
     pub(super) fn view_at(&self, id: Id) -> Option<Camera> {
@@ -534,10 +596,11 @@ mod tests {
             for words in ["inception movie", "descale a kettle", "wireless earbuds"] {
                 asks(b, words)?;
             }
-            // Anywhere, and far away, also where nothing fills the view.
-            for (left, zoom) in [((322., 296.), 1.), ((400., 255.), 0.268)] {
+            // The last one is whole in both, near by and from further away.
+            let last = b.read(|s| s.rows.laid.rows[2].rect);
+            for zoom in [1., 0.6] {
                 b.update(|s, _, cx| {
-                    let left = Camera::new(Point::new(left.0, left.1), zoom);
+                    let left = Camera::new(last.center(), zoom);
                     s.canvas.update(cx, |c, cx| c.set_camera(left, cx));
                     let kept = m::Camera {
                         x: left.center.x as i32,
@@ -584,6 +647,77 @@ mod tests {
                 })?;
             }
             Ok(())
+        })
+    }
+
+    #[test]
+    fn a_view_left_between_two_things_comes_back_with_the_last_one_whole() -> anyhow::Result<()> {
+        run(|b| {
+            asks(b, "inception movie")?;
+            asks(b, "wireless earbuds")?;
+            let leaves = |s: &mut Shell, left: Camera, cx: &mut Context<Shell>| {
+                s.canvas.update(cx, |c, cx| c.set_camera(left, cx));
+                let kept = m::Camera {
+                    x: left.center.x as i32,
+                    y: left.center.y as i32,
+                    zoom_milli: (left.zoom() * 1000.) as u16,
+                    at: s.landmark(left),
+                };
+                let state = std::sync::Arc::make_mut(&mut s.store.state);
+                std::sync::Arc::make_mut(&mut state.canvas).workspace.camera = kept;
+                s.leaves_canvas(cx);
+                s.frame_cards(cx);
+            };
+            b.update(|s, _, cx| {
+                let (area, last) = (s.area(), s.rows.laid.rows[1].rect);
+                let id = s.worked_last(cx).expect("it was just asked");
+                let thing = s.rows.laid.things[&id];
+                assert!(camera::shows(Camera::new(last.center(), 1.), thing, area));
+                // The upper edge cuts right through it.
+                let cut = area.view.size.y / 2. - (area.free.origin.y - area.view.origin.y);
+                let between = thing.center() + Point::new(0., cut);
+                assert!(!camera::shows(Camera::new(between, 1.), thing, area));
+                leaves(s, Camera::new(between, 1.), cx);
+                let now = s.canvas.read(cx).camera();
+                assert!(camera::shows(now, thing, area), "{now:?} {thing:?}");
+                assert!(now.center.y < between.y && now.zoom() == 1.);
+                assert!(!s.whole.read(cx).is_open());
+                // From where nothing can be read it was its covers they saw.
+                leaves(s, Camera::new(between, 0.2), cx);
+                assert!(s.whole.read(cx).is_open());
+            })
+        })
+    }
+
+    #[test]
+    fn what_finished_meanwhile_is_where_one_arrives_once() -> anyhow::Result<()> {
+        use zephium_core::product::{Proof, WorkState};
+        run(|b| {
+            let run_card = b.works("Trains to Gdansk", &[], None)?;
+            asks(b, "wireless earbuds")?;
+            b.update(|s, _, cx| {
+                let card = s.run_cards()[&run_card].clone();
+                let CardKind::AgentSession(run) = card.kind else {
+                    panic!("it is a run");
+                };
+                s.work.spans = vec![p::WorkSpan {
+                    workspace: s.workspace(),
+                    source: Proof::Run(run),
+                    title: "Trains to Gdansk".into(),
+                    line: "The 7:12 is the one".into(),
+                    state: WorkState::Review,
+                    all_day: false,
+                    start_ms: 0,
+                    end_ms: Some(1),
+                    doer: p::Doer::Zephium,
+                }];
+                assert_eq!(s.comes_for(), Some(run));
+                s.frame_cards(cx);
+                let at = s.rows.laid.things[&canvas_id(run_card)];
+                let now = s.canvas.read(cx).heading();
+                assert!(camera::shows(now, at, s.area()), "{now:?} {at:?}");
+                assert_eq!(s.comes_for(), None);
+            })
         })
     }
 

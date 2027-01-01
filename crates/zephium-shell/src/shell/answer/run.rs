@@ -177,12 +177,7 @@ impl Shell {
     /// Shows the answer of this workspace, or none. It keeps the place it
     /// was first given: its own card's, or beside every card.
     pub fn show_answer(&mut self, view: Option<AnswerView>, cx: &mut Context<Self>) {
-        let rects: HashMap<CardId, Rect> = self
-            .cards()
-            .iter()
-            .filter(|c| self.laid(c))
-            .map(|c| (c.id, c.bounds.rect()))
-            .collect();
+        let rects = self.cards_laid();
         let held = self.answer_layer.read(cx).place();
         self.capsule.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
@@ -275,12 +270,17 @@ impl Shell {
 
     /// The view at an answer: with the pages it is from where both can be
     /// read, and else with the lines that lead to it from there.
-    pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
+    pub(in crate::shell) fn view_of_answer(
+        &self,
+        layer: &gpui::Entity<AnswerLayer>,
+        cx: &gpui::App,
+    ) -> Option<Camera> {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
         // Over one whose row began out of sight lies the way back to there.
         const NAMED: f32 = 48.;
-        let (area, layer) = (self.area(), self.answer_layer.read(cx));
+        let (area, layer) = (self.area(), layer.read(cx));
+        let answer = layer.bounds()?;
         let seen = area.free.size.x / READS;
         let whole = match layer.before_it() {
             Some(before) => {
@@ -321,7 +321,7 @@ impl Shell {
             true => NAMED,
             false => 0.,
         };
-        stand.view(area, |left| {
+        Some(stand.view(area, |left| {
             let over = match whole.size.x {
                 wide if wide <= sheet::FACT => left * ABOVE,
                 wide if wide >= area.free.size.x => OPEN,
@@ -330,7 +330,7 @@ impl Shell {
                 _ => (left * ABOVE).min(MOST),
             };
             over.max(least)
-        })
+        }))
     }
 
     /// Whether the answer has all it comes to and nothing in it moves, or

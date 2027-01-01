@@ -304,13 +304,17 @@ impl Product {
     }
     /// Keeps what was done on every canvas short, for as long as this runs: one
     /// old day at a time, long after the start, and then when the next is due.
+    /// Every day it forgets the words of searches that are gone.
     pub(crate) async fn folds(self) {
         const QUIET: Duration = Duration::from_secs(10 * 60);
         const BETWEEN: Duration = Duration::from_secs(20);
         tokio::time::sleep(QUIET).await;
         loop {
+            let _ = self.writer.forget_offers().await;
             match self.writer.fold_steps().await {
-                Ok(Some(due)) if due > moments::now_ms() => moments::until(due).await,
+                Ok(Some(due)) if due > moments::now_ms() => {
+                    moments::until(due.min(moments::midnight_ms())).await
+                }
                 Ok(Some(_)) => tokio::time::sleep(BETWEEN).await,
                 // Nothing is there yet that could be old before then.
                 Ok(None) => moments::until(moments::midnight_ms()).await,
@@ -341,6 +345,14 @@ impl Product {
     }
     pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.writer.kept_picture(url).await
+    }
+    pub(crate) async fn asked_rows(
+        &self,
+        space: SpaceId,
+        since: Date,
+        today: Date,
+    ) -> Result<Vec<AskedRow>, Error> {
+        self.writer.asked_rows(space, since, today).await
     }
     pub(crate) async fn may_offer(
         &self,

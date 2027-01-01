@@ -92,8 +92,9 @@ impl WindowFacts<'_> {
                     }
             }
             Intent::Split { cards, .. } => cards.iter().all(has),
-            // The store looks for both in the workspace this window shows.
-            Intent::Merge { .. } => true,
+            // The store looks for both in the workspace this window shows, and
+            // for the days of a subject in its space.
+            Intent::Merge { .. } | Intent::Gather { .. } => true,
             Intent::SetOpen(id, _) | Intent::PageChanged { card: id, .. } => {
                 self.pages.contains(id) || matches!(intent, Intent::SetOpen(..)) && has(id)
             }

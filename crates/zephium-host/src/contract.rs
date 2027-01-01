@@ -133,6 +133,7 @@ pub struct ShownWorkspace {
 pub struct WorkspaceRow {
     pub site: Option<String>,
     pub page: Option<String>,
+    pub found: Option<CardId>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -148,6 +149,7 @@ impl From<&Workspace> for WorkspaceRow {
         Self {
             site: w.site.clone(),
             page: w.page.clone(),
+            found: w.found,
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
@@ -216,6 +218,10 @@ pub struct CanvasView {
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
 }
 impl CanvasView {
+    /// Whether this card went to another workspace from here.
+    pub fn went(&self, card: CardId) -> bool {
+        self.moved.contains_key(&card)
+    }
     pub fn search(&self, card: CardId) -> Option<crate::cards::SearchView<'_>> {
         Some(crate::cards::SearchView {
             card,
@@ -508,6 +514,7 @@ impl Drop for Slot {
 pub struct Window {
     sealed: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
+    aside: library::Aside,
     downloaded: std::sync::Weak<crate::downloads::Library>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,

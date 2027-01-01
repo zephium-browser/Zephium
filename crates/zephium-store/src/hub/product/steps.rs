@@ -34,7 +34,21 @@ pub(super) enum Also {
     },
     WorkspaceOrder(WorkspaceId, usize),
     MadeApp(ResourceId, CardId),
+    /// A workspace made of what was in others. Without that it isn't there.
+    Gathered(WorkspaceId),
 }
+
+impl Also {
+    fn gathered(also: &Option<Self>) -> Option<WorkspaceId> {
+        match also {
+            Some(Self::Gathered(made)) => Some(*made),
+            _ => None,
+        }
+    }
+}
+
+/// What `removed` is for a workspace whose making was taken back.
+const NEVER_MADE: i64 = -1;
 
 const PERSON: &str = "who IN ('person','chat')";
 
@@ -208,11 +222,16 @@ impl Edit<'_> {
                 return Ok(());
             };
             self.begin_step(Author::Person, "undid", true)?;
-            let elsewhere = match also {
-                Some(also) => self.undo_also(w, decode(&also)?)?,
+            let also = also.map(|also| decode(&also)).transpose()?;
+            let made = Also::gathered(&also);
+            let elsewhere = match also.filter(|_| made.is_none()) {
+                Some(also) => self.undo_also(w, also)?,
                 None => false,
             };
             let played = self.play(revision, true)?;
+            if let Some(made) = made {
+                self.unmake(made, true)?;
+            }
             self.end_step()?;
             self.mark(revision, self.next)?;
             if played || elsewhere {
@@ -225,10 +244,10 @@ impl Edit<'_> {
     /// else since.
     pub(super) fn redo(&mut self, w: WorkspaceId) -> Result<()> {
         loop {
-            let last: Option<(Revision, bool)> = self
+            let last: Option<(Revision, Option<String>)> = self
                 .db
                 .prepare_cached(&format!(
-                    "SELECT revision,also IS NULL FROM steps
+                    "SELECT revision,also FROM steps
                      WHERE workspace=?1 AND {PERSON} AND kind='did'
                      AND undone>coalesce((SELECT max(revision) FROM steps
                         WHERE workspace=?1 AND {PERSON} AND kind='did'),0)
@@ -238,10 +257,18 @@ impl Edit<'_> {
                 .optional()?;
             // An app or the order of the workspaces doesn't come again, and
             // nothing before it does without it.
-            let Some((revision, true)) = last else {
+            let Some((revision, also)) = last else {
                 return Ok(());
             };
+            let also = also.map(|also| decode(&also)).transpose()?;
+            let made = Also::gathered(&also);
+            if also.is_some() && made.is_none() {
+                return Ok(());
+            }
             self.begin_step(Author::Person, "redid", true)?;
+            if let Some(made) = made {
+                self.unmake(made, false)?;
+            }
             let played = self.play(revision, false)?;
             self.end_step()?;
             self.mark(revision, 0)?;
@@ -249,6 +276,22 @@ impl Edit<'_> {
                 return Ok(());
             }
         }
+    }
+
+    /// Takes the workspace away that a step had made, once nothing is left in
+    /// it, or brings it back. It was not removed: that is another thing to
+    /// take back.
+    fn unmake(&mut self, made: WorkspaceId, undone: bool) -> Result<()> {
+        let to = if undone { NEVER_MADE } else { 0 };
+        let changed = self.db.execute(
+            "UPDATE workspaces SET removed=?2,changed=?3 WHERE id=?1 AND removed=?4
+             AND NOT EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND removed=0)",
+            params![made.to_string(), to, self.next, NEVER_MADE - to],
+        )?;
+        if changed == 1 {
+            self.changes.push(Change::Workspace(made));
+        }
+        Ok(())
     }
 
     fn mark(&self, revision: Revision, undone: Revision) -> Result<()> {
@@ -287,6 +330,7 @@ impl Edit<'_> {
             }
             Also::AppOrder(app, at) => self.app(w, AppAction::Reorder(app, at)),
             Also::MadeApp(app, card) => self.undo_app(w, app, card),
+            Also::Gathered(_) => Ok(()),
             Also::RemovedApp {
                 app,
                 title,

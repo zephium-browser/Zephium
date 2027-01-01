@@ -704,6 +704,9 @@ impl Shell {
                 resume(self, done, window, cx)
             }
         }
+        if places {
+            self.begin_day(window, cx);
+        }
     }
 
     fn restore_camera(&self, kept: m::Camera, cx: &mut Context<Self>) {

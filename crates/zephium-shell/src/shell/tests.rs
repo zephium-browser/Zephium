@@ -3677,6 +3677,11 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
             s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
+        // For a moment. After that the head of the workspace says it.
+        assert!(b.read(|s| s.is_news(7)));
+        b.cx.advance_clock(std::time::Duration::from_secs(9));
+        settle(b)?;
+        assert!(b.update(|s, _, _| sign(s))? && !b.read(|s| s.is_news(7)));
         b.update(|s, _, cx| s.face_answer(cx))?;
         settle(b)?;
         assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?);
