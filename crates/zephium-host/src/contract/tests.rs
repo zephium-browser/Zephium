@@ -2362,6 +2362,61 @@ async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     assert!(writer.finish().await);
 }
 
+/// Waits on a thread that knows no runtime, as the ones behind a window do.
+async fn outside<T: Send + 'static>(asked: impl Future<Output = T> + Send + 'static) -> T {
+    struct Wakes(std::thread::Thread);
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let (done, waits) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let wakes = Arc::new(Wakes(std::thread::current())).into();
+        let mut asked = std::pin::pin!(asked);
+        let mut cx = std::task::Context::from_waker(&wakes);
+        let told = loop {
+            match asked.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(told) => break told,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        };
+        let _ = done.send(told);
+    });
+    waits.await.expect("it ended on that thread")
+}
+
+#[tokio::test]
+async fn what_a_window_is_asked_may_be_waited_for_from_anywhere() {
+    use crate::bookmarks::BookmarkAsk;
+    let (_temp, profile, mut link, writer) = open().await;
+    let url = || "https://example.org/".to_owned();
+    let picture = || image::RgbaImage::from_pixel(960, 700, [9; 4].into());
+    let card = done(&mut link, page()).await.card.unwrap();
+    let found = move || vec![("One".to_owned(), Some(url()), picture())];
+    assert!(outside(link.keep_found(card, found)).await);
+    assert_eq!(outside(link.found_pictures(card)).await.len(), 1);
+
+    // A bookmark that is removed, of a page that stands nowhere else.
+    let other = || "https://example.net/".to_owned();
+    let add = BookmarkAsk::Add {
+        parent: None,
+        title: String::new(),
+        url: other(),
+    };
+    let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
+    ask(add).await;
+    let row = profile.bookmarks.latest().value.rows[0].id;
+    assert!(outside(link.keep_page_picture(other(), move || Some(picture()))).await);
+    assert!(outside(link.page_picture(other())).await.is_some());
+    ask(BookmarkAsk::Remove(row)).await;
+    outside(link.forget_pictures(vec![other()])).await;
+    assert!(outside(link.page_picture(other())).await.is_none());
+    assert!(outside(link.unchecked_pages(i64::MAX, 5)).await.is_empty());
+    assert!(writer.finish().await);
+}
+
 #[tokio::test]
 async fn a_removed_space_restores_its_order_and_workspaces_once() {
     let (_temp, _profile, mut link, writer) = open().await;
