@@ -979,9 +979,12 @@ impl Work {
             State::Working { .. } | State::Stopping => RunState::Working(turning),
             State::NeedsYou { .. } => RunState::Waiting,
             State::Stopped(agent::StopReason::Person) => RunState::Stopped,
+            // That is for the person to do, and nothing went wrong.
+            State::Failed(agent::Failure::SignedOut) => RunState::Waiting,
             State::Failed(_) => RunState::Failed,
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => RunState::Stopped,
+                Some(agent::TurnOutcome::Failed(agent::Failure::SignedOut)) => RunState::Waiting,
                 Some(agent::TurnOutcome::Failed(_)) => RunState::Failed,
                 _ if !self.seen && self.wonders().is_some() => RunState::Waiting,
                 _ => RunState::Done,
@@ -1101,9 +1104,14 @@ impl Work {
                     "Sign in to {who} in the page that came up. It goes on by itself after that"
                 )
                 .into(),
+                SignsIn::Long(Some(command)) => format!(
+                    "Sign in to {who} in the page that came up. If there is none, “{command}” in a terminal does the same"
+                )
+                .into(),
+                SignsIn::Long(None) => format!("Still waiting for the sign-in to {who}").into(),
                 SignsIn::Failed(None) => format!("The sign-in to {who} did not finish").into(),
                 SignsIn::Failed(Some(command)) => format!(
-                    "The sign-in to {who} did not finish. In a terminal “{command}” does the same"
+                    "Sign in to {who} in a terminal with “{command}”, then try again"
                 )
                 .into(),
             },

@@ -125,6 +125,9 @@ pub(super) struct Working {
     able: Vec<(protocol::Provider, coders::Asked)>,
     /// The one they sign in for, until that is done.
     signing: Option<(CardId, Task<()>)>,
+    /// Those that say they were signed in to just now, and have not worked
+    /// since.
+    signed: Vec<protocol::Provider>,
     /// Those that began with the model their program takes by itself.
     plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
@@ -344,6 +347,7 @@ impl Shell {
                 }
             }
             SessionIntent::Again(card) => {
+                self.sign_in_no_more(*card, cx);
                 self.choose_session(Some(*card), window, cx);
                 if !self.say_again(*card, cx) {
                     self.open_words(window, cx);

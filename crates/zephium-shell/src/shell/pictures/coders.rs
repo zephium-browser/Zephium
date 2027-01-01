@@ -395,6 +395,7 @@ fn signs(shots: &mut Shots) -> anyhow::Result<()> {
     for (now, name) in [
         (SignsIn::No, "signs-out"),
         (SignsIn::Now, "signs-in"),
+        (SignsIn::Long(command), "signs-long"),
         (SignsIn::Failed(command), "signs-failed"),
     ] {
         let mut work = Work::new(card, &provider, "Make it rain on the page", "rain");
@@ -602,7 +603,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             start_ms: 0,
             end_ms: None,
             doer: Doer::Coding {
-                agent: r#""codex""#.into(),
+                agent: r#"{"kind":"codex"}"#.into(),
                 folder: "/Users/ada/low-tide".into(),
             },
         }];
@@ -617,7 +618,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
 
 /// What a coding agent put up as parts, behind the piece of work they are of.
 pub(super) fn parts(shots: &mut Shots) -> anyhow::Result<()> {
-    use zephium_core::product::{CardKind, ResourceId, TaskState};
+    use zephium_core::product::{CardKind, TaskState};
     use zephium_host::cards::outside::Visited;
     use zephium_host::cards::runs::{Activity, Document, Line, RunView};
     begin(shots, "Slugs")?;
@@ -638,20 +639,7 @@ pub(super) fn parts(shots: &mut Shots) -> anyhow::Result<()> {
         told: vec![],
         archived: false,
     };
-    let answer = CardId::from(2048);
-    shots.bench.update(|s, _, _| {
-        let state = std::sync::Arc::make_mut(&mut s.store.state);
-        let canvas = std::sync::Arc::make_mut(&mut state.canvas);
-        if let Some(of) = canvas.run_cards.get(&card).cloned() {
-            let made = zephium_core::product::Card {
-                id: answer,
-                kind: CardKind::Answer(ResourceId::generate()),
-                origin: zephium_core::product::Origin::Agent(card),
-                ..of
-            };
-            std::sync::Arc::make_mut(&mut canvas.run_cards).insert(answer, made);
-        }
-    })?;
+    let answer = shots.bench.parted(card)?;
 
     let rules = serde_json::json!({"calls": [["compare", {
         "id": "rules", "title": "What becomes of a title",

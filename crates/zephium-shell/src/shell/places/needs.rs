@@ -417,7 +417,10 @@ impl Shell {
             if failed && self.places.passed.contains(&task.id) {
                 continue;
             }
-            if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
+            // One that is signed out failed for the store, and waits for them.
+            let waits = self.coder_asks(task.id);
+            let failed = failed && !waits;
+            if !failed && !waits && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
             // Its run says the same, with the words of who does it.

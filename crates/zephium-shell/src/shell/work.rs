@@ -276,7 +276,7 @@ impl Shell {
 
     /// Whether a coding agent waits for an answer. The window hears that from
     /// it before the list of work does.
-    fn coder_asks(&self, run: ResourceId) -> bool {
+    pub(super) fn coder_asks(&self, run: ResourceId) -> bool {
         let asks = Some(RunState::Waiting);
         let mut rows = self
             .working

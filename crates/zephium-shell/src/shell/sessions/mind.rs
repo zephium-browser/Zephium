@@ -134,6 +134,9 @@ impl Working {
     pub(in crate::shell) fn will_be(&self, work: &mut Work, who: &agent::Provider) {
         let (can, model, effort) = self.known_of(who);
         (work.model, work.effort) = (model, effort);
+        if self.signed.contains(who) {
+            work.signs = SignsIn::Failed(agent::sign_in_command(who));
+        }
         work.can = agent::Capabilities {
             models: can.models,
             efforts: can.efforts,

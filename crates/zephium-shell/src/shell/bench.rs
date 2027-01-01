@@ -100,10 +100,7 @@ impl Bench {
 
     #[cfg(test)]
     /// Does this in the store, past what a window may ask for.
-    pub(super) fn stores(
-        &mut self,
-        edit: m::Intent,
-    ) -> anyhow::Result<Vec<zephium_core::product::Change>> {
+    fn stores(&mut self, edit: m::Intent) -> anyhow::Result<Vec<zephium_core::product::Change>> {
         use zephium_host::product::{CanvasEdit, Error};
         let told = |e: Error| anyhow::anyhow!("{e:?}");
         let product = self.product.clone();
@@ -131,6 +128,27 @@ impl Bench {
         let card = cards.next().ok_or_else(|| anyhow::anyhow!("no card"))?;
         self.settle(|_| true, |s| s.card(card).is_some())?;
         Ok(card)
+    }
+
+    #[cfg(test)]
+    /// The card of what a piece of work put up. It is only in this window.
+    pub(super) fn parted(&mut self, of: CardId) -> anyhow::Result<CardId> {
+        use std::sync::Arc;
+        use zephium_core::product::{Card, ResourceId};
+        let id = CardId::generate();
+        self.update(|s, _, _| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            let work = canvas.run_cards.get(&of).cloned()?;
+            let made = Card {
+                id,
+                kind: CardKind::Answer(ResourceId::generate()),
+                origin: m::Origin::Agent(of),
+                ..work
+            };
+            Arc::make_mut(&mut canvas.run_cards).insert(id, made);
+            Some(id)
+        })?
+        .ok_or_else(|| anyhow::anyhow!("no such work"))
     }
 
     #[cfg(test)]

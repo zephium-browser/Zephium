@@ -269,3 +269,75 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::{bench::run, canvas_id, pictures::blocks::made_of};
+    use zephium_host::cards::outside::{Session, Visited};
+    use zephium_host::cards::runs::RunView;
+
+    /// What a stranger put up stands once, behind its work, under its name.
+    #[test]
+    fn what_somebody_put_up_stands_behind_their_work() -> anyhow::Result<()> {
+        run(|b| {
+            let title = "Compare both rules";
+            let card = b.works(title, &[], None)?;
+            let other = b.works("Read the titles", &[], None)?;
+            let (made, ours) = (b.parted(card)?, b.parted(other)?);
+            let run = b.read(|s| match s.run_cards().get(&card).map(|c| &c.kind) {
+                Some(p::CardKind::AgentSession(run)) => Some(*run),
+                _ => None,
+            });
+            let run = run.ok_or_else(|| anyhow::anyhow!("no run"))?;
+            let at = b.read(|s| s.run_key(run));
+            let at = at.ok_or_else(|| anyhow::anyhow!("no workspace"))?;
+            let scope = b.read(|s| s.store.scope().0);
+            let calls = serde_json::json!({"calls": [["compare", {
+                "id": "rules", "title": "What becomes of a title",
+                "items": [
+                    {"id": "now", "name": "Today", "facts": {"Don't!": "don-t"}},
+                    {"id": "next", "name": "Next", "facts": {"Don't!": "dont"}}],
+                "by": [{"name": "Don't!"}]}]]});
+            let parts = made_of("rules", &calls)?;
+            let doc = Document::made_up("# The new rule keeps the word", parts, &[]);
+            let doc = Arc::new(doc.map_err(|e| anyhow::anyhow!("{e:?}"))?);
+            let told = Visited {
+                key: Session { scope, card, run },
+                who: "Codex".into(),
+                title: title.into(),
+                told: vec![],
+                archived: false,
+            };
+            let mut row = RunView::new(at, title.into());
+            (row.live, row.by) = (true, Some("Codex".into()));
+            (row.document, row.answer) = (Some(doc), Some(made));
+            b.update(|s, _, cx| {
+                s.pretend_visit(told, row, None, cx);
+                s.tell_parts(cx);
+                s.settle_rows(cx);
+                let parts = &s.session_layer.read(cx).parts;
+                assert_eq!(parts.len(), 1);
+                let of = &parts[&card];
+                assert_eq!((of.card, &*of.who), (made, "Codex"));
+                let view = of.view.entity_id();
+                let things = &s.rows.laid.things;
+                let (work, parts) = (things[&canvas_id(card)], things[&canvas_id(made)]);
+                assert!(parts.origin.x >= work.origin.x + work.size.x);
+                // It is not drawn among our own answers as well, and what an
+                // agent of ours made is not taken for a stranger's.
+                assert!(s.asked_here().iter().all(|asked| asked.run != run));
+                assert!(!things.contains_key(&canvas_id(ours)));
+                // Told again, the same one goes on.
+                s.tell_parts(cx);
+                let parts = &s.session_layer.read(cx).parts;
+                assert_eq!(parts[&card].view.entity_id(), view);
+                // And it goes with its work.
+                let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+                Arc::make_mut(&mut canvas.run_cards).shift_remove(&made);
+                s.tell_parts(cx);
+                assert!(s.session_layer.read(cx).parts.is_empty());
+            })
+        })
+    }
+}
