@@ -2053,6 +2053,12 @@ impl EngineHost {
 
         #[cfg(target_os = "windows")]
         let clicks = super::downloads::Click::default();
+        #[cfg(windows)]
+        let download_gate = self
+            .downloads
+            .as_ref()
+            .filter(|_| !workflow)
+            .map(Rc::downgrade);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let capture = super::page_open::SelectionMenu::new(
             partition,
@@ -2134,7 +2140,7 @@ impl EngineHost {
                     ))
                     .with_geolocation_handler(super::panels::location(location));
             }
-            let observe_clicks = self.downloads.is_some() && !workflow;
+            let observe_clicks = download_gate.is_some();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());
             {
                 let menu_permit = event_permit.clone();
@@ -2156,7 +2162,7 @@ impl EngineHost {
                     admitted
                 });
             }
-            if let Some(downloads) = self.downloads.as_ref().filter(|_| !workflow) {
+            if let Some(downloads) = download_gate.clone() {
                 let click = clicks.clone();
                 let save = resource_save.clone();
                 let save_permit = event_permit.clone();
@@ -2172,7 +2178,6 @@ impl EngineHost {
                         );
                     save.authorize(&save_navigation, foreground)
                 });
-                let downloads = Rc::downgrade(downloads);
                 let download_permit = event_permit.clone();
                 let download_intent = download_surface_intent.clone();
                 let download_navigation = navigation.clone();
@@ -3112,6 +3117,16 @@ impl EngineHost {
             // with the built-in one off, WebView2 commits a blank document.
             if unsafe { view.webview().Settings() }
                 .and_then(|settings| unsafe {
+                    // Wry has installed both the default denial and DownloadStarting.
+                    // Only a controller with that gate may pass the native limiter.
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    let download_gate = download_gate.filter(|_| !voice_check);
+                    if let Some(gate) = download_gate {
+                        let permit = event_permit.clone();
+                        super::site_permissions::route_downloads(&view.webview(), move || {
+                            gate.upgrade().is_some() && permit.active_token().is_some()
+                        })?;
+                    }
                     super::panels::screen(
                         &view.webview(),
                         panels.clone().filter(|_| card_location),
@@ -4348,7 +4363,6 @@ pub(super) fn raw_content_permission_on(
         | Kind::Midi
         | Kind::Sensors
         | Kind::LocalFonts
-        | Kind::AutomaticDownloads
             if windows =>
         {
             wry::PermissionResponse::Prompt

@@ -75,6 +75,9 @@ impl Down {
 #[derive(Default)]
 pub(crate) struct Presses {
     down: std::cell::Cell<Option<Down>>,
+    // Mouse hover, leave and button messages can interleave with a contact.
+    // Only that pointer's updates can turn its tap into a drag.
+    contact: std::cell::Cell<Option<Down>>,
     done: std::cell::Cell<Option<(u64, u64)>>,
 }
 
@@ -90,7 +93,24 @@ impl Presses {
     }
 
     pub(crate) fn up(&self, at: Option<u64>, x: i32, y: i32) {
-        if let (Some(down), Some(at)) = (self.down.take(), at)
+        self.finish(self.down.take(), at, x, y);
+    }
+
+    pub(crate) fn touch(&self, down: Option<Down>) {
+        self.contact.set(down);
+    }
+
+    pub(crate) fn slide(&self, x: i32, y: i32) {
+        self.contact
+            .set(self.contact.get().filter(|d| d.stays(x, y)));
+    }
+
+    pub(crate) fn lift(&self, at: Option<u64>, x: i32, y: i32) {
+        self.finish(self.contact.take(), at, x, y);
+    }
+
+    fn finish(&self, down: Option<Down>, at: Option<u64>, x: i32, y: i32) {
+        if let (Some(down), Some(at)) = (down, at)
             && down.stays(x, y)
             && at.checked_sub(down.at).is_some_and(|t| t < down.short)
         {
@@ -104,6 +124,11 @@ impl Presses {
 
     /// What is down comes to nothing. A press that ended before stands.
     pub(crate) fn abandon(&self) {
+        self.leave_mouse();
+        self.contact.take();
+    }
+
+    pub(crate) fn leave_mouse(&self) {
         self.down.take();
     }
 
@@ -156,19 +181,38 @@ mod tests {
     }
 
     #[test]
+    fn mouse_messages_cannot_cancel_complete_or_rearm_a_contact() {
+        let page = Presses::default();
+        page.touch(Some(Down::tap(10, 5, 5)));
+        page.moved(90, 90);
+        page.leave_mouse();
+        page.up(Some(20), 5, 5);
+        assert_eq!(page.take(), None);
+        page.lift(Some(60), 5, 5);
+        assert_eq!(page.take(), Some((10, 60)));
+        page.down(None);
+        page.up(None, 5, 5);
+        assert_eq!(page.take(), None);
+        page.touch(Some(Down::tap(80, 5, 5)));
+        page.slide(5, 40);
+        page.lift(Some(120), 5, 5);
+        assert_eq!(page.take(), None);
+    }
+
+    #[test]
     fn a_long_touch_and_a_scroll_are_no_tap() {
         let page = Presses::default();
-        page.down(Some(Down::tap(10, 5, 5)));
-        page.up(Some(510), 5, 5);
-        page.down(Some(Down::tap(10, 5, 5)));
-        page.moved(5, 40);
-        page.up(Some(60), 5, 40);
-        page.down(Some(Down::tap(10, 5, 5)));
+        page.touch(Some(Down::tap(10, 5, 5)));
+        page.lift(Some(510), 5, 5);
+        page.touch(Some(Down::tap(10, 5, 5)));
+        page.slide(5, 40);
+        page.lift(Some(60), 5, 40);
+        page.touch(Some(Down::tap(10, 5, 5)));
         page.abandon();
-        page.up(Some(60), 5, 5);
+        page.lift(Some(60), 5, 5);
         assert_eq!(page.take(), None);
-        page.down(Some(Down::tap(10, 5, 5)));
-        page.up(Some(60), 12, 9);
+        page.touch(Some(Down::tap(10, 5, 5)));
+        page.lift(Some(60), 12, 9);
         assert_eq!(page.take(), Some((10, 60)));
     }
 

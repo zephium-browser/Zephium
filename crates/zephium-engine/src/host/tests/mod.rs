@@ -925,9 +925,9 @@ fn raw_native_media_surfaces_are_deny_only_or_exactly_brokered_per_view() {
         PermissionKind::Midi,
         PermissionKind::Sensors,
         PermissionKind::LocalFonts,
-        PermissionKind::AutomaticDownloads,
     ];
     let never = [
+        PermissionKind::AutomaticDownloads,
         PermissionKind::DisplayCapture,
         PermissionKind::MediaKeySystemAccess,
         PermissionKind::WindowManagement,
