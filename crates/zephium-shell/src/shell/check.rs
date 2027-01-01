@@ -1197,6 +1197,16 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
     }
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
+        // Nobody is here to answer an engine that wants to see a person, and
+        // theirs is never to doubt them because of a check.
+        let engine = check.update(|s, _, cx| {
+            s.set(
+                zephium_core::preferences::Preference::Engine,
+                zephium_core::preferences::PreferenceValue::Text("duckduckgo".into()),
+                cx,
+            )
+        });
+        record("questions go to another engine", engine.is_ok());
         for (i, words) in asked.lines().enumerate() {
             let asked = check.asked(words, i).await;
             if let Err(e) = &asked {
