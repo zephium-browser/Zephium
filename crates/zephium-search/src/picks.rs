@@ -926,7 +926,7 @@ fn key(name: &str) -> (Vec<String>, Vec<String>) {
     (core, marks)
 }
 
-fn same(one: &str, other: &str) -> bool {
+pub(crate) fn same(one: &str, other: &str) -> bool {
     let ((one, a), (other, b)) = (key(one), key(other));
     if !a.is_empty() && !b.is_empty() && a != b {
         return false;
