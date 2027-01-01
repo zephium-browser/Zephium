@@ -239,11 +239,9 @@ impl RobotsBook {
                 {
                     return false;
                 }
-                let rules = match read_robots(fetch, url).await {
-                    // A page where the rules should be holds none.
-                    Err(Failure::ContentType) => Robots::unavailable(true),
-                    rules => rules.unwrap_or_else(|_| Robots::unavailable(false)),
-                };
+                let rules = read_robots(fetch, url)
+                    .await
+                    .unwrap_or_else(|_| Robots::unavailable(false));
                 let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
                 if known.len() >= MAX_ROBOTS_ORIGINS {
                     return false;

@@ -243,19 +243,6 @@ fn a_search_reads_one_picture_per_place_and_never_an_inward_one() {
 }
 
 #[tokio::test]
-async fn a_page_where_the_rules_should_be_forbids_nothing() {
-    let at = "https://a.example.com/icon.png";
-    for (rules, may) in [(Failure::ContentType, true), (Failure::Server, false)] {
-        let web = web(
-            &[("https://a.example.com/robots.txt", Err(rules))],
-            &[(at, at, 10)],
-        );
-        let read = read(&web, &RobotsBook::default(), at, 100).await;
-        assert_eq!(read.is_ok(), may, "{rules:?}");
-    }
-}
-
-#[tokio::test]
 async fn a_raster_is_read_only_where_robots_allow_it() {
     let web = web(
         &[
