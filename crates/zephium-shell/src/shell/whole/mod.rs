@@ -342,9 +342,10 @@ impl WholeLayer {
             (None, None, Some(_)) if !subject.names.is_empty() => {
                 Inside::Names(subject.names.clone())
             }
-            (None, None, Some(_)) => match subject.marks.first() {
-                Some(mark) => Inside::Mark(Some(mark.clone())),
-                None => Inside::Words(subject.name.clone()),
+            // Only a page nobody has seen yet goes by a sign.
+            (None, None, Some(_)) => match subject.pages {
+                true => Inside::Mark(subject.marks.first().cloned()),
+                false => Inside::Words(subject.name.clone()),
             },
             _ => Inside::Waits,
         };

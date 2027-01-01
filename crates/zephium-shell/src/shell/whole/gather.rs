@@ -45,6 +45,8 @@ pub(super) struct Subject {
     pub names: Vec<(Option<Arc<RenderImage>>, SharedString)>,
     /// What came of it in a sentence.
     pub line: Option<SharedString>,
+    /// There are pages in it.
+    pub pages: bool,
     /// It stands on another canvas than this one.
     pub goes: Option<Goes>,
     asks: Vec<Asks>,
@@ -206,6 +208,7 @@ impl Shell {
         let sites = addresses.filter_map(media::site_name);
         let sites = sites.filter(|name| !name.is_empty() && told.insert(name.clone()));
         let sites: Vec<_> = sites.take(SITES).collect();
+        let has_pages = pages.clone().next().is_some();
         let parts = [
             match sites.is_empty() {
                 true => count(pages.count(), "One page", "pages"),
@@ -242,6 +245,7 @@ impl Shell {
             things: cards.len(),
             names: names.collect(),
             line,
+            pages: has_pages,
             goes: None,
             asks,
         })
@@ -272,6 +276,7 @@ impl Shell {
         let said = SharedString::from(said.unwrap_or_default());
         Some(Subject {
             id: Id::from_be_bytes(id),
+            pages: page.is_some(),
             line: (page.is_none() && !said.is_empty()).then(|| said.clone()),
             said: said.lines().next().unwrap_or_default().to_owned().into(),
             marks: mark.clone().into_iter().collect(),

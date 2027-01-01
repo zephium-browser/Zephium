@@ -70,7 +70,8 @@ pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("02-used")?;
     shots.bench.update(|s, w, cx| {
         let page = s.board.borrow().in_use.unwrap();
-        let at = gpui::point(gpui::px(900.), gpui::px(260.));
+        let at = s.area().free.center();
+        let at = gpui::point(gpui::px(at.x), gpui::px(at.y));
         s.open_menu(crate::shell::menu::Subject::Beside(page), at, w, cx);
     })?;
     shots.rest()?;
@@ -166,36 +167,9 @@ pub(super) fn new_day(shots: &mut Shots) -> anyhow::Result<()> {
             break;
         }
     }
-    let why = shots.bench.update(|s, _, cx| {
-        let cards = s.cards().len();
-        (
-            days(s, cx),
-            s.is_today(),
-            s.has_days(cx),
-            s.store.state.places.days.len(),
-            cards,
-        )
-    })?;
-    let names = shots.bench.read(|s| {
-        let past = &s.store.state.places.days;
-        let first = past.first().map(|p| (p.day, p.about.len()));
-        let rows: Vec<_> = s
-            .store
-            .state
-            .places
-            .active
-            .iter()
-            .filter_map(|r| r.day)
-            .collect();
-        let cards: Vec<_> = s.cards().iter().map(|c| c.title.clone()).collect();
-        format!(
-            "DBG today {:?} past {first:?} rows {rows:?} cards {cards:?}",
-            s.today()
-        )
-    });
-    println!("{names}");
     shots.take("00-now")?;
-    anyhow::ensure!(why.0, "no empty Today: {why:?}");
+    let is_empty = shots.bench.update(|s, _, cx| days(s, cx))?;
+    anyhow::ensure!(is_empty, "something stands on Today");
     shots.rest()?;
     shots.take("01-morning")?;
     shots.bench.update(|s, _, cx| {
@@ -210,6 +184,89 @@ pub(super) fn new_day(shots: &mut Shots) -> anyhow::Result<()> {
     seen_pages(shots)?;
     shots.take("03-there")
 }
+
+/// A run that was stopped with two pages read, and a workspace of nothing but
+/// notes.
+pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
+    use std::sync::Arc;
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    workspace(shots, "Pottery", "00-there")?;
+    let run = shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        let canvas = &s.store.state.canvas;
+        let runs = canvas
+            .run_cards
+            .values()
+            .filter_map(|card| match card.kind {
+                CardKind::AgentSession(run) => Some((card.clone(), run)),
+                _ => None,
+            });
+        let runs = runs.filter(|(_, run)| {
+            let row = s.store.state.runs.entries.get(run);
+            row.is_some_and(|row| row.asks.is_none() && !row.live)
+        });
+        let (session, run) = runs.max_by_key(|(card, _)| card.changed)?;
+        let pages = canvas.cards.iter();
+        let pages = pages.filter(|card| matches!(card.kind, CardKind::Page(_)));
+        let pages: Vec<_> = pages.rev().take(2).map(|card| card.id).collect();
+        let state = Arc::make_mut(&mut s.store.state);
+        let canvas = Arc::make_mut(&mut state.canvas);
+        let mut cards = canvas.cards.to_vec();
+        for card in cards.iter_mut().filter(|card| pages.contains(&card.id)) {
+            let card = Arc::make_mut(card);
+            card.origin = crate::model::Origin::Agent(session.id);
+            card.group = session.group;
+            Arc::make_mut(&mut canvas.bindings)
+                .anonymous
+                .insert(card.id);
+        }
+        canvas.cards = cards.into();
+        let row = Arc::make_mut(&mut state.runs).entries.get_mut(&run);
+        let row = Arc::make_mut(row?);
+        (row.live, row.answer, row.document) = (false, None, None);
+        row.state = zephium_core::product::TaskState::Waiting;
+        s.follow_stands(cx);
+        s.settle_rows(cx);
+        Some(super::super::canvas_id(session.id))
+    })?;
+    let run = run.ok_or_else(|| anyhow::anyhow!("no run is known here"))?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        if let Some(to) = s.view_at(run) {
+            s.canvas.update(cx, |canvas, cx| canvas.set_camera(to, cx));
+        }
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("01-stopped")?;
+    shots.bench.update(|s, w, cx| s.create_workspace(w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, _, _| {
+        for n in 0..NOTES.len() * 3 {
+            let note = NOTES[n % NOTES.len()];
+            s.new_note(note.to_owned());
+        }
+    })?;
+    for _ in 0..6 {
+        shots.rest()?;
+    }
+    shots.take("02-notes")?;
+    shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    for _ in 0..3 {
+        shots.rest()?;
+    }
+    shots.take("03-notes-all")
+}
+
+const NOTES: [&str; 7] = [
+    "Follow-up video",
+    "Things to cut\n\nThe second take of the wheel, and everything after the kiln opens. Nobody waits four minutes for a door.",
+    "# Recording setup\n\n- Camera left of the wheel, a hand over the clay\n- The small microphone under the apron\n- No window behind",
+    "Ask Dad about the **blue glaze** before Sunday",
+    "Lighting",
+    "Upload checklist\n\n- [x] Title\n- [ ] Chapters\n- [ ] The picture with the cracked bowl\n- [ ] Ask Ada whether her name may be on it",
+    "0:14 wrong colour\n2:31 the sound drops\n6:02 too long",
+];
 
 /// Two days back, and one on again.
 fn days(shots: &mut Shots) -> anyhow::Result<()> {
