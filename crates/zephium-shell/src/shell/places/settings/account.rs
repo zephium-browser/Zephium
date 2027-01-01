@@ -162,7 +162,12 @@ impl Shell {
                 .on_press(act(cx, |this, _, cx| this.read_account(Request::Read, cx)))
         };
         let Some(s) = &state.signed else {
-            let mut first = SettingRow::new("no-account", "You’re signed out")
+            let off = self.store.link.persistent() && !self.keeps_keys();
+            let title = match off {
+                true => "Signing in is off",
+                false => "You’re signed out",
+            };
+            let mut first = SettingRow::new("no-account", title)
                 .about("Optional. Sign in to use Zephium’s models.")
                 .error(state.message);
             if !self.keeps_keys() {
@@ -947,9 +952,13 @@ impl Shell {
             ));
         }
         if !self.keeps_keys() {
+            let title = match self.store.link.persistent() {
+                true => "Your own keys are off",
+                false => "No model connected",
+            };
             rows.push(row(
                 PROVIDER,
-                SettingRow::new("temporary-provider", "No model connected")
+                SettingRow::new("temporary-provider", title)
                     .about(self.no_secrets("Not available in temporary windows.")),
             ));
         }

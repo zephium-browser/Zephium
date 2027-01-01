@@ -37,8 +37,9 @@ pub fn development() -> bool {
 pub fn keeps_secrets() -> bool {
     !(development() && cfg!(target_os = "macos"))
 }
-pub const NO_SECRETS: &str = "This copy keeps no passwords, keys or sign-in to Zephium. \
-    Each new build of it would make macOS ask for your login password.";
+pub const NO_SECRETS: &str = "Passwords, keys and the sign-in to Zephium are off in this copy, \
+    because each new build of it would make macOS ask for your login password. What an \
+    earlier copy saved stays as it is.";
 
 /// Why it doesn't open, in words for the person.
 #[derive(Debug)]
@@ -234,7 +235,7 @@ impl Instance {
             let id = Identity::parse(&format!(
                 "{}.open{}",
                 identifier(),
-                check.as_deref().unwrap_or_default()
+                check.clone().or_else(apart).unwrap_or_default()
             ))?;
             let Some(task) = listen(
                 id,
@@ -266,6 +267,14 @@ impl Instance {
             check: check.is_some(),
         }))
     }
+}
+
+/// The address of a check with a home of its own, which must never meet the
+/// copy the person has open.
+fn apart() -> Option<String> {
+    cfg!(all(debug_assertions, feature = "notice-check"))
+        .then(|| std::env::var("ZEPHIUM_CHECK_ADDRESS").ok())?
+        .filter(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A development copy goes on with what the one before it left. This one owns

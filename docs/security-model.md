@@ -737,7 +737,7 @@ build, and `launch::development()` is the one place that decides what differs.
 On macOS it installs no credential identity, so every vault call fails closed
 before the Keychain: its signature changes with each build, and the system would
 ask for the login password. Saved passwords, own model keys and the account are
-off. WebKit gets its page-cryptography key from `page-key` in the profile folder,
+off, and what an earlier build saved of them is neither read nor changed. WebKit gets its page-cryptography key from `page-key` in the profile folder,
 readable by this account only. The model and search origins are accepted only as
 `http://127.0.0.1:8787`. Before any store opens, all databases are read for their
 version: a newer one refuses the start, an older one is first copied to

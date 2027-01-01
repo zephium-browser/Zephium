@@ -32,6 +32,7 @@ impl Runs {
         let V::Text(chosen) = settings.value(P::AnswerModel) else {
             return Err(StartError::NotSetUp);
         };
+        let chosen = services::answering(chosen);
         if chosen == provider::OWN {
             if matches!(self.partition, Partition::Ephemeral(_)) {
                 return Err(StartError::NotSetUp);

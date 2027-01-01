@@ -381,16 +381,31 @@ async fn undo_survives_another_account_but_cannot_restore_another_windows_remova
 }
 
 #[tokio::test]
-async fn a_copy_that_keeps_none_says_so_and_writes_nothing() {
+async fn a_copy_that_keeps_none_says_so_and_leaves_what_was_kept() {
     let dir = tempfile::tempdir().unwrap();
     let id = ProfileId::generate();
+    // From a build that did, whose key this one never asks for.
+    let before = new(dir.path(), id, System::new(true).keys);
+    done(
+        &before,
+        PasswordAsk::Keep(typed(SHOP, "ana@shop.example", "first")),
+    )
+    .await
+    .unwrap();
+    assert!(before.drain().await);
+    let sealed = || std::fs::read(sealed::path(dir.path(), id)).unwrap();
+    let kept = sealed();
     let owner = new(dir.path(), id, Arc::new(sealed::NoKeys));
     assert_eq!(owner.latest().value.lock, Lock::Off);
     let login = typed(SHOP, "ana@shop.example", "long-and-secret");
-    for ask in [PasswordAsk::Open, PasswordAsk::Keep(login)] {
+    for ask in [
+        PasswordAsk::Open,
+        PasswordAsk::Keep(login),
+        PasswordAsk::Remove(1),
+    ] {
         assert_eq!(done(&owner, ask).await, Err(crate::launch::NO_SECRETS));
     }
     assert_eq!(owner.latest().value.lock, Lock::Off);
     assert!(owner.drain().await);
-    assert!(!sealed::path(dir.path(), id).exists());
+    assert_eq!(sealed(), kept);
 }
