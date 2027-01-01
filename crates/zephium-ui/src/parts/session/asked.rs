@@ -89,6 +89,19 @@ impl Answered {
     }
 }
 
+/// Words that keep their height where the lines give way.
+fn whole(words: impl IntoElement) -> gpui::Div {
+    div().flex_none().child(words)
+}
+
+/// So many lines of what it would do are always seen.
+const FEW: usize = 2;
+
+/// About how many lines words take where so many signs stand in one.
+fn takes(words: &str, across: usize, most: usize) -> f32 {
+    words.chars().count().div_ceil(across).min(most) as f32
+}
+
 #[derive(IntoElement)]
 pub struct Asked {
     pub title: SharedString,
@@ -108,7 +121,10 @@ pub struct Asked {
     /// One answer below the other, each with its note beside it.
     pub listed: bool,
     /// How high what it would do may stand before it is turned through.
-    pub tall: Option<gpui::Pixels>,
+    pub tall: gpui::Pixels,
+    /// How high all of it may be. Its lines give way and are turned through,
+    /// so that what is asked and the answers stay in sight.
+    pub most: gpui::Pixels,
     pub answers: Vec<Answered>,
     pub scale: Scale,
 }
@@ -143,13 +159,34 @@ impl RenderOnce for Asked {
             div().text_color(ink).child(line.to_owned())
         });
         let exact: Vec<_> = exact.collect();
+        let exact_lines = exact.len();
         let notes = self.listed && self.answers.iter().any(|a| !a.note.is_empty());
         // Side by side, what an answer means beyond its name stands below.
         let below = self.answers.iter().filter(|a| !notes && !a.note.is_empty());
         let below: Vec<_> = below.map(|a| format!("{}: {}.", a.name, a.note)).collect();
+        // What stands around the lines is never cut, so where even a few of
+        // them have no room beside it, all of it is as high as it has to be.
+        let gap = space::s12();
+        let around = [
+            (&*self.title, text::title(), 36, 4),
+            (&*self.facts, text::label(), 44, 4),
+            (&*self.claims, text::body(), 48, 6),
+            (&*below.join(" "), text::small(), 56, 4),
+        ];
+        let around = around.into_iter().filter(|(words, ..)| !words.is_empty());
+        let around =
+            around.map(|(words, step, across, most)| step.line * takes(words, across, most) + gap);
+        let few = text::body().line * exact_lines.min(FEW) as f32 + space::s16();
+        let answers = match notes {
+            true => (size::control_m() + space::s8()) * self.answers.len() as f32,
+            false => size::control_l(),
+        };
+        let around = around.fold(space::s16() * 2. + gap, |all, one| all + one);
+        let most = self.most.max(s.of(around + few + answers));
         div()
             .flex()
             .flex_col()
+            .max_h(most)
             .gap(s.of(space::s12()))
             .p(s.of(space::s16()))
             .bg(look.tone.raised)
@@ -157,6 +194,7 @@ impl RenderOnce for Asked {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_start()
                     .gap(s.of(space::s8()))
                     .child(
@@ -180,6 +218,7 @@ impl RenderOnce for Asked {
                     div()
                         .flex()
                         .flex_col()
+                        .min_h(s.of(few))
                         .gap(s.of(space::s4()))
                         .rounded(s.of(radius::row()))
                         .bg(look.fill.quiet)
@@ -188,9 +227,10 @@ impl RenderOnce for Asked {
                         .child(
                             div()
                                 .id("asked-exact")
-                                .when_some(self.tall, |el, tall| {
-                                    el.max_h(tall).overflow_y_scroll().occlude()
-                                })
+                                .min_h_0()
+                                .max_h(self.tall)
+                                .overflow_y_scroll()
+                                .occlude()
                                 .font_family(mono())
                                 .text_size(step.size)
                                 .line_height(step.line)
@@ -210,15 +250,22 @@ impl RenderOnce for Asked {
                 )
             })
             .when(!self.facts.is_empty(), |el| {
-                el.child(words(self.facts, text::label(), 4, look.ink.primary, s))
+                el.child(whole(words(
+                    self.facts,
+                    text::label(),
+                    4,
+                    look.ink.primary,
+                    s,
+                )))
             })
             .when(!self.claims.is_empty(), |el| {
                 let says = format!("{} says “{}”", self.who, self.claims);
-                el.child(words(says, text::body(), 6, look.ink.secondary, s))
+                el.child(whole(words(says, text::body(), 6, look.ink.secondary, s)))
             })
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .when(notes, |el| el.flex_col().items_start())
                     .when(!notes, |el| el.flex_wrap())
                     .gap(s.of(space::s8()))
@@ -239,13 +286,8 @@ impl RenderOnce for Asked {
                     })),
             )
             .when(!below.is_empty(), |el| {
-                el.child(words(
-                    below.join(" "),
-                    text::small(),
-                    4,
-                    look.ink.tertiary,
-                    s,
-                ))
+                let below = below.join(" ");
+                el.child(whole(words(below, text::small(), 4, look.ink.tertiary, s)))
             })
             .min_h(s.of(size::control_l()))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))

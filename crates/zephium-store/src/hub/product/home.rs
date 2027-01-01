@@ -160,7 +160,7 @@ pub(super) fn talks(db: &Connection, w: WorkspaceId) -> Result<Vec<ResourceId>> 
 /// The days before today that hold something. More than a year of them is
 /// found by looking for it.
 pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<PastDay>> {
-    const MOST: usize = 3;
+    const MOST: usize = 4;
     let mut days = db
         .prepare_cached(
             "SELECT w.id,w.day FROM live_workspaces w
@@ -187,7 +187,7 @@ pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<P
         .collect();
     // Longer than a look: five minutes.
     let mut been = db.prepare_cached(
-        "SELECT date(h.hour*3600,'unixepoch','localtime') d,w.name FROM workspace_hours h
+        "SELECT date(h.hour*3600,'unixepoch','localtime') d,w.name,w.id FROM workspace_hours h
         JOIN live_workspaces w ON w.id=h.workspace
         WHERE w.space_id=?1 AND w.day IS NULL AND w.name<>''
           AND h.hour>=unixepoch(?2,'utc')/3600
@@ -198,7 +198,14 @@ pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<P
         if let Some(i) = at.get(&row.get::<_, String>(0)?)
             && days[*i].about.len() < MOST - 1
         {
-            days[*i].about.push(row.get(1)?);
+            days[*i].about.push(Took {
+                name: row.get(1)?,
+                of: TookPlace::Workspace(parse(row.get(2)?)?),
+                page: None,
+                said: None,
+                began: None,
+                things: 0,
+            });
         }
     }
     // A subject goes by its name, or else by its first search or page.
@@ -207,24 +214,62 @@ pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<P
                 SELECT trim(f.title) FROM placements q JOIN cards f ON f.id=q.card
                 WHERE q.workspace=p.workspace AND q.grouping=p.grouping AND q.removed=0
                   AND trim(f.title)<>''
-                ORDER BY f.kind ->> '$.Search' IS NULL,q.ordinal,f.id LIMIT 1))
+                ORDER BY f.kind ->> '$.Search' IS NULL,q.ordinal,f.id LIMIT 1)),
+            p.grouping,count(*)
         FROM placements p JOIN cards c ON c.id=p.card
         JOIN card_groups g ON g.workspace=p.workspace AND g.id=p.grouping
         WHERE p.workspace=?1 AND p.removed=0
-          AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT})
+          AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT}
+            OR c.kind ->> '$.AgentSession' IS NOT NULL AND NOT {TALKED})
         GROUP BY p.grouping ORDER BY count(*) DESC,min(p.ordinal) LIMIT {MOST}"
     ))?;
+    let mut page = db.prepare_cached(
+        "SELECT u.url,nullif(trim(c.title),'') FROM placements p JOIN cards c ON c.id=p.card
+        JOIN pages u ON u.id=c.kind ->> '$.Page'
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0 AND u.anonymous=0
+        ORDER BY c.id DESC LIMIT 1",
+    )?;
+    let mut came = db.prepare_cached(
+        "SELECT substr(r.result ->> '$.summary',1,240) FROM placements p JOIN cards c ON c.id=p.card
+        JOIN runs r ON r.id=c.kind ->> '$.AgentSession'
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0
+          AND r.result ->> '$.summary'<>''
+        ORDER BY c.id DESC LIMIT 1",
+    )?;
+    let mut began = db.prepare_cached(
+        "SELECT c.id FROM placements p JOIN cards c ON c.id=p.card
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0
+          AND (c.kind ->> '$.Search' IS NOT NULL OR c.kind ->> '$.AgentSession' IS NOT NULL)
+        ORDER BY c.id LIMIT 1",
+    )?;
     for day in &mut days {
-        let names = most
-            .query_map([day.workspace.to_string()], |r| {
-                r.get::<_, Option<String>>(0)
+        let here = day.workspace.to_string();
+        let rows = most
+            .query_map([&here], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?))
             })?
-            .collect::<Result<Vec<_>>>()?;
-        for name in names.into_iter().flatten() {
-            let known = |own: &String| own.to_lowercase() == name.to_lowercase();
-            if day.about.len() < MOST && !day.about.iter().any(known) {
-                day.about.push(name);
+            .collect::<Result<Vec<(_, String, _)>>>()?;
+        for (name, row, things) in rows {
+            let Some(name) = name else { continue };
+            let known = |own: &Took| own.name.to_lowercase() == name.to_lowercase();
+            if day.about.len() == MOST || day.about.iter().any(known) {
+                continue;
             }
+            let page: Option<(String, Option<String>)> = page
+                .query_row([&here, &row], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let came: Option<String> = came.query_row([&here, &row], |r| r.get(0)).optional()?;
+            let (page, title) = page.map_or((None, None), |(url, title)| (Some(url), title));
+            day.about.push(Took {
+                said: came.or(title).filter(|said| *said != name),
+                name,
+                page,
+                began: began
+                    .query_row([&here, &row], |r| parse(r.get(0)?))
+                    .optional()?,
+                of: TookPlace::Row(parse(row)?),
+                things,
+            });
         }
     }
     let mut done = db.prepare_cached(
@@ -252,12 +297,15 @@ pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     }
     let kept = db
         .prepare_cached(&format!(
-            "SELECT c.title,u.url,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+            "SELECT c.title,u.url,{BEGAN},c.kind FROM placements p JOIN cards c ON c.id=p.card
         LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {BEGAN})
         ORDER BY {BEGAN} DESC,p.ordinal,c.id"
         ))?
-        .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([w.to_string()], |r| {
+            let kind = decode(r.get_ref(3)?.as_str()?)?;
+            Ok((canvas::named(&kind, r.get(0)?), r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<Vec<(String, Option<String>, bool)>>>()?;
     let mut titles = kept.iter().map(|(t, url, _)| own_title(t, url.as_deref()));
     if kept.iter().filter(|(.., began)| !began).count() > 1

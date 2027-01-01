@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement, KeyDownEvent,
-    Pixels, ScrollHandle, Window,
+    Pixels, ScrollHandle, SharedString, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
@@ -14,6 +14,7 @@ use zephium_core::work::model::{WorkModelProvider, WorkModelReasoning};
 use zephium_host::cards::outside::protocol::Provider;
 use zephium_host::settings::account::{self, Model, Reply, Request};
 use zephium_host::settings::provider::{Edit, OWN};
+use zephium_host::settings::services::{self, Offer};
 use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::adding::Field;
 use zephium_ui::parts::field::piece::Choice as Side;
@@ -22,8 +23,9 @@ use zephium_ui::parts::{Button, ButtonKind, Changed, Depth};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
+use crate::shell::places::settings::services::Asked;
 use crate::shell::places::settings::Group;
-use crate::shell::sessions::{known, Handed};
+use crate::shell::sessions::{known, spoken, Handed};
 use crate::shell::Shell;
 
 /// What is known of the models.
@@ -48,6 +50,10 @@ enum Line {
     Model(usize),
     /// The rest of them, so many.
     More(usize),
+    /// One that answers with a key of theirs, by how it is kept.
+    Theirs(Offer),
+    /// The other models of that service.
+    Others(WorkModelProvider),
     /// A program of theirs that works in a section of its own.
     Coder(Provider),
 }
@@ -61,6 +67,8 @@ pub(in crate::shell) struct Choice {
     own: Option<String>,
     /// All of Zephium's models are listed, and not only those that matter.
     all: bool,
+    /// The services all of whose models are listed.
+    others: Vec<WorkModelProvider>,
     at: usize,
     by_keys: bool,
     find: Entity<InputState>,
@@ -81,6 +89,7 @@ impl Choice {
             list: List::Unread,
             own: None,
             all: false,
+            others: vec![],
             at: 0,
             by_keys: true,
             find,
@@ -126,6 +135,7 @@ pub(in crate::shell) fn maker(of: WorkModelProvider) -> Maker {
 /// How thorough, in words: its name, and what it means.
 pub(in crate::shell) fn level(id: &str) -> (&'static str, &'static str) {
     match id {
+        "none" | "minimal" => ("At once", "Hardly thinks before it answers"),
         "low" => ("Quick", "Answers right away"),
         "medium" => ("Medium", "Quick and considered"),
         "high" => ("Thorough", "Thinks it through first"),
@@ -148,8 +158,10 @@ pub(in crate::shell) fn steps(levels: Option<&[WorkModelReasoning]>) -> Vec<&'st
     levels.collect()
 }
 
-/// So many models are listed before one asks for all of them.
+/// So many models are listed before one asks for all of them, of Zephium's
+/// and of each service.
 const FIRST: usize = 4;
+const THEIRS: usize = 3;
 
 /// Where one that sets its own pace stands among the levels.
 const OWN_PACE: &str = "medium";
@@ -157,6 +169,15 @@ const OWN_PACE: &str = "medium";
 /// A model as a person says its name: the maker's mark stands beside it.
 fn short(name: &str) -> &str {
     name.strip_prefix("Claude ").unwrap_or(name)
+}
+
+/// The same for one with a key of one's own, whose service may say only what
+/// programs call it.
+fn said(name: &str) -> String {
+    match name.contains(' ') || name.chars().any(char::is_uppercase) {
+        true => short(name).to_owned(),
+        false => spoken(name),
+    }
 }
 
 /// A plan as it is written on a badge.
@@ -182,9 +203,27 @@ impl Shell {
 
     /// Everybody who could answer, by where they come from, or those with the
     /// typed words.
-    fn model_groups(&self, cx: &gpui::App) -> Vec<(&'static str, Vec<Line>)> {
+    fn model_groups(&self, cx: &gpui::App) -> Vec<(SharedString, Vec<Line>)> {
         let choice = &self.field.models;
         let words = choice.find.read(cx).value().trim().to_lowercase();
+        self.groups_with(&words, choice.all, &choice.others)
+    }
+
+    /// What a model is good for is the same whoever is paid for it.
+    fn good_for(&self, name: &str) -> Option<String> {
+        let name = said(name);
+        let ours = self.field.models.models().iter();
+        let same = ours.filter(|model| short(&model.name) == name);
+        same.flat_map(|model| model.about.clone()).next()
+    }
+
+    fn groups_with(
+        &self,
+        words: &str,
+        whole: bool,
+        others: &[WorkModelProvider],
+    ) -> Vec<(SharedString, Vec<Line>)> {
+        let choice = &self.field.models;
         let has = |name: String| {
             let name = name.to_lowercase();
             words.split_whitespace().all(|word| name.contains(word))
@@ -205,7 +244,7 @@ impl Shell {
         if has("Automatic".into()) {
             ours.push(Line::Automatic);
         }
-        let shown = match choice.all || !words.is_empty() || all.len() <= FIRST + 1 {
+        let shown = match whole || !words.is_empty() || all.len() <= FIRST + 1 {
             true => all.len(),
             false => {
                 // The one that answers is seen, wherever it stands.
@@ -222,10 +261,33 @@ impl Shell {
         if rest > 0 {
             ours.push(Line::More(rest));
         }
+        let theirs: Vec<_> = self
+            .own_keys()
+            .map(|held| {
+                let maker = maker(held.of).name();
+                let told = held.asked == Asked::Done;
+                let mut all = held.offers.into_owned();
+                all.retain(|offer| has(format!("{maker} {}", offer.name)));
+                let line = |offer: &Offer| Line::Theirs(offer.clone());
+                all.sort_by_key(|offer| {
+                    let chosen = self.is_chosen(&line(offer));
+                    (!chosen, !kept.contains(&offer.id), !offer.recommended)
+                });
+                let open = others.contains(&held.of) || !words.is_empty();
+                let shown = match open || told && all.len() <= THEIRS + 1 {
+                    true => all.len(),
+                    false => THEIRS,
+                };
+                let more = shown < all.len() || !told && words.is_empty();
+                let mut lines: Vec<_> = all.iter().take(shown).map(line).collect();
+                lines.extend(more.then_some(Line::Others(held.of)));
+                (format!("Your {maker} key").into(), lines)
+            })
+            .collect();
         let mine = choice.own.is_some() || self.preference(P::AnswerModel) == OWN;
         let mine = match mine {
             true if has(self.own_model()) => vec![Line::Own],
-            false if words.is_empty() => vec![Line::Connect],
+            false if words.is_empty() && theirs.is_empty() => vec![Line::Connect],
             _ => vec![],
         };
         let coders = self.working.installed.iter();
@@ -235,7 +297,11 @@ impl Shell {
             true => "On this Mac",
             false => "On this PC",
         };
-        vec![("Zephium", ours), ("Your keys", mine), (here, coders)]
+        let mut groups = vec![("Zephium".into(), ours)];
+        groups.extend(theirs);
+        groups.extend([("Your keys".into(), mine), (here.into(), coders)]);
+        groups.retain(|(_, lines)| !lines.is_empty());
+        groups
     }
 
     fn model_lines(&self, cx: &gpui::App) -> Vec<Line> {
@@ -262,6 +328,8 @@ impl Shell {
         let id = self.preference(P::AnswerModel);
         if id == OWN {
             (Maker::Own, self.own_model())
+        } else if let Some((of, name)) = services::named(&id) {
+            (maker(of), said(&name))
         } else if let Some(model) = self.chosen_model() {
             (maker(model.maker), short(&model.name).to_owned())
         } else if id.is_empty() {
@@ -350,8 +418,10 @@ impl Shell {
             self.field.close(window, cx);
         }
         self.read_models(cx);
+        self.read_services(cx);
         let choice = &mut self.field.models;
         choice.open = true;
+        choice.others.clear();
         choice.beside = beside;
         choice.by_keys = false;
         choice.all = false;
@@ -394,7 +464,8 @@ impl Shell {
         match line {
             Line::Automatic => id.is_empty(),
             Line::Own => id == OWN,
-            Line::Connect | Line::More(_) | Line::Coder(_) => false,
+            Line::Connect | Line::More(_) | Line::Others(_) | Line::Coder(_) => false,
+            Line::Theirs(offer) => offer.id == id,
             Line::Model(i) => self
                 .field
                 .models
@@ -487,6 +558,15 @@ impl Shell {
                 self.field.models.all = true;
                 return cx.notify();
             }
+            Line::Others(of) => {
+                let asked = self.own_keys().find(|held| held.of == of);
+                if asked.is_some_and(|held| !matches!(held.asked, Asked::Now | Asked::Done)) {
+                    self.test_service(of, cx);
+                }
+                self.field.models.others.push(of);
+                return cx.notify();
+            }
+            Line::Theirs(offer) => offer.id,
             Line::Coder(to) => return self.hand_to(to, window, cx),
             Line::Model(i) => {
                 let Some(model) = self.field.models.models().get(i) else {
@@ -505,10 +585,12 @@ impl Shell {
     }
 
     fn keep_model(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(Line::Model(i)) = self.model_lines(cx).get(at).cloned() else {
-            return;
+        let id = match self.model_lines(cx).get(at) {
+            Some(Line::Model(i)) => self.field.models.models().get(*i).map(|m| m.id.clone()),
+            Some(Line::Theirs(offer)) => Some(offer.id.clone()),
+            _ => None,
         };
-        let Some(id) = self.field.models.models().get(i).map(|m| m.id.clone()) else {
+        let Some(id) = id else {
             return;
         };
         let mut kept = self.favourites();
@@ -540,6 +622,10 @@ impl Shell {
     }
 
     fn thinking_steps(&self) -> Vec<&'static str> {
+        let id = self.preference(P::AnswerModel);
+        if services::named(&id).is_some() {
+            return steps(Some(&services::levels(&id)));
+        }
         let automatic = self.preference(P::AnswerModel).is_empty();
         let levels = self.chosen_model().map_or(&[][..], |m| &m.levels);
         steps((!automatic).then_some(levels))
@@ -630,6 +716,26 @@ impl Shell {
                     ..plain(maker(model.maker), name, model.about.clone())
                 }
             }
+            Line::Theirs(offer) => kit::Mind {
+                kept: Some(kept.contains(&offer.id)),
+                ..plain(
+                    services::named(&offer.id).map_or(Maker::Own, |(of, _)| maker(of)),
+                    said(&offer.name),
+                    self.good_for(&offer.name),
+                )
+            },
+            Line::Others(of) => {
+                let held = self.own_keys().find(|held| held.of == *of);
+                let words = match held.map(|held| held.asked) {
+                    Some(Asked::Now) => "Looking for its other models",
+                    Some(Asked::No(why)) => why,
+                    _ => "Its other models",
+                };
+                kit::Mind {
+                    more: true,
+                    ..plain(maker(*of), words.into(), None)
+                }
+            }
             Line::More(rest) => kit::Mind {
                 more: true,
                 ..plain(Maker::Zephium, format!("{rest} more models"), None)
@@ -651,10 +757,9 @@ impl Shell {
             return Minds::height_without();
         }
         // Whatever is typed, it keeps the height of all of them.
-        let coders = self.working.installed.len();
-        let models = self.field.models.models().len().min(FIRST + 1) + 1;
-        let groups = 2 + usize::from(coders > 0);
-        Minds::height(groups, models + 1 + coders)
+        let groups = self.groups_with("", false, &[]);
+        let lines = groups.iter().map(|(_, lines)| lines.len()).sum();
+        Minds::height(Some(self.thinking_steps().len()), groups.len(), lines)
     }
 
     /// The choice itself, in place of what the words lead to.
@@ -663,7 +768,7 @@ impl Shell {
         let kept = self.favourites();
         let groups = self.model_groups(cx).into_iter();
         let groups = groups.map(|(name, lines)| kit::Group {
-            name: name.into(),
+            name,
             minds: lines.iter().map(|line| self.mind(line, &kept)).collect(),
         });
         let steps = self.thinking_steps();
@@ -680,12 +785,12 @@ impl Shell {
                 })
             };
         Minds {
-            deep: kit::Deep {
+            deep: Some(kit::Deep {
                 name: name.into(),
                 about: about.into(),
                 at: self.thinks_at(&steps),
                 stops: steps.len(),
-            },
+            }),
             groups: groups.collect(),
             find: Some(choice.find.clone()),
             finding: !choice.find.read(cx).value().is_empty(),
@@ -714,7 +819,7 @@ impl Shell {
 
     /// Why there are no models yet, and what to do about it.
     pub(in crate::shell) fn without_models(&self, cx: &Context<Self>) -> Option<kit::Without> {
-        let own = self.field.models.own.is_some();
+        let own = self.field.models.own.is_some() || self.own_keys().next().is_some();
         let connect = Button::new("own-models", "Use your own key").on_press(self.on_shell(
             cx,
             |this, window, cx| {

@@ -17,6 +17,17 @@ fn all() -> Vec<Question> {
         Question::Download {
             name: "a.zip".into(),
             size: None,
+            why: Why::ByItself,
+        },
+        Question::Download {
+            name: "a.zip".into(),
+            size: None,
+            why: Why::Another,
+        },
+        Question::Download {
+            name: "a.zip".into(),
+            size: None,
+            why: Why::Unsure,
         },
         Question::Files {
             multiple: false,

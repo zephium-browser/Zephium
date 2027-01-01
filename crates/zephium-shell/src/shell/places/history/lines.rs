@@ -56,6 +56,8 @@ pub(in crate::shell::places) enum Line {
         /// Under a search.
         hangs: bool,
         last: bool,
+        /// The first of them.
+        next: Vec<Which>,
     },
     /// The collection one of the pages above was kept in.
     KeptIn {
@@ -66,6 +68,18 @@ pub(in crate::shell::places) enum Line {
     Again(SharedString),
     NotRead,
     Elsewhere,
+}
+
+impl Line {
+    /// It belongs to the search above it.
+    fn hangs(&self) -> bool {
+        match self {
+            Self::Visit { hangs, .. } => hangs.is_some(),
+            Self::More { hangs, .. } => *hangs,
+            Self::KeptIn { .. } | Self::Again(_) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -253,6 +267,7 @@ impl Lines {
                     count: count - NAMED,
                     hangs: false,
                     last: true,
+                    next: Vec::new(),
                 });
             }
         }
@@ -366,6 +381,8 @@ impl Lines {
                 }
             }
             let more = shown < count;
+            let next = entry.pages.iter().skip(shown).take(FOUND);
+            let next: Vec<_> = next.map(|(which, ..)| *which).collect();
             for (n, (which, minute, times)) in entry.pages.into_iter().take(shown).enumerate() {
                 out.push(Line::Visit {
                     which,
@@ -382,6 +399,7 @@ impl Lines {
                     count: count - shown,
                     hangs: true,
                     last: kept.is_empty(),
+                    next,
                 });
             }
             let last = kept.len();
@@ -392,6 +410,71 @@ impl Lines {
                 });
             }
         }
+    }
+
+    /// Which lines stand beside each other where there is room for so many
+    /// pictures, by the first of each row. A search keeps its pages together.
+    pub fn grid(&self, across: usize) -> Vec<usize> {
+        let mut grid: Vec<usize> = (0..self.len()).collect();
+        // The row that is being filled, and how much of it is.
+        let (mut row, mut used) = (0, 0);
+        let mut n = 0;
+        while n < grid.len() {
+            let from = n;
+            n += 1;
+            let wide = match self.get(from) {
+                Some(Line::Closed(_)) => {
+                    while matches!(self.get(n), Some(Line::Closed(_) | Line::MoreClosed(_))) {
+                        n += 1;
+                    }
+                    grid[from..n].fill(from);
+                    used = 0;
+                    continue;
+                }
+                Some(Line::Search { .. }) => {
+                    let mut pages = 0;
+                    while let Some(line) = self.get(n).filter(|line| line.hangs()) {
+                        pages += usize::from(!matches!(line, Line::KeptIn { .. } | Line::Again(_)));
+                        n += 1;
+                    }
+                    pages.clamp(1, across)
+                }
+                Some(Line::Visit { .. } | Line::More { .. }) => {
+                    n += usize::from(matches!(self.get(n), Some(Line::Again(_))));
+                    1
+                }
+                _ => {
+                    used = 0;
+                    continue;
+                }
+            };
+            if used == 0 || used + wide > across {
+                (row, used) = (from, 0);
+            }
+            used += wide;
+            grid[from..n].fill(row);
+        }
+        grid
+    }
+
+    /// The same for the keyboard: the lines it goes to, as they stand.
+    pub fn across(&self, grid: &[usize], across: usize) -> Vec<Vec<usize>> {
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut last = None;
+        for n in self.chosen() {
+            let first = grid.get(n).copied().unwrap_or(n);
+            let line = self.get(n);
+            if matches!(line, Some(Line::Search { .. } | Line::KeptIn { .. })) {
+                continue;
+            }
+            let pills = matches!(line, Some(Line::Closed(_) | Line::MoreClosed(_)));
+            match rows.last_mut() {
+                Some(row) if last == Some(first) && (pills || row.len() < across) => row.push(n),
+                _ => rows.push(vec![n]),
+            }
+            last = Some(first);
+        }
+        rows
     }
 
     pub fn len(&self) -> usize {
@@ -418,6 +501,15 @@ impl Lines {
             Some(Line::Visit { which, .. }) => self.visit_at(*which),
             _ => None,
         }
+    }
+
+    /// The first pages of those that are not shown.
+    pub fn next(&self, row: usize) -> Vec<String> {
+        let Some(Line::More { next, .. }) = self.get(row) else {
+            return Vec::new();
+        };
+        let next = next.iter().filter_map(|which| self.visit_at(*which));
+        next.map(|visit| visit.url.clone()).collect()
     }
 
     /// How often this one was open that day.
@@ -495,6 +587,32 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect()
+    }
+
+    /// The rows as pictures: a search with its pages is one piece, and what
+    /// has no room beside it goes to the next row.
+    #[test]
+    fn a_search_keeps_its_pages_beside_each_other_among_pictures() {
+        let today = Date::new(2026, 12, 30).unwrap();
+        let (walks, cake) = (Some("walks"), Some("cake"));
+        let all = vec![
+            visit(9, "mail", None, None),
+            visit(8, "a", walks, Some("Trip")),
+            visit(7, "b", walks, None),
+            visit(6, "news", None, None),
+            visit(5, "c", cake, None),
+            visit(4, "d", cake, None),
+        ];
+        let mut lines = Lines::default();
+        lines.take(&Visits::of(all), today, false);
+        // day, mail, walks a b (Trip), news, cake c d
+        assert_eq!(lines.grid(4), [0, 1, 1, 1, 1, 1, 1, 7, 7, 7]);
+        assert_eq!(lines.grid(3), [0, 1, 1, 1, 1, 1, 6, 6, 6, 6]);
+        assert_eq!(lines.grid(2), [0, 1, 2, 2, 2, 2, 6, 7, 7, 7]);
+        // The keyboard goes from page to page; what they hang on is no stop.
+        let across = |n| lines.across(&lines.grid(n), n);
+        assert_eq!(across(4), [vec![1, 3, 4, 6], vec![8, 9]]);
+        assert_eq!(across(2), [vec![1], vec![3, 4], vec![6], vec![8, 9]]);
     }
 
     #[test]

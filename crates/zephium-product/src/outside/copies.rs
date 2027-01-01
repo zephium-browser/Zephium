@@ -174,14 +174,15 @@ impl Sessions {
                         .is_some()
                         .then(|| c.folder.clone().ok_or(Error::Missing))
                         .transpose()?,
-                    c.asks.is_some(),
+                    Way::asks(c.way.as_ref()).is_some(),
                 ))
             })
             .await?;
         if self.id(previous).is_ok() {
             return Err(Error::Conflict);
         }
-        // It was told to ask, and nobody has said otherwise since.
+        // It was told to ask and nobody has said otherwise since, or nobody
+        // knows what it was told.
         let chosen = chosen || asks;
         // Nothing had been changed in it, so it was put away with the agent.
         // One in the same place takes its room: what was said belongs there.

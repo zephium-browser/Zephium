@@ -1,11 +1,14 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/catch.rs"]
+mod catch;
 #[path = "macos/hold.rs"]
 mod hold;
 #[path = "macos/veil.rs"]
 mod veil;
 use super::*;
 use anyhow::Context;
+pub use catch::{catch_drags, Catch};
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{
     define_class, msg_send,
@@ -158,9 +161,6 @@ fn page_in(view: &NSView) -> Option<Retained<NSView>> {
 
 /// A layer put straight into another fades in and out unless told not to.
 fn at_once(change: impl FnOnce()) {
-    // This opens the turn's own transaction. Without one the change would go
-    // to the screen by itself, before what is drawn around the page.
-    CATransaction::setDisableActions(CATransaction::disableActions());
     CATransaction::begin();
     CATransaction::setDisableActions(true);
     change();

@@ -81,71 +81,89 @@ pub(crate) async fn control(link: &mut Link, request: V) -> Result<String, Failu
         .await?;
     Ok(id)
 }
-pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
-    control(link, json!({"subtype":"initialize"})).await?;
+/// What it calls the model it takes by itself.
+pub(crate) const OWN: &str = "default";
+
+/// Its first answer, which says what it can do. What else it says meanwhile
+/// goes into the backlog.
+pub(crate) async fn initialize(link: &mut Link, backlog: &mut Vec<V>) -> Result<V, Failure> {
+    let id = control(link, json!({"subtype":"initialize"})).await?;
     loop {
         let v = link.next().await?.ok_or(Failure::Protocol)?;
-        if v["type"] == "control_response" && v["response"]["request_id"] == "z1" {
-            if v["response"]["subtype"] != "success" {
-                return Err(Failure::Protocol);
-            }
-            if let Some(id) = v["session_id"].as_str() {
-                d.native = NativeId(ident(&json!(id))?)
-            }
-            let r = &v["response"]["response"];
-            d.caps = Capabilities {
-                fork: true,
-                images: true,
-                plan_mode: true,
-                resume_after_restart: true,
-                compact: true,
-                rewind: true,
-                modes: vec![
-                    mode("ask", "Ask"),
-                    mode("edits", "Edits"),
-                    mode("plan", "Plan"),
-                    mode("auto", "Auto"),
-                    mode("full_access", "Full access"),
-                ],
-                models: arr(&r["models"])
-                    .take(100)
-                    .map(|m| ModelChoice {
-                        id: field(&m["value"], 512),
-                        label: field(&m["displayName"], 512),
-                    })
-                    .collect(),
-                efforts: ["low", "medium", "high", "xhigh", "max"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-                ..Default::default()
+        if v["type"] == "control_response" && v["response"]["request_id"] == id {
+            return match v["response"]["subtype"] == "success" {
+                true => Ok(v),
+                false => Err(Failure::Protocol),
             };
-            if d.caps.models.is_empty() {
-                d.caps.models.push(ModelChoice {
-                    id: "default".into(),
-                    label: "Default".into(),
-                })
-            }
-            let offered: Vec<_> = arr(&r["commands"])
-                .filter(|c| !s(c, "name").is_empty())
-                .take(OFFERS)
-                .map(|c| Offer {
-                    name: cap(s(c, "name").trim_start_matches('/'), 128),
-                    about: cap(s(c, "description"), 240),
-                    skill: false,
-                })
-                .collect();
-            if !offered.is_empty() {
-                d.offered = true;
-                d.facts.push(Known::Offered(offered));
-            }
-            return Ok(());
         }
-        if d.backlog.len() >= 64 || v.to_string().len() > TEXT {
+        if backlog.len() >= 64 || v.to_string().len() > TEXT {
             return Err(Failure::Overloaded);
         }
-        d.backlog.push(v)
+        backlog.push(v)
     }
+}
+
+/// What it can do, by that answer.
+pub(crate) fn can(r: &V) -> Capabilities {
+    let models = arr(&r["models"]).take(100).map(|m| ModelChoice {
+        id: field(&m["value"], 512),
+        label: field(&m["displayName"], 512),
+        about: field(&m["description"], 512),
+        efforts: vec![],
+    });
+    let mut models: Vec<_> = models.collect();
+    if models.is_empty() {
+        models.push(ModelChoice {
+            id: OWN.into(),
+            label: "Default".into(),
+            about: String::new(),
+            efforts: vec![],
+        })
+    }
+    Capabilities {
+        fork: true,
+        images: true,
+        plan_mode: true,
+        resume_after_restart: true,
+        compact: true,
+        rewind: true,
+        modes: vec![
+            mode("ask", "Ask"),
+            mode("edits", "Edits"),
+            mode("plan", "Plan"),
+            mode("auto", "Auto"),
+            mode("full_access", "Full access"),
+        ],
+        models,
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
+    let v = initialize(link, &mut d.backlog).await?;
+    if let Some(id) = v["session_id"].as_str() {
+        d.native = NativeId(ident(&json!(id))?)
+    }
+    let r = &v["response"]["response"];
+    d.caps = can(r);
+    let offered: Vec<_> = arr(&r["commands"])
+        .filter(|c| !s(c, "name").is_empty())
+        .take(OFFERS)
+        .map(|c| Offer {
+            name: cap(s(c, "name").trim_start_matches('/'), 128),
+            about: cap(s(c, "description"), 240),
+            skill: false,
+        })
+        .collect();
+    if !offered.is_empty() {
+        d.offered = true;
+        d.facts.push(Known::Offered(offered));
+    }
+    Ok(())
 }
 fn tool(name: &str, input: &V, parent: Option<ItemId>) -> ItemBody {
     match name {

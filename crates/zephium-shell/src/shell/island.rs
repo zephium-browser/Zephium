@@ -1,5 +1,5 @@
-//! The tools of the canvas, in one line at its foot. Nothing else ever stands
-//! there: what the agent says has its own places.
+//! The tools of the canvas, in one line at its foot. What the agent says grows
+//! out of them, and they stay where they are.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, point, px, size as area, AnyElement, Bounds, Context, IntoElement, ParentElement,
-    Pixels, Styled, Window,
+    Pixels, Styled,
 };
 use zephium_ui::parts::island::{apart, Island};
 use zephium_ui::tokens::{size, space};
@@ -52,11 +52,10 @@ impl Shell {
             && (self.dock.target() >= 0.5 || self.is_today())
     }
 
-    /// Draws them into the canvas, `well` large, and says what they cover.
-    pub(super) fn render_island(
+    /// The tools, and where in the canvas, `well` large, they stand.
+    pub(super) fn canvas_tools(
         &mut self,
         well: gpui::Size<Pixels>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         self.island.at.set(None);
@@ -81,15 +80,23 @@ impl Shell {
             area(wide, Island::foot()),
         );
         self.island.at.set(Some(at));
-        let _ = window;
-        let el = div()
+        Some((tools, at))
+    }
+
+    /// Draws them there by themselves.
+    pub(super) fn draw_tools(
+        &self,
+        (tools, at): (AnyElement, Bounds<Pixels>),
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let width = at.size.width;
+        div()
             .absolute()
             .left(at.left())
             .top(at.top())
             .opacity(self.beside_card(cx))
-            .child(Island { width: wide, tools })
-            .into_any_element();
-        Some((el, at))
+            .child(Island { width, tools })
+            .into_any_element()
     }
 
     /// Without room for all of them, those go that have another way: who

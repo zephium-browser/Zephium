@@ -1053,7 +1053,9 @@
   addEventListener("pointermove", (event) => { if (event.isTrusted) pointer = [event.clientX, event.clientY]; }, { capture: true, passive: true });
   const MAX_UNDER_TEXT = 600;
   const BUTTONS = "button,summary,input[type=button],input[type=submit],input[type=reset],input[type=image],[role=button],[role=menuitem],[role=tab]";
-  const FIELDS = "input:not([type=button],[type=submit],[type=reset],[type=image]),textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]";
+  const FIELDS = "input:not([type=button],[type=submit],[type=reset],[type=image]),textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox],[aria-multiline=true]";
+  // Editors that draw what is written as ordinary parts, and say what they are.
+  const WRITTEN = "[role~=textbox i],[role~=searchbox i],[role~=combobox i],[aria-multiline=true i]";
   const PICTURES = "img,picture,svg,video,canvas,[role=img]";
 
   // A selector that finds this element and no other.
@@ -1113,15 +1115,15 @@
       target = field;
       secret = protectedField(field);
       const labelled = field.labels && field.labels[0];
-      name = (labelled && squeeze(labelled.textContent, MAX_LABEL)) || named(field) || squeeze(attribute(field, "placeholder"), MAX_LABEL) || "Field";
+      name = (labelled && squeeze(visibleText(labelled, false), MAX_LABEL)) || named(field) || squeeze(attribute(field, "placeholder"), MAX_LABEL) || "Field";
       // What a field holds is never read.
     } else if (button || link) {
       kind = button ? "button" : "link";
       target = button || link;
       const image = target.querySelector("img[alt]");
-      name = squeeze(target.textContent && target.textContent.slice(0, 1024), MAX_LABEL) || named(target) || (image && named(image)) ||
+      text = visibleText(target, false);
+      name = squeeze(text, MAX_LABEL) || named(target) || (image && named(image)) ||
         (target.tagName === "INPUT" ? squeeze(target.value, MAX_LABEL) : "") || (button ? "Button" : "Link");
-      text = visibleText(target);
     } else if (picture) {
       kind = "picture";
       target = picture;
@@ -1133,7 +1135,7 @@
       while (INLINE.has(target.tagName) && target.parentElement && target.parentElement !== doc.body) target = target.parentElement;
       if (protectedField(target)) secret = target.isContentEditable;
       name = contentLabel(target);
-      text = visibleText(target);
+      text = visibleText(target, false);
     }
     if (secret) { name = "Protected field"; text = ""; }
     const box = apply(rectOf, target, []);
@@ -1211,8 +1213,13 @@
   }
 
   // The element's visible text in reading order, one line per block. Form
-  // fields are skipped whole: their values are never read.
-  function visibleText(root) {
+  // fields are skipped whole: their values are never read. Without `drafts`,
+  // neither is what somebody writes in an editable part of the page, or in an
+  // editor that says it is one. One that says nothing of itself cannot be told
+  // from other text, and is read like it.
+  function visibleText(root, drafts = true) {
+    const written = (element) => element.isContentEditable || element.matches(WRITTEN);
+    if (!drafts && (root.isContentEditable || root.closest(WRITTEN))) return "";
     const lines = [];
     let line = "", block = null, length = 0, visited = 0;
     const blocks = new Map();
@@ -1225,7 +1232,7 @@
       acceptNode(node) {
         if (++visited > 20000) return NodeFilter.FILTER_REJECT;
         if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
-        if (SKIP.has(node.tagName) || node.tagName === "OPTION" || node.isContentEditable && protectedField(node) || hidden(node)) return NodeFilter.FILTER_REJECT;
+        if (SKIP.has(node.tagName) || node.tagName === "OPTION" || (drafts ? node.isContentEditable && protectedField(node) : written(node)) || hidden(node)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_SKIP;
       }
     });

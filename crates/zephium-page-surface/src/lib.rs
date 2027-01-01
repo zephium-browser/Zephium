@@ -17,6 +17,8 @@ mod platform;
 #[path = "windows/mod.rs"]
 mod platform;
 
+mod dragged;
+pub use dragged::{Drag, Dragged, What};
 mod press;
 pub use press::last_press;
 #[cfg(feature = "reveal")]
@@ -27,6 +29,7 @@ pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
 pub use platform::Tap;
+pub use platform::{catch_drags, Catch};
 #[cfg(windows)]
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(target_os = "macos")]

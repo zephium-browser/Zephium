@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashSet;
-use zephium_core::{spaces::MAX_PROFILE_SPACES, work::environment::valid_work_coordinates};
+use zephium_core::spaces::MAX_PROFILE_SPACES;
 
 #[cfg(target_os = "macos")]
 fn search_day(ms: i64) -> Option<String> {
@@ -74,6 +74,7 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
                     |day| format!("Searches, {day}").into(),
                 ));
             }
+            let title = named(&kind, title);
             Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
@@ -229,15 +230,24 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
     })
 }
 
+/// Names of notes were once kept with the signs of their first line.
+pub(super) fn named(kind: &CardKind, title: String) -> String {
+    match kind {
+        CardKind::Note(_) => zephium_core::notes::name(&title),
+        _ => title,
+    }
+}
+
 const CARDS: &str =
     "SELECT c.id,c.kind,c.title,c.origin,p.grouping,p.bounds,p.personal,p.opened,p.changed
     FROM placements p JOIN cards c ON c.id=p.card WHERE p.workspace=?1 AND p.removed=0";
 
 fn card_row(r: &Row<'_>) -> Result<Card> {
+    let kind = decode(r.get_ref(1)?.as_str()?)?;
     Ok(Card {
         id: parse(r.get(0)?)?,
-        kind: decode(r.get_ref(1)?.as_str()?)?,
-        title: r.get(2)?,
+        title: named(&kind, r.get(2)?),
+        kind,
         origin: decode(r.get_ref(3)?.as_str()?)?,
         group: parse(r.get(4)?)?,
         bounds: decode(r.get_ref(5)?.as_str()?)?,
@@ -926,7 +936,7 @@ impl Edit<'_> {
                 )?;
             }
             Intent::Camera(camera) => {
-                require(valid_work_coordinates(camera.x, camera.y) && camera.zoom_milli > 0)?;
+                require(camera.is_valid())?;
                 db.execute(
                     "UPDATE workspaces SET camera=?2 WHERE id=?1",
                     params![key, json(&camera)?],
@@ -1143,14 +1153,15 @@ pub(super) fn field(db: &Connection) -> Result<Vec<FieldEntry>> {
     }))? {entries.push(row?);}
     for row in db
         .prepare_cached(
-            "SELECT substr(c.title,1,512),CASE WHEN length(CAST(u.url AS BLOB))<=8192 THEN u.url ELSE '' END,w.space_id,w.id,c.id
+            "SELECT substr(c.title,1,512),CASE WHEN length(CAST(u.url AS BLOB))<=8192 THEN u.url ELSE '' END,w.space_id,w.id,c.id,c.kind
         FROM live_workspaces w JOIN placements p ON p.workspace=w.id JOIN cards c ON p.card=c.id
         LEFT JOIN pages u ON u.id=json_extract(c.kind,'$.Page')
         WHERE p.removed=0 ORDER BY p.opened DESC,w.opened_ms DESC,p.changed DESC,c.id LIMIT 4096",
         )?
         .query_map([], |r| {
+            let kind = decode(r.get_ref(5)?.as_str()?)?;
             Ok(FieldEntry {
-                title: r.get(0)?,
+                title: named(&kind, r.get(0)?),
                 address: r.get(1)?,
                 target: FieldTarget::Card(parse(r.get(2)?)?, parse(r.get(3)?)?, parse(r.get(4)?)?),
             })

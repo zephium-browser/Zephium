@@ -1,4 +1,5 @@
 use super::*;
+use zephium_core::permissions::DownloadAnswer;
 
 /// How long a question waits for the person.
 const ANSWER: Duration = Duration::from_secs(120);
@@ -273,9 +274,10 @@ impl CardPages {
                 PagePermissionRequestSettlement::Deny,
             ),
             Question::SignIn(r) => self.engine.answer_http_auth(item, r.request, None),
-            Question::Download(r) => self
-                .engine
-                .answer_download_permission(item, r.request, false),
+            Question::Download(r) => {
+                self.engine
+                    .answer_download_permission(item, r.request, DownloadAnswer::Refuse)
+            }
             _ => return true,
         };
         status == NativeDispatch::Scheduled
@@ -367,9 +369,14 @@ impl CardPages {
                 self.engine
                     .answer_http_auth(item, r.request, Some(credentials))
             }
-            (Question::Download(r), Answer::AllowOnce) => self
-                .engine
-                .answer_download_permission(item, r.request, true),
+            (Question::Download(r), Answer::AllowOnce) => {
+                self.engine
+                    .answer_download_permission(item, r.request, DownloadAnswer::Save)
+            }
+            (Question::Download(r), Answer::Never) => {
+                self.engine
+                    .answer_download_permission(item, r.request, DownloadAnswer::Never)
+            }
             (
                 Question::Certificate {
                     url,

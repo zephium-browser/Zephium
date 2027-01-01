@@ -43,6 +43,7 @@ mod setting;
 pub mod sidebar;
 mod slide;
 mod slip;
+pub mod table;
 mod tell;
 mod text_field;
 pub mod tile;

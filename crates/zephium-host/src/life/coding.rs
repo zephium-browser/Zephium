@@ -8,7 +8,12 @@ use zephium_agents::{
     FileChangeKind, FileDiff, Item, ItemBody, ItemId, ItemStatus, SessionEvent, State, TurnId,
     TurnOutcome,
 };
-use zephium_product::{outside::Sessions, Scope};
+use zephium_core::ids::ResourceId;
+use zephium_core::product::{Came, Changed, Intent, ResultBoard, TaskState};
+use zephium_product::{
+    outside::{Message, Sessions},
+    Scope,
+};
 
 enum Did {
     Read(&'static str),
@@ -116,8 +121,12 @@ pub(super) async fn run(product: &Product, scope: Scope, work: &Work) -> Result<
         #[cfg(target_os = "macos")]
         group_record: None,
     };
+    let given = Message {
+        words: work.words.into(),
+        ..Default::default()
+    };
     let session = sessions
-        .launch(scope, spec, work.words.into(), vec![], false, None)
+        .converse(scope, spec, given, false, None)
         .await
         .map_err(|e| anyhow!("{}: {e:?}", work.words))?;
     heard(&mut sessions).await;
@@ -183,5 +192,41 @@ pub(super) async fn run(product: &Product, scope: Scope, work: &Work) -> Result<
     }
     anyhow::ensure!(sessions.told(&id, events), "nothing listens");
     heard(&mut sessions).await;
+    if work.ends == Ends::Done {
+        ends(product, scope, session.run, work).await?;
+    }
+    Ok(())
+}
+
+/// It was given one thing and that is done, which a talk never is.
+async fn ends(product: &Product, scope: Scope, run: ResourceId, work: &Work) -> Result<()> {
+    let count = |diff: &str, mark| diff.lines().filter(|l| l.starts_with(mark)).count() as u32;
+    let changed = work.did.iter().filter_map(|did| match did {
+        Did::Changed(path, diff) => Some(Changed {
+            name: path.rsplit('/').next()?.into(),
+            added: count(diff, '+'),
+            removed: count(diff, '-'),
+        }),
+        _ => None,
+    });
+    let said = work.did.iter().rev().find_map(|did| match did {
+        Did::Said(words) => zephium_agents::first_words(words),
+        _ => None,
+    });
+    let result = ResultBoard {
+        shows: vec![],
+        came: Came::files(changed),
+        picture: None,
+        summary: said.context("it said nothing in the end")?,
+        pieces: vec![],
+    };
+    let refused = |e| anyhow!("{e:?}");
+    let base = product.snapshot(scope).await.map_err(refused)?.revision;
+    let done = Intent::SetRun {
+        run,
+        state: TaskState::Done,
+        result: Some(result),
+    };
+    product.submit(scope, base, done).await.map_err(refused)?;
     Ok(())
 }

@@ -54,6 +54,10 @@ pub enum SessionIntent {
     /// Lets another one look over it, or go on with it.
     Over(CardId, protocol::Provider),
     GoOn(CardId),
+    /// Says once more what nothing came of.
+    Again(CardId),
+    /// Signs them in with its own program, or no longer waits for that.
+    SignIn(CardId, bool),
     /// The one that waits for this one, from 0, starts now or not at all.
     Next(CardId, usize, bool),
     /// Speaks of a place in a file.
@@ -109,6 +113,8 @@ pub struct SessionLayer {
     pub(super) frame: Entity<(Camera, Rect)>,
     pub(super) canvas: Option<gpui::WeakEntity<Canvas>>,
     pub(in crate::shell) works: Vec<Work>,
+    /// What each of them put up, which stands right behind it.
+    pub(in crate::shell) parts: HashMap<CardId, super::parts::Parts>,
     places: HashMap<CardId, Rect>,
     /// Those on their way to a new place, and since when. They go as the
     /// cards beside them do.
@@ -147,6 +153,7 @@ impl SessionLayer {
             frame: canvas.read(cx).projection.frame.clone(),
             canvas: Some(canvas.downgrade()),
             works: vec![],
+            parts: HashMap::new(),
             places: HashMap::new(),
             glides: HashMap::new(),
             talks: HashMap::new(),
@@ -212,6 +219,7 @@ impl SessionLayer {
     pub fn remove(&mut self, card: CardId, cx: &mut Context<Self>) {
         self.works.retain(|w| w.card != card);
         self.talks.remove(&card);
+        self.parts.remove(&card);
         if self.whole.as_ref().is_some_and(|w| w.card == card) {
             self.whole = None;
         }
@@ -220,6 +228,7 @@ impl SessionLayer {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.works.clear();
+        self.parts.clear();
         self.places.clear();
         self.glides.clear();
         self.talks.clear();
@@ -627,6 +636,18 @@ impl Render for SessionLayer {
             kids.push(placed(at.origin, drawn));
         }
         self.works = works;
+        for parts in self.parts.values() {
+            let Some(world) = self.shown(parts.card, cx) else {
+                continue;
+            };
+            let at = camera.project(world, view);
+            let at = at.translated(Point::default() - view.origin);
+            let near = Rect::new(0., 0., view.size.x, view.size.y).overlaps(at);
+            parts.seen(zoom, near, cx);
+            if near {
+                kids.push(placed(at.origin, parts.drawn(Scale(zoom), cx)));
+            }
+        }
         if let Some(begins) = &self.begins {
             let at = camera.project(begins.at, view);
             let at = at.translated(Point::default() - view.origin);

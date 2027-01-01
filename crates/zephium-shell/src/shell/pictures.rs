@@ -50,7 +50,13 @@ const SCENES: &[(&str, Play)] = &[
     ("companion", companion::scenes),
     ("companion-field", companion::field),
     ("companion-voice", companion::voice),
+    ("companion-keys", companion::own_keys),
+    ("coders-parts", coders::parts),
+    ("coders-bell", coders::bell),
     ("returns", life::returns),
+    ("new-day", life::new_day),
+    ("in-hand", life::in_hand),
+    ("stopped", life::stopped),
     ("far", life::far),
     ("home-life", life::home),
     ("empties", life::empties),
@@ -61,6 +67,7 @@ const SCENES: &[(&str, Play)] = &[
     ("links-signs-two", |s| devices::capture(s, 2)),
     ("links-signs-five", |s| devices::capture(s, 5)),
     ("links-profiles", devices::profiles),
+    ("ask-file", devices::files),
     ("outside", |shots| {
         shots.bench.update(|s, _, cx| {
             s.stop_before(
@@ -107,6 +114,7 @@ const SCENES: &[(&str, Play)] = &[
     ("note-card", tools::note_card),
     ("empty-notes", tools::empty_notes),
     ("bell", tools::bell),
+    ("work", tools::work),
     ("evening", evening::evening),
     ("morning", evening::morning),
     ("names", evening::names),

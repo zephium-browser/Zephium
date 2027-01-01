@@ -527,7 +527,7 @@ impl SearchLayer {
     pub(in crate::shell) fn shared_pictures(&self) -> usize {
         let Some(sheet) = self.sheet() else { return 0 };
         let form = Form::of(sheet, Computer::here());
-        let leads = self.leading(&form, &sheet).into_iter();
+        let leads = self.leading(&form, sheet).into_iter();
         let leads = leads.filter_map(|(i, _)| self.lead(&sheet.pages[i]));
         leads
             .filter(|lead| matches!(lead, Lead::Told { picture, .. } if picture.there().is_some()))

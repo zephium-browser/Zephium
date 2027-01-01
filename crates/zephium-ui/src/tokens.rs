@@ -78,7 +78,7 @@ colours! {
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, launcher, plate,
         rest, hover, pressed, on,
-        paper, field_foot, field_fade, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
+        paper, groove, slab, slab_hover, slab_bare, slab_bare_hover, slab_off, slab_on,
     }
     /// The main button: the strongest thing in its place, in ink.
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
@@ -751,6 +751,9 @@ numbers! {
         ring_m: Pixels,
         row: Pixels,
         table_row: Pixels,
+        column_least: Pixels,
+        column_most: Pixels,
+        column_widest: Pixels,
         menu_row: Pixels,
         menu_tall: Pixels,
         menu_about: Pixels,
@@ -759,6 +762,7 @@ numbers! {
     named_room: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
+        menu_minds: Pixels,
         menu_max: Pixels,
         peek: Pixels,
         notices: Pixels,

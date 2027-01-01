@@ -13,6 +13,11 @@ WITH finished AS (
     FROM runs r LEFT JOIN workflows f ON f.id=r.workflow
     WHERE r.review=0 AND r.state<>'needs_you' AND r.context ->> '$.aside' IS NULL AND (r.workflow IS NULL OR f.space=?1)
     ORDER BY r.id DESC LIMIT 1000
+), past AS (
+    -- The latest that were looked at, with what came of them.
+    SELECT id,finished,result FROM runs
+    WHERE review=0 AND state<>'needs_you' AND state='done' AND context ->> '$.aside' IS NULL
+    ORDER BY id DESC LIMIT 60
 ), planned AS (
     SELECT id FROM user_resources INDEXED BY planner_today WHERE kind='task' AND task_unreadable=0 AND trashed=0
         AND completed=0 AND day_due IS NOT NULL ORDER BY today_order,day_due,id LIMIT 24
@@ -29,22 +34,26 @@ WITH finished AS (
     UNION ALL SELECT * FROM history
     ORDER BY id DESC LIMIT 1000
 ), rows AS (
-    SELECT *,0 AS sequence,NULL AS finished,
+    SELECT o.*,0 AS sequence,past.finished,
         -- A run that stopped by itself says why.
-        CASE WHEN run=1 AND state='waiting' THEN
-            (SELECT substr(r.result ->> '$.summary',1,240) FROM runs r WHERE r.id=ordinary.id) END AS summary,
-        NULL AS picture,NULL AS shows FROM ordinary
+        CASE WHEN o.run=1 AND o.state='waiting' THEN
+            (SELECT substr(r.result ->> '$.summary',1,240) FROM runs r WHERE r.id=o.id)
+        ELSE substr(past.result ->> '$.summary',1,240) END AS summary,
+        coalesce(past.result ->> '$.picture',past.result ->> '$.pieces[0].picture') AS picture,
+        past.result -> '$.came' AS came,past.result ->> '$.shows' AS shows
+    FROM ordinary o LEFT JOIN past ON o.run=1 AND past.id=o.id
     UNION ALL
     SELECT r.id,r.title,r.state,r.context,1,r.review,recent.changed,r.finished,
         CASE WHEN r.review THEN substr(r.result ->> '$.summary',1,240) END,
         CASE WHEN r.review THEN coalesce(r.result ->> '$.picture',r.result ->> '$.pieces[0].picture') END,
+        CASE WHEN r.review THEN r.result -> '$.came' END,
         CASE WHEN r.review THEN r.result ->> '$.shows' END
     FROM recent JOIN runs r USING(id)
 )
 SELECT t.id,t.title,t.state,t.context,t.run,t.review,
        CASE WHEN length(CAST(u.body AS BLOB))<=?2 THEN u.body END,w.id,
        CASE WHEN w.day IS NOT NULL AND w.name='' THEN 'Today' ELSE w.name END,
-       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday,t.shows
+       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday,t.came,t.shows
 FROM rows t
 LEFT JOIN user_resources u ON t.run=0 AND u.id=t.id
 LEFT JOIN live_workspaces w ON w.id=t.context ->> '$.workspace'

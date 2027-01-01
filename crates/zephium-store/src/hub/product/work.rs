@@ -464,6 +464,7 @@ impl Edit<'_> {
                 };
                 let result = (state == Review).then(|| ResultBoard {
                     shows: vec![],
+                    came: None,
                     picture: None,
                     summary: line.clone(),
                     pieces: vec![],

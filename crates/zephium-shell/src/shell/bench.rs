@@ -131,6 +131,27 @@ impl Bench {
     }
 
     #[cfg(test)]
+    /// The card of what a piece of work put up. It is only in this window.
+    pub(super) fn parted(&mut self, of: CardId) -> anyhow::Result<CardId> {
+        use std::sync::Arc;
+        use zephium_core::product::{Card, ResourceId};
+        let id = CardId::generate();
+        self.update(|s, _, _| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            let work = canvas.run_cards.get(&of).cloned()?;
+            let made = Card {
+                id,
+                kind: CardKind::Answer(ResourceId::generate()),
+                origin: m::Origin::Agent(of),
+                ..work
+            };
+            Arc::make_mut(&mut canvas.run_cards).insert(id, made);
+            Some(id)
+        })?
+        .ok_or_else(|| anyhow::anyhow!("no such work"))
+    }
+
+    #[cfg(test)]
     /// The card of a coding agent as the host makes it, without an agent
     /// behind it. It stands in the row of `row`, or of what it was given.
     pub(super) fn works(
@@ -231,6 +252,8 @@ pub(super) fn window_saved(
     private: bool,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
+    // No test and no picture can start a coding agent of this computer.
+    zephium_host::cards::outside::protocol::only_in(vec![]);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

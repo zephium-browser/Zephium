@@ -3,6 +3,7 @@
 
 mod apart;
 mod asks;
+mod coders;
 #[cfg(test)]
 mod cost;
 pub(super) mod diff;
@@ -18,9 +19,11 @@ mod menu;
 mod mind;
 pub(super) mod model;
 mod near;
+mod parts;
 mod point;
 mod programs;
 mod section;
+mod sign_in;
 mod start;
 mod turns;
 mod visits;
@@ -33,9 +36,10 @@ pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
 #[cfg(test)]
 pub(super) use model::Copy;
-pub(super) use model::{known, maker_of, Work};
+pub(super) use model::{known, maker_of, spoken, Work};
 pub(super) use point::called;
 pub(super) use section::{room, SIDE};
+pub(super) use sign_in::SignsIn;
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -49,6 +53,7 @@ use gpui::{
 };
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
+use zephium_host::cards::outside::kept::{Set, Ways};
 use zephium_host::cards::outside::{careful, protocol};
 use zephium_ui::tokens::ActiveLook as _;
 
@@ -65,6 +70,7 @@ struct Come {
     follows: bool,
     /// Nobody chose a model for it.
     plain: bool,
+    words: String,
     given: Vec<Given>,
 }
 
@@ -74,6 +80,8 @@ pub(super) struct Working {
     pub(super) live: HashMap<CardId, live::Live>,
     /// The programs that came in by themselves.
     pub(super) visits: HashMap<CardId, visits::Visit>,
+    /// Parts that were read from what is kept.
+    told_parts: HashSet<CardId>,
     /// Those of them that were put away.
     left: Vec<menu::Earlier>,
     /// They just let one of those read a page. It is read from the screen.
@@ -113,6 +121,13 @@ pub(super) struct Working {
     set: Vec<(protocol::Provider, Set)>,
     /// What each maker's program said of itself when one began.
     ways: Vec<(protocol::Provider, Ways)>,
+    /// Those that are asked what they can do, and those that were.
+    able: Vec<(protocol::Provider, coders::Asked)>,
+    /// The one they sign in for, until that is done.
+    signing: Option<(CardId, Task<()>)>,
+    /// Those that say they were signed in to just now, and have not worked
+    /// since.
+    signed: Vec<protocol::Provider>,
     /// Those that began with the model their program takes by itself.
     plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
@@ -132,23 +147,6 @@ pub(super) struct Working {
     reading: Option<Task<()>>,
 }
 
-/// What a person chose for an agent. That it need not ask is not kept: it is
-/// said anew each time.
-#[derive(Clone, Default)]
-struct Set {
-    model: Option<String>,
-    effort: Option<String>,
-    mode: Option<protocol::ModeId>,
-}
-
-/// What can be chosen for the next one of a maker, once a program told it.
-#[derive(Clone, Default)]
-struct Ways {
-    can: protocol::Capabilities,
-    /// The model it takes where nobody chose one.
-    model: Option<String>,
-}
-
 /// One of them in the sidebar.
 #[derive(Clone, PartialEq)]
 pub(super) struct Told {
@@ -156,12 +154,28 @@ pub(super) struct Told {
     pub maker: zephium_ui::maker::Maker,
     pub run: Option<zephium_ui::parts::RunState>,
     pub end: Option<SharedString>,
+    /// What it asks, where that is read and answered in one line.
+    pub plainly: Option<asks::Plainly>,
 }
 
 impl Working {
     fn set(&self, provider: &protocol::Provider) -> Set {
         let known = self.set.iter().find(|(p, _)| p == provider);
         known.map(|(_, set)| set.clone()).unwrap_or_default()
+    }
+
+    /// The same for one that begins: what the model it takes cannot do is not
+    /// asked of it.
+    fn set_for(&self, provider: &protocol::Provider) -> Set {
+        let mut set = self.set(provider);
+        let mut ways = self.ways(provider);
+        let model = set.model.as_ref().or(ways.model.as_ref());
+        model::fits(&mut ways.can, model);
+        let efforts = &ways.can.efforts;
+        if !efforts.is_empty() {
+            set.effort = set.effort.filter(|e| efforts.contains(e));
+        }
+        set
     }
 
     fn ways(&self, provider: &protocol::Provider) -> Ways {
@@ -205,7 +219,14 @@ impl Working {
         model: &str,
     ) {
         let model = Some(model.into());
-        self.ways.push((provider, Ways { can, model }));
+        self.ways.push((
+            provider,
+            Ways {
+                can,
+                model,
+                said: None,
+            },
+        ));
     }
 
     fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {
@@ -325,6 +346,15 @@ impl Shell {
                     false => self.open_words(window, cx),
                 }
             }
+            SessionIntent::Again(card) => {
+                self.sign_in_no_more(*card, cx);
+                self.choose_session(Some(*card), window, cx);
+                if !self.say_again(*card, cx) {
+                    self.open_words(window, cx);
+                }
+            }
+            SessionIntent::SignIn(card, true) => self.sign_in_to(*card, cx),
+            SessionIntent::SignIn(card, false) => self.sign_in_no_more(*card, cx),
             SessionIntent::Next(card, n, begins) => self.settle_held(*card, *n, *begins, cx),
         }
     }

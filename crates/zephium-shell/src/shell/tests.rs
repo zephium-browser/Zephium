@@ -151,6 +151,50 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
     })
 }
 
+/// The words of the field may take several lines, and still the arrows go
+/// along what is found, as fingers know it.
+#[test]
+fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field("Coastal walk", w, cx);
+        })?;
+        let press = |b: &mut Bench, key: &'static str| -> anyhow::Result<usize> {
+            draw(b)?;
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            Ok(b.read(|s| s.field.highlight))
+        };
+        let rows = b.read(|s| s.field.rows.len());
+        assert_eq!(press(b, "up")?, rows - 1);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 1].pick, Pick::Engine(_))));
+        assert_eq!(press(b, "up")?, rows - 2);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 2].pick, Pick::Note(_))));
+        press(b, "down")?;
+        assert_eq!(press(b, "down")?, 0);
+        // Tab turns to the agent and back, and writes nothing.
+        press(b, "tab")?;
+        assert!(b.read(|s| s.field.agent == Some(true)));
+        press(b, "tab")?;
+        assert!(b.read(|s| s.field.agent != Some(true)));
+        b.update(|s, _, cx| assert_eq!(s.field.text(cx), "Coastal walk"))?;
+        // In several lines for the agent they belong to the words.
+        b.update(|s, w, cx| {
+            s.turn_agent(true, w, cx);
+            s.write_in_field("One line\nand another", w, cx);
+        })?;
+        for _ in 0..3 {
+            draw(b)?;
+        }
+        let at = b.read(|s| s.field.highlight);
+        assert_eq!(press(b, "up")?, at);
+        Ok(())
+    })
+}
+
 #[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
@@ -384,7 +428,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
     run(|b| {
         draw(b)?;
         let (scope, revision) = b.update(|s, _, cx| {
-            assert!(s.shows_day() && s.only_day(cx));
+            assert!(s.only_day(cx));
             s.store.scope()
         })?;
         // The host makes its card, as it does for every search.
@@ -422,7 +466,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
             s.enqueue(m::Ask::Remove(vec![id]));
         })?;
         b.settle(|_| true, |s| s.cards().is_empty())?;
-        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+        b.update(|s, _, cx| assert!(s.only_day(cx)))
     })
 }
 
@@ -1761,6 +1805,7 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
                     width: 480,
                     height: 394,
                 },
+                None,
             ));
         }
     })?;
@@ -4142,6 +4187,40 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_page_is_pictured_again_once_it_stood_for_a_while() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let later = |b: &mut Bench| {
+            for _ in 0..8 {
+                b.cx.advance_clock(Duration::from_secs(1));
+                b.cx.run_until_parked();
+            }
+        };
+        b.update(|s, w, cx| s.open_card(first, w, cx))?;
+        later(b);
+        let of = |b: &mut Bench, id| {
+            b.read(|s| {
+                let taken = s.pages.borrow();
+                let taken = taken.pictured.borrow();
+                taken.iter().filter(|now| **now == id).count()
+            })
+        };
+        let before = of(b, first);
+        let elsewhere = of(b, second);
+        b.update(|s, _, cx| {
+            s.picture_soon(first, Duration::ZERO, cx);
+            // One that is not on screen has nothing to show.
+            s.picture_soon(second, Duration::ZERO, cx);
+        })?;
+        later(b);
+        assert_eq!(of(b, first), before + 2);
+        assert_eq!(of(b, second), elsewhere);
+        assert!(b.read(|s| s.captures.is_empty()));
+        Ok(())
+    })
+}
+
+#[test]
 fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
     run(|b| {
         let (first, second) = pages(b)?;
@@ -4355,6 +4434,44 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
             let mut last = s.ask_pdf(id, 3, w, cx).unwrap();
             s.answer(ask::Answer::Proceed, cx);
             assert_eq!(last.try_recv(), Ok(true));
+        })
+    })
+}
+
+/// A run that broke off after an earlier answer is not a finished one.
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{TaskRow, TaskState, TasksView};
+    run(|b| {
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
+                    ..Default::default()
+                };
+                s.set_tasks(tasks, cx);
+            };
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
+            assert!(s.finished().is_empty());
+            assert!(told(s));
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
+            assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
         })
     })
 }

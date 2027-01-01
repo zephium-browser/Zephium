@@ -214,14 +214,15 @@ async fn a_person_typing_wins_over_an_agent_and_one_failure_is_not_forever() {
     // truncated PNG exercises the decoder refusal that this test needs.
     done(
         &mut link,
-        Ask::Media("image/png".into(), b"no".to_vec(), (0, 0)),
+        Ask::Media("image/png".into(), b"no".to_vec(), (0, 0), None),
     )
     .await;
     assert!(matches!(
         link.ask(Ask::Media(
             "image/png".into(),
             b"\x89PNG\r\n\x1a\n".to_vec(),
-            (0, 0)
+            (0, 0),
+            None,
         ))
         .settled
         .await,
@@ -526,6 +527,7 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
                 name: "sample.png".into(),
                 bytes: bytes.clone(),
                 center: (10, 20),
+                from: None,
             },
         )
         .await
@@ -540,6 +542,7 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
         x: 45,
         y: -12,
         zoom_milli: 850,
+        at: None,
     };
     let bounds = Bounds {
         x: 398,
@@ -1122,7 +1125,7 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     let bytes = png.into_inner();
     let card = done(
         &mut link,
-        Ask::Media("map.png".into(), bytes.clone(), (0, 0)),
+        Ask::Media("map.png".into(), bytes.clone(), (0, 0), None),
     )
     .await
     .card
@@ -1158,6 +1161,7 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
                 state: TaskState::Done,
                 result: Some(ResultBoard {
                     shows: vec![],
+                    came: None,
                     summary: "Take the ferry".into(),
                     picture: Some(picture),
                     pieces: vec![],
@@ -1188,8 +1192,13 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     done(&mut link, Ask::Enter(workspace)).await;
     assert_eq!(link.current().places.space, work.space);
     done(&mut link, Ask::Edit(Intent::Reviewed(run))).await;
+    // No news any more, and what came of it can still be looked at. Only by
+    // the run it belongs to.
     assert!(!link.current().attention.outcomes.contains_key(&run));
-    assert!(link.outcome_picture(run).await.is_err());
+    assert_eq!(link.current().attention.past[&run].picture, Some(picture));
+    assert_eq!(link.outcome_picture(run).await.unwrap(), bytes);
+    assert!(link.outcome_picture(picture).await.is_err());
+    assert!(link.outcome_picture(7.into()).await.is_err());
     done(&mut link, Ask::Edit(Intent::CreateWorkspace("Last".into()))).await;
     let last = link.current().canvas.workspace.id;
     assert!(!link.current().places.visits.contains_key(&last));
@@ -1237,6 +1246,7 @@ async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_ful
         x: -123,
         y: 36,
         zoom_milli: 850,
+        at: Some(zephium_core::product::Landmark { card, x: -40, y: 8 }),
     };
     done(&mut b, Ask::Edit(Intent::Camera(camera))).await;
     assert_ne!(a.advance().canvas.workspace.camera, camera);

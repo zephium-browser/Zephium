@@ -186,6 +186,9 @@ impl Shell {
             self.view_to(at, self.around(&given), true, cx);
         }
         self.look_begins(cx);
+        if let Some(who) = self.working.new.as_ref().map(|new| new.provider.clone()) {
+            self.ask_able(&who, cx);
+        }
         self.working.unsent = Some((words, given));
         self.open_words(window, cx);
         cx.notify();
@@ -330,7 +333,7 @@ impl Shell {
     fn as_shown(&self, new: New, folder: PathBuf, words: String, given: Vec<Given>) -> Starting {
         let begins = self.begins_as(&new);
         let said = self.said_it_may(&new).is_some();
-        let set = self.working.set(&new.provider);
+        let set = self.working.set_for(&new.provider);
         Starting {
             place: new.place,
             provider: new.provider,
@@ -359,6 +362,7 @@ impl Shell {
         }
         let provider = new.provider.clone();
         self.working.keep_set(&provider, &change);
+        self.keep_coders(cx);
         cx.notify();
     }
 
@@ -413,6 +417,7 @@ impl Shell {
                             before: key.card,
                             follows: true,
                             plain: false,
+                            words: String::new(),
                             given: vec![],
                         };
                         s.session_started(key, None, come, cx);
@@ -459,7 +464,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn end_begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn end_begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.working.new = None;
         self.focus_canvas(window, cx);
         cx.notify();

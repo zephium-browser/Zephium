@@ -112,8 +112,6 @@ on = "grey 48"
 paper = "black 0.28"
 # The ground of the field's lower part, on the window's material: it lies
 # under the line, whose shade runs out over it.
-field_foot = "black 0.4"
-field_fade = "black 0.12"
 # The floor of a groove: a switch, a slider, a choice.
 groove = "white 0.1"
 # The piece that slides in a groove.
@@ -253,8 +251,6 @@ hover = "grey 255"
 pressed = "grey 238"
 on = "grey 232"
 paper = "white 1"
-field_foot = "black 0.08"
-field_fade = "black 0.02"
 groove = "black 0.15"
 slab = "grey 255"
 slab_hover = "grey 255"
@@ -443,6 +439,11 @@ ring_m = 11
 row = 30
 # A row of a table, which carries a picture.
 table_row = 44
+# A column of a table a person writes in: how narrow and how wide it fits its
+# words, and how wide a person can pull it.
+column_least = 80
+column_most = 320
+column_widest = 640
 menu_row = 30
 menu_tall = 34
 # A line that says more about itself under its name.
@@ -457,6 +458,7 @@ named_room = 760
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220
+menu_minds = 320
 # Leave room for long names and shortcuts, then shorten the name.
 menu_max = 440
 # A workspace at a glance.

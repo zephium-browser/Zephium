@@ -437,6 +437,15 @@ impl AgentLibrary {
             .ok_or(Error::Unavailable)?;
         Ok(Registration { host })
     }
+    /// Has a program sign its person in, once they said so. It opens a page
+    /// for that itself, or names the one that is to be opened.
+    pub async fn sign_in(
+        &self,
+        provider: agent::Provider,
+        page: tokio::sync::oneshot::Sender<String>,
+    ) -> Result<(), agent::Failure> {
+        self.0.sign_in(provider, page).await
+    }
     pub async fn providers(&self, refresh: bool) -> Vec<agent::ProviderStatus> {
         self.0.providers(refresh).await
     }
@@ -511,8 +520,8 @@ impl Sessions {
             .listeners(&self.id(key)?)
             .ok_or(Error::Unavailable)
     }
-    /// The page it made, shown from the folder it works in. It has one, and that
-    /// one goes where the page is now.
+    /// A page it made, shown from the folder it works in. Each has a card of
+    /// its own, which goes where that folder is now.
     pub async fn open_made(
         &self,
         key: Session,
@@ -538,7 +547,7 @@ impl Sessions {
                     else {
                         continue;
                     };
-                    if !made_here(&now) {
+                    if made_file(&now).is_none_or(|file| Some(file) != made_file(&url)) {
                         continue;
                     }
                     if now != url {
@@ -691,16 +700,16 @@ impl Sessions {
         };
         // Kept before it holds: what it may do is never more after a start
         // than what was said last.
-        let asks = mode.clone().filter(super::careful);
-        if asks.is_some() {
-            self.keep_asks(key, asks).await?;
+        let less = mode.as_ref().is_some_and(super::careful);
+        if let Some(mode) = mode.clone().filter(|_| less) {
+            self.keep_way(key, mode).await?;
         }
         self.host
             .configure(&id, change)
             .map_err(|_| Error::Invalid)?;
         if let Some(mode) = mode {
-            if !super::careful(&mode) {
-                self.keep_asks(key, None).await?;
+            if !less {
+                self.keep_way(key, mode.clone()).await?;
             }
             if let Some(live) = self.live.get_mut(&id) {
                 live.mode = mode;
@@ -709,11 +718,11 @@ impl Sessions {
         Ok(())
     }
 
-    async fn keep_asks(&self, key: Session, asks: Option<agent::ModeId>) -> Result<(), Error> {
+    async fn keep_way(&self, key: Session, mode: agent::ModeId) -> Result<(), Error> {
         let keep = move |w: &mut crate::Worker| {
             w.session(key)?;
             let record = w.records.sessions.get_mut(&key.run).ok_or(Error::Missing)?;
-            record.conversation.asks = asks;
+            record.conversation.way = Some(super::Way::Said(mode));
             Ok(())
         };
         self.product.on_worker(keep).await

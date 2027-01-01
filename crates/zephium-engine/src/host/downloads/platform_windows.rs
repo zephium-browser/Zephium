@@ -1,5 +1,6 @@
 //! UI-apartment WebView2 transport. The shared coordinator owns history,
 //! staging decisions and recovery; this adapter never replays a request URL.
+use super::press::Heard;
 use super::*;
 #[path = "windows_timer.rs"]
 mod timer;
@@ -10,6 +11,7 @@ use webview2_com::StateChangedEventHandler;
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{
@@ -28,6 +30,36 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub(in crate::host) struct Click {
     gesture: Rc<RefCell<Option<(String, Instant)>>>,
     request: Rc<RefCell<Option<DownloadNavigation>>>,
+    /// Where a frame of the page is going, and who sent it there.
+    frame: Rc<RefCell<Option<Framed>>>,
+    /// The site the page shows, and since when.
+    shown: Rc<RefCell<Option<Shown>>>,
+    /// What the window that feeds the page heard.
+    heard: Rc<RefCell<Option<Hearing>>>,
+}
+
+type Hearing = Box<dyn Fn() -> Heard>;
+
+struct Framed {
+    id: u64,
+    url: String,
+    by: PageOrigin,
+    at: Instant,
+}
+
+struct Shown {
+    site: Option<PageOrigin>,
+    /// System milliseconds.
+    since: u64,
+}
+
+/// What is known of a download besides its address.
+struct Known {
+    clicked: bool,
+    retry: Option<RetryAddress>,
+    heard: Heard,
+    framed: Option<PageOrigin>,
+    arrived: Option<u64>,
 }
 
 struct DownloadNavigation {
@@ -38,12 +70,17 @@ struct DownloadNavigation {
 }
 
 impl Click {
+    pub(in crate::host) fn hear(&self, heard: impl Fn() -> Heard + 'static) {
+        self.heard.replace(Some(Box::new(heard)));
+    }
+
     pub(in crate::host) fn observe(&self, core: &ICoreWebView2) -> windows_core::Result<()> {
         for frame in [false, true] {
             let slot = self.clone();
             let handler =
                 webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let previous = slot.request.take();
+                    let sent = slot.frame.take();
                     if !frame {
                         slot.gesture.take();
                     }
@@ -63,6 +100,16 @@ impl Click {
                     if let Some(url) = take_string(uri, zephium_core::navigation::MAX_URL_BYTES)
                         && !url.starts_with("data:")
                     {
+                        if frame && let Ok(parsed) = url::Url::parse(&url) {
+                            // Sent on from elsewhere, it is still the
+                            // first one's. Two frames can take turns here.
+                            let by = sent
+                                .filter(|sent| redirect.as_bool() && sent.id == id)
+                                .map(|sent| sent.by)
+                                .or_else(|| PageOrigin::from_url(&parsed).ok());
+                            let (url, at) = (url.clone(), Instant::now());
+                            slot.frame.replace(by.map(|by| Framed { id, url, by, at }));
+                        }
                         slot.request.replace(DownloadNavigation::observe(
                             previous,
                             id,
@@ -84,21 +131,44 @@ impl Click {
             }
         }
         let committed = self.clone();
-        let clear = webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, _| {
+        let clear = webview2_com::ContentLoadingEventHandler::create(Box::new(move |core, _| {
             committed.gesture.take();
             committed.request.take();
+            committed.frame.take();
+            let site = core.as_ref().and_then(shown_origin);
+            let mut shown = committed.shown.borrow_mut();
+            let old = shown.as_ref().and_then(|shown| shown.site.as_ref());
+            if super::press::left(old, site.as_ref()) {
+                let since = unsafe { GetTickCount64() };
+                *shown = Some(Shown { site, since });
+            }
             Ok(())
         }));
         unsafe { core.add_ContentLoading(&clear, &mut 0) }
     }
 
-    fn take(&self, uri: &str) -> (bool, Option<RetryAddress>) {
+    /// Whatever comes of the download, the press is spent.
+    fn take(&self, uri: &str) -> Known {
+        let recent = Duration::from_secs(5);
         let clicked = self
             .gesture
             .take()
-            .is_some_and(|(url, when)| url == uri && when.elapsed() < Duration::from_secs(5));
-        let request = self.request.take().and_then(|r| r.for_operation(uri));
-        (clicked, request)
+            .is_some_and(|(url, when)| url == uri && when.elapsed() < recent);
+        Known {
+            clicked,
+            retry: self.request.take().and_then(|r| r.for_operation(uri)),
+            heard: self
+                .heard
+                .borrow()
+                .as_ref()
+                .map_or(Heard::Unknown, |heard| heard()),
+            framed: self
+                .frame
+                .take()
+                .filter(|sent| sent.url == uri && sent.at.elapsed() < recent)
+                .map(|sent| sent.by),
+            arrived: self.shown.borrow().as_ref().map(|shown| shown.since),
+        }
     }
 }
 
@@ -250,7 +320,9 @@ fn operation_uri(operation: &ICoreWebView2DownloadOperation) -> Option<String> {
     take_string(text, zephium_core::navigation::MAX_URL_BYTES)
 }
 fn current_origin(controller: &ICoreWebView2Controller) -> Option<PageOrigin> {
-    let core = unsafe { controller.CoreWebView2() }.ok()?;
+    shown_origin(&unsafe { controller.CoreWebView2() }.ok()?)
+}
+fn shown_origin(core: &ICoreWebView2) -> Option<PageOrigin> {
     let mut value = PWSTR::null();
     unsafe { core.Source(&mut value) }.ok()?;
     let url = url::Url::parse(&take_string(
@@ -630,9 +702,24 @@ impl Downloads {
         let Some(origin) = source_origin(&uri, controller) else {
             return;
         };
-        let (clicked, retry) = click.take(&uri);
-        let clicked = clicked || (initial_open && ask.as_ref().is_some_and(|a| a.opened_by_click));
-        let site = match self.site_admission(partition.profile(), ask, &origin, clicked) {
+        let known = click.take(&uri);
+        let retry = known.retry;
+        let began =
+            if known.clicked || (initial_open && ask.as_ref().is_some_and(|a| a.opened_by_click)) {
+                super::site::Began::Pressed
+            } else {
+                let asked = super::press::Asked {
+                    site: ask.as_ref().and_then(|ask| ask.site.as_ref()),
+                    by: known
+                        .framed
+                        .as_ref()
+                        .or_else(|| uri.starts_with("blob:").then_some(&origin)),
+                    arrived: known.arrived,
+                };
+                super::press::began(known.heard, asked, unsafe { GetTickCount64() })
+            };
+        let clicked = began == super::site::Began::Pressed;
+        let site = match self.site_admission(partition.profile(), ask, &origin, began) {
             super::site::SiteAdmission::Refuse => return,
             super::site::SiteAdmission::Open => None,
             super::site::SiteAdmission::Hold(hold) => Some(hold),

@@ -89,6 +89,7 @@ pub(in crate::shell) struct Work {
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
     pub sending: Option<SharedString>,
+    pub signs: super::SignsIn,
     /// The person answered, and it has not said yet that it heard.
     pub answered: bool,
     /// What it changed in its last turn can be taken back.
@@ -549,6 +550,128 @@ const FULL: &str = "Full access";
 
 /// How a way of working is called. The usual ones have the same plain name for
 /// every maker.
+/// How thorough it can be told to be follows from the model it takes.
+pub(super) fn fits(can: &mut agent::Capabilities, model: Option<&String>) {
+    let chosen = can.models.iter().find(|m| Some(&m.id) == model);
+    if let Some(own) = chosen.filter(|m| !m.efforts.is_empty()) {
+        can.efforts = own.efforts.clone();
+    }
+}
+
+/// What a program calls the model it takes by itself.
+const USUAL: &str = "default";
+
+/// One model as a person looks for it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Listed {
+    pub id: String,
+    pub name: SharedString,
+    pub about: Option<SharedString>,
+    /// A newer one of its kind is there.
+    pub older: bool,
+}
+
+/// What a program can take, each once: the one it takes by itself first, and
+/// those a newer one took the place of last.
+pub(super) fn listed(models: &[agent::ModelChoice]) -> Vec<Listed> {
+    let (usual, others): (Vec<_>, Vec<_>) = models.iter().partition(|m| m.id == USUAL);
+    let mut all: Vec<Listed> = vec![];
+    for model in usual.into_iter().chain(others) {
+        let name = called(model);
+        if all.iter().any(|known| known.name == *name) {
+            continue;
+        }
+        let about = match behind(model) {
+            Some(_) => model.about.split_once(" · ").map_or("", |(_, about)| about),
+            None => &model.about,
+        };
+        let about = about.trim().trim_end_matches('.');
+        all.push(Listed {
+            id: model.id.clone(),
+            name: name.to_owned().into(),
+            about: (!about.is_empty()).then(|| about.to_owned().into()),
+            older: false,
+        });
+    }
+    let kinds: Vec<_> = all.iter().map(|one| kind(&one.name)).collect();
+    for (one, (of, which)) in all.iter_mut().zip(&kinds) {
+        one.older = kinds
+            .iter()
+            .any(|(kind, newer)| kind == of && newer > which);
+    }
+    all.sort_by_key(|one| one.older);
+    all
+}
+
+/// What it is of, and which one of those: "Opus 4.6" is the 4.6 of Opus.
+fn kind(name: &str) -> (String, Vec<u32>) {
+    let (mut of, mut which) = (String::new(), vec![]);
+    for word in name.split([' ', '-']) {
+        let numbers: Result<Vec<u32>, _> = word.split('.').map(str::parse).collect();
+        match numbers {
+            Ok(numbers) if which.is_empty() => which = numbers,
+            _ => {
+                of.push_str(&word.to_lowercase());
+                of.push(' ');
+            }
+        }
+    }
+    (of, which)
+}
+
+/// Its name with which one it is, wherever its program says that.
+fn called(model: &agent::ModelChoice) -> &str {
+    let label = model.label.trim();
+    let numbered = |name: &str| name.contains(|c: char| c.is_ascii_digit());
+    match behind(model) {
+        Some(name) if model.id == USUAL || !numbered(label) && name.starts_with(label) => name,
+        _ => label,
+    }
+}
+
+/// The model behind one that only stands for another, as its maker says it:
+/// "Opus 4.6 · For most work".
+fn behind(model: &agent::ModelChoice) -> Option<&str> {
+    let (name, _) = model.about.split_once(" · ")?;
+    (name.len() <= 32).then_some(name)
+}
+
+/// What a model is called. Never the name programs know it by.
+pub(super) fn model_name(can: &agent::Capabilities, id: &str) -> SharedString {
+    match can.models.iter().find(|m| m.id == id) {
+        Some(m) if !called(m).is_empty() => called(m).to_owned().into(),
+        _ => spoken(id).into(),
+    }
+}
+
+/// A name for programs as a person would say it: "maker/opus-4-6-20260205"
+/// is Opus 4.6.
+pub(in crate::shell) fn spoken(id: &str) -> String {
+    let id = id.rsplit('/').next().unwrap_or(id);
+    let id = id.split(['[', ':', '@']).next().unwrap_or(id);
+    let mut said = String::new();
+    let mut number = false;
+    for word in id.split(['-', '_']).filter(|w| !w.is_empty()) {
+        let digits = word.bytes().all(|b| b.is_ascii_digit());
+        // The day it came out.
+        if word == "claude" || digits && word.len() >= 6 {
+            continue;
+        }
+        match (said.is_empty(), number && digits) {
+            (true, _) => {}
+            (_, true) => said.push('.'),
+            _ => said.push(' '),
+        }
+        number = word.bytes().any(|b| b.is_ascii_digit());
+        // What nobody can say as a word is said letter by letter.
+        match !word.contains(['a', 'e', 'i', 'o', 'u', 'y']) && !number {
+            true => said.push_str(&word.to_uppercase()),
+            false => said.push_str(&capital(word)),
+        }
+    }
+    said
+}
+
 pub fn mode_name(can: &agent::Capabilities, id: &str) -> SharedString {
     match id {
         "ask" | "default" => "Ask first".into(),
@@ -610,6 +733,7 @@ impl Work {
             reads: 0,
             unread: vec![],
             sending: None,
+            signs: Default::default(),
             older: vec![],
             serves: None,
             page: None,
@@ -684,8 +808,8 @@ impl Work {
     pub fn configured(&mut self, change: &agent::ConfigChange) {
         match change {
             agent::ConfigChange::Model(id) => {
-                let named = self.can.models.iter().find(|m| m.id == *id);
-                self.model = named.map_or(id, |m| &m.label).clone().into();
+                self.model = model_name(&self.can, id);
+                fits(&mut self.can, Some(id));
             }
             agent::ConfigChange::Effort(effort) => self.effort = capital(effort),
             agent::ConfigChange::Mode(mode) => {
@@ -704,8 +828,7 @@ impl Work {
                 ..
             } => {
                 if let Some(id) = model {
-                    let named = capabilities.models.iter().find(|m| m.id == *id);
-                    self.model = named.map_or(id, |m| &m.label).clone().into();
+                    self.model = model_name(capabilities, id);
                 }
                 self.can = capabilities.clone();
                 // One that comes back asks first, whatever it was told before.
@@ -835,6 +958,7 @@ impl Work {
                 run => Some(run),
             },
             end,
+            plainly: self.plainly(),
         }
     }
 
@@ -855,9 +979,12 @@ impl Work {
             State::Working { .. } | State::Stopping => RunState::Working(turning),
             State::NeedsYou { .. } => RunState::Waiting,
             State::Stopped(agent::StopReason::Person) => RunState::Stopped,
+            // That is for the person to do, and nothing went wrong.
+            State::Failed(agent::Failure::SignedOut) => RunState::Waiting,
             State::Failed(_) => RunState::Failed,
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => RunState::Stopped,
+                Some(agent::TurnOutcome::Failed(agent::Failure::SignedOut)) => RunState::Waiting,
                 Some(agent::TurnOutcome::Failed(_)) => RunState::Failed,
                 _ if !self.seen && self.wonders().is_some() => RunState::Waiting,
                 _ => RunState::Done,
@@ -971,7 +1098,23 @@ impl Work {
             return "It stopped before this was done".into();
         }
         match failure {
-            F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
+            F::SignedOut => match self.signs {
+                SignsIn::No => format!("{who} is signed out").into(),
+                SignsIn::Now => format!(
+                    "Sign in to {who} in the page that came up. It goes on by itself after that"
+                )
+                .into(),
+                SignsIn::Long(Some(command)) => format!(
+                    "Sign in to {who} in the page that came up. If there is none, “{command}” in a terminal does the same"
+                )
+                .into(),
+                SignsIn::Long(None) => format!("Still waiting for the sign-in to {who}").into(),
+                SignsIn::Failed(None) => format!("The sign-in to {who} did not finish").into(),
+                SignsIn::Failed(Some(command)) => format!(
+                    "Sign in to {who} in a terminal with “{command}”, then try again"
+                )
+                .into(),
+            },
             F::UsageLimit {
                 resets_at: Some(at),
             } => match until(at, &jiff::Zoned::now()) {
@@ -1286,6 +1429,19 @@ impl Work {
         (!lines.is_empty()).then_some((at, lines))
     }
 
+    /// The files that are there since it was asked this.
+    pub fn born(&self, turn: &TurnId) -> HashSet<SharedString> {
+        let own = self.items.iter().filter(|i| i.turn == *turn);
+        let own = own.filter(|i| i.status == ItemStatus::Done);
+        let files = own.filter_map(|i| match &i.body {
+            ItemBody::FileChange { files } => Some(files),
+            _ => None,
+        });
+        let new = files.flatten().filter(|f| f.kind == FileChangeKind::Add);
+        new.map(|f| self.in_project(&f.path).to_owned().into())
+            .collect()
+    }
+
     /// The files it changed in all of its turns, each once, the newest last.
     pub fn files(&self) -> Vec<File> {
         let mut files: Vec<File> = Vec::new();
@@ -1335,6 +1491,57 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_never_called_by_the_name_programs_know() {
+        for (id, said) in [
+            ("claude-opus-4-6-20260205", "Opus 4.6"),
+            ("claude-haiku-4-5[1m]", "Haiku 4.5"),
+            ("maker/gpt-6.2-sol", "GPT 6.2 Sol"),
+            ("sonnet", "Sonnet"),
+        ] {
+            assert_eq!(model_name(&Default::default(), id), said);
+        }
+    }
+
+    #[test]
+    fn a_model_stands_once_and_an_older_one_behind_the_new() {
+        let model = |id: &str, label: &str, about: &str| agent::ModelChoice {
+            id: id.into(),
+            label: label.into(),
+            about: about.into(),
+            efforts: vec![],
+        };
+        let all = [
+            model("opus", "Opus 5.5", "Opus 5.5 · For complex work"),
+            model("default", "Default", "Opus 5.5 · For complex work."),
+            model("sonnet-5", "Sonnet 5", ""),
+            model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers"),
+            model("haiku-4-5", "Haiku 4.5", "Fast"),
+            model("sonnet", "Sonnet 5.5", "For most work"),
+            model("sol", "GPT-6.2 Sol", ""),
+            model("luna", "GPT-6 Luna", ""),
+        ];
+        let listed = listed(&all);
+        let told = listed.iter().map(|l| (&*l.id, &*l.name, l.older));
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                ("default", "Opus 5.5", false),
+                ("haiku", "Haiku 5.5", false),
+                ("sonnet", "Sonnet 5.5", false),
+                ("sol", "GPT-6.2 Sol", false),
+                ("luna", "GPT-6 Luna", false),
+                ("sonnet-5", "Sonnet 5", true),
+                ("haiku-4-5", "Haiku 4.5", true),
+            ]
+        );
+        assert_eq!(listed[0].about.as_deref(), Some("For complex work"));
+        assert_eq!(
+            listed[1].about.as_deref(),
+            Some("Fastest for quick answers")
+        );
+    }
 
     #[test]
     fn a_command_is_named_by_what_it_does_first_and_hides_nothing() {

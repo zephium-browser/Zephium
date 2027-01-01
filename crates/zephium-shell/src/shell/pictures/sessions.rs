@@ -35,6 +35,8 @@ impl Teller {
             each.map(|m| agent::ModelChoice {
                 id: (*m).into(),
                 label: (*m).into(),
+                about: String::new(),
+                efforts: vec![],
             })
             .collect::<Vec<_>>()
         };
@@ -55,6 +57,15 @@ impl Teller {
             },
         });
         work.mode = "Asks first".into();
+        Self {
+            work,
+            seq: 0,
+            turn: 0,
+        }
+    }
+
+    /// One that says nothing by itself.
+    pub fn of(work: Work) -> Self {
         Self {
             work,
             seq: 0,

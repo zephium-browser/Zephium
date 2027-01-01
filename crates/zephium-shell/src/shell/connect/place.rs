@@ -3,6 +3,8 @@ use super::*;
 use places::{Fact, Known, Outside, PlaceIntent, Suggestion, TaskRow, TaskState, TasksView};
 use zephium_host::product as records;
 
+use crate::shell::search::reads::{beside, shown_at, SHOWN};
+
 /// What the places wait for.
 #[derive(Default)]
 pub(in crate::shell) struct Waiting {
@@ -193,12 +195,10 @@ impl Shell {
                 let _permit = limit.acquire().await.ok()?;
                 match kept {
                     Some(read) => media::decode(&read.await.ok()?, 256),
-                    None => seen_at(&reader?, &shows).await,
+                    None => media::decode(&shown_at(&reader?, &shows).await?, 256),
                 }
             };
-            let decode = crate::shell::search::reads::beside(LOOKS, async move {
-                read.await.map(std::sync::Arc::new)
-            });
+            let decode = beside(SHOWN, async move { read.await.map(std::sync::Arc::new) });
             place.loading.insert(
                 picture,
                 cx.spawn(async move |this, cx| {
@@ -321,8 +321,11 @@ impl Shell {
                         .attention
                         .outcomes
                         .get(&id)
+                        .or(state.attention.past.get(&id))
                         .map(|result| places::Outcome {
                             line: result.line.clone().into(),
+                            pictured: result.picture.is_some() || !result.shows.is_empty(),
+                            came: result.came.clone(),
                             picture: (self.connected.place.pictures)
                                 .get(&result.picture.unwrap_or(id))
                                 .cloned()
@@ -798,33 +801,4 @@ pub(in crate::shell) fn written_task(
             watch: None,
         },
     }
-}
-
-/// How long the picture of something that was found is waited for.
-const LOOKS: std::time::Duration = std::time::Duration::from_secs(12);
-
-/// The first of these places that shows it.
-async fn seen_at(
-    reader: &zephium_search::Pictures,
-    shows: &[p::ShownAt],
-) -> Option<gpui::RenderImage> {
-    for at in shows {
-        let Ok(url) = at.url.parse() else { continue };
-        let picture = match at.page {
-            true => reader.of_page(&url).await.ok(),
-            false => Some(zephium_search::Picture {
-                url,
-                width: None,
-                height: None,
-                shape: None,
-            }),
-        };
-        let Some(picture) = picture else { continue };
-        if let Ok(fetched) = reader.fetch(&picture).await
-            && let Some(image) = media::decode(&fetched.image().bytes, 256)
-        {
-            return Some(image);
-        }
-    }
-    None
 }

@@ -46,7 +46,6 @@ use zephium_host::contract::WorkspaceRow;
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
-pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

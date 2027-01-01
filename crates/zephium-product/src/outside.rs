@@ -23,9 +23,15 @@ pub const MADE: &str = "/made-";
 /// Whether an address is that of a page shown from the folder an agent works
 /// in, now or before the last start.
 pub fn made_here(url: &str) -> bool {
-    let rest = url.strip_prefix("http://127.0.0.1:");
-    rest.and_then(|r| r.find('/').map(|at| &r[at..]))
-        .is_some_and(|path| path.starts_with(MADE))
+    made_file(url).is_some()
+}
+
+/// Which file of that folder it shows, as it stands in the address.
+pub fn made_file(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    let path = &rest[rest.find('/')?..];
+    let (_, file) = path.strip_prefix(MADE)?.split_once('/')?;
+    file.split(['?', '#']).next()
 }
 
 #[derive(Clone)]
@@ -117,12 +123,33 @@ pub struct Conversation {
     /// Where the talk stood when each turn ended, the last turn last.
     #[serde(default)]
     pub points: Vec<(agent::TurnId, String)>,
-    /// How it asks, where the person said so. It comes back asking no less.
+    /// How much it may do. It comes back with no more. None in what was kept
+    /// before this was, and then it asks.
     #[serde(default)]
-    pub asks: Option<agent::ModeId>,
+    pub way: Option<Way>,
     /// What a program that came in by itself said about its work.
     #[serde(default)]
     pub told: Vec<String>,
+}
+
+/// How it came to be how much one may do.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Way {
+    /// Nobody said anything, so it begins as one does there by itself.
+    Itself,
+    Said(agent::ModeId),
+}
+
+impl Way {
+    /// How it has to ask when it comes back, unless it may begin by itself.
+    pub fn asks(way: Option<&Self>) -> Option<agent::ModeId> {
+        match way {
+            None => Some(agent::ModeId("ask".into())),
+            Some(Self::Said(mode)) if careful(mode) => Some(mode.clone()),
+            // That it need not ask was said for that time only.
+            Some(Self::Itself | Self::Said(_)) => None,
+        }
+    }
 }
 
 /// A turn whose changes the person took back.
@@ -373,6 +400,8 @@ struct Live {
     turn: Option<agent::TurnId>,
     /// What it said last in this turn, in a line.
     came: Option<String>,
+    /// What it changed since it began.
+    changed: Vec<Changed>,
     paused: bool,
     pending: Vec<agent::RequestId>,
     turns_due: usize,
@@ -890,7 +919,8 @@ impl ProductService {
         state: TaskState,
         step: impl Into<String>,
     ) -> Result<(), Error> {
-        self.session_status(key, state, Some(step.into())).await
+        self.session_status(key, state, Some(step.into()), None)
+            .await
     }
 
     /// A line in its own words about how far it is.
@@ -927,6 +957,7 @@ impl ProductService {
         key: Session,
         state: TaskState,
         line: Option<String>,
+        came: Option<Came>,
     ) -> Result<(), Error> {
         self.on_worker(move |w| {
             let View::Task(task) = w.read(key.scope, Query::Task(key.run))? else {
@@ -937,7 +968,9 @@ impl ProductService {
             {
                 return Err(Error::Conflict);
             }
-            if task.state.closed() {
+            // Asked for more after it was done, its last answer counts.
+            let more = task.state == TaskState::Done && state == TaskState::Done && line.is_some();
+            if task.state.closed() && !more {
                 return Ok(());
             }
             let base = w.store.current_revision()?;
@@ -960,6 +993,7 @@ impl ProductService {
             });
             let result = (state == TaskState::Done).then(|| ResultBoard {
                 shows: vec![],
+                came,
                 picture: None,
                 summary: step.clone(),
                 pieces: vec![],
@@ -1283,7 +1317,10 @@ impl Sessions {
         if spec.mode.0 == "edits" && guarded {
             return Err(Error::Invalid);
         }
-        let asks = Some(spec.mode.clone()).filter(|mode| chosen && careful(mode));
+        let way = match chosen {
+            true => Way::Said(spec.mode.clone()),
+            false => Way::Itself,
+        };
         let mut place = spec.place;
         if place == Place::OwnCopy && or_there && self.product.shelf.is_none() {
             (place, spec.place) = (Place::Folder, Place::Folder);
@@ -1436,7 +1473,7 @@ impl Sessions {
                     .conversation;
                 conversation.folder = Some(folder);
                 conversation.place = place;
-                conversation.asks = asks;
+                conversation.way = Some(way);
                 if let Some((id, copy, original, native)) = resumed {
                     conversation.copy_id = Some(id);
                     conversation.folder = original;
@@ -1562,6 +1599,7 @@ impl Sessions {
                 key,
                 turn: None,
                 came: None,
+                changed: vec![],
                 paused: false,
                 pending: vec![],
                 turns_due: usize::from(new),
@@ -1943,7 +1981,7 @@ impl Sessions {
             live.state = state.clone();
         }
         let wants = match event {
-            SessionEvent::RequestOpened(request) => request.summary(),
+            SessionEvent::RequestOpened(request) => asks::line(request),
             _ => String::new(),
         };
         let status = match event {
@@ -2160,6 +2198,22 @@ impl Sessions {
                 }
                 if current
                     && item.status == agent::ItemStatus::Done
+                    && let agent::ItemBody::FileChange { files } = &item.body
+                {
+                    for file in files.iter().take(agent::bounds::FILES) {
+                        let name = file.path.rsplit(['/', '\\']).next().unwrap_or_default();
+                        let plain = safe(name, 255) && !name.chars().any(char::is_control);
+                        if plain && live.changed.len() < agent::bounds::ITEMS {
+                            live.changed.push(Changed {
+                                name: name.into(),
+                                added: file.added,
+                                removed: file.removed,
+                            });
+                        }
+                    }
+                }
+                if current
+                    && item.status == agent::ItemStatus::Done
                     && let Some(review) = &mut live.review
                     && let agent::ItemBody::FileChange { files } = &item.body
                 {
@@ -2235,7 +2289,10 @@ impl Sessions {
                 TaskState::Done => live.came.take(),
                 _ => Some(step.to_owned()),
             };
-            self.product.session_status(key, state, line).await?;
+            let came = (state == TaskState::Done)
+                .then(|| Came::files(live.changed.iter().cloned()))
+                .flatten();
+            self.product.session_status(key, state, line, came).await?;
         }
         live.publish_event(event);
         if matches!(event, SessionEvent::TurnEnded { .. }) {

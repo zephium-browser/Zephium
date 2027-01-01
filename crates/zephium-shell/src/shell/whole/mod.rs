@@ -1,10 +1,11 @@
 //! A canvas from as far as one can go: every subject as one cover, on a page
 //! as wide as the window. Each comes out of the place its row has on the
-//! canvas and goes back into it.
+//! canvas and goes back into it. On Today the days before it follow.
 
+mod before;
 mod gather;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -21,6 +22,7 @@ use zephium_ui::movement::Opening;
 use zephium_ui::parts::cover::{shape, words_high, Cover, Inside};
 use zephium_ui::tokens::{space, ActiveLook as _};
 
+use self::before::{Before, Laid};
 use self::gather::{Read, Subject};
 use super::{camera, Place, Shell};
 
@@ -32,6 +34,8 @@ const ARRANGED: f32 = 0.2;
 const BEYOND: f32 = 120.;
 /// So far two fingers go apart until they mean the cover under them.
 const APART: f32 = 0.14;
+/// So many of them are kept read.
+const READ: usize = 48;
 /// The one that is looked at goes the whole way. The others come in where they
 /// lie once it is there, from so far away.
 const FROM: f32 = 0.92;
@@ -46,6 +50,10 @@ pub(super) struct WholeLayer {
     subjects: Rc<Vec<Subject>>,
     /// Where each picture lies on the page.
     laid: Vec<Rect>,
+    /// The days under them.
+    days: Vec<Laid>,
+    /// Nobody went there: it is what an empty Today has on it.
+    stands: bool,
     page: Page,
     /// Where the page begins in the view, and what is left free under it.
     corner: Point,
@@ -75,6 +83,8 @@ impl WholeLayer {
             focus: cx.focus_handle(),
             subjects: Rc::default(),
             laid: Vec::new(),
+            days: Vec::new(),
+            stands: false,
             page: Page {
                 wide: 0.,
                 high: 0.,
@@ -97,17 +107,23 @@ impl WholeLayer {
         }
     }
 
+    /// Somebody went there.
     pub fn is_open(&self) -> bool {
+        self.is_out() && !self.stands
+    }
+
+    fn is_out(&self) -> bool {
         self.way.heads_open()
     }
 
     /// Some of it is seen.
     pub fn is_seen(&self) -> bool {
-        self.way.part() > 0. || self.is_open()
+        self.way.part() > 0. || self.is_out()
     }
 
     fn turn(&mut self, open: bool, at_once: bool, cx: &mut Context<Self>) {
         self.way.turn(open, at_once);
+        let open = open && !self.stands;
         if *self.open.read(cx) != open {
             self.open.update(cx, |is, cx| {
                 *is = open;
@@ -117,7 +133,7 @@ impl WholeLayer {
         cx.notify();
     }
 
-    fn lay(&mut self, area: camera::Area) {
+    fn lay(&mut self, own: Vec<Subject>, days: Vec<Before>, area: camera::Area) {
         let (view, free) = (area.view, area.free);
         self.corner = free.origin - view.origin;
         self.foot = view.end().y - free.end().y;
@@ -127,14 +143,23 @@ impl WholeLayer {
             gap: Point::new(f32::from(space::s16()), f32::from(space::s24())),
             words: f32::from(words_high()),
         };
-        let shapes: Vec<f32> = self.subjects.iter().map(|s| shape(s.things)).collect();
-        self.laid = covers::lay(&shapes, self.page);
-        let high = covers::height(&self.laid, self.page);
-        // The few that are all seen at once stand in the middle.
-        let left = (self.page.high - high).max(0.) / 2.;
-        for at in &mut self.laid {
-            at.origin.y += left;
+        let shapes: Vec<f32> = own.iter().map(|s| shape(s.things)).collect();
+        let mut subjects = own;
+        if days.is_empty() {
+            self.laid = covers::lay(&shapes, self.page);
+            self.days.clear();
+            let high = covers::height(&self.laid, self.page);
+            // The few that are all seen at once stand in the middle.
+            let left = (self.page.high - high).max(0.) / 2.;
+            for at in &mut self.laid {
+                at.origin.y += left;
+            }
+        } else {
+            let high = self.page.high * before::SHARE;
+            self.laid = covers::lay(&shapes, Page { high, ..self.page });
+            self.lay_days(days, &mut subjects);
         }
+        self.subjects = Rc::new(subjects);
         self.scroll = self.scroll.clamp(0., self.most());
     }
 
@@ -182,7 +207,7 @@ impl WholeLayer {
 
     fn pinch(&mut self, by: f32, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.pinched = (self.pinched + by).max(0.);
-        if self.pinched > APART && self.is_open() {
+        if self.pinched > APART && self.is_out() {
             let under = self.at(at, cx);
             self.leave(under, cx);
         }
@@ -202,29 +227,43 @@ impl WholeLayer {
     }
 
     fn leave(&self, to: Option<usize>, cx: &mut Context<Self>) {
-        let id = to.and_then(|n| Some(self.subjects.get(n)?.id));
+        let to = to.and_then(|n| self.subjects.get(n));
+        if let Some(goes) = to.and_then(|subject| subject.goes) {
+            return self.go_elsewhere(goes, cx);
+        }
+        if self.stands {
+            return;
+        }
+        let id = to.map(|subject| subject.id);
         let shell = self.shell.clone();
         cx.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| shell.leave_covers(id, cx));
         });
     }
 
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The arrow keys go from one to the next, and Return into it. Whether the
+    /// key was for that.
+    pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        // One begins with what came last: at the end of a canvas, and in the
+        // day before an empty one.
         let last = self.laid.len().saturating_sub(1);
+        let first = if self.stands { 0 } else { last };
         let to = |x: f32, y: f32| Point::new(x, y);
-        let way = match e.keystroke.key.as_str() {
+        let way = match key {
             "left" => to(-1., 0.),
             "right" => to(1., 0.),
             "up" => to(0., -1.),
             "down" => to(0., 1.),
             "home" | "end" | "enter" | "space" => Point::default(),
-            _ => return,
+            _ => return false,
         };
-        cx.stop_propagation();
         self.by_keys = true;
-        let here = self.here.unwrap_or(last);
-        let next = match e.keystroke.key.as_str() {
-            "enter" | "space" => return self.leave(self.here, cx),
+        let here = self.here.unwrap_or(first);
+        let next = match key {
+            "enter" | "space" => {
+                self.leave(self.here, cx);
+                return self.here.is_some();
+            }
             "home" => Some(0),
             "end" => Some(last),
             _ if self.here.is_none() => Some(here),
@@ -235,11 +274,20 @@ impl WholeLayer {
             self.show(next, false);
         }
         cx.notify();
+        true
     }
 
     /// Reads what is seen now and was not read yet.
     fn read_seen(&mut self, seen: &[usize], window: &Window, cx: &mut Context<Self>) {
         let scale = window.scale_factor();
+        // A long way through the days leaves nothing of them behind.
+        if self.read.len() > READ && !seen.is_empty() {
+            let near = seen[0].saturating_sub(READ / 4)..seen[seen.len() - 1] + READ / 4;
+            let near = &self.subjects[near.start..near.end.min(self.subjects.len())];
+            let near: HashSet<Id> = near.iter().map(|subject| subject.id).collect();
+            self.read.retain(|id, _| near.contains(id));
+            self.reads.retain(|id, _| near.contains(id));
+        }
         for n in seen {
             let Some(subject) = self.subjects.get(*n).cloned() else {
                 continue;
@@ -267,6 +315,8 @@ impl WholeLayer {
     fn let_go(&mut self) {
         self.subjects = Rc::default();
         self.laid.clear();
+        self.days.clear();
+        self.stands = false;
         self.reads.clear();
         self.read.clear();
         self.here = None;
@@ -292,7 +342,11 @@ impl WholeLayer {
             (None, None, Some(_)) if !subject.names.is_empty() => {
                 Inside::Names(subject.names.clone())
             }
-            (None, None, Some(_)) => Inside::Mark(subject.marks.first().cloned()),
+            // Only a page nobody has seen yet goes by a sign.
+            (None, None, Some(_)) => match subject.pages {
+                true => Inside::Mark(subject.marks.first().cloned()),
+                false => Inside::Words(subject.name.clone()),
+            },
             _ => Inside::Waits,
         };
         (inside, subject.said.clone())
@@ -312,10 +366,10 @@ impl Render for WholeLayer {
             window.request_animation_frame();
         }
         let part = self.way.part();
-        if self.is_open() && !self.way.moving() {
+        if self.is_out() && !self.way.moving() {
             self.rests(cx);
         }
-        if part <= 0. && !self.is_open() {
+        if part <= 0. && !self.is_out() {
             if !self.subjects.is_empty() {
                 self.let_go();
             }
@@ -323,7 +377,8 @@ impl Render for WholeLayer {
         }
         let (camera, view) = *self.frame.read(cx);
         let seen = Rect::new(0., -BEYOND, view.size.x, view.size.y + 2. * BEYOND);
-        let place = |at: &Rect| at.translated(self.corner - Point::new(0., self.scroll));
+        let by = self.corner - Point::new(0., self.scroll);
+        let place = move |at: &Rect| at.translated(by);
         let mut drawn: Vec<(usize, Rect)> = (self.laid.iter().map(place).enumerate())
             .filter(|(_, at)| at.overlaps(seen))
             .collect();
@@ -375,6 +430,8 @@ impl Render for WholeLayer {
                 .child(cover)
         });
         let covers: Vec<_> = covers.collect();
+        let clear = ((part - OTHERS) / (1. - OTHERS)).clamp(0., 1.);
+        let days = self.day_names(&place, (seen, clear), cx);
         root.when(self.is_open(), |el| el.occlude())
             .role(Role::List)
             .aria_label("Everything here")
@@ -389,7 +446,11 @@ impl Render for WholeLayer {
                 }
             }))
             .on_click(cx.listener(|this, _, _, cx| this.leave(None, cx)))
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if this.key(&e.keystroke.key, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .absolute()
@@ -397,6 +458,7 @@ impl Render for WholeLayer {
                     .bg(look.tone.well)
                     .opacity((part * 1.5).min(1.)),
             )
+            .children(days)
             .children(covers)
     }
 }
@@ -422,10 +484,7 @@ impl Shell {
         if self.whole.read(cx).is_open() {
             return self.leave_covers(None, cx);
         }
-        if self.only_day(cx)
-            && let Some(to) = self.day_view()
-        {
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+        if self.whole.read(cx).is_out() {
             return;
         }
         let Some(all) = self.all_of_it() else {
@@ -466,8 +525,9 @@ impl Shell {
 
     /// The covers, where there is more than one subject.
     pub(super) fn show_far(&mut self, cx: &mut Context<Self>) -> bool {
-        let is_open = self.whole.read(cx).is_open();
-        let few = self.rows.order.len() < 2;
+        let is_open = self.whole.read(cx).is_out();
+        // On Today one goes on to the days before it.
+        let few = self.rows.order.len() < 2 && self.days_before().is_empty();
         if self.place != Place::Canvas || is_open || few {
             return false;
         }
@@ -485,14 +545,13 @@ impl Shell {
 
     pub(super) fn show_covers(&mut self, far: Camera, cx: &mut Context<Self>) {
         let back = self.canvas.read(cx).heading();
-        let subjects = self.subjects(cx);
+        let (subjects, days) = (self.subjects(cx), self.days_before());
         let was = self.thing_seen(back).and_then(|id| self.row_with(id));
         let (area, reduce) = (self.area(), self.reduce());
         let focus = self.whole.update(cx, |layer, cx| {
             layer.let_go();
             let here = subjects.iter().position(|s| Some(s.id) == was);
-            layer.subjects = Rc::new(subjects);
-            layer.lay(area);
+            layer.lay(subjects, days, area);
             (layer.here, layer.goes) = (here, was);
             layer.by_keys = false;
             layer.pinched = 0.;
@@ -539,18 +598,19 @@ impl Shell {
 
     /// Something of the canvas changed under it, or the window did.
     pub(super) fn follow_covers(&mut self, cx: &mut Context<Self>) {
-        if !self.whole.read(cx).is_open() {
+        self.begin_with_days(cx);
+        if !self.whole.read(cx).is_out() {
             return;
         }
         if self.place != Place::Canvas {
             return self.close_covers(true, cx);
         }
-        let (subjects, area) = (self.subjects(cx), self.area());
+        let (subjects, days) = (self.subjects(cx), self.days_before());
+        let area = self.area();
         self.whole.update(cx, |layer, cx| {
             let here = layer.here.and_then(|n| Some(layer.subjects.get(n)?.id));
-            layer.here = here.and_then(|id| subjects.iter().position(|s| s.id == id));
-            layer.subjects = Rc::new(subjects);
-            layer.lay(area);
+            layer.lay(subjects, days, area);
+            layer.here = here.and_then(|id| layer.subjects.iter().position(|s| s.id == id));
             cx.notify();
         });
     }

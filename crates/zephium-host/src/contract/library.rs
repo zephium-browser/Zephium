@@ -13,8 +13,8 @@ const HIGH: u32 = 360;
 /// The store takes no more for one of them.
 const ROOM: usize = 128 * 1024;
 /// A page changes, and the first picture of a visit is often of a page still
-/// being drawn: a later one takes its place after this long.
-const HOLDS: i64 = 5;
+/// being drawn: a later one takes its place, though not at every step.
+const HOLDS: i64 = 1;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -295,11 +295,15 @@ impl Window {
     }
 
     /// What a finished download shows, once the file is seen to be there.
-    pub fn face_of(&self, download: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    pub fn face_of(
+        &self,
+        download: String,
+        side: u32,
+    ) -> impl Future<Output = Face> + Send + 'static + use<> {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, true);
         let files = self.downloaded.upgrade().filter(|_| allowed);
         async move {
-            match files.map(|files| files.face(download)) {
+            match files.map(|files| files.face(download, side)) {
                 Some(face) => face.await,
                 None => Face::Unknown,
             }

@@ -82,6 +82,6 @@ pub async fn furnish(size: Size, into: &ProfileDirectory) -> Result<()> {
         make(size, &shelf).await?;
     }
     copy(&shelf, &into.path)?;
-    clock::set(clock::end());
+    clock::set(clock::end() + clock::after());
     Ok(())
 }

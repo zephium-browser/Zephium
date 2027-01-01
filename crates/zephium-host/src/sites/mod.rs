@@ -29,6 +29,8 @@ pub enum SiteAsk {
     #[cfg(windows)]
     TakeDevices(watch::Receiver<bool>),
     Remember(Allowed),
+    /// This site may save no files here.
+    NoDownloads(PageOrigin),
     List,
     RefreshLists,
     Revoke(SitePermission),
@@ -212,6 +214,16 @@ impl Service {
                 }
                 self.take_devices(id, stopping)?;
                 return Ok(old.clone());
+            }
+            SiteAsk::NoDownloads(origin) => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err(UNSUPPORTED);
+                }
+                let never = Some(RememberedPagePermission::Deny);
+                self.permission(id, origin, SitePermissionKind::Downloads, never)?;
+                let mut next = old.clone();
+                next.grants = self.list(id)?.into();
+                return Ok(next);
             }
             SiteAsk::Remember(grant) => {
                 if matches!(self.partition, Partition::Ephemeral(_)) {
@@ -415,7 +427,7 @@ impl Service {
             }
             #[cfg(windows)]
             SiteAsk::TakeDevices(_) => return Err(STALE),
-            SiteAsk::Remember(_) => return Err(STALE),
+            SiteAsk::Remember(_) | SiteAsk::NoDownloads(_) => return Err(STALE),
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {
                 self.permission(id, &origin, kind, decision)?

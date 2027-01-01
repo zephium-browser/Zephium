@@ -605,6 +605,76 @@ impl Answer {
         &self.made
     }
 
+    /// The first comparison in it, as much of it as a list of results shows.
+    pub(super) fn came(
+        &self,
+        outputs: Option<&BTreeMap<u16, Output>>,
+    ) -> Option<zephium_core::product::Came> {
+        use zephium_core::product::Came;
+        let text = |value: &blocks::Value| match value {
+            blocks::Value::Said { text, .. } => text.clone(),
+            blocks::Value::Sum { .. } => String::new(),
+        };
+        // What stands under each of them, without the ones nobody filled in.
+        let things = |items: &[blocks::Item], by: Vec<String>| {
+            let of = |item: &blocks::Item, name: &str| match name {
+                "Price" => text(&item.price),
+                name => {
+                    let mut facts = item.facts.iter();
+                    facts
+                        .find(|(fact, _)| fact == name)
+                        .map(|(_, value)| text(value))
+                        .unwrap_or_default()
+                }
+            };
+            let mut by = by;
+            by.retain(|name| items.iter().any(|item| !of(item, name).is_empty()));
+            let row = |item: &blocks::Item| {
+                let cells = by.iter().map(|name| of(item, name));
+                std::iter::once(item.name.clone()).chain(cells).collect()
+            };
+            let rows = items.iter().map(row).collect();
+            Came::table(
+                std::iter::once(String::new()).chain(by.clone()).collect(),
+                rows,
+            )
+        };
+        let price_first = |items: &[blocks::Item]| {
+            let facts = items.iter().flat_map(|item| &item.facts);
+            let mut by = vec!["Price".to_owned()];
+            for (name, _) in facts {
+                if !by.contains(name) {
+                    by.push(name.clone());
+                }
+            }
+            by
+        };
+        let made = self.made.iter().find_map(|made| match &made.what {
+            What::Compare(all) => {
+                let by = all.by.iter().map(|by| by.name.clone());
+                things(&all.items, by.collect())
+            }
+            What::Choose(all) => things(&all.items, price_first(&all.items)),
+            What::Set(all) | What::Costs(all) => things(&all.items, price_first(&all.items)),
+            _ => None,
+        });
+        made.or_else(|| {
+            self.blocks.iter().find_map(|block| match &block.part {
+                Part::Table { columns, .. } => match outputs?.get(&block.id)? {
+                    Output::Table(rows, _) => Came::table(columns.clone(), rows.clone()),
+                    _ => None,
+                },
+                Part::Written {
+                    section: Section::Grid { columns, rows, .. },
+                } => {
+                    let row = |row: &written::Row| row.cells.iter().map(|c| spoken(c)).collect();
+                    Came::table(columns.clone(), rows.iter().map(row).collect())
+                }
+                _ => None,
+            })
+        })
+    }
+
     /// What the app found out for them.
     pub fn got(&self) -> &[(Want, Got)] {
         &self.got

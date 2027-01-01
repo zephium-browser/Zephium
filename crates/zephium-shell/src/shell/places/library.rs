@@ -11,12 +11,16 @@ use zephium_host::downloads::files::Face;
 
 use crate::media::Cache;
 use crate::model::{CardId, Intent, Open, Origin};
+use crate::shell::search::reads::{beside, shown_at, SHOWN};
 use crate::shell::Shell;
 
 /// Pictures of pages and files, as long as one of the three is open.
 const ROOM: usize = 48 << 20;
 /// A small picture of a page, on its folder.
 const SMALL: u32 = 200;
+/// A file beside its name, and one that stands for itself.
+const FACE: u32 = 128;
+const LARGE: u32 = 640;
 /// So little further down a page still shows its top.
 const TOP: i32 = 64;
 
@@ -41,6 +45,14 @@ impl Seen {
     pub fn picture(&self) -> Option<Arc<RenderImage>> {
         self.image().cloned()
     }
+}
+
+/// The first page of a paper is known by its top, all else by its middle.
+fn top_of(image: &image::RgbaImage) -> image::RgbaImage {
+    let (wide, high) = image.dimensions();
+    let shown = (wide * 5 / 8).clamp(1, high.max(1));
+    let down = if high > wide { 0 } else { (high - shown) / 2 };
+    image::imageops::crop_imm(image, 0, down, wide, shown).to_image()
 }
 
 type Key = (SharedString, bool);
@@ -72,9 +84,11 @@ impl Shell {
         } else {
             Seen::Picture(image)
         };
-        let key = (SharedString::from(id.to_owned()), false);
         let library = &mut self.everyday.library;
-        library.seen.insert(key, seen, 0, drop);
+        for large in [false, true] {
+            let key = (SharedString::from(id.to_owned()), large);
+            library.seen.insert(key, seen.clone(), 0, drop);
+        }
     }
 
     pub(in crate::shell) fn pretend_filter(&mut self, site: &str, month: bool) {
@@ -83,6 +97,11 @@ impl Shell {
             list.site = Some(SharedString::from(site.to_owned())).filter(|s| !s.is_empty());
             list.month = month.then_some(today);
         }
+    }
+
+    pub(in crate::shell) fn list_plainly(&mut self, of: super::listed::Of, cx: &mut Context<Self>) {
+        self.listed_mut(of).plain = true;
+        cx.notify();
     }
 
     pub(in crate::shell) fn skip_start(&mut self) {
@@ -167,9 +186,11 @@ impl Shell {
                 let (wide, high) = image.dimensions();
                 let high = high.min(wide * 5 / 8).max(1);
                 image = image::imageops::crop_imm(&image, 0, 0, wide, high).to_image();
-                if small {
-                    let high = high * SMALL / wide.max(1);
-                    image = image::imageops::thumbnail(&image, SMALL, high.max(1));
+                // No larger than it is drawn: a wall shows many at once.
+                let most = if small { SMALL } else { LARGE };
+                if wide > most {
+                    let high = high * most / wide;
+                    image = image::imageops::thumbnail(&image, most, high.max(1));
                 }
                 Seen::Picture(Arc::new(crate::media::render(image)))
             }
@@ -189,20 +210,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// The file as the system shows it, `large` where it stands for itself.
     pub(in crate::shell) fn file_face(
         &mut self,
         id: &SharedString,
+        large: bool,
         cx: &mut Context<Self>,
     ) -> Seen {
         let file = id.to_string();
         let read = move |s: &Self| {
-            let read = s.store.link.face_of(file);
+            let read = s.store.link.face_of(file, if large { LARGE } else { FACE });
             async move {
                 let drawn = |image: Arc<image::RgbaImage>| {
                     let image = Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone());
                     Arc::new(crate::media::render(image))
                 };
                 match read.await {
+                    Face::Picture(image) if large => Seen::Picture(drawn(Arc::new(top_of(&image)))),
                     Face::Picture(image) => Seen::Picture(drawn(image)),
                     Face::Icon(image) => Seen::Icon(drawn(image)),
                     Face::Unknown => Seen::None,
@@ -210,7 +234,44 @@ impl Shell {
                 }
             }
         };
-        self.seen_as((id.clone(), false), read, cx)
+        self.seen_as((id.clone(), large), read, cx)
+    }
+
+    /// What an agent brought back, as it looks.
+    pub(super) fn result_picture(
+        &mut self,
+        run: crate::model::ResourceId,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let state = &self.store.state.attention;
+        let came = state.outcomes.get(&run).or(state.past.get(&run));
+        let came = came.filter(|came| came.picture.is_some() || !came.shows.is_empty())?;
+        let (is_kept, shows) = (came.picture.is_some(), came.shows.clone());
+        let read = move |s: &Self| {
+            let kept = is_kept.then(|| s.store.link.outcome_picture(run));
+            let reader = s.pages.borrow().search_pictures();
+            async move {
+                let bytes = match kept {
+                    Some(read) => read.await.ok(),
+                    None => beside(SHOWN, async move { shown_at(&reader?, &shows).await }).await,
+                };
+                match bytes.and_then(|bytes| crate::media::pixels(&bytes, LARGE)) {
+                    Some(image) => Seen::Picture(Arc::new(crate::media::render(top_of(&image)))),
+                    None => Seen::None,
+                }
+            }
+        };
+        self.seen_as((format!("run {run}").into(), true), read, cx)
+            .picture()
+    }
+
+    /// Lets the pictures go once no place shows any.
+    pub(super) fn leave_pictures(&mut self, cx: &mut Context<Self>) {
+        use super::Panel::{Bookmarks, Downloads, History, Tasks};
+        let shown = [History, Bookmarks, Downloads].into_iter();
+        if !shown.chain([Tasks]).any(|panel| self.in_sight(panel)) {
+            self.leave_library(cx);
+        }
     }
 
     pub(in crate::shell) fn forget_site_pictures(&mut self, site: String, cx: &mut Context<Self>) {

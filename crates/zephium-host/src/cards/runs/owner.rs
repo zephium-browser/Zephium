@@ -690,8 +690,9 @@ impl Book {
             .borrow()
             .entries
             .get(&key.run)
-            .and_then(|r| r.answer)
-            .ok_or(Refusal::Stale)?;
+            .and_then(|r| r.answer);
+        // Nobody follows it here, as work from outside that was over long ago.
+        let Some(id) = id else { return Ok(()) };
         let doc = Arc::new(runs.document(id).await.map_err(refusal)?);
         self.views.send_modify(|old| {
             let v = Arc::make_mut(old);

@@ -525,6 +525,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.point_field(at, pressed, cx);
         if self.keeps_card() {
             let zone = at.map_or(Zone::Away, |at| self.zone(at, window));
             return self.tools.near.passes(zone);

@@ -2051,6 +2051,8 @@ impl EngineHost {
             builder = builder.with_user_agent(crate::platform::imp::safari_user_agent());
         }
 
+        #[cfg(target_os = "windows")]
+        let clicks = super::downloads::Click::default();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let capture = super::page_open::SelectionMenu::new(
             partition,
@@ -2133,7 +2135,6 @@ impl EngineHost {
                     .with_geolocation_handler(super::panels::location(location));
             }
             let observe_clicks = self.downloads.is_some() && !workflow;
-            let clicks = super::downloads::Click::default();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());
             {
                 let menu_permit = event_permit.clone();
@@ -2222,6 +2223,7 @@ impl EngineHost {
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
+            let observed = clicks.clone();
             let early = starting.clone();
             let init_step = step.clone();
             builder = builder.with_controller_initialization_hook(move |environment, core| {
@@ -2232,7 +2234,7 @@ impl EngineHost {
                 crate::reputation::configure(core)?;
                 if observe_clicks {
                     init_step.set("download");
-                    clicks.observe(core)?;
+                    observed.observe(core)?;
                 }
                 init_step.set("view-init");
                 Ok(())
@@ -2707,6 +2709,7 @@ impl EngineHost {
             if let Some(host) = host {
                 builder = builder.with_composition_host(host);
             }
+            clicks.hear(self.chrome.press(id.get()));
         }
         #[cfg(any(windows, target_os = "macos"))]
         let _construction = crate::ViewConstruction::begin()?;

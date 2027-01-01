@@ -66,8 +66,9 @@ pub struct Hang {
     /// How wide the piece is that comes out beneath the line, where there is
     /// one.
     pub piece: Option<Pixels>,
-    /// How wide what is out of that piece at rest is, where any of it is.
-    pub tab: Option<Pixels>,
+    /// How wide what is out of that piece at rest is, and how far it has come
+    /// out, from 0 to 1.
+    pub tab: Option<(Pixels, f32)>,
     /// How much higher than one line the words are.
     pub grown: Pixels,
     /// What stays free on each side of it while it is closed.
@@ -152,11 +153,11 @@ impl Hang {
         );
         let field_bottom = well.top() + size::field_bar() + grown * open;
         let round = radius::window();
-        let step = piece.filter(|_| open > 0. || tab.is_some());
+        let step = piece.filter(|_| open > 0. || tab.is_some_and(|(_, out)| out > 0.));
         let step = step.map(|piece| {
             // It keeps clear of the line's own corners.
             let most = field_right - field_left - (round + radius::field_turn()) * 2.;
-            let rest = tab.map_or((piece, Pixels::ZERO), |tab| (tab, tab_high()));
+            let rest = tab.map_or((piece, Pixels::ZERO), |(tab, out)| (tab, tab_high() * out));
             let piece = mix(rest.0, piece, wide).min(most).max(Pixels::ZERO);
             let left = ((field_left + field_right - piece) / 2.).round();
             Step {
@@ -286,7 +287,6 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
         move |_, _, window, cx| {
             let look = cx.look();
             let cut = hang.cut();
-            cut.lay_step([look.fill.field_foot, look.fill.field_fade], window);
             Outline::Cut(cut).paint(&look.edge(Relief::Field, Reach::Window), window);
         },
     );
@@ -509,6 +509,11 @@ fn line_of(ink: Hsla) -> Div {
         .text_color(ink)
 }
 
+/// The caret has its own room before what an empty line says.
+fn hint_from() -> Pixels {
+    space::s2()
+}
+
 impl Rest {
     fn words(&self, near: bool, look: &Look) -> Div {
         let ink = match (self.hint, near) {
@@ -518,6 +523,7 @@ impl Rest {
         };
         line_of(ink)
             .gap(space::s8())
+            .when(self.hint, |el| el.pl(hint_from()))
             .child(div().min_w_0().one_line().child(self.words.clone()))
             .children(
                 self.detail
@@ -574,7 +580,12 @@ impl RenderOnce for Field {
                 el.child(self.rest.words(near, &look).opacity(seen.rest))
             })
             .when(writes && !typed && !stays, |el| {
-                el.child(line_of(look.ink.tertiary).opacity(seen.typed).child(hint))
+                el.child(
+                    line_of(look.ink.tertiary)
+                        .pl(hint_from())
+                        .opacity(seen.typed)
+                        .child(hint),
+                )
             })
             .when(writes, |el| {
                 let from = (size::field_bar() - text::reading().line) / 2.;
@@ -708,7 +719,7 @@ impl RenderOnce for Field {
                             .bottom_0()
                             .w(whole)
                             .h(size::field_piece().1)
-                            .when(self.hang.tab.is_none(), |el| el.opacity(shown))
+                            .opacity(self.hang.tab.map_or(0., |(_, out)| out).max(shown))
                             .child(piece),
                     );
                 el.child(movement::pointer_when(!self.closing, sheet))

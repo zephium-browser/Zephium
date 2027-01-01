@@ -477,7 +477,7 @@ impl Shell {
             match read.await {
                 Ok(Content::Note(text)) => Some(Loaded::Note(text)),
                 Ok(Content::Media(bytes)) => media::card_image(&bytes, side).map(Loaded::Picture),
-                Err(_) => None,
+                Ok(Content::Answer(_)) | Err(_) => None,
             }
         });
         self.reads.insert(

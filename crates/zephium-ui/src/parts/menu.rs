@@ -839,6 +839,9 @@ impl Render for Help {
         if self.arrival.step(now) {
             window.request_animation_frame();
         }
+        if super::flyout::menus_elsewhere(window) {
+            return div();
+        }
         let shown = self.arrival.shown();
         let help = div()
             .id("help")

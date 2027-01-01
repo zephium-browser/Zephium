@@ -49,6 +49,35 @@ pub fn lay(shapes: &[f32], page: Page) -> Vec<Rect> {
     out
 }
 
+/// So much wider something may be drawn for its line to end where all do.
+const WIDER: f32 = 1.3;
+
+/// One line of a few, as wide as the page unless that made them much wider
+/// than they are. What would make them too low is left out.
+pub fn line(shapes: &[f32], page: Page, (least, most): (f32, f32)) -> Vec<Rect> {
+    let full = |n: usize| {
+        let wide: f32 = shapes[..n].iter().sum();
+        (page.wide - page.gap.x * n.saturating_sub(1) as f32) / wide.max(0.1)
+    };
+    let mut n = shapes.len();
+    while n > 1 && full(n) < least {
+        n -= 1;
+    }
+    let high = full(n).min(most);
+    let wider = if full(n) < most * WIDER {
+        full(n)
+    } else {
+        high
+    };
+    let mut left = 0.;
+    let places = shapes[..n].iter().map(|shape| {
+        let at = Rect::new(left, 0., shape * wider, high);
+        left += at.size.x + page.gap.x;
+        at
+    });
+    places.collect()
+}
+
 /// How high the page is with all of them.
 pub fn height(all: &[Rect], page: Page) -> f32 {
     let end = all.iter().map(|at| at.end().y).fold(0., f32::max);
@@ -134,6 +163,16 @@ mod tests {
         gap: Point::new(20., 20.),
         words: 40.,
     };
+
+    #[test]
+    fn a_line_of_a_few_is_never_too_low_nor_too_high() {
+        let one = line(&[1.5], PAGE, (150., 210.));
+        assert_eq!((one.len(), one[0].size.y), (1, 210.));
+        let four = line(&[2.1; 4], PAGE, (150., 210.));
+        assert_eq!(four.len(), 3);
+        assert!((four[2].end().x - PAGE.wide).abs() < 0.1 && four[0].size.y >= 150.);
+        assert!(line(&[], PAGE, (150., 210.)).is_empty());
+    }
 
     #[test]
     fn full_lines_are_as_wide_as_the_page_and_a_few_fill_it() {

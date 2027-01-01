@@ -41,7 +41,7 @@ impl Settings {
                 | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar | Width | Engine
                 | Map | Shortcuts | CustomSearch | Zoom | Position | External | Close
                 | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep | After
-                | Memory | Exceptions | Blocked | Character | CharacterName => {
+                | Memory | Exceptions | Blocked | Character | CharacterName | Coders => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }

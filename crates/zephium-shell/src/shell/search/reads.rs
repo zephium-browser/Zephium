@@ -397,6 +397,33 @@ pub(in crate::shell) async fn beside<T: Send + 'static>(
     set.join_next().await?.ok()?
 }
 
+/// How long the picture of something that was found is waited for.
+pub(in crate::shell) const SHOWN: Duration = Duration::from_secs(12);
+
+/// Its picture, from the first of these places that has one.
+pub(in crate::shell) async fn shown_at(
+    reader: &zephium_search::Pictures,
+    shows: &[zephium_core::product::ShownAt],
+) -> Option<Vec<u8>> {
+    for at in shows {
+        let Ok(url) = at.url.parse() else { continue };
+        let picture = match at.page {
+            true => reader.of_page(&url).await.ok(),
+            false => Some(zephium_search::Picture {
+                url,
+                width: None,
+                height: None,
+                shape: None,
+            }),
+        };
+        let Some(picture) = picture else { continue };
+        if let Ok(fetched) = reader.fetch(&picture).await {
+            return Some(fetched.image().bytes.to_vec());
+        }
+    }
+    None
+}
+
 /// The tone around a thing photographed alone, when its whole rim has one.
 /// A mark without a ground gets the one it can be seen on.
 pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {

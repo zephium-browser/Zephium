@@ -15,11 +15,11 @@ mod captions;
 mod capture;
 #[path = "../host/canvas.rs"]
 mod cards;
-mod coming;
+pub(crate) mod coming;
 mod connect;
 mod conversation;
 pub mod creature;
-mod day;
+mod days;
 pub mod downloads;
 mod edge;
 mod extension_bar;
@@ -47,6 +47,7 @@ mod paint;
 mod pictures;
 pub mod places;
 mod private;
+mod pulled;
 mod rest;
 mod rows;
 pub mod search;
@@ -481,6 +482,7 @@ pub struct Shell {
     /// The view is where it was left, and whether anything lies there is not
     /// known yet.
     unsure: bool,
+    pulls: pulled::Pulls,
     coming: coming::Coming,
     /// Where the view went to make room for the agent, and from where.
     gave_way: Option<(Camera, Camera)>,
@@ -539,11 +541,9 @@ pub struct Shell {
     asked: connect::agent::stands::Stands,
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
-    day_layer: Entity<day::DayLayer>,
     whole: Entity<whole::WholeLayer>,
     edge: Entity<edge::EdgeLayer>,
     work: work::Work,
-    sight: day::Sight,
     running: Option<answer::Running>,
     places: places::PlacesState,
     everyday: places::everyday::Everyday,
@@ -620,7 +620,6 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 this.account_time(window);
-                this.came_or_went(active);
                 if active {
                     this.store.link.in_front();
                 }
@@ -683,10 +682,6 @@ impl Shell {
                 this.session_intent(e, window, cx)
             },
         ));
-        let day_layer = {
-            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
-            cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
-        };
         let whole = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
@@ -774,6 +769,7 @@ impl Shell {
             followed: None,
             unsure: false,
             coming: Default::default(),
+            pulls: Default::default(),
             gave_way: None,
             rests: None,
             looks_again: None,
@@ -827,11 +823,9 @@ impl Shell {
             asked: Default::default(),
             session_layer,
             working: Default::default(),
-            day_layer,
             whole,
             edge,
             work: Default::default(),
-            sight: None,
             running: None,
             places: Default::default(),
             everyday: Default::default(),
@@ -1129,7 +1123,9 @@ impl Shell {
             return;
         }
         if Some(w) != self.workspace() {
+            let turns = self.turns_to(w);
             self.leave_workspace(window, cx);
+            self.coming.turns = turns;
             self.then(m::Ask::Enter(w), Self::switched);
             return;
         } else {
@@ -1659,8 +1655,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match intent {
-            // Nothing follows past the ends of a canvas yet.
-            CanvasIntent::Turn { .. } => {}
+            CanvasIntent::Turn { before } => {
+                self.turn_day(*before, window, cx);
+            }
             CanvasIntent::Place(edits) => {
                 let moves: Vec<_> = edits
                     .iter()
@@ -1928,20 +1925,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// Takes a picture of a live page once it has settled.
+    /// Takes a picture of a live page once it has settled, and another when
+    /// it stood for a while: many fade in what they show first.
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
+        const STOOD: Duration = Duration::from_secs(2);
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.canvas.read(cx).manipulating() {
-                    this.picture_soon(id, motion::open(), cx);
-                    return;
+            for mut after in [after, STOOD] {
+                loop {
+                    cx.background_executor().timer(after).await;
+                    let taken = this.update(cx, |this, cx| {
+                        let moves = this.canvas.read(cx).manipulating();
+                        if !moves && this.pages.borrow().presented(id) {
+                            this.pages.borrow().capture(id);
+                        }
+                        !moves
+                    });
+                    match taken {
+                        Ok(true) => break,
+                        Ok(false) => after = motion::open(),
+                        Err(_) => return,
+                    }
                 }
-                this.captures.remove(&id);
-                if this.pages.borrow().presented(id) {
-                    this.pages.borrow_mut().capture(id);
-                }
-            });
+            }
+            let _ = this.update(cx, |this, _| this.captures.remove(&id));
         });
         self.captures.insert(id, task);
     }
@@ -2008,23 +2014,23 @@ impl Shell {
             Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.reload_page(id, false, window, cx);
                 }
             }
             Command::StopLoading => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.pages.borrow_mut().stop(id);
                 }
             }
             Command::SideBySide => self.side_by_side(window, cx),
             Command::Back => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.travel(id, false);
                 }
             }
             Command::Forward => {
-                if let Some(id) = self.open_page_id() {
+                if let Some(id) = self.page_at_hand() {
                     self.travel(id, true);
                 }
             }
@@ -2270,7 +2276,7 @@ impl Shell {
                         match file {
                             Ok(path) => this.open_document(path, center),
                             Err((name, bytes)) => {
-                                this.enqueue(m::Ask::Media(name, bytes, center));
+                                this.enqueue(m::Ask::Media(name, bytes, center, None));
                             }
                         }
                     }
@@ -2347,7 +2353,7 @@ impl Shell {
             return;
         }
         let bounds = self.drop_bounds(at, zephium_core::product::valid_url(text.trim()), cx);
-        self.enqueue(m::Ask::DropText(text.to_owned(), bounds));
+        self.enqueue(m::Ask::DropText(text.to_owned(), bounds, None));
         self.field.close(w, cx);
         self.focus_canvas(w, cx);
         cx.notify();
@@ -2424,11 +2430,8 @@ fn note_title(text: &str) -> String {
     {
         return "Picture".into();
     }
-    text.trim_start_matches("# ")
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
+    let line = text.lines().find(|l| !l.trim().is_empty());
+    zephium_core::notes::name(line.unwrap_or_default())
         .chars()
         .take(120)
         .collect()

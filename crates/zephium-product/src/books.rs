@@ -167,12 +167,8 @@ impl State {
                 let title = text
                     .lines()
                     .find(|line| !line.trim().is_empty())
-                    .unwrap_or("Note")
-                    .trim_start_matches('#')
-                    .trim()
-                    .chars()
-                    .take(100)
-                    .collect();
+                    .unwrap_or("Note");
+                let title = zephium_core::notes::name(title).chars().take(100).collect();
                 CanvasEdit::FileNote(*id, title, false)
             } else {
                 edit

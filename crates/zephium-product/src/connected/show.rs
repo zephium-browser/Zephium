@@ -141,8 +141,8 @@ impl WorkspaceControl {
         let saved = visit.unless_stopped(at.step(Right::Change, save)).await?;
         let (card, kind, new, name, told) = saved;
         self.visits.settle(&at.caller.client, visit.key().workspace);
+        web.tell(session.run, Event::Card(card, kind));
         if new {
-            web.tell(session.run, Event::Card(card, kind));
             visit.step(web.as_ref(), Activity::Answer(card));
         }
         web.tell(session.run, Event::Made);

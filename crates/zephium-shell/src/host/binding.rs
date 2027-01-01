@@ -201,12 +201,21 @@ impl Shell {
             ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
             ask::Answer::Always | ask::Answer::Never => {
                 let allow = matches!(answer, ask::Answer::Always);
-                let Some(asked) =
+                let asked =
                     self.pages
                         .borrow_mut()
-                        .remember_permission(&self.store.link, ticket, allow)
-                else {
-                    return Some(false);
+                        .remember_permission(&self.store.link, ticket, allow);
+                let Some(asked) = asked else {
+                    // A private window keeps nothing, but holds to it while
+                    // it is open.
+                    let file = matches!(question, ask::Question::Download { .. });
+                    return Some(
+                        file && !allow
+                            && self
+                                .pages
+                                .borrow_mut()
+                                .answer(&self.store.link, ticket, To::Never),
+                    );
                 };
                 self.track(
                     asked,
@@ -289,6 +298,7 @@ impl Shell {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
             zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
+            at: self.landmark(camera),
         };
 
         let view = &product.state.canvas;
@@ -576,6 +586,9 @@ impl Shell {
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
+            if before.value(Preference::Coders) != now.value(Preference::Coders) {
+                self.read_coders();
+            }
             if before.value(Preference::Width) != now.value(Preference::Width) {
                 self.read_width(&now.value(Preference::Width), cx);
             }
@@ -689,11 +702,8 @@ impl Shell {
         }
     }
 
-    fn restore_camera(&self, c: m::Camera, cx: &mut Context<Self>) {
-        let camera = Camera::new(
-            Point::new(c.x as f32, c.y as f32),
-            c.zoom_milli as f32 / 1000.,
-        );
+    fn restore_camera(&self, kept: m::Camera, cx: &mut Context<Self>) {
+        let camera = crate::shell::coming::camera_of(kept);
         self.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
     }
     fn canvas_changed(&mut self, old: &CanvasView, window: &mut Window, cx: &mut Context<Self>) {
@@ -885,6 +895,13 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             ask::Question::Download {
                 name: r.filename,
                 size: None,
+                why: if r.another {
+                    ask::Why::Another
+                } else if r.unclicked {
+                    ask::Why::ByItself
+                } else {
+                    ask::Why::Unsure
+                },
             },
         ),
         From::Certificate {

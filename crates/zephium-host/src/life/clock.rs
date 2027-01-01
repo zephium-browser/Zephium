@@ -25,6 +25,13 @@ pub fn end() -> i64 {
     })
 }
 
+/// How long after that the window opens, in milliseconds: `ZEPHIUM_AFTER` is
+/// in hours.
+pub fn after() -> i64 {
+    let hours = std::env::var("ZEPHIUM_AFTER").ok();
+    hours.and_then(|h| h.parse::<i64>().ok()).unwrap_or(0) * 3_600_000
+}
+
 /// From now on it is this moment, and time goes on from there.
 pub fn set(ms: i64) {
     #[cfg(target_os = "macos")]

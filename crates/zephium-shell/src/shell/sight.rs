@@ -47,9 +47,8 @@ impl Shell {
             side(well.size.width).max(1.),
             side(well.size.height).max(1.),
         );
-        // Clear of the field hanging from the top edge, with what is out of
-        // it, and of the island.
-        let field = size::field_bar() + size::field_piece().1;
+        // Clear of the field hanging from the top edge, and of the island.
+        let field = size::field_bar();
         let (air, top) = (side(space::s32()), side(field + space::s16()));
         let foot = air.max(side(Island::foot() + space::s16() * 2.));
         let free = Rect::new(
@@ -487,19 +486,19 @@ impl Shell {
 
     /// Where everything lies that the canvas shows.
     pub(super) fn lies(&self) -> Vec<Rect> {
-        let rows = self.rows.laid.rows.iter().map(|row| row.rect);
-        rows.chain(self.day_rect()).collect()
+        self.rows.laid.rows.iter().map(|row| row.rect).collect()
     }
 
     /// All of it.
     pub(super) fn all_of_it(&self) -> Option<Rect> {
-        self.rows.laid.all().or_else(|| self.day_rect())
+        self.rows.laid.all()
     }
 
     /// A workspace comes in from where it stands in the list, seen from the
     /// one before: a lower one from below.
     pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
         let chosen = std::mem::take(&mut self.coming.chosen);
+        let turns = self.coming.turns.take().map(|before| self.aside(before));
         let comes = !chosen && self.search.read(cx).unseen();
         let map = comes.then(|| self.stands(Asked::Search, cx)).flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
@@ -516,10 +515,11 @@ impl Shell {
         } else {
             motion::arrive()
         };
+        // Another day comes from its side, and goes on as the last one went.
         // Workspace arrival replaces the current glide. Keep its destination
         // if a search has yet to reach the screen.
         self.canvas.update(cx, |canvas, cx| {
-            let offset = Point::new(0., way);
+            let offset = turns.unwrap_or(Point::new(0., way));
             if let Some(to) = map {
                 let mut from = to;
                 from.pan(offset);
@@ -594,15 +594,11 @@ impl Shell {
             return;
         };
         let area = self.area();
-        let day = self.shows_day();
         let alone = self.cards().len() == 1;
-        let beside = self.beside_day(card).filter(|_| alone);
         self.canvas.update(cx, |c, cx| {
             c.selection.select(canvas_id(id), false);
             let now = c.camera();
-            if let Some(to) = beside {
-                c.glide(to, cx);
-            } else if alone && !day {
+            if alone {
                 c.glide(
                     camera::fit(card.expand(Point::new(40., 40.)), area, 0.4, 1.),
                     cx,
@@ -639,7 +635,7 @@ impl Shell {
         }
         let cards = || self.cards().iter().filter(|card| Some(card.id) != gone);
         let laid = cards().filter(|card| self.laid(card));
-        let mut there = laid.map(|card| card.bounds.rect()).chain(self.day_rect());
+        let mut there = laid.map(|card| card.bounds.rect());
         if there.any(|world| camera::sees(home, world, area)) {
             return None;
         }
@@ -651,7 +647,6 @@ impl Shell {
         of_card
             .or_else(|| self.stands(Asked::Search, cx))
             .or_else(|| self.stands(Asked::Answer, cx))
-            .or_else(|| self.day_view())
     }
 }
 

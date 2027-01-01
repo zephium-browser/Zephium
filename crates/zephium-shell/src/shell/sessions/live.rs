@@ -7,7 +7,7 @@ use zephium_host::cards::outside::protocol::{
     self as agent, Answer, NativeId, SessionEvent, State,
 };
 use zephium_host::cards::outside::{
-    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges,
+    Action, Attachment, Launch, Message, Outside, Permission, Review, Selected, TurnChanges, Way,
 };
 
 use protocol::changes::repository::Undo;
@@ -23,8 +23,8 @@ pub(in crate::shell) struct Live {
     pub place: agent::Place,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
-    /// How it asks, where the person said so.
-    asks: Option<agent::ModeId>,
+    /// How much it may do, as it is kept.
+    way: Option<Way>,
     /// The model it said it began with.
     pub(super) model: Option<String>,
     /// Where it works, which may be a copy of the folder it works for.
@@ -47,8 +47,25 @@ pub(in crate::shell) struct Live {
     looking: Option<Task<()>>,
     /// What it was given here, for as long as it is known.
     pub(super) given: Vec<Given>,
+    /// The last that was said to it, and with what.
+    pub(super) asked: Option<(String, Vec<Given>)>,
     /// The page it made, and the task that shows it anew.
     pub(super) made: super::made::Made,
+}
+
+/// Said once, as that it asks is kept from then on.
+const ASKS_NOW: &str = "It asks first from now on. How much it was allowed before is not known.";
+
+impl Live {
+    /// How it asks when it goes on, and whether that is only because nobody
+    /// knows what it was told and it would not have asked by itself.
+    pub(super) fn comes_back(&self) -> (Option<agent::ModeId>, bool) {
+        let by_itself = self.place == agent::Place::OwnCopy && agent::reads_little(&self.provider);
+        (
+            Way::asks(self.way.as_ref()),
+            self.way.is_none() && by_itself,
+        )
+    }
 }
 
 /// So many things are taken in at once before they are drawn.
@@ -113,7 +130,7 @@ impl Shell {
             };
             if let Some(live) = self.working.live.get_mut(&key.card) {
                 live.folder = actual.clone();
-                live.asks = told.asks;
+                live.way = told.way;
                 self.session_layer.update(cx, |l, cx| {
                     l.change(
                         key.card,
@@ -130,6 +147,10 @@ impl Shell {
             let folder = folder.map(|f| f.to_string_lossy().into_owned());
             let mut work = Work::new(key.card, &provider, &title, folder.as_deref().unwrap_or(""));
             work.root = actual.clone();
+            self.working.will_be(&mut work, &provider);
+            if let Some(asks) = Way::asks(told.way.as_ref()) {
+                work.mode = super::model::mode_name(&work.can, &asks.0);
+            }
             work.queued = told.unsent.iter().cloned().map(Into::into).collect();
             work.state = State::Ready { awake: false };
             work.seen = true;
@@ -155,7 +176,7 @@ impl Shell {
                     key,
                     provider,
                     native: told.native,
-                    asks: told.asks,
+                    way: told.way,
                     model: None,
                     place: told.place,
                     folder: actual,
@@ -170,6 +191,7 @@ impl Shell {
                     undone: untold,
                     looking: None,
                     given: vec![],
+                    asked: None,
                     made: before.made,
                 },
             );
@@ -246,6 +268,8 @@ impl Shell {
         });
         self.working.live.remove(&come.before);
         if let Some(live) = self.working.live.get_mut(&card) {
+            let said = Some(come.words).filter(|words| !words.is_empty());
+            live.asked = said.map(|words| (words, come.given.clone()));
             live.given = come.given;
         }
         self.place_sessions(cx);
@@ -289,6 +313,7 @@ impl Shell {
     pub(in crate::shell) fn leave_sessions(&mut self, cx: &mut Context<Self>) {
         self.working.live.clear();
         self.working.visits.clear();
+        self.working.told_parts.clear();
         self.working.chosen = None;
         self.working.reading = None;
         self.session_layer.update(cx, |l, cx| l.clear(cx));
@@ -299,6 +324,7 @@ impl Shell {
         self.settle_rows(cx);
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.tell_beside(cx);
+        self.tell_parts(cx);
     }
 
     /// Everything it tells, from what is known now until it is gone. Where
@@ -385,6 +411,10 @@ impl Shell {
         for event in events {
             self.session_named(card, event);
         }
+        let begun = |e: &Arc<SessionEvent>| matches!(**e, SessionEvent::Started { .. });
+        if events.iter().any(begun) {
+            self.keep_coders(cx);
+        }
         // Words alone change nothing around the canvas.
         let quiet = events
             .iter()
@@ -407,7 +437,7 @@ impl Shell {
             self.look_for_pages(card, cx);
         }
         // What it wrote can be seen as soon as it is there.
-        let (mut files, mut ran) = (false, false);
+        let (mut files, mut ran, mut ends) = (false, false, false);
         for event in events {
             match &**event {
                 SessionEvent::Item(item) if item.status != agent::ItemStatus::Running => {
@@ -416,11 +446,19 @@ impl Shell {
                     // One that failed may have written before it did.
                     ran |= matches!(item.body, agent::ItemBody::Command { .. });
                 }
-                SessionEvent::TurnEnded { .. } => ran = true,
+                SessionEvent::TurnEnded { outcome, .. } => {
+                    (ran, ends) = (true, true);
+                    if *outcome == agent::TurnOutcome::Completed
+                        && let Some(live) = self.working.live.get(&card)
+                    {
+                        self.working.signed.retain(|who| *who != live.provider);
+                    }
+                }
                 _ => {}
             }
         }
-        if files {
+        let waits = self.working.live.get(&card).is_some_and(|l| l.made.waits);
+        if files || ends && waits {
             self.look_made(card, false, cx);
         } else if ran {
             self.look_written(card, cx);
@@ -488,6 +526,17 @@ impl Shell {
     }
 
     /// One of its own choices was pressed.
+    /// What a coding agent waits for, where a person can answer it from
+    /// anywhere.
+    pub(in crate::shell) fn asks_plainly(
+        &self,
+        run: zephium_core::product::ResourceId,
+    ) -> Option<(CardId, super::asks::Plainly)> {
+        let card = self.working.card_of(run)?;
+        let told = self.working.rows.get(&card)?;
+        Some((card, told.plainly.clone()?))
+    }
+
     pub(in crate::shell) fn answer_session(
         &mut self,
         card: CardId,
@@ -601,18 +650,22 @@ impl Shell {
             return;
         };
         let (key, provider) = (live.key, live.provider.clone());
+        let work = self.session_layer.read(cx).work(card);
+        // One that does not run is told it when it goes on.
+        let rests = !live.here || work.is_some_and(|w| matches!(w.state, State::Failed(_)));
         // The field says how it works, so it says it only once that is so.
         cx.spawn(async move |this, cx| {
             let done = outside.act(key, Action::Configure(change.clone())).await;
             let _ = this.update(cx, |s, cx| {
-                if done.is_err() {
+                if done.is_err() && !rests {
                     return s.notice("This can be changed once it has its answer.", cx);
                 }
                 s.working.keep_set(&provider, &change);
+                s.keep_coders(cx);
                 if let agent::ConfigChange::Mode(mode) = &change
                     && let Some(live) = s.working.live.get_mut(&card)
                 {
-                    live.asks = Some(mode.clone()).filter(careful);
+                    live.way = Some(Way::Said(mode.clone()));
                 }
                 s.session_layer.update(cx, |l, cx| {
                     l.change(card, |w| w.configured(&change), cx);
@@ -689,6 +742,7 @@ impl Shell {
         let pages = super::given::pages(&given);
         let scope = self.store.scope().0;
         let kept = SharedString::from(words.clone());
+        let asked = (words.clone(), given.clone());
         if queue {
             let kept = kept.clone();
             self.session_layer
@@ -728,6 +782,7 @@ impl Shell {
                     if let Some(live) = s.working.live.get_mut(&card) {
                         live.undone.retain(|f| !undone.contains(f));
                         live.given.extend(had);
+                        live.asked = Some(asked);
                     }
                     let told = |w: &mut Work| {
                         w.unread.retain(|u| !pages.contains_key(&u.page));
@@ -890,7 +945,13 @@ impl Shell {
     }
 
     /// Goes on where an agent stopped that no longer runs.
-    fn go_on(&mut self, card: CardId, words: String, given: Vec<Given>, cx: &mut Context<Self>) {
+    pub(super) fn go_on(
+        &mut self,
+        card: CardId,
+        words: String,
+        given: Vec<Given>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(live) = self.working.live.get(&card) else {
             return;
         };
@@ -913,6 +974,7 @@ impl Shell {
             .read(cx)
             .work(card)
             .map(|w| w.items.clone());
+        let (asks, unknown) = live.comes_back();
         self.launch_session(
             Starting {
                 place: Some(live.place),
@@ -921,8 +983,8 @@ impl Shell {
                 launch: agent::Launch::Continue(native),
                 model: None,
                 effort: None,
-                mode: live.asks.clone(),
-                begins: live.asks.clone(),
+                mode: asks.clone(),
+                begins: asks,
                 words,
                 given,
                 instead: Some((live.key, before.unwrap_or_default())),
@@ -930,6 +992,9 @@ impl Shell {
             },
             cx,
         );
+        if unknown {
+            self.notice(ASKS_NOW, cx);
+        }
     }
 
     /// Puts what began this turn into the line, to say it differently.
@@ -974,7 +1039,7 @@ impl Shell {
 
     /// Goes on from before what was said there, in a new talk that takes the
     /// place of this one. This one is put away and can be brought back.
-    fn go_on_anew(
+    pub(super) fn go_on_anew(
         &mut self,
         (card, at): (CardId, usize),
         words: String,
@@ -988,7 +1053,7 @@ impl Shell {
         };
         let (key, place, provider) = (live.key, live.place, live.provider.clone());
         let (home, copy) = (live.home.clone(), live.folder.clone());
-        let asks = live.asks.clone();
+        let (asks, unknown) = live.comes_back();
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card).filter(|w| at < w.items.len()) else {
             return;
@@ -1035,6 +1100,9 @@ impl Shell {
                     },
                     cx,
                 );
+                if unknown {
+                    s.notice(ASKS_NOW, cx);
+                }
             });
         })
         .detach();
@@ -1171,6 +1239,7 @@ impl Shell {
                 let mut work = Work::new(here, &provider, &title, name.as_deref().unwrap_or(""));
                 work.root = Some(folder.clone());
                 work.state = State::Starting(agent::Phase::Launching);
+                self.working.will_be(&mut work, &provider);
                 work.reads = pages.len();
                 let over = over.and_then(|card| self.run_cards().get(&card));
                 let row = over.map(|card| card.group).or(self.row_given(&given));
@@ -1293,6 +1362,7 @@ impl Shell {
                             before: here,
                             follows,
                             plain,
+                            words: kept,
                             given,
                         };
                         s.session_started(key, instead, come, cx);

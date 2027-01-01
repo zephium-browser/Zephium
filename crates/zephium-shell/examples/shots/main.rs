@@ -17,7 +17,7 @@ use zephium_host::cards::Profile;
 use zephium_host::product::{
     CanvasEdit, CardId, Change, Fixture, Intent, Open, Origin, Scope, WorkspaceId,
 };
-use zephium_shell::ask::{Access, Question};
+use zephium_shell::ask::{Access, Question, Why};
 use zephium_shell::model::Product;
 use zephium_shell::pages::{PageEvent, StandIn};
 use zephium_shell::search::{Mode, Picture, Search};
@@ -1334,6 +1334,7 @@ fn render(
                     3 => Question::Download {
                         name: "gpui-talk-slides.pdf".into(),
                         size: Some(4_812_000),
+                        why: Why::ByItself,
                     },
                     4 => Question::Files {
                         multiple: true,
@@ -3216,6 +3217,8 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         agent: true,
         fresh: true,
         outcome: Some(Outcome {
+            came: None,
+            pictured: false,
             line: s(line),
             picture,
             ended_ms: None,

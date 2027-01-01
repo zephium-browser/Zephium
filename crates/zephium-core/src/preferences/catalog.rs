@@ -210,6 +210,7 @@ catalog! {
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
         Thinking "work.thinking" Choice(&["auto","low","medium","high","xhigh","max"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
         Models "work.favourite-models" Lines, PreferenceValue::Text("".into()), check=models => "Show favourite models first in the picker.";
+        Coders "work.coders" Text, PreferenceValue::Text(String::new()), check=|v| v.len() <= 64 << 10 => "Keep how each coding agent was set last.";
         Notes "notes.enabled" Switch, PreferenceValue::Switch(true) => "Show notes in your workspace.";
         Tasks "tasks.enabled" Switch, PreferenceValue::Switch(true) => "Show tasks in your workspace.";
     }

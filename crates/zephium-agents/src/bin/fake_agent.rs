@@ -33,6 +33,34 @@ fn main() {
         );
         return;
     }
+    let signed_out = path.with_extension("out").exists();
+    if signed_out && args == ["login", "status"] {
+        println!("Not logged in");
+        process::exit(1);
+    }
+    if signed_out && args == ["auth", "status"] {
+        println!("{}", json!({"loggedIn":false}));
+        return;
+    }
+    if args == ["auth", "login"] {
+        // It takes a moment, as somebody has to do it.
+        std::thread::sleep(Duration::from_millis(300));
+        if path.with_extension("refuses").exists() {
+            process::exit(1);
+        }
+        // One that can only ask in a terminal, and one whose page stays open.
+        if path.with_extension("asks").exists() {
+            eprintln!("Cannot ask here. Run this in a terminal.");
+            return;
+        }
+        if path.with_extension("stays").exists() {
+            println!("Opening your browser to sign in");
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        let _ = fs::remove_file(path.with_extension("out"));
+        fs::write(path.with_extension("signed"), "").unwrap();
+        return;
+    }
     if args == ["login", "status"] {
         println!("Logged in");
         return;

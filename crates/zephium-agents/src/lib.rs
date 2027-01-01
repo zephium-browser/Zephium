@@ -1,13 +1,16 @@
+mod able;
 mod activity;
+pub use able::{able, Able};
 pub mod changes;
 pub use activity::{grouped, Activity, ActivityLine};
 pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
 mod login;
+pub use login::sign_in_command;
 mod pictures;
 mod process;
-pub use locate::{installed, AcpProgram, NativeConfig};
+pub use locate::{build, installed, only_in, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
 pub use process::{
     groups::{install as install_process_groups, shutdown_helpers},

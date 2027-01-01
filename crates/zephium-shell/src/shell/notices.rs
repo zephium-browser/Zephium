@@ -107,10 +107,13 @@ impl Shell {
 
     /// Both lines in the middle of the content's foot, over a bar that may
     /// stand there.
+    /// `tools` is how high what stands at the foot reaches. One is said over
+    /// it, and hides nothing of it.
     pub(super) fn render_notices(
         &self,
         cw: f32,
         ch: f32,
+        tools: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let unsaved = self.store.state.pending.warning;
@@ -146,13 +149,8 @@ impl Shell {
         let width = size::ask().min(to - from - space::s24()).max(px(0.));
         let foot = if self.flow.grab.is_some() {
             size::table_row() + space::s32() + space::s12()
-        } else if self.place == super::Place::Canvas
-            && (self.working.chosen.is_some() || self.working.new.is_some())
-        {
-            // What is said to an agent stands there, and stays to be read.
-            space::s16() + zephium_ui::parts::island::Island::foot() + space::s8()
         } else {
-            space::s16()
+            tools.map_or(space::s16(), |high| high + space::s8())
         };
         let shell = cx.entity().downgrade();
         let tall = self.notices.height.clone();

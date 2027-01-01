@@ -11,6 +11,7 @@ use zephium_ui::parts::field::piece::{note, Piece, Return};
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::field::under::{pad, place, under, Glances, Hit, Hits};
 use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Words, Writing};
+use zephium_ui::parts::inline::{IndentInline, MoveDown, MoveUp};
 use zephium_ui::parts::{
     coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Name, Segment, Segmented, Typed as _,
 };
@@ -155,7 +156,19 @@ impl Shell {
         // The two one can turn to stand under it from the start, but not over
         // a page, nor over work that is open in full.
         let covered = over_page || self.whole_talk(well.size.width, cx).is_some();
-        let tab = (!covered && !self.store.link.private).then(|| who_wide(cx));
+        let offers = !covered && !self.store.link.private;
+        let invites = offers && self.field_invites(cx);
+        // Where it is seen first it is already there, or not.
+        let out = self.field.out.get_or_insert_with(|| {
+            let mut out = Opening::field();
+            out.jump(invites);
+            out
+        });
+        out.turn(invites, reduce);
+        moving |= out.step(now);
+        let part = out.part();
+        let tab = offers.then(|| (who_wide(cx), part));
+        let hangs = offers && part > 0.;
         let hang = Hang {
             well: self.seen(),
             whole: well,
@@ -184,7 +197,7 @@ impl Shell {
         if whole || typed {
             field = field.lead(self.writing_lead(cx));
         }
-        if whole || tab.is_some() {
+        if whole || hangs {
             let wide = settled
                 .piece()
                 .map_or(Pixels::ZERO, |piece| piece.size.width);
@@ -212,7 +225,7 @@ impl Shell {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
-        let covers = if opens || tab.is_some() {
+        let covers = if opens || hangs {
             hang.sheet()
         } else {
             hang.bounds()
@@ -242,6 +255,20 @@ impl Shell {
                 .size_0()
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
+                // The words may stand in several lines, and would take these
+                // for themselves.
+                .capture_action(
+                    cx.listener(|this, _: &MoveUp, window, cx| this.field_walk("up", window, cx)),
+                )
+                .capture_action(
+                    cx.listener(|this, _: &MoveDown, window, cx| {
+                        this.field_walk("down", window, cx)
+                    }),
+                )
+                .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                    cx.stop_propagation();
+                    this.field_tab(window, cx);
+                }))
                 .on_action(
                     cx.listener(|this, _: &TurnField, window, cx| this.field_tab(window, cx)),
                 )

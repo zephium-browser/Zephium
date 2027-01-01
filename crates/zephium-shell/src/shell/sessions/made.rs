@@ -9,7 +9,7 @@ use super::*;
 use crate::model::{Bounds, Origin};
 
 pub(in crate::shell) struct Made {
-    /// The page as it is shown, and the file it is.
+    /// The page that was shown last, and the file it is.
     page: Option<CardId>,
     file: Option<PathBuf>,
     /// How that file was when it was last shown.
@@ -18,6 +18,11 @@ pub(in crate::shell) struct Made {
     again: Option<Task<()>>,
     /// The person took it away, so it stays away.
     away: bool,
+    /// What it was last asked for, where a new page of that is shown.
+    born: Option<protocol::TurnId>,
+    /// It only changed a page so far. That is shown once it is done, for
+    /// what it still makes comes first.
+    pub(super) waits: bool,
 }
 
 impl Default for Made {
@@ -29,6 +34,8 @@ impl Default for Made {
             opening: None,
             again: None,
             away: false,
+            born: None,
+            waits: false,
         }
     }
 }
@@ -37,7 +44,8 @@ impl Made {
     /// Another one goes on with it. It shows the page from its own folder once
     /// it has changed something.
     pub(super) fn goes_over(&mut self) {
-        (self.page, self.opening, self.again) = (None, None, None);
+        (self.page, self.file) = (None, None);
+        (self.opening, self.again) = (None, None);
     }
 }
 
@@ -46,18 +54,35 @@ fn html(path: &str) -> bool {
     path.ends_with(".html") || path.ends_with(".htm")
 }
 
+/// Which of these pages is looked at: a new one before one that only changed.
+/// Of new ones the beginning of a site, of the others the one that was asked
+/// for by its name.
+fn first<'a>(pages: &[(&'a str, bool)], asked: &str) -> Option<(&'a str, bool)> {
+    let asked = asked.to_lowercase();
+    let asked: Vec<_> = asked.split(|c: char| !c.is_alphanumeric()).collect();
+    let rank = |(path, new): &(&str, bool)| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let stem = name.split('.').next().unwrap_or(name).to_lowercase();
+        let index = stem == "index";
+        let mut parts = stem.split(|c: char| !c.is_alphanumeric());
+        let named = parts.all(|part| asked.contains(&part));
+        let deep = path.matches(['/', '\\']).count();
+        match new {
+            true => (false, !index, !named, deep),
+            false => (true, !named, !index, deep),
+        }
+    };
+    pages.iter().copied().min_by_key(rank)
+}
+
 impl Shell {
-    /// The page this one made before, if it still lies here.
-    fn made_before(&self, card: CardId) -> Option<CardId> {
-        let own = self
-            .cards()
-            .iter()
-            .filter(|c| c.origin == Origin::Agent(card));
-        let mut here = own.filter(|c| {
-            let url = self.store.address(c.id);
-            url.is_some_and(zephium_host::cards::outside::made_here)
-        });
-        here.next().map(|c| c.id)
+    /// The pages this one made before that still lie here, each with its
+    /// file.
+    fn made_before(&self, card: CardId) -> Vec<(CardId, PathBuf)> {
+        let own = self.cards().iter();
+        let own = own.filter(|c| c.origin == Origin::Agent(card));
+        let file = |id| zephium_host::cards::outside::made_file(self.store.address(id)?);
+        own.filter_map(|c| Some((c.id, file(c.id)?))).collect()
     }
 
     /// Shows the page it makes, or shows it anew. `back` is for one that is
@@ -66,6 +91,14 @@ impl Shell {
         let layer = self.session_layer.read(cx);
         let Some(work) = layer.work(card) else { return };
         let files = work.files();
+        let turn = work.turn().cloned();
+        let born = turn.as_ref().map(|turn| work.born(turn));
+        let born = born.unwrap_or_default();
+        let pages = files.iter().filter(|f| html(&f.path));
+        let pages: Vec<_> = pages.map(|f| (&*f.path, born.contains(&f.path))).collect();
+        let asked = work.asked().map(|(words, _)| words.to_owned());
+        let asked = asked.unwrap_or_default();
+        let goes_on = work.works();
         let before = self.made_before(card);
         let Some(live) = self.working.live.get_mut(&card) else {
             return;
@@ -75,8 +108,23 @@ impl Shell {
             return;
         }
         let made = &mut live.made;
+        // What lay here before is shown from where its folder is now.
+        if back && !before.is_empty() {
+            return self.show_again(card, before, cx);
+        }
+        made.waits = false;
+        // One new page for each thing they ask, beside those that lie here.
+        let known = |path: &str| before.iter().any(|(_, file)| file.as_path() == path);
+        let new: Vec<_> = pages
+            .iter()
+            .copied()
+            .filter(|(p, new)| *new && !known(p))
+            .collect();
+        let next = first(&new, &asked).filter(|_| {
+            made.page.is_some() && !made.away && made.opening.is_none() && made.born != turn
+        });
         if let Some(page) = made.page {
-            if before.is_none() {
+            if !before.iter().any(|(id, _)| *id == page) {
                 made.away = true;
                 made.page = None;
                 return;
@@ -91,24 +139,58 @@ impl Shell {
                     s.canvas.update(cx, |_, cx| cx.notify());
                 });
             }));
+            if let Some((file, _)) = next {
+                made.born = turn;
+                self.open_made(card, file.into(), false, cx);
+            }
             return;
         }
-        if made.away || made.opening.is_some() || back && before.is_none() {
+        if made.away || made.opening.is_some() || back {
             return;
         }
-        // The first page of a site is its beginning.
-        let pages = files.iter().filter(|f| html(&f.path));
-        let index = |p: &str| {
-            p.rsplit('/')
-                .next()
-                .is_some_and(|n| n.starts_with("index."))
-        };
-        let first = pages.min_by_key(|f| (!index(&f.path), f.path.matches('/').count()));
-        let first = first.map(|f| PathBuf::from(f.path.as_ref()));
-        let Some(file) = made.file.clone().or(first) else {
+        let seen = first(&pages, &asked);
+        let Some(file) = made.file.clone().or(seen.map(|(path, _)| path.into())) else {
             return;
         };
-        self.open_made(card, file, before.is_some(), cx);
+        let new = seen.is_some_and(|(path, new)| new && file.as_path() == path);
+        if goes_on && !new && before.is_empty() {
+            made.waits = true;
+            return;
+        }
+        if new {
+            made.born = turn;
+        }
+        let there = known(&file.to_string_lossy());
+        self.open_made(card, file, there, cx);
+    }
+
+    /// Shows all that lay here before, and holds on to the one made last.
+    fn show_again(&mut self, card: CardId, all: Vec<(CardId, PathBuf)>, cx: &mut Context<Self>) {
+        let Some(outside) = self.connected.outside.clone() else {
+            return;
+        };
+        let Some(live) = self.working.live.get_mut(&card) else {
+            return;
+        };
+        let key = live.key;
+        live.made.opening = Some(cx.spawn(async move |this, cx| {
+            let mut last = None;
+            for (_, file) in all {
+                let page = outside.open_made(key, file.clone()).await.ok().flatten();
+                last = page.map(|page| (page, file)).or(last);
+            }
+            let _ = this.update(cx, |s, cx| {
+                let Some(live) = s.working.live.get_mut(&card) else {
+                    return;
+                };
+                live.made.opening = None;
+                if let Some((page, file)) = last {
+                    (live.made.page, live.made.file) = (Some(page), Some(file));
+                    live.made.shown = SystemTime::now();
+                    s.made_opened(card, page, true, cx);
+                }
+            });
+        }));
     }
 
     /// The same where a command wrote the page, which tells of no file.
@@ -131,7 +213,8 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
-                let before = s.made_before(card).is_some();
+                let before = s.made_before(card);
+                let before = before.iter().any(|(_, known)| *known == file);
                 let Some(live) = s.working.live.get_mut(&card) else {
                     return;
                 };
@@ -284,5 +367,33 @@ impl Shell {
         });
         let lines = self.connections();
         self.canvas.update(cx, |c, cx| c.lines(lines, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first;
+
+    #[test]
+    fn a_new_page_is_looked_at_before_one_that_only_got_a_link() {
+        let asked = "Add a second page about coffee, and list the files";
+        let seen = |pages: &[(&'static str, bool)]| first(pages, asked).unwrap().0;
+        assert_eq!(
+            seen(&[("index.html", false), ("coffee.html", true)]),
+            "coffee.html"
+        );
+        assert_eq!(
+            seen(&[("about.html", true), ("index.html", true)]),
+            "index.html"
+        );
+        assert_eq!(
+            seen(&[("index.html", false), ("coffee.html", false)]),
+            "coffee.html"
+        );
+        assert_eq!(
+            seen(&[("a/index.html", false), ("index.html", false)]),
+            "index.html"
+        );
+        assert!(first(&[], asked).is_none());
     }
 }

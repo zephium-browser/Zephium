@@ -33,6 +33,7 @@ mod material;
 mod overlay;
 mod pdf;
 mod pointer;
+pub use drag::{catch_drags, Catch};
 pub use find_focus::FindFocus;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
@@ -51,6 +52,10 @@ const RETURNING: Duration = Duration::from_secs(2);
 struct Page {
     pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
     pdf_press: pdf::Press,
+    /// What was last pressed here with a device.
+    press: crate::press::Presses,
+    /// Hears Return and Space, which the page takes without telling.
+    _keys: Option<Rc<pdf::Queue>>,
     hwnd: HWND,
     portal: WindowCompositionSurface,
     window: gpui::AsyncWindowContext,
@@ -563,6 +568,7 @@ impl Page {
         let visible = self.shown.get() && self.presented.get();
         if !visible {
             self.pdf_press.clear();
+            self.press.abandon();
             self.generation.set(self.generation.get().wrapping_add(1));
             self.focus_update.take();
             if self.keyboard.replace(false) && unsafe { GetForegroundWindow() } == self.hwnd {
@@ -607,6 +613,8 @@ impl Page {
 
     fn detach(&self) {
         self.presented.set(false);
+        // Another page drawn here later was never pressed.
+        self.press.clear();
         let _ = self.visibility(false);
         drop(self.binding.take());
     }
@@ -710,6 +718,8 @@ impl Host {
             presented: Cell::new(false),
             pdf: Default::default(),
             pdf_press: Default::default(),
+            press: Default::default(),
+            _keys: pdf::queue(),
             keyboard: Cell::new(false),
             returning: Cell::new(None),
             generation: Cell::new(0),
@@ -1275,7 +1285,7 @@ impl Page {
                 click_count: 1,
             }),
         ] {
-            ensure!(page.route(&event, focus, None)?);
+            ensure!(page.route(&event, focus, None, None)?);
         }
         Ok(())
     }

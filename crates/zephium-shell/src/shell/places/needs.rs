@@ -54,10 +54,18 @@ pub(in crate::shell) enum Act {
     Space(SpaceId),
     /// Finished work was looked at.
     Looked(ResourceId),
+    /// They know that it failed.
+    Passed(ResourceId),
     /// Something a watched page showed: goes there, or only takes note.
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
     Got(SharedString),
+    /// Their answer to exactly this request of a coding agent.
+    Allow(
+        CardId,
+        zephium_host::cards::outside::protocol::RequestId,
+        usize,
+    ),
     /// Their answer to what a run asked, wherever that is.
     Reply(
         zephium_host::cards::runs::Key,
@@ -169,55 +177,7 @@ pub(in crate::shell) fn named(
     parts.join(" · ").into()
 }
 
-/// The same in one line, for the day.
-pub(in crate::shell) struct DayNeed {
-    key: SharedString,
-    pub sign: Sign,
-    pub asks: SharedString,
-    pub about: SharedString,
-}
-
-impl DayNeed {
-    pub fn key(&self) -> &SharedString {
-        &self.key
-    }
-}
-
 impl Shell {
-    pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
-        self.findings()
-            .into_iter()
-            .take(3)
-            .map(|(r, f)| {
-                let (title, change, details) = self.finding_words(r, f);
-                DayNeed {
-                    key: format!("watch-{}-{}", r.key.task, f.id).into(),
-                    sign: Sign::Show,
-                    asks: format!("{title} {change}").into(),
-                    about: details.into(),
-                }
-            })
-            .collect()
-    }
-
-    /// Shows what a watched page brought.
-    pub(in crate::shell) fn open_change(
-        &mut self,
-        change: &SharedString,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let there = self
-            .findings()
-            .into_iter()
-            .take(3)
-            .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == change.as_ref())
-            .map(|(r, f)| (r.key, f.id.clone()));
-        if let Some((key, id)) = there {
-            self.read_finding(key, &id, true, window, cx);
-        }
-    }
-
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)
@@ -454,7 +414,13 @@ impl Shell {
                 continue;
             }
             let failed = task.state == TaskState::Failed;
-            if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
+            if failed && self.places.passed.contains(&task.id) {
+                continue;
+            }
+            // One that is signed out failed for the store, and waits for them.
+            let waits = self.coder_asks(task.id);
+            let failed = failed && !waits;
+            if !failed && !waits && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
             // Its run says the same, with the words of who does it.
@@ -469,7 +435,6 @@ impl Shell {
                 let run = self.store.state.runs.entries.get(&task.id)?;
                 agent::asks(run)
             });
-            let elsewhere = job.filter(|_| self.runs_elsewhere(task.id));
             let home = named(
                 task.workspace.as_ref().map(|(_, name)| name.clone()),
                 task.space.clone(),
@@ -478,10 +443,7 @@ impl Shell {
                 Some(asked) if !failed => (
                     asked,
                     named(Some(home), Some(task.title.clone())),
-                    elsewhere.map_or_else(
-                        || "".into(),
-                        |job| format!("Answer it in {}.", job.doer.name()).into(),
-                    ),
+                    "".into(),
                 ),
                 _ if !task.detail.is_empty() => (task.title.clone(), home, task.detail.clone()),
                 _ => (
@@ -489,6 +451,33 @@ impl Shell {
                     home,
                     "It stopped at a step only you can allow. Open it to see the step.".into(),
                 ),
+            };
+            let opens = Act::Open(task.id);
+            let open = || vec![("Open".into(), ButtonKind::Usual, opens.clone())];
+            // What is read whole in its line is answered here as well.
+            let plainly = match failed {
+                true => None,
+                false => self.asks_plainly(task.id),
+            };
+            let (asks, means, answers) = match plainly {
+                Some((card, it)) => {
+                    // Where running it is no matter of course, not running it
+                    // stands first.
+                    let usual = it.answers.iter().any(|(_, usual, _)| *usual);
+                    let each = it.answers.into_iter().map(|(name, usual, at)| {
+                        let kind = match usual {
+                            true => ButtonKind::Usual,
+                            false => ButtonKind::Soft,
+                        };
+                        (name, kind, Act::Allow(card, it.request.clone(), at))
+                    });
+                    let mut each: Vec<_> = each.collect();
+                    if usual {
+                        each.reverse();
+                    }
+                    (it.asks, it.means, each)
+                }
+                None => (asks, means, open()),
             };
             needs.push(Need {
                 place: task.workspace.as_ref().map(|(id, _)| *id),
@@ -502,7 +491,8 @@ impl Shell {
                 about,
                 means,
                 opens: Some(Act::Open(task.id)),
-                answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
+                leaves: failed.then_some(Act::Passed(task.id)),
+                answers,
                 ..Need::new(
                     format!("task-{}", task.id),
                     if failed { Sign::Wrong } else { Sign::Agent },
@@ -669,7 +659,14 @@ impl Shell {
                     self.flow_intent(intent.clone(), cx)
                 }
             }
-            Act::Open(id) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+            Act::Open(id) => {
+                self.places.passed.insert(*id);
+                self.place_intent(PlaceIntent::OpenTask(*id), window, cx)
+            }
+            Act::Passed(id) => {
+                self.places.passed.insert(*id);
+                cx.notify()
+            }
             Act::Page(card) => {
                 self.show_panel(None, cx);
                 self.open_card(*card, window, cx);
@@ -708,6 +705,12 @@ impl Shell {
             }
             Act::Got(id) => self.got_seen(id, cx),
             Act::Reply(key, reply) => self.answer_run(*key, reply.clone(), window, cx),
+            Act::Allow(card, request, n) => {
+                let work = self.session_layer.read(cx).work(*card);
+                if work.is_some_and(|work| work.asks_this(request)) {
+                    self.answer_session(*card, *n, window, cx);
+                }
+            }
         }
     }
 }

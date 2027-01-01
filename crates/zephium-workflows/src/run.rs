@@ -360,6 +360,7 @@ impl<'a> Journal<'a> {
         }
         let mut board = detail.last_good.unwrap_or(ResultBoard {
             shows: vec![],
+            came: None,
             picture: None,
             summary: String::new(),
             pieces: vec![],

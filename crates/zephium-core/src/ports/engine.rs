@@ -1344,14 +1344,13 @@ pub trait Engine {
     ) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    /// Answers the download prompt `request` on `item`: true lets every
-    /// download it holds continue, false cancels them. A stale or unknown
+    /// Answers the download prompt `request` on `item`. A stale or unknown
     /// request is ignored.
     fn answer_download_permission(
         &self,
         _item: ItemId,
         _request: u32,
-        _allow: bool,
+        _answer: crate::permissions::DownloadAnswer,
     ) -> NativeDispatch {
         NativeDispatch::Unsupported
     }

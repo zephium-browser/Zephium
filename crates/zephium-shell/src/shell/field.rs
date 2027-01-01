@@ -136,6 +136,13 @@ pub struct FieldState {
     pub folded: bool,
     /// How far the field is open.
     opening: Opening,
+    /// How far the two one can turn to are out under it while it is closed.
+    out: Option<Opening>,
+    /// The pointer is at the field, and whether it has been for long enough
+    /// to mean it.
+    pub(super) near: bool,
+    pub(super) meant: bool,
+    turns: Option<gpui::Task<()>>,
     /// What is under the line: how far it has come, how high it is, what it is
     /// and how much of that is seen.
     under: Opening,
@@ -216,6 +223,10 @@ impl FieldState {
             agent: None,
             folded: false,
             opening: Opening::field(),
+            out: None,
+            near: false,
+            meant: false,
+            turns: None,
             under: Opening::field(),
             under_tall: Spring::at(0., motion::open()),
             grown: Default::default(),
@@ -662,6 +673,45 @@ impl Shell {
         self.wait_in_field(window, cx);
     }
 
+    /// The pointer came to the field or left it. What hangs from it at rest
+    /// comes for one that stays, and not for one that crosses it.
+    pub(super) fn point_field(
+        &mut self,
+        at: Option<gpui::Point<gpui::Pixels>>,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let field = self.field_bounds.dilate(zephium_ui::tokens::space::s8());
+        let near = !pressed && at.is_some_and(|at| field.contains(&at));
+        if near == self.field.near {
+            return;
+        }
+        self.field.near = near;
+        let wait = match near {
+            true => motion::near(),
+            false => motion::cool(),
+        };
+        self.field.turns = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.field.meant != s.field.near {
+                    s.field.meant = s.field.near;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Whether the two one can turn to hang out under the closed field: as an
+    /// invitation where nothing stands yet, else only for who comes to it.
+    fn field_invites(&self, cx: &gpui::App) -> bool {
+        let bare = self.cards().is_empty()
+            && self.working.new.is_none()
+            && self.session_layer.read(cx).works.is_empty()
+            && self.answer_layer.read(cx).is_empty();
+        bare || self.field.meant || self.field.waits
+    }
+
     /// In a workspace with nothing in it the keyboard is in the field, as in
     /// a new tab. A private window begins like that.
     pub(super) fn wait_in_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -952,7 +1002,7 @@ impl Shell {
     }
 
     /// Whether the agent is first: the switch stands on Agent.
-    fn agent_first(&self) -> bool {
+    pub(super) fn agent_first(&self) -> bool {
         self.field.agent == Some(true)
             || matches!(
                 self.field.rows.first(),
@@ -1330,6 +1380,20 @@ impl Shell {
         } else if self.can_turn() {
             self.turn_agent(!self.agent_first(), window, cx);
         }
+    }
+
+    /// An arrow goes along what is under the line, and moves in the words
+    /// only where that is meant.
+    fn field_walk(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(keystroke) = gpui::Keystroke::parse(key) else {
+            return;
+        };
+        let pressed = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.field_key(&pressed, window, cx);
     }
 
     pub(super) fn field_key(

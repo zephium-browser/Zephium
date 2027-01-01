@@ -47,7 +47,8 @@ impl Row {
         NoteSummary {
             id: self.id.clone(),
             revision: self.revision.clone(),
-            title: self.title.clone(),
+            // Older notes took their signs over as letters.
+            title: zephium_core::notes::name(&self.title),
             preview: self.preview.clone(),
             pinned: self.pinned,
             trashed: self.trashed(),
@@ -789,6 +790,17 @@ mod tests {
     const A: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3A";
     const B: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3B";
     const C: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3C";
+
+    #[test]
+    fn a_note_shows_its_words_while_the_index_keeps_what_was_written() {
+        let mut index = Index::memory();
+        let row = note(A, "The blue glaze.md", "The **blue glaze**", 1);
+        index.put(&row, "", &[]).unwrap();
+        let kept = index.get(A).unwrap().unwrap();
+        assert_eq!(kept.title, "The **blue glaze**");
+        assert_eq!(kept.summary().title, "The blue glaze");
+        assert_eq!(index.resolve("the blue glaze").unwrap().unwrap().id, A);
+    }
 
     #[test]
     fn lists_pinned_then_recent_across_pages() {

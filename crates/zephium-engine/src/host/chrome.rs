@@ -46,6 +46,18 @@ impl Composed {
         }
     }
 
+    /// What was pressed in the page drawn here, handed out once. Follows it
+    /// to another window; what was pressed in the one before stays there.
+    pub(super) fn press(&self, id: ItemId) -> impl Fn() -> super::downloads::Heard + use<> {
+        use super::downloads::Heard;
+        let place = self.pages.get(&id).map(Rc::downgrade);
+        move || match place.as_ref().and_then(Weak::upgrade).map(|p| p.page()) {
+            Some(Drawn::By(page)) => page.take_press().map_or(Heard::Nothing, Heard::Press),
+            // A window of its own hears the devices without us.
+            _ => Heard::Unknown,
+        }
+    }
+
     /// Whether a window draws this one, or will.
     pub(super) fn places(&self, id: ItemId) -> bool {
         self.pages.contains_key(&id)
@@ -213,6 +225,9 @@ fn presentation_waits_for_the_new_stage_on_each_move() {
     impl crate::PageVisual for Visual {
         fn take_pdf_press(&self, _: Option<u64>) -> bool {
             false
+        }
+        fn take_press(&self) -> Option<crate::PagePress> {
+            None
         }
     }
 

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::shell::downloads::{Downloading, Got};
-use crate::shell::places::Panel;
+use crate::shell::places::{listed::Of, Panel};
 use crate::shell::tools::Tool;
 use std::sync::Arc;
 use zephium_core::ports::store::ImportedVisit;
@@ -409,7 +409,14 @@ pub(super) fn history(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
-    shots.take("6-whole")
+    shots.take("6-whole")?;
+    write(shots, "tower")?;
+    shots.take("7-whole-words")?;
+    write(shots, "")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.list_plainly(Of::History, cx))?;
+    shots.take("8-whole-list")
 }
 
 /// Two years of pages, to the last of them: no frame may take long.
@@ -464,7 +471,26 @@ pub(super) fn long(shots: &mut Shots) -> anyhow::Result<()> {
     }
     let (rows, took) = shots.bench.update(|s, _, _| s.time_lines())?;
     println!("{rows} lines made again in {took:?}");
-    shots.take("end")
+    shots.take("end")?;
+    // The same as pictures, with all of it read.
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+    shots.rest()?;
+    let mut slowest = Duration::ZERO;
+    for _ in 0..20 {
+        shots.bench.update(|s, _, cx| s.run_to_end(cx))?;
+        let b = &mut *shots.bench;
+        b.cx.run_until_parked();
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            let began = std::time::Instant::now();
+            w.draw(cx).clear(cx);
+            slowest = slowest.max(began.elapsed());
+        })?;
+    }
+    println!("as pictures: slowest frame {slowest:?}");
+    shots.take("end-whole")
 }
 
 /// What moves: from one tool to another, into a collection and back, a month
@@ -609,8 +635,12 @@ pub(super) fn downloads(shots: &mut Shots) -> anyhow::Result<()> {
         s.set_downloads(rows.to_vec(), cx);
         for (id, name) in [("6", "lisbon"), ("2", "teenage")] {
             let file = std::fs::read(page_dir().join(format!("{name}.png")));
-            if let Some(image) = file.ok().and_then(|b| media::decode(&b, 128)) {
-                s.pretend_face(id, image, false);
+            let file = file.ok().and_then(|b| media::pixels(&b, 560));
+            if let Some(file) = file {
+                let (wide, high) = file.dimensions();
+                let high = high.min(wide * 5 / 8);
+                let top = image::imageops::crop_imm(&file, 0, 0, wide, high);
+                s.pretend_face(id, media::render(top.to_image()), false);
             }
         }
         cx.notify();
@@ -624,7 +654,11 @@ pub(super) fn downloads(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.show_panel(Some(Panel::Downloads), cx))?;
-    shots.take("4-whole")
+    shots.take("4-whole")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.list_plainly(Of::Downloads, cx))?;
+    shots.take("5-whole-list")
 }
 
 pub(super) fn passwords(shots: &mut Shots) -> anyhow::Result<()> {

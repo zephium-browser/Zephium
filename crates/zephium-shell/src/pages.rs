@@ -110,6 +110,8 @@ pub struct Surfaces {
     #[cfg(test)]
     pub(crate) tapped: Vec<(CardId, f32, f32)>,
     #[cfg(test)]
+    pub(crate) pictured: std::cell::RefCell<Vec<CardId>>,
+    #[cfg(test)]
     pub(crate) passages: RefCell<Vec<(CardId, String, bool, u64)>>,
     #[cfg(test)]
     pub(crate) navigated: RefCell<Vec<CardId>>,
@@ -582,6 +584,8 @@ impl Surfaces {
         self.main.as_ref()?.borrow().clear_at(id)
     }
     pub fn capture(&self, id: CardId) -> bool {
+        #[cfg(test)]
+        self.pictured.borrow_mut().push(id);
         self.main
             .as_ref()
             .is_some_and(|m| m.borrow_mut().capture(id))

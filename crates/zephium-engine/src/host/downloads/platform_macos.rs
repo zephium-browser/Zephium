@@ -469,6 +469,13 @@ impl Downloads {
             unsafe { native.cancel(None) };
             return None;
         };
+        let began = if clicked {
+            super::site::Began::Pressed
+        } else if !native.respondsToSelector(objc2::sel!(isUserInitiated)) {
+            super::site::Began::Unsure
+        } else {
+            super::site::Began::ByItself
+        };
         // A frame from another site that nobody clicked in, such as an ad,
         // may not download at all.
         if subframe
@@ -480,7 +487,7 @@ impl Downloads {
             unsafe { native.cancel(None) };
             return None;
         }
-        let site = match self.site_admission(partition.profile(), ask, &origin, clicked) {
+        let site = match self.site_admission(partition.profile(), ask, &origin, began) {
             super::site::SiteAdmission::Refuse => {
                 unsafe { native.cancel(None) };
                 return None;

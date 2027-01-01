@@ -159,12 +159,27 @@ pub(crate) async fn start(
         .as_str()
         .map(|s| cap(s, 512))
         .or_else(|| spec.model.clone());
+    d.caps = able(&list, d.model.as_deref()).can;
+    d.optional(link, "account/rateLimits/read", json!({}), Optional::Limits)
+        .await?;
+    let folders = json!({"cwds":[spec.folder]});
+    d.optional(link, "skills/list", folders, Optional::Skills)
+        .await
+}
+
+fn efforts(model: &V) -> Vec<String> {
+    let each = arr(&model["supportedReasoningEfforts"]).take(16);
+    each.filter_map(|e| e["reasoningEffort"].as_str().map(|s| cap(s, 64)))
+        .collect()
+}
+
+/// What it can do, by its list of models and the one that is to be used.
+pub(crate) fn able(list: &V, model: Option<&str>) -> Able {
     let models: Vec<_> = arr(&list["data"]).take(100).collect();
-    let selected = models
-        .iter()
-        .find(|m| m["model"].as_str() == d.model.as_deref())
-        .or_else(|| models.iter().find(|m| m["isDefault"] == true));
-    d.caps = Capabilities {
+    let named = models.iter().find(|m| m["model"].as_str() == model);
+    let own = || models.iter().find(|m| m["isDefault"] == true);
+    let selected = named.or_else(own);
+    let can = Capabilities {
         steer: true,
         plan_mode: true,
         fork: true,
@@ -179,25 +194,21 @@ pub(crate) async fn start(
             mode("read_only", "Read only"),
             mode("full_access", "Full access"),
         ],
-        efforts: selected
-            .into_iter()
-            .flat_map(|m| arr(&m["supportedReasoningEfforts"]))
-            .take(16)
-            .filter_map(|e| e["reasoningEffort"].as_str().map(|s| cap(s, 64)))
-            .collect(),
+        efforts: selected.map(|m| efforts(m)).unwrap_or_default(),
         models: models
-            .into_iter()
+            .iter()
             .map(|m| ModelChoice {
                 id: cap(s(m, "model"), 512),
                 label: cap(s(m, "displayName"), 512),
+                about: cap(s(m, "description"), 512),
+                efforts: efforts(m),
             })
             .collect(),
     };
-    d.optional(link, "account/rateLimits/read", json!({}), Optional::Limits)
-        .await?;
-    let folders = json!({"cwds":[spec.folder]});
-    d.optional(link, "skills/list", folders, Optional::Skills)
-        .await
+    Able {
+        can,
+        model: selected.map(|m| cap(s(m, "model"), 512)),
+    }
 }
 pub(crate) async fn history(
     link: &mut Link,

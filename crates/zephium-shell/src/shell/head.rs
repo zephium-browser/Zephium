@@ -145,7 +145,10 @@ impl Shell {
         let mut head = line();
         if beside > 0. {
             // An empty canvas says where you are in its middle.
-            let room = self.free_before(closed) - private - space::s24();
+            let days = [true, false].map(|before| self.day_beside(before).is_some());
+            let days = days.into_iter().any(|is| is).then_some(days);
+            let turns = days.map_or(px(0.), |_| size::control_m() * 2.);
+            let room = self.free_before(closed) - private - space::s24() - turns;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let over = self.session_layer.read(cx).whole.is_some();
@@ -187,6 +190,7 @@ impl Shell {
                     field => ((field.left() - ends) / space::s8()).clamp(0., 1.),
                 }
             });
+            let name_is_seen = name.is_some();
             head = head.child(ground::top(&cx.look()).opacity(beside));
             // What stands beside the name takes of its room, not of the field's.
             let mut names = div().flex().items_center().min_w_0().max_w(room);
@@ -201,6 +205,26 @@ impl Shell {
                     .step(step)
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
+            }));
+            // From a day to the ones around it. The place of the way back
+            // from the last one stays free, so that the other never moves.
+            let seen = quiet > 0. && name_is_seen;
+            names = names.children(days.filter(|_| seen).map(|[before, after]| {
+                let shell = cx.weak_entity();
+                let turn = |id, sign, name, before| {
+                    let shell = shell.clone();
+                    Button::icon(id, sign, name).on_press(move |window, cx| {
+                        let _ = shell.update(cx, |this, cx| this.turn_day(before, window, cx));
+                    })
+                };
+                let back = turn("day-before", Sign::Previous, "The day before", true);
+                let on = turn("day-after", Sign::Next, "The day after", false);
+                div()
+                    .flex()
+                    .flex_none()
+                    .opacity(beside * quiet * clear)
+                    .child(back.disabled(!before).help_keys(self.shortcut("nav.back")))
+                    .children(after.then(|| on.help_keys(self.shortcut("nav.forward"))))
             }));
             if over && self.dock.target() > 0.5 {
                 names = names.child(

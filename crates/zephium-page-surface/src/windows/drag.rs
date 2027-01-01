@@ -1,21 +1,91 @@
 use super::*;
+use crate::dragged::{
+    bitmap, choose, fragment, url_and_title, wide, Carried, Drag, Dragged, Listener, MAX_HTML,
+    MAX_PICTURE, MAX_TEXT, MAX_URL,
+};
 use gpui::{AsyncWindowContext, ExternalPaths, FileDropEvent, PlatformInput};
 use std::{cell::OnceCell, ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::{
-    core::{implement, Ref, Result as WinResult},
+    core::{implement, w, Ref, Result as WinResult, PCWSTR},
     Win32::{
-        Foundation::{DRAGDROP_E_NOTREGISTERED, E_POINTER, POINTL},
+        Foundation::{DRAGDROP_E_NOTREGISTERED, E_POINTER, POINTL, S_OK},
         System::{
             Com::{
                 CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC,
                 TYMED_HGLOBAL,
             },
+            DataExchange::RegisterClipboardFormatW,
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
             Ole::*,
             SystemServices::MODIFIERKEYS_FLAGS,
         },
-        UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, IDropTargetHelper, HDROP},
+        UI::{
+            HiDpi::GetDpiForWindow,
+            Shell::{CLSID_DragDropHelper, DragQueryFileW, IDropTargetHelper, HDROP},
+        },
     },
 };
+
+thread_local! {
+    /// Who is told about what is dragged over each window's canvas.
+    static CATCHES: RefCell<Vec<(isize, Rc<Listener>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes the drags over one window's canvas until it is dropped.
+pub struct Catch {
+    window: isize,
+    listener: Rc<Listener>,
+}
+
+impl Catch {
+    /// Where in the window a drop is taken, from its top left. All of it until
+    /// this is called. A live page keeps what is dragged over it either way.
+    pub fn canvas(&self, rects: &[Rect]) {
+        self.listener.set_canvas(rects);
+    }
+}
+
+impl Drop for Catch {
+    fn drop(&mut self) {
+        CATCHES.with_borrow_mut(|catches| {
+            catches.retain(|(window, listener)| {
+                *window != self.window || !Rc::ptr_eq(listener, &self.listener)
+            });
+        });
+    }
+}
+
+/// Tells `on` about links, pictures and text dragged over the window. Files
+/// stay GPUI's. It is our drop target that hears them, which the window gets
+/// with its first composed page.
+pub fn catch_drags(
+    window: &mut Window,
+    cx: &mut App,
+    on: impl FnMut(Drag, &mut Window, &mut App) + 'static,
+) -> Result<Catch> {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        bail!("Win32 window required")
+    };
+    let window_id = handle.hwnd.get();
+    let listener = Listener::new(window, cx, on);
+    CATCHES.with_borrow_mut(|catches| {
+        catches.retain(|(window, _)| *window != window_id);
+        catches.push((window_id, listener.clone()));
+    });
+    Ok(Catch {
+        window: window_id,
+        listener,
+    })
+}
+
+fn listener(hwnd: HWND) -> Option<Rc<Listener>> {
+    CATCHES.with_borrow(|catches| {
+        catches
+            .iter()
+            .find(|(window, _)| *window == hwnd.0 as isize)
+            .map(|(_, listener)| listener.clone())
+    })
+}
 
 #[implement(IDropTarget)]
 struct Drops {
@@ -27,6 +97,10 @@ struct Drops {
     files: RefCell<Vec<PathBuf>>,
     /// Whether the window's content has been told of the files.
     offered: Cell<bool>,
+    /// The drag has no files and something the canvas may take.
+    web: Cell<bool>,
+    /// Who was told that it is over the canvas.
+    over: RefCell<Option<Rc<Listener>>>,
     object: RefCell<Option<IDataObject>>,
     current: RefCell<Option<(Weak<Page>, u64)>>,
 }
@@ -38,6 +112,8 @@ pub(super) fn install(hwnd: HWND, window: AsyncWindowContext) -> Result<()> {
         picture: OnceCell::new(),
         files: RefCell::default(),
         offered: Cell::new(false),
+        web: Cell::new(false),
+        over: RefCell::default(),
         object: RefCell::default(),
         current: RefCell::default(),
     }
@@ -83,6 +159,104 @@ fn files(data: &IDataObject) -> Vec<PathBuf> {
             .collect();
         ReleaseStgMedium(&mut medium);
         paths
+    }
+}
+
+/// The formats of a drag out of a page that have no fixed number.
+#[derive(Clone, Copy)]
+struct Formats {
+    url: u16,
+    listed: u16,
+    html: u16,
+    png: u16,
+}
+
+impl Formats {
+    fn get() -> Self {
+        // Registering gives the number a name already has, and reads nothing.
+        let named = |name: PCWSTR| unsafe { RegisterClipboardFormatW(name) as u16 };
+        Self {
+            url: named(w!("UniformResourceLocatorW")),
+            listed: named(w!("text/x-moz-url")),
+            html: named(w!("HTML Format")),
+            png: named(w!("PNG")),
+        }
+    }
+}
+
+fn format(kind: u16) -> FORMATETC {
+    FORMATETC {
+        cfFormat: kind,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+fn has(data: &IDataObject, kind: u16) -> bool {
+    kind != 0 && unsafe { data.QueryGetData(&format(kind)) } == S_OK
+}
+
+/// Whether there is something the canvas may take, without reading it.
+fn from_a_page(data: &IDataObject) -> bool {
+    let formats = Formats::get();
+    [
+        formats.url,
+        formats.listed,
+        formats.html,
+        formats.png,
+        CF_UNICODETEXT.0,
+        CF_DIB.0,
+    ]
+    .into_iter()
+    .any(|kind| has(data, kind))
+}
+
+/// One format's bytes, unless there are more than `limit`.
+fn bytes(data: &IDataObject, kind: u16, limit: usize) -> Option<Vec<u8>> {
+    if !has(data, kind) {
+        return None;
+    }
+    unsafe {
+        let mut medium = data.GetData(&format(kind)).ok()?;
+        let mut taken = None;
+        if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            let memory = medium.u.hGlobal;
+            let size = GlobalSize(memory);
+            if size > 0 && size <= limit {
+                let start = GlobalLock(memory).cast::<u8>();
+                if !start.is_null() {
+                    taken = Some(std::slice::from_raw_parts(start, size).to_vec());
+                    let _ = GlobalUnlock(memory);
+                }
+            }
+        }
+        ReleaseStgMedium(&mut medium);
+        taken
+    }
+}
+
+/// Reads the drag's own data object, and never the clipboard.
+fn carried(data: &IDataObject) -> Carried {
+    let formats = Formats::get();
+    // A block of memory may be larger than what was asked for it.
+    let string = |kind, limit: usize| {
+        let text = wide(&bytes(data, kind, 2 * limit + 4096)?);
+        (!text.is_empty() && text.len() <= limit).then_some(text)
+    };
+    let (listed, title) = string(formats.listed, 2 * MAX_URL)
+        .map(|list| url_and_title(&list))
+        .unwrap_or_default();
+    let png = bytes(data, formats.png, MAX_PICTURE);
+    let pictured = png.is_some() || has(data, formats.png) || has(data, CF_DIB.0);
+    Carried {
+        url: string(formats.url, MAX_URL).or(listed),
+        title,
+        text: string(CF_UNICODETEXT.0, MAX_TEXT),
+        html: bytes(data, formats.html, MAX_HTML).and_then(|html| fragment(&html)),
+        bytes: png.or_else(|| bitmap(&bytes(data, CF_DIB.0, MAX_PICTURE)?)),
+        pictured,
     }
 }
 
@@ -134,7 +308,45 @@ impl Drops {
         true
     }
 
+    fn left_canvas(&self) {
+        if let Some(listener) = self.over.take() {
+            listener.tell(Drag::Left);
+        }
+    }
+
+    /// Tells the canvas of a drag without files, and says what would become of
+    /// it there.
+    fn canvas(&self, client: POINT, allowed: u32, drop: bool) -> DROPEFFECT {
+        // Never a move, which would take the words out of where they are.
+        let effect = [DROPEFFECT_COPY, DROPEFFECT_LINK]
+            .into_iter()
+            .find(|effect| allowed & effect.0 != 0);
+        let scale = unsafe { GetDpiForWindow(self.hwnd) }.max(1) as f32 / 96.;
+        let at = point(px(client.x as f32 / scale), px(client.y as f32 / scale));
+        let listener = listener(self.hwnd).filter(|listener| listener.takes(at));
+        let (Some(effect), Some(listener)) = (effect, listener) else {
+            self.left_canvas();
+            return DROPEFFECT_NONE;
+        };
+        if !drop {
+            self.over.replace(Some(listener.clone()));
+            listener.tell(Drag::Over(at));
+            return effect;
+        }
+        // Reading may run other work, so no borrow is held over it.
+        let data = self.object.borrow().clone();
+        let what = data.and_then(|data| choose(carried(&data)));
+        let Some(what) = what else {
+            self.left_canvas();
+            return DROPEFFECT_NONE;
+        };
+        self.over.take();
+        listener.tell(Drag::Dropped(Dragged { what, at }));
+        effect
+    }
+
     fn withdraw(&self) {
+        self.left_canvas();
         if self.offered.replace(false) {
             self.tell(POINT::default(), |_| FileDropEvent::Exited);
         }
@@ -179,7 +391,12 @@ impl Drops {
         }
         let Some(page) = pointer::at(self.hwnd, client) else {
             let left = self.leave();
-            if allowed & DROPEFFECT_COPY.0 != 0 && self.offer(client, drop) {
+            if self.web.get() {
+                let chosen = self.canvas(client, allowed, drop);
+                unsafe {
+                    *effect = chosen;
+                }
+            } else if allowed & DROPEFFECT_COPY.0 != 0 && self.offer(client, drop) {
                 unsafe {
                     *effect = DROPEFFECT_COPY;
                 }
@@ -249,6 +466,8 @@ impl IDropTarget_Impl for Drops_Impl {
         self.object.replace(Some(data.clone()));
         self.withdraw();
         self.files.replace(files(data));
+        self.web
+            .set(self.files.borrow().is_empty() && from_a_page(data));
         let result = self.route(key, pt, effect, false);
         if let Some(picture) = self.picture() {
             let at = POINT { x: pt.x, y: pt.y };

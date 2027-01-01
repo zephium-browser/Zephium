@@ -154,7 +154,9 @@ impl Shell {
                     self.lead_view(cx);
                 }
                 let say = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("Tell it what should change")
+                    InputState::new(window, cx).placeholder(zephium_ui::parts::inline::hint(
+                        "Tell it what should change",
+                    ))
                 });
                 Some(Running {
                     view: v,

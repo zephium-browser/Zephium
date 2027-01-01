@@ -6,8 +6,6 @@ use std::sync::Arc;
 use zephium_core::downloads::{DownloadCall, DownloadCompletion, DownloadError, DownloadResponse};
 use zephium_core::ports::engine::Engine;
 
-/// Enough for the largest place it is drawn at, on a fine screen.
-const SIDE: u32 = 128;
 /// More at once would only wait for the same disk.
 static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -57,7 +55,12 @@ impl Library {
         }
     }
 
-    pub(crate) fn face(&self, id: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    /// `side` is the longer side of its picture.
+    pub(crate) fn face(
+        &self,
+        id: String,
+        side: u32,
+    ) -> impl Future<Output = Face> + Send + 'static + use<> {
         let place = self.place(id);
         async move {
             let Ok(_turn) = TURNS.acquire().await else {
@@ -67,7 +70,7 @@ impl Library {
                 Ok(path) => path,
                 Err(face) => return face,
             };
-            tokio::task::spawn_blocking(move || draw(&path, SIDE).unwrap_or(Face::Unknown))
+            tokio::task::spawn_blocking(move || draw(&path, side).unwrap_or(Face::Unknown))
                 .await
                 .unwrap_or(Face::Unknown)
         }

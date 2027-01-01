@@ -61,7 +61,7 @@ pub struct Finds {
 impl AnswerView {
     /// What stands over the blocks: the sentence it comes to, or until there
     /// is one, what is being done.
-    fn head(&self) -> (Head, bool) {
+    pub(in crate::shell) fn head(&self) -> (Head, bool) {
         let layout = self.stands.as_ref();
         let says = layout.and_then(|l| l.head.clone());
         let works = self.next.is_some();
@@ -120,7 +120,13 @@ impl AnswerLayer {
         doc: Option<&AnswerView>,
         cx: &mut Context<Self>,
     ) {
-        let Some((doc, blocks)) = doc.and_then(|doc| Some((doc, doc.made.clone()?))) else {
+        let blocks = doc.and_then(|doc| Some((doc, doc.made.clone()?)));
+        // Parts that were only announced when it ended never come.
+        let is_there = |(doc, blocks): &(&AnswerView, Arc<Blocks>)| {
+            let (head, works) = doc.head();
+            works || !head.says.is_empty() || !blocks.made.is_empty()
+        };
+        let Some((doc, blocks)) = blocks.filter(is_there) else {
             self.of_blocks = None;
             return;
         };

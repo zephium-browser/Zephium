@@ -481,8 +481,13 @@ impl Runs {
     /// What the person changes in a finished answer themselves.
     async fn by_hand(&self, key: Key, hand: &Hand) -> Result<()> {
         self.check(key)?;
+        let service = self.at_rest();
+        // One from outside may still be at work. What was kept last decides.
+        if service.outside(key).await? {
+            return service.by_hand(key, hand).await;
+        }
         let _owner = self.claim(key.run)?;
-        self.at_rest().resume(key).await?.by_hand(hand).await
+        service.resume(key).await?.by_hand(hand).await
     }
     async fn undone(&self, key: Key, many: usize) -> Result<()> {
         self.check(key)?;

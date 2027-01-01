@@ -146,14 +146,11 @@ impl SessionLayer {
     pub(super) fn asked(
         &self,
         work: &Work,
-        whole: bool,
+        most: gpui::Pixels,
         scale: Scale,
         cx: &mut Context<Self>,
     ) -> Option<Asked> {
-        let reading = match whole {
-            true => Reading::Whole,
-            false => Reading::Near,
-        };
+        let reading = Reading::Whole;
         let told = work.tells(reading)?;
         let card = work.card;
         let mut answers = self.answers(work, reading, cx);
@@ -176,7 +173,8 @@ impl SessionLayer {
             who: work.who.clone(),
             claims: told.claims,
             listed: told.listed,
-            tall: whole.then(zephium_ui::tokens::size::peek),
+            tall: zephium_ui::tokens::size::peek(),
+            most,
             answers,
             scale,
         })
@@ -423,7 +421,6 @@ impl SessionLayer {
                 look::words(words, text::small(), 2, look.ink.secondary, s).into_any_element(),
             );
         }
-        let on = self.tells(move || SessionIntent::GoOn(card), cx);
         // Something has to be put right first, and then it is tried again.
         let again = matches!(
             failure,
@@ -433,11 +430,45 @@ impl SessionLayer {
                 | agent::Failure::FolderMissing
                 | agent::Failure::BringsSetup
         );
-        let name = if again { "Try again" } else { "Go on" };
-        let mut ways = vec![Button::new(("session-on", card_number(card)), name)
-            .size(ButtonSize::Small)
-            .kind(ButtonKind::Main)
-            .on_press(move |w, cx| on(w, cx))];
+        let n = card_number(card);
+        let way = |id: &'static str, name: SharedString, does: SessionIntent, cx: &mut _| {
+            let does = self.tells(move || does.clone(), cx);
+            Button::new((id, n), name)
+                .size(ButtonSize::Small)
+                .on_press(move |w, cx| does(w, cx))
+        };
+        let signs = (*failure == agent::Failure::SignedOut).then_some(work.signs);
+        let waits = matches!(signs, Some(SignsIn::Now | SignsIn::Long(_)));
+        let mut ways = vec![];
+        if let Some(SignsIn::Long(Some(command)) | SignsIn::Failed(Some(command))) = signs {
+            let copy = SessionIntent::Copy(command.into());
+            ways.push(way("session-command", "Copy the command".into(), copy, cx));
+        }
+        if again && signs != Some(SignsIn::Now) {
+            let on = SessionIntent::Again(card);
+            ways.push(way("session-on", "Try again".into(), on, cx));
+        }
+        match signs {
+            Some(_) if waits => {
+                let stop = SessionIntent::SignIn(card, false);
+                ways.push(way("session-signs", "Stop waiting".into(), stop, cx));
+            }
+            Some(signs) => {
+                let begin = SessionIntent::SignIn(card, true);
+                let begin = way("session-signs", "Sign in".into(), begin, cx);
+                // Where it came to no end, it is the last thing to try.
+                let at = match signs {
+                    SignsIn::No => 0,
+                    _ => ways.len(),
+                };
+                ways.insert(at, begin);
+            }
+            None if !again => {
+                let on = SessionIntent::GoOn(card);
+                ways.push(way("session-on", "Go on".into(), on, cx));
+            }
+            None => {}
+        }
         // Where this one cannot, another one may.
         let blocked = matches!(
             failure,
@@ -448,7 +479,7 @@ impl SessionLayer {
                 | agent::Failure::NotInstalled
                 | agent::Failure::BringsSetup
         );
-        if blocked {
+        if blocked && !waits {
             for (i, other) in self.others.iter().enumerate() {
                 let (maker, who) = super::model::known(other);
                 if maker == work.maker {
@@ -463,6 +494,12 @@ impl SessionLayer {
                 );
             }
         }
+        // The first of them is the one to take. To wait is none.
+        let takes = signs != Some(SignsIn::Now);
+        let ways = ways.into_iter().enumerate().map(|(i, way)| match i {
+            0 if takes => way.kind(ButtonKind::Main),
+            _ => way,
+        });
         Some(
             div()
                 .flex()
@@ -475,7 +512,7 @@ impl SessionLayer {
                     look.ink.primary,
                     s,
                 ))
-                .child(div().flex().gap(space::s6()).children(ways))
+                .child(div().flex().flex_wrap().gap(space::s6()).children(ways))
                 .into_any_element(),
         )
     }
@@ -864,7 +901,7 @@ impl SessionLayer {
                 .gap(s.of(space::s16()))
                 // Once it is done, nothing hangs on what it did not read.
                 .children(work.works().then(|| self.unread(work, s, cx)).flatten())
-                .children(self.asked(work, true, s, cx))
+                .children(self.asked(work, talk.room(s), s, cx))
                 .children(self.trouble(work, s, cx))
                 .into_any_element(),
             Row::After => {
@@ -881,11 +918,17 @@ impl SessionLayer {
         // What was asked begins something. The parts of one message know
         // their own room.
         let gap = match (before, row) {
+            (_, Row::Asks) => space::s12(),
             (None, _) => space::s16(),
             (Some(Row::Said(a, _)), Row::Said(b, _)) if a == b => px(0.),
             (_, Row::Asked(_) | Row::Sending) => space::s32(),
             (Some(Row::Did(..) | Row::Helper(_)), Row::Works | Row::Helper(_)) => px(0.),
             _ => space::s16(),
+        };
+        // Where it asks, all the room is for that.
+        let foot = match row {
+            Row::Asks => space::s12(),
+            _ => space::s24(),
         };
         let side = Section::PAD - 5.;
         // What comes after it is said again is not a part of the talk then.
@@ -897,7 +940,7 @@ impl SessionLayer {
                 .when(leaves, |el| el.opacity(LEAVES))
                 .px(s.at(side))
                 .pt(s.of(gap))
-                .when(last, |el| el.pb(s.of(space::s24())))
+                .when(last, |el| el.pb(s.of(foot)))
                 .child(drawn)
                 .into_any_element(),
         )

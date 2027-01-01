@@ -715,9 +715,14 @@ impl Shell {
         let Some(p::CardKind::AgentSession(run)) = session.map(|s| s.kind.clone()) else {
             return false;
         };
-        // A program from outside has no answer its pages could belong to.
+        // A program from outside has no answer its pages could belong to, and
+        // of a run that ended without one they are all there is.
         match self.store.state.runs.entries.get(&run) {
-            Some(row) => row.by.is_none(),
+            Some(row) => {
+                let works = row.live || row.state == p::TaskState::NeedsYou;
+                let is_answered = row.answer.is_some() || row.document.is_some();
+                row.by.is_none() && (works || is_answered)
+            }
             None => canvas.run_cards.values().any(|c| {
                 matches!(c.kind, p::CardKind::Answer(_))
                     && c.origin == p::Origin::Agent(session.map_or(from.id, |s| s.id))
@@ -1480,10 +1485,7 @@ impl Shell {
         };
         let was = alone(self, cx);
         let reader = self.pages.borrow().search_pictures();
-        let finds = answer::Finds {
-            pictures: self.pages.borrow().search_pictures().map(Arc::new),
-            atlas: self.pages.borrow().atlas(),
-        };
+        let finds = self.finds();
         self.answer_layer.update(cx, |l, cx| {
             l.set_finds(finds, cx);
             l.set_reader(reader);

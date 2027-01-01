@@ -348,7 +348,7 @@ impl Page {
         (self.scope, self.app.as_ref().map(|lease| lease.1))
     }
 
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     pub fn presentation_status(&self) -> String {
         format!(
             "shown={} frames={} presented={:?} pending={:?}",
@@ -1661,6 +1661,12 @@ impl Window {
             .find(|p| p.ticket == ticket)?;
         if main.core.anonymous(prompt.card) {
             return None;
+        }
+        // A yes to a file is for that one file.
+        if let Question::Download(r) = &prompt.question {
+            let site = r.site.clone();
+            return (!allow && self.answer(main, ticket, crate::cards::Answer::Never))
+                .then(|| self.ask(Ask::Site(SiteAsk::NoDownloads(site))));
         }
         let grant = match &prompt.question {
             Question::Permission(r) if !r.blocked_by_system => Allowed {
