@@ -1,3 +1,4 @@
+mod account;
 mod conversation;
 mod made;
 mod query;
@@ -782,6 +783,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asked_for: vec![],
             needs: Default::default(),
             ways: Default::default(),
+            told_open: 0,
             recounted: false,
             raced: false,
             let_down: false,
@@ -1282,8 +1284,11 @@ pub struct Run<H> {
     asked_for: Vec<super::blocks::Want>,
     /// What the choice hangs on for them.
     needs: Vec<String>,
-    /// The ways there are to it, different in kind, first the one that is theirs.
-    ways: Vec<String>,
+    /// The ways there are to it, first the one that is theirs, and what each
+    /// of them takes.
+    ways: super::ways::Ways,
+    /// How often it was told that something its way takes is open.
+    told_open: u8,
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
     /// Both models were asked once what this is.

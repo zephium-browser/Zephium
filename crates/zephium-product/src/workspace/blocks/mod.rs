@@ -20,6 +20,7 @@ pub use value::{figure, in_order, key, lasts, priced, Number, Value, THEIRS};
 pub use want::{about, is_sign, ranks, same_model, Clip, Got, Sight, Want};
 pub(crate) use words::written;
 pub use work::{distance, Amount, Board, Cell, Courses, Held, Kit, Line, Place, Row};
+pub(in crate::workspace) use worth::short;
 pub use worth::{begin, Planned};
 pub(in crate::workspace) use worth::{month_meant, spelled, Calls};
 

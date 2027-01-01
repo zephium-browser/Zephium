@@ -205,9 +205,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             true => String::new(),
             false => format!(" It hangs on this for you: {}.", self.needs.join(", ")),
         };
-        let ways = match &self.ways[..] {
-            [] | [_] => String::new(),
-            ways => format!(" You know of these ways to it: {}.", ways.join("; ")),
+        let ways: Vec<_> = self.ways.all.iter().map(|(name, _)| &**name).collect();
+        let ways = match ways.len() {
+            0 | 1 => String::new(),
+            _ => format!(" You know of these ways to it: {}.", ways.join("; ")),
         };
         let today = jiff::Zoned::now().strftime("%A, %-d %B %Y");
         let asked = format!(
@@ -791,11 +792,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             )
         });
         let now = match (self.looked >= self.rounds, self.before.is_some()) {
+            (false, _) if self.has_open() => "Put up now, all in one turn, every part these pages give what it needs, and after them look for what is open and nothing else, each by itself, with of.",
             (false, _) => "Put up now, all in one turn, every part these pages give what it needs, and after them only the searches whose outcome would change one.",
             (true, false) => "You have looked as long as they wait, so look for nothing more. Put up now, all in one turn, every part that is still missing or comes out different with these pages, or if none does, write your words.",
             (true, true) => "Look for nothing more. Put up now, in one turn, the parts that come out different with these pages, whole and with the same ids, or if none does, write your words.",
         };
-        format!("{stands}{still} {now}{language}")
+        let account = self.account();
+        format!("{stands}{still}{account} {now}{language}")
     }
 
     /// The words over the blocks, and nothing beyond them.

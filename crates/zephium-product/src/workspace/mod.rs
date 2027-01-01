@@ -16,6 +16,7 @@ pub(crate) use run::guest;
 #[cfg(test)]
 mod shared;
 mod skills;
+mod ways;
 use crate::*;
 pub use answer::*;
 pub use brief::{brief, Sentence};

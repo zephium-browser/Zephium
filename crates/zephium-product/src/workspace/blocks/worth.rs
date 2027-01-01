@@ -145,7 +145,7 @@ fn figures(text: &str) -> bool {
 }
 
 /// Whole sentences of it, as many as fit.
-fn short(text: &mut String, most: usize) {
+pub(in crate::workspace) fn short(text: &mut String, most: usize) {
     if text.len() <= most {
         return;
     }
@@ -626,22 +626,15 @@ pub fn begin() -> ToolSpec {
     let names: Vec<_> = tools::tools().iter().map(|t| t.name).collect();
     ToolSpec {
         name: "begin",
-        description: "Your first call, for whatever is more than one line or a text: the parts they will get, one to three, what they came for first and a second only for what that can't show, and in the same call everything you look up for them. They see the places at once and each fills when you put it up under the same id. searches stays empty where you know it all. Where they go on from something that stands there, it stays as it is: only the one or two parts that come out different.".into(),
+        description: "Your first call, for whatever is more than one line or a text: the ways there are, all that each of them takes, and the parts they will get. The app looks for everything as soon as this is called. They see the places at once, and each fills when you put it up under the same id. Where they go on from something that stands there, it stays as it is: only the one or two parts that come out different.".into(),
         schema: json!({
-            "type":"object","additionalProperties":false,"required":["parts","searches"],
+            "type":"object","additionalProperties":false,"required":["means","guide","needs","ways","parts"],
             "properties":{
-            "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Where something is chosen: what it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, every device, person, place and limit they named among it, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
-            "ways":{"type":"array","maxItems":3,"items":{"type":"string"},"description":"Where something is chosen or done: the ways there are to it, different in kind and not in brand, two to six words each, and first the one that fits everything they told you: \"Raised, loaded from the front\", \"Loaded from above\". Each of them has a search of its own, in the words of what one would take for it there. What stands there in the end is the best of the first, and beside it the best of another with what that one asks of them, never two of one kind"},
-            "guide":{"type":"string","description":"The name of the guide this kind of work goes by, if one fits"},
-            "searches":{"type":"array","maxItems":6,"items":{
-                "type":"object","additionalProperties":false,"required":["query","step"],
-                "properties":{
-                    "query":{"type":"string","description":"One question in a few plain words, as people there type it: no quotes, no signs, no address"},
-                    "step":{"type":"string","description":"What this one finds, in the language they wrote in, two to five words: \"What the law says\""},
-                    "pages":{"type":"integer","minimum":1,"maximum":8}
-                }
-            }},
-            "parts":{"type":"array","minItems":1,"maxItems":6,"items":{
+            "means":{"type":"string","description":"Settled first, in up to fifty words: what they want to have in the end; what would make the first thing that comes to mind fail for them, here and now; and all that somebody who has done it had standing there, had applied for or had paid before it worked"},
+            "guide":{"type":"string","description":"The name of the guide this kind of work goes by. Empty where none does"},
+            "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"What it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, every device, person, place and limit they named among it, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
+            "ways":crate::workspace::ways::schema(),
+            "parts":{"type":"array","minItems":1,"maxItems":6,"description":"What they get of it, one to three. The first shows the way that is theirs with all it takes, and if they could go another, the next shows what that one takes","items":{
                 "type":"object","additionalProperties":false,"required":["id","block","title"],
                 "properties":{
                     "id":{"type":"string","description":"The id it will have"},

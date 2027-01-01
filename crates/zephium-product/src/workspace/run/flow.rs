@@ -6,6 +6,7 @@ use super::*;
 use crate::workspace::answer::written;
 use crate::workspace::blocks;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
+use crate::workspace::ways::Ways;
 use futures_util::future::BoxFuture;
 use std::{collections::HashMap, time::Instant};
 use tokio::task::JoinSet;
@@ -141,7 +142,7 @@ pub(super) struct Turn {
 fn is_work(call: &WorkModelToolCall) -> bool {
     let many = |name: &str| call.arguments[name].as_array().map_or(0, Vec::len);
     match call.name.as_str() {
-        "begin" => many("parts") > 0 || many("searches") > 1,
+        "begin" => many("parts") > 0 || many("ways") > 0,
         "ask_person" => true,
         name => blocks::is_block(name),
     }
@@ -151,17 +152,16 @@ fn is_work(call: &WorkModelToolCall) -> bool {
 /// they can move themselves, which hangs on no page. Each runs as if it had
 /// been called by itself.
 fn beside_the_beginning(call: &mut WorkModelToolCall) -> Vec<WorkModelToolCall> {
-    const MOST: usize = 6;
+    let ways = serde_json::from_value(call.arguments["ways"].clone()).unwrap_or_default();
+    let searches = Ways::read(ways).searches().into_iter();
+    let mut out: Vec<_> = searches.map(|args| ("web_search", args)).collect();
     let Some(all) = call.arguments.as_object_mut() else {
         return vec![];
     };
-    let mut take = |name: &str| match all.remove(name) {
+    let parts = match all.remove("parts") {
         Some(Value::Array(list)) => list,
         _ => vec![],
     };
-    let searches = take("searches").into_iter().take(MOST);
-    let mut out: Vec<_> = searches.map(|args| ("web_search", args)).collect();
-    let parts = take("parts");
     const CALLED: [&str; 4] = ["block", "part", "kind", "type"];
     for part in parts.iter().filter_map(Value::as_object) {
         let control = CALLED
@@ -346,6 +346,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if self.execute(Tool::Finish {}).await.is_ok() {
                     return Ok(());
                 }
+            }
+            if self.open_what_is_named() {
+                return Ok(());
             }
             self.start_turn(model, &canvas).await?;
             if !self.events.is_empty() {
@@ -1099,9 +1102,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|u| url::Url::parse(u).ok())
             .collect();
         let words = self.state.words();
-        let terms = Terms::new(
-            std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
-        );
+        let terms = self.terms_of(search).unwrap_or_else(|| {
+            let queries = self.queries.iter().map(String::as_str);
+            Terms::new(std::iter::once(words.as_str()).chain(queries))
+        });
         let hits = evidence::hits(&list.text);
         if hits.is_empty() {
             return Ok(());
@@ -1119,6 +1123,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
+            self.reads_for(search, &url);
             if watched < MAX_WATCHED
                 && !self.state.request.aside
                 && most > 1
@@ -1777,7 +1782,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.show(&words).await?;
             } else if answers {
                 self.take_the_named(text).await?;
-                if let Some(wrong) = hidden.then(|| self.wrong_words(text)).flatten() {
+                if let Some(open) = hidden.then(|| self.way_is_open()).flatten() {
+                    back = Some(speech::Back::Open(format!("{open} {}", speech::UNSEEN)));
+                } else if let Some(wrong) = hidden.then(|| self.wrong_words(text)).flatten() {
                     back = Some(speech::Back::Again(format!("{wrong} {}", speech::UNSEEN)));
                 } else {
                     // They have it while it is read once more as they will.
@@ -1895,6 +1902,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     (self.state.chat.whole, self.state.chat.filling) = (true, true);
                     ask
                 }
+                speech::Back::Open(ask) => ask,
                 speech::Back::Again(ask) => {
                     self.trace(|| "nothing of it stood, told so".into());
                     self.empty += 1;

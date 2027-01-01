@@ -920,7 +920,9 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 #[tokio::test]
 async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
     let begin = json!({"guide":"Shop","parts":[{"id":"pick","block":"choose","title":"Three to choose from"}],
-        "searches":[{"query":"a lamp for reading"},{"query":"what a lamp costs"}]});
+        "ways":[{"name":"On the wall","takes":[
+            {"id":"lamp","is":"buy","what":"A lamp","find":"wall lamp for reading price"},
+            {"id":"hook","is":"buy","what":"A hook","find":"lamp hook"}]}]});
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("begin", begin)]),
         (0, vec![("say", json!("Any of them will do."))]),
@@ -959,6 +961,45 @@ async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
         assert_eq!((calls, results), (Some(3), Some(3)));
     }
     service.product.close().await.unwrap();
+}
+
+/// A way takes more than the thing they think of first. While something of it
+/// is open, they are not told to go it.
+#[tokio::test]
+async fn nobody_is_told_to_go_a_way_that_something_is_missing_for() {
+    let ways = json!([
+        {"name":"On the wall","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","find":"kettle price"},
+            {"id":"stand","is":"buy","what":"Stand","find":"stand for it price"}]},
+        {"name":"On the stove","takes":[
+            {"id":"pot","is":"buy","what":"Pot","find":"pot price"}]}]);
+    let begin = json!({"parts":[{"id":"both","block":"set","title":"On the wall"}],"ways":ways});
+    let kettle = json!({"id":"kettle","name":"Kettle 3","price":"$39.50"});
+    let stand = json!({"id":"stand","name":"Stand 4","price":"$49.50"});
+    let put = |items: Vec<&Value>| json!({"id":"both","title":"On the wall","items":items});
+    let pot = json!({"id":"other","title":"On the stove",
+        "item":{"id":"pot","name":"Kettle 5","price":"$59.50"}});
+    let says = || ("say", json!("# Take Kettle 3 and hang it on the wall"));
+    // Both of it stand there, or only one of the two.
+    for (items, told_so) in [(vec![&kettle, &stand], 0), (vec![&kettle], 2)] {
+        let mut replies = vec![
+            (0, vec![("begin", begin.clone())]),
+            (0, vec![("set", put(items)), ("thing", pot.clone())]),
+        ];
+        replies.extend((0..3).map(|_| (0, vec![says()])));
+        let (_dir, service, mut run, lead, script) = run(replies).await;
+        through(&mut run, &lead).await;
+        let turns = script.1.lock().unwrap().len();
+        let told: Vec<_> = (0..turns).map(|n| told(&script, n)).collect();
+        // The account says where each of them is before anything is written.
+        assert!(told[1].contains("stand (Stand): on page"), "{}", told[1]);
+        let heard = |what: &str| told.iter().filter(|t| t.contains(what)).count();
+        assert_eq!(heard("nobody could go it yet: stand"), told_so / 2);
+        assert_eq!(heard("So theirs is “On the stove”"), told_so / 2);
+        assert_eq!(turns, 3 + told_so);
+        assert_eq!(run.status_now(), TaskState::Done);
+        service.product.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -2164,6 +2205,7 @@ async fn nothing_is_opened_as_the_person_before_their_yes() {
         query: "secret project from the page".into(),
         step: None,
         pages: None,
+        of: None,
     };
     assert!(run.execute(told).await.is_err());
     service.product.close().await.unwrap();
@@ -2422,6 +2464,7 @@ async fn what_a_page_wants_takes_nothing_of_theirs_along() {
         query: query.into(),
         step: None,
         pages: None,
+        of: None,
     };
     let open = |url: &str| -> Tool {
         let step = json!({"does":"open","ids":[url]});
@@ -2492,6 +2535,7 @@ async fn a_question_is_looked_up_with_things_of_theirs_on_the_canvas() {
         query: query.into(),
         step: None,
         pages: None,
+        of: None,
     };
     for theirs in ["headphones Anna", "headphones 48215736"] {
         assert!(run.execute(search(theirs)).await.is_err(), "{theirs}");

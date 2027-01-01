@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::{answer::layout, evidence::same_page};
+use crate::workspace::{answer::layout, evidence::same_page, ways::Ways};
 use zephium_core::{
     resources::{ResourceContent, ResourceDraft, WorkObjectV1},
     work::{
@@ -813,7 +813,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query, step, pages } => {
+            Tool::WebSearch {
+                query,
+                step,
+                pages,
+                of,
+            } => {
+                let query = self.of_its_own(&query, of.as_deref());
                 let query = match zephium_search::Home::get() {
                     Some(home) => home.leave_out(&query, &self.state.words()),
                     None => query,
@@ -839,6 +845,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
+                self.looks_for(of.as_deref(), item.id);
                 require(self.state.depth.len() < 64)?;
                 self.state
                     .depth
@@ -1308,8 +1315,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let needs = needs.into_iter().map(|need| need.trim().to_owned());
                 let needs = needs.filter(|need| safe(need, 48));
                 self.needs = needs.take(4).collect();
-                let ways = ways.into_iter().map(|way| way.trim().to_owned());
-                self.ways = ways.filter(|way| safe(way, 64)).take(3).collect();
+                self.ways = Ways::read(ways);
                 if self.state.chat.skills.contains(&guide)
                     && !self.state.chat.closed.contains(&guide)
                     && !self.state.guides.contains(&guide)

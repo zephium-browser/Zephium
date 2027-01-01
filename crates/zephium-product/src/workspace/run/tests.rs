@@ -396,6 +396,7 @@ async fn runs_are_independent_and_a_quote_never_grants_a_page() {
                 query: "Only this".into(),
                 step: None,
                 pages: None,
+                of: None,
             })
             .await,
         Err(Error::Invalid)

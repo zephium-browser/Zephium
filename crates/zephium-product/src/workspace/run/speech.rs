@@ -27,6 +27,8 @@ pub(super) enum Back {
     Fill(String),
     /// Not all they asked for is in it, or done.
     Whole(String),
+    /// What it recommends lacks something nobody can do without.
+    Open(String),
     /// Nothing is left of what it wrote.
     Again(String),
 }
