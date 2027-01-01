@@ -731,6 +731,27 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             shots.rest()?;
             shots.take(&format!("{}-all", kept.name))?;
         }
+        // As somebody sees it who goes on to its end.
+        if state == "end" {
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, At::Done, w, cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| {
+                let (free, end) = (s.area().free, s.answer_bounds(cx));
+                s.canvas.update(cx, |canvas, cx| {
+                    let now = canvas.camera();
+                    let shown = now.project(end.unwrap_or_default(), s.area().view);
+                    let by = (shown.end().x - free.end().x + 24.) / now.zoom();
+                    let to = Camera::new(now.center + Point::new(by, 0.), now.zoom());
+                    canvas.glide(to, cx);
+                });
+            })?;
+            shots.rest()?;
+            shots.take(&format!("{}-end", kept.name))?;
+        }
         if state == "comes" {
             comes(shots, &mut kept)?;
         }
