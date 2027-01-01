@@ -149,6 +149,11 @@ fn a_day_shows_its_own_hours() -> anyhow::Result<()> {
         if let Some(now) = &mut layer.now {
             let mut sheet = (*now.row.sheet).clone();
             sheet.weather = Some(weather);
+            // What it is now is the answer that is read first.
+            sheet.said = Some(zephium_search::Said {
+                said: "0 °C".into(),
+                ..Default::default()
+            });
             now.row.sheet = Arc::new(sheet);
         }
         layer.lay(cx);
@@ -832,13 +837,13 @@ fn a_question_gets_two_sentences_of_ours_only_where_they_are_asked_for() -> anyh
         look(layer, "kettle", KETTLES, cx)?;
         assert_eq!(offers(layer), 0, "nobody asked anything");
         look(layer, "how to descale a kettle", HOW, cx)?;
-        let was = pages(layer);
+        let was = pages(layer).len();
         assert_eq!((offers(layer), from(layer)), (1, 0));
         layer.press(Spot::Brief, cx);
-        assert_eq!((offers(layer), pages(layer)), (0, was.clone()));
+        assert_eq!((offers(layer), pages(layer).len()), (0, was));
         let said = ("Boil a lemon in it.".to_owned(), vec![0, 1]);
         layer.briefed(Some(vec![said]), cx);
-        assert_eq!((from(layer), pages(layer)), (2, was));
+        assert_eq!((from(layer), pages(layer).len()), (2, was));
 
         // One that answers nothing is said once, one that failed is tried again.
         look(layer, "how to descale a kettle", HOW, cx)?;

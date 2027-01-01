@@ -441,9 +441,44 @@ pub(in crate::shell) fn show(
             for (url, image) in known {
                 layer.prime(url, image, cx);
             }
+            // Two sentences of ours, as `ZEPHIUM_SHORT` has them, or on their
+            // way where it has none.
+            if let Ok(short) = std::env::var("ZEPHIUM_SHORT") {
+                layer.be_brief(cx);
+                if let Some(folder) = std::env::var_os("ZEPHIUM_TEXTS") {
+                    texts(&PathBuf::from(folder).join(format!("{name}.json")), layer);
+                }
+                if !short.is_empty() {
+                    layer.briefed(serde_json::from_str(&short).unwrap(), cx);
+                }
+            }
         });
     })?;
     Ok((card, looks))
+}
+
+/// Writes down what the pages say that two sentences are made of.
+fn texts(out: &std::path::Path, layer: &search::SearchLayer) {
+    let Some((question, doors)) = layer.brief_doors() else {
+        return;
+    };
+    let pages: Vec<(String, String)> = tokio::runtime::Handle::current().block_on(async {
+        let reader = zephium_host::cards::public_pictures().await;
+        let reader = reader.with_films(true);
+        let mut all = Vec::new();
+        for page in doors {
+            let text = match &page.door {
+                Some(door) => reader.text(door).await.unwrap_or_default(),
+                None => String::new(),
+            };
+            println!("{}: {} bytes", page.title, text.len());
+            let text = if text.is_empty() { page.passage } else { text };
+            all.push((page.title, text));
+        }
+        all
+    });
+    let asked = serde_json::json!({ "question": question, "pages": pages });
+    std::fs::write(out, asked.to_string()).unwrap();
 }
 
 /// A search from its words to its last picture, and with every third

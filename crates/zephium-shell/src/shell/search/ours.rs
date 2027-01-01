@@ -60,31 +60,53 @@ impl SearchLayer {
         may && self.offers_agent && self.both().is_none()
     }
 
-    fn brief_pages(sheet: &Sheet) -> impl Iterator<Item = &Page> {
+    /// The likeliest pages, and before the others those that can be read: of
+    /// the others there is only the line that was shown of them.
+    fn brief_pages(sheet: &Sheet) -> Vec<&Page> {
+        /// So far down they are still about what was asked.
+        const NEAR: usize = 8;
         let says = |page: &&Page| page.ask.is_none() && page.text.is_some();
-        sheet.pages.iter().filter(says).take(PAGES)
+        let near = || sheet.pages.iter().filter(says).take(NEAR);
+        let read = near().filter(|page| page.door.is_some());
+        let shown = near().filter(|page| page.door.is_none());
+        read.chain(shown).take(PAGES).collect()
     }
 
-    /// Asks for them, unless they are there or on their way.
-    pub(in crate::shell) fn be_brief(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = &self.now else { return };
-        let (sheet, question) = (now.row.sheet.clone(), now.row.search.query.to_string());
-        let form = Form::of(&sheet, Computer::here());
-        let may = matches!(self.ours.state, State::Silent | State::Failed);
-        if !may || !self.may_be_brief(&form, &sheet) {
-            return;
-        }
+    fn brief(&self) -> Option<Brief> {
         let read = |page: &Page| Read {
             door: page.door.clone(),
             title: page.title.clone(),
             passage: page.text.clone().unwrap_or_default(),
         };
-        let pages: Vec<Read> = Self::brief_pages(&sheet).map(read).collect();
-        if pages.is_empty() {
+        let row = &self.now.as_ref()?.row;
+        let pages: Vec<Read> = Self::brief_pages(&row.sheet)
+            .into_iter()
+            .map(read)
+            .collect();
+        (!pages.is_empty()).then(|| Brief {
+            question: row.search.query.to_string(),
+            pages,
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn brief_doors(&self) -> Option<(String, Vec<Read>)> {
+        self.brief().map(|brief| (brief.question, brief.pages))
+    }
+
+    /// Asks for them, unless they are there or on their way.
+    pub(in crate::shell) fn be_brief(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet().cloned() else {
+            return;
+        };
+        let form = Form::of(&sheet, Computer::here());
+        let may = matches!(self.ours.state, State::Silent | State::Failed);
+        if !may || !self.may_be_brief(&form, &sheet) {
             return;
         }
-        self.ours.state = State::Reads(pages.len());
-        cx.emit(Brief { question, pages });
+        let Some(brief) = self.brief() else { return };
+        self.ours.state = State::Reads(brief.pages.len());
+        cx.emit(brief);
         self.lay(cx);
         cx.notify();
     }
@@ -103,7 +125,7 @@ impl SearchLayer {
             return;
         }
         let Some(sheet) = self.sheet() else { return };
-        let pages: Vec<&Page> = Self::brief_pages(sheet).collect();
+        let pages = Self::brief_pages(sheet);
         self.ours.state = match said {
             None => State::Failed,
             Some(all) if all.is_empty() => State::Nothing,
@@ -175,7 +197,7 @@ impl SearchLayer {
         if !may || !self.may_be_brief(form, sheet) {
             return None;
         }
-        let note = match Self::brief_pages(sheet).count() {
+        let note = match Self::brief_pages(sheet).len() {
             0 => return None,
             1 => "from one page".into(),
             n => format!("from {n} pages").into(),

@@ -552,7 +552,7 @@ pub(in crate::workspace) fn month_meant(words: &str, today: jiff::civil::Date) -
         before = word;
         match is_may {
             true => Some(4),
-            false => NAMES.iter().position(|names| is(&names)),
+            false => NAMES.iter().position(is),
         }
     })?;
     let month = i8::try_from(at + 1).ok()?;

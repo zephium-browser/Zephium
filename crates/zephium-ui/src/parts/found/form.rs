@@ -1154,8 +1154,13 @@ impl SetPage {
 }
 
 impl RenderOnce for SetPage {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        // Who looked for how something is written sees that before a picture.
+        let has_code = self.words.iter().any(|p| matches!(p, Passage::Code(_)));
+        if has_code && self.height(cx) > self.high {
+            self.picture = Still::None;
+        }
         let s = self.scale;
         let corner = s.at(Self::CORNER);
         let (pad, wide) = (self.pad(), self.wide - 2. * self.pad());
