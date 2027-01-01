@@ -200,6 +200,7 @@ enum Request {
         Scope,
         Revision,
         Box<CanvasEdit>,
+        Author,
         oneshot::Sender<Result<EditReport, Error>>,
     ),
     Resume(oneshot::Sender<Result<Option<(SpaceId, WorkspaceId)>, Error>>),
@@ -211,6 +212,7 @@ pub struct ProductService {
     shelf: Option<zephium_agents::changes::copies::Shelf>,
     assignment: Option<ResourceId>,
     suggest_names: bool,
+    by: Author,
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
     suggested: watch::Sender<u64>,
@@ -348,10 +350,10 @@ impl ProductService {
                         Request::Read(scope, query, reply) => {
                             let _ = reply.send(worker.transact(false, |w| w.read(scope, query)));
                         }
-                        Request::Apply(scope, expected, intent, reply) => {
+                        Request::Apply(scope, expected, intent, by, reply) => {
                             #[cfg(feature = "measure")]
                             let _ = worker.store.take_write_timing();
-                            let result = worker.submit_window(scope, expected, *intent);
+                            let result = worker.submit_window(scope, expected, *intent, by);
                             let _ = reply.send(result.map(|operation| EditReport {
                                 operation,
                                 #[cfg(feature = "measure")]
@@ -382,6 +384,7 @@ impl ProductService {
             shelf,
             assignment: None,
             suggest_names: false,
+            by: Author::Person,
             requests,
             changes,
             suggested,
@@ -436,6 +439,11 @@ impl ProductService {
             View::Snapshot(snapshot) => Ok(*snapshot),
             _ => Err(Error::Unavailable),
         }
+    }
+
+    /// The same for somebody else, who is written down with what they change.
+    pub fn by(&self, by: Author) -> Self {
+        Self { by, ..self.clone() }
     }
 
     /// Plans may suggest names. Only the person can rename a workspace.
@@ -580,7 +588,13 @@ impl ProductService {
         intent: CanvasEdit,
     ) -> Result<EditReport, Error> {
         let (send, recv) = oneshot::channel();
-        self.send(Request::Apply(scope, expected, Box::new(intent), send))?;
+        self.send(Request::Apply(
+            scope,
+            expected,
+            Box::new(intent),
+            self.by,
+            send,
+        ))?;
         recv.await.map_err(|_| Error::Unavailable)?
     }
 

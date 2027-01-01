@@ -317,6 +317,7 @@ impl Worker {
             workspace: scope.workspace,
             revision: state.revision,
             preview: None,
+            earlier: None,
             #[cfg(feature = "measure")]
             timing: None,
         };
@@ -355,6 +356,18 @@ impl Worker {
                     return Err(Error::Conflict);
                 }
                 self.visible(state, ids).await?;
+            }
+            Ask::AsItWas(at) => {
+                let (tell, told) = tokio::sync::oneshot::channel();
+                let look = CanvasEdit::AsItWas(
+                    at,
+                    Box::new(move |was| {
+                        let _ = tell.send(was);
+                    }),
+                );
+                self.service.edit(scope, state.revision, look).await?;
+                let was = told.await.map_err(|_| Error::Unavailable)?;
+                done.earlier = Some(Box::new(was));
             }
             Ask::Peek(w) => {
                 let ws = state
@@ -577,6 +590,9 @@ impl Worker {
                     ask,
                     Ask::Reorder { .. }
                         | Ask::Undo
+                        | Ask::Redo
+                        | Ask::GoBackTo(_)
+                        | Ask::TakeBackRun(_)
                         | Ask::BringBack(_)
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
@@ -715,6 +731,9 @@ impl Worker {
                     Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
+                    Ask::Redo => CanvasEdit::Redo,
+                    Ask::GoBackTo(at) => CanvasEdit::GoBackTo(at),
+                    Ask::TakeBackRun(run) => CanvasEdit::TakeBackRun(run),
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
                     Ask::Grow(id, size) => CanvasEdit::Grow(id, size),
@@ -772,6 +791,7 @@ impl Worker {
                     | Ask::Position(..)
                     | Ask::Visible(_)
                     | Ask::Peek(_)
+                    | Ask::AsItWas(_)
                     | Ask::Enter(_)
                     | Ask::NewSpace(_)
                     | Ask::Today(_) => return Err(Error::Invalid),
@@ -1087,6 +1107,7 @@ impl Worker {
                             workspace: entry.scope.workspace,
                             revision: state.revision,
                             preview: None,
+                            earlier: None,
                             #[cfg(feature = "measure")]
                             timing: None,
                         }),

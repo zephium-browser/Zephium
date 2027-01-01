@@ -9,12 +9,13 @@ use gpui::{Context, RenderImage, SharedString};
 use zephium_canvas::model::rows::Row;
 use zephium_canvas::model::{Id, Rect};
 use zephium_core::notes::table::Table;
-use zephium_core::product::{PastDay, Took, TookPlace};
+use zephium_core::product::{Canvas, Group, PastDay, Took, TookPlace};
 use zephium_host::contract::Content;
 use zephium_ui::parts::table::TableData;
 
 use crate::media;
 use crate::model::{Card, CardId, CardKind, GroupId, WorkspaceId};
+use crate::shell::board::Board;
 use crate::shell::note::table::data_of;
 use crate::shell::search::{self, unpacked};
 use crate::shell::{canvas_id, work, Shell};
@@ -389,6 +390,70 @@ impl Shell {
             out
         }
     }
+}
+
+/// A subject as it was on another day, known by what is still kept of it.
+pub(super) fn past_subject(
+    row: GroupId,
+    named: Option<&Group>,
+    cards: &[&Card],
+    was: &Canvas,
+    board: &Board,
+) -> Option<Subject> {
+    let of = |is: fn(&CardKind) -> bool| cards.iter().filter(move |card| is(&card.kind));
+    let title = |card: &&&Card| {
+        let title = card.title.trim();
+        (!title.is_empty()).then(|| SharedString::from(title.to_owned()))
+    };
+    let named = named.map(|group| group.name.trim());
+    let named = named.filter(|name| !name.is_empty() && *name != "Group");
+    let named = named.map(|name| SharedString::from(name.to_owned()));
+    let first = named.or_else(|| cards.iter().find_map(|card| title(&card)));
+    let newest = cards
+        .iter()
+        .map(|card| card.id)
+        .max_by_key(|id| id.bytes())?;
+
+    let url = |card: &&&Card| was.pages.get(&card.id).map(|page| page.url.clone());
+    let pages: Vec<String> = of(|kind| matches!(kind, CardKind::Page(_)))
+        .filter_map(|card| url(&card))
+        .collect();
+    let pictures = of(|kind| matches!(kind, CardKind::Image(_) | CardKind::Piece(_)));
+    let mut asks: Vec<_> = pictures.rev().map(|card| Asks::Picture(card.id)).collect();
+    asks.extend(pages.iter().rev().cloned().map(Asks::Page));
+    let searches = of(|kind| matches!(kind, CardKind::Search(_)));
+    asks.extend(searches.map(|card| Asks::Found(card.id)));
+    asks.truncate(ASKED);
+    let mut notes = of(|kind| matches!(kind, CardKind::Note(_)));
+    asks.extend(notes.next_back().map(|card| Asks::Note(card.id)));
+    let is_run = |kind: &CardKind| matches!(kind, CardKind::AgentSession(_) | CardKind::Answer(_));
+    let answers = of(is_run).next_back();
+    asks.extend(answers.map(|card| Asks::Answer(card.id)));
+
+    let mut marks: Vec<Arc<RenderImage>> = Vec::new();
+    let mut known = HashSet::new();
+    let sites = pages.iter().filter_map(|url| media::site(url));
+    for mark in sites.filter(|site| known.insert(site.clone())) {
+        marks.extend(board.site_icon(&mark).filter(|_| marks.len() < MARKS));
+    }
+    let site = pages.iter().find_map(|url| media::site_name(url));
+    let name = first.or_else(|| site.clone().map(SharedString::from))?;
+    Some(Subject {
+        id: Id::from_be_bytes(row.bytes()),
+        said: site.filter(|_| marks.is_empty()).unwrap_or_default().into(),
+        when: search::made_when(newest),
+        marks,
+        things: cards.len(),
+        names: cards
+            .iter()
+            .filter_map(|card| Some((None, title(&card)?)))
+            .take(NAMES)
+            .collect(),
+        asked: answers.is_some(),
+        name,
+        asks,
+        ..Subject::default()
+    })
 }
 
 enum Got {

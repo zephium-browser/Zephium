@@ -128,6 +128,7 @@ impl State {
         scope: Scope,
         base: Revision,
         edit: CanvasEdit,
+        by: Author,
     ) -> Result<Operation, Error> {
         let now = self.now;
         let new = matches!(
@@ -176,6 +177,7 @@ impl State {
             };
             let mut lib = self.library.take().ok_or(Error::Unavailable)?;
             let result = self.transact(true, |w| {
+                w.store.set_by(by);
                 let op = w.submit(scope, base, edit)?;
                 match lib.call(call, now).0 {
                     NoteResponse::Applied { .. } => Ok(op),
@@ -186,7 +188,10 @@ impl State {
             self.library = Some(lib);
             return result;
         }
-        let op = self.transact(true, |w| w.submit(scope, base, edit))?;
+        let op = self.transact(true, |w| {
+            w.store.set_by(by);
+            w.submit(scope, base, edit)
+        })?;
         if new && self.root.is_some() {
             for c in &op.changes {
                 if let Change::Resource(id) = c

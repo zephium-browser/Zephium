@@ -18,6 +18,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 quit_check = check.check_quit
 import check_native
+import start_app
 
 
 class Native(unittest.TestCase):
@@ -246,7 +247,7 @@ class Quit(unittest.TestCase):
         profiles = []
 
         def fixture(cmd, **kwargs):
-            self.assertEqual(cmd, ["fixture", "--temporary", "--check-app"])
+            self.assertEqual(cmd, start_app.command("fixture", "--temporary", "--check-app"))
             env = kwargs["env"]
             self.assertNotIn("ZEPHIUM_MODEL_ORIGIN", env)
             self.assertNotIn("ZEPHIUM_CHECK_PART", env)
@@ -302,7 +303,7 @@ print("PASS clean quit")
         seen = []
 
         def fixture(cmd, **kwargs):
-            self.assertEqual(cmd, ["fixture", "--temporary", "--check-app"])
+            self.assertEqual(cmd, start_app.command("fixture", "--temporary", "--check-app"))
             env = kwargs["env"]
             token = env["ZEPHIUM_BUNDLE_CHECK"]
             self.assertRegex(token, "^[a-f0-9]{32}$")

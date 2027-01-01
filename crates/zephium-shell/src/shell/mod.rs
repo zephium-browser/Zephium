@@ -542,6 +542,8 @@ pub struct Shell {
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     whole: Entity<whole::WholeLayer>,
+    /// The canvas of another day is looked at instead of this one.
+    past: Option<whole::Past>,
     edge: Entity<edge::EdgeLayer>,
     work: work::Work,
     running: Option<answer::Running>,
@@ -758,6 +760,7 @@ impl Shell {
             blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins, &wide, cx),
+            past: None,
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -1620,7 +1623,9 @@ impl Shell {
     }
 
     fn redo(&mut self) {
-        self.pages.borrow_mut().undo(true);
+        if !self.pages.borrow_mut().undo(true) {
+            self.enqueue(m::Ask::Redo);
+        }
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1694,6 +1699,12 @@ impl Shell {
                     self.update_shapes(&[(canvas_id(*id), was)], &[], cx);
                     let given = self.given_card(*id);
                     return self.give_session(to, given, window, cx);
+                }
+                // One search pushed onto another is held against it.
+                if let (&[(moved, _)], &[at]) = (moves.as_slice(), at.as_slice())
+                    && let Some(other) = self.compares_with(moved, at, cx)
+                {
+                    return self.hold_beside(other, moved, cx);
                 }
                 let old = self.store.state.canvas.clone();
                 let ticket = self.enqueue(m::Ask::Place(moves.clone()));

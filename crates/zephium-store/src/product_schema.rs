@@ -3,7 +3,7 @@ pub(crate) const EMPTY_PROFILE: &str = include_str!("empty_profile_v55.sql");
 pub(crate) const BASE: &str = include_str!("hub/product/schema.sql");
 pub(crate) const RETIRE: &str = include_str!("hub/product/retire.sql");
 
-pub(crate) const PRODUCT_STEPS: [(i64, &str); 17] = [
+pub(crate) const PRODUCT_STEPS: [(i64, &str); 18] = [
     (57, include_str!("hub/product/edits.sql")),
     (58, include_str!("hub/product/window.sql")),
     (59, include_str!("hub/product/workflow_spaces.sql")),
@@ -21,5 +21,6 @@ pub(crate) const PRODUCT_STEPS: [(i64, &str); 17] = [
     (71, include_str!("hub/product/questions.sql")),
     (72, include_str!("hub/product/documents.sql")),
     (73, include_str!("hub/product/lists.sql")),
+    (74, include_str!("hub/product/steps.sql")),
 ];
 pub(crate) const LATEST: i64 = PRODUCT_STEPS[PRODUCT_STEPS.len() - 1].0;

@@ -323,6 +323,14 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Does again what was taken back last.
+    Redo,
+    /// The canvas becomes what it was at this time.
+    GoBackTo(i64),
+    /// How this canvas was then, or when they left it last. Nothing changes.
+    AsItWas(Option<i64>),
+    /// Takes back what this run did here.
+    TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.
     BringBack(Vec<CardId>),
     Visit(CardId, Revision),
@@ -409,6 +417,7 @@ pub struct Done {
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
     pub preview: Option<Box<Canvas>>,
+    pub earlier: Option<Box<zephium_core::product::Earlier>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -789,6 +798,7 @@ impl Window {
                     | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::Redo
                     | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)

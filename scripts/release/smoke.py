@@ -14,6 +14,9 @@ import time
 
 from bundle import EXE, target_dir, version
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import start_app
+
 
 def check_upgrade(setup, directory, browser):
     """Simulate the previous per-user registration on the disposable runner."""
@@ -193,7 +196,7 @@ def check_launches(exe, root, token, log):
 
     env = dict(os.environ, ZEPHIUM_BUNDLE_CHECK=token)
     output = dict(stdout=log, stderr=subprocess.STDOUT)
-    cmd = [exe, "--temporary"]
+    cmd = start_app.command(exe, "--temporary")
     urls = ["https://cold.invalid/", "https://warm.invalid/"]
     first = subprocess.Popen([*cmd, urls[0]], env=env, **output)
     step("first launch started")

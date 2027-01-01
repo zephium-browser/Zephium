@@ -357,7 +357,11 @@ pub(super) fn beside(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Presses at a place, or lets go there.
-fn hand(shots: &mut Shots, at: gpui::Point<gpui::Pixels>, down: bool) -> anyhow::Result<()> {
+pub(super) fn hand(
+    shots: &mut Shots,
+    at: gpui::Point<gpui::Pixels>,
+    down: bool,
+) -> anyhow::Result<()> {
     shots
         .bench
         .cx
@@ -384,7 +388,7 @@ fn hand(shots: &mut Shots, at: gpui::Point<gpui::Pixels>, down: bool) -> anyhow:
 }
 
 /// Carries what is held to a place.
-fn carry(shots: &mut Shots, to: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+pub(super) fn carry(shots: &mut Shots, to: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
     shots
         .bench
         .cx

@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from measure_support import retry_locked, temporary_profile
+import start_app
 
 CHECK = runpy.run_path(str(Path(__file__).with_name("check-app.py")))
 
@@ -95,7 +96,7 @@ def measure(parent, mode, idle=False, binary=BINARY):
 def launch(parent, mode, idle, binary, log):
     env = dict(os.environ, TMPDIR=str(parent), TEMP=str(parent), TMP=str(parent),
                ZEPHIUM_MEASURE_URL="http://127.0.0.1/", ZEPHIUM_MEASURE_PAIR=mode)
-    command = [binary, "--temporary", "--measure"]
+    command = start_app.command(binary, "--temporary", "--measure")
     if idle:
         command.append("--measure-idle")
     timings = {}

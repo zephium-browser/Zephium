@@ -48,6 +48,8 @@ impl Shell {
         for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
+        let reduce = self.reduce();
+        moving |= self.island.step(now, reduce);
         if moving {
             let side = self.side.layer.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(side));

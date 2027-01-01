@@ -63,6 +63,18 @@ pub struct ClosedStep {
 
 pub const MAX_SELECTION: usize = 4096;
 
+/// Who changed something on a canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Author {
+    #[default]
+    Person,
+    /// The chat, at their word. They take it back like something of their own.
+    Chat,
+    Run(ResourceId),
+    /// Nobody asked for it.
+    App,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub profile: ProfileId,
@@ -367,6 +379,16 @@ pub struct Canvas {
     pub connections: Vec<(CardId, CardId)>,
     pub removed_since_open: Vec<CardId>,
     pub tasks_changed_since_open: Vec<ResourceId>,
+}
+
+/// A canvas as it was when they left it, and when else they left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub canvas: Canvas,
+    pub at: i64,
+    /// The end of every time they were at it, the earliest first. What is
+    /// there now is not among them.
+    pub left: Vec<i64>,
 }
 
 /// Neither is there for a run that is at work or came to nothing.
@@ -768,7 +790,6 @@ pub enum Intent {
         origin: Origin,
     },
     /// Revision returned by the opening operation, scoped to this workspace.
-    UndoOpen(Revision),
     Place {
         card: CardId,
         bounds: Bounds,

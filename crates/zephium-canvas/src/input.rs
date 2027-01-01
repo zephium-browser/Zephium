@@ -25,6 +25,19 @@ pub(super) struct Gesture {
     pub kind: Kind,
 }
 
+impl Gesture {
+    /// The card it carries, where it is a single one and the hand has moved.
+    pub(super) fn carries(&self) -> Option<Id> {
+        match &self.kind {
+            Kind::Move(cards) if self.moved => match cards.as_slice() {
+                [(id, _)] => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 pub(super) enum Kind {
     Pan(Camera),
     Marquee(BTreeSet<Id>),

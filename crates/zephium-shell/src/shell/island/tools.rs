@@ -195,6 +195,12 @@ impl Shell {
             item("whole", "Everything", |this, cx| this.show_all(cx))
                 .keys(self.shortcut("zoom.reset")),
         ]);
+        let menu = match self.store.link.private {
+            true => menu,
+            false => menu.group(vec![item("earlier", "As it was before", |this, _| {
+                this.look_back(None)
+            })]),
+        };
         Opens::new(
             "zoom-opens",
             move |open, key| {

@@ -1,3 +1,4 @@
+use super::steps::Also;
 use super::*;
 
 pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
@@ -377,31 +378,54 @@ fn take(db: &Connection, w: WorkspaceId, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Between two cards in the order of a workspace lies room for many more, so
+/// that one put there moves no other.
+pub(super) const APART: i64 = 1 << 32;
+
+/// The first place for `count` cards after `parent`, or at the end, and how
+/// far apart they come to be.
 pub(super) fn reserve(
     db: &Connection,
     w: WorkspaceId,
     parent: Option<CardId>,
     count: usize,
-) -> Result<i64> {
+) -> Result<(i64, i64)> {
     let key = w.to_string();
-    if let Some(parent) = parent {
-        let after: i64 = db.query_row(
-            "SELECT ordinal FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
-            params![key, parent.to_string()],
-            |r| r.get(0),
-        )?;
-        db.execute(
-            "UPDATE placements SET ordinal=ordinal+?3 WHERE workspace=?1 AND ordinal>?2",
-            params![key, after, count],
-        )?;
-        Ok(after + 1)
-    } else {
-        db.query_row(
-            "SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?1 AND removed=0",
-            [key],
-            |r| r.get(0),
-        )
+    let Some(parent) = parent else {
+        let last: i64 = db
+            .prepare_cached("SELECT coalesce(max(ordinal),0) FROM placements WHERE workspace=?1")?
+            .query_row([&key], |r| r.get(0))?;
+        return Ok((last + APART, APART));
+    };
+    let parent = parent.to_string();
+    let count = i64::try_from(count).unwrap_or(i64::MAX - 1) + 1;
+    let between = || -> Result<(i64, i64)> {
+        let after: i64 = db
+            .prepare_cached(
+                "SELECT ordinal FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
+            )?
+            .query_row([&key, &parent], |r| r.get(0))?;
+        let next: Option<i64> = db
+            .prepare_cached(
+                "SELECT min(ordinal) FROM placements WHERE workspace=?1 AND ordinal>?2",
+            )?
+            .query_row(params![key, after], |r| r.get(0))?;
+        let room = next.map_or(APART, |next| (next - after) / count);
+        Ok((after + room, room))
+    };
+    let free = between()?;
+    if free.1 > 0 {
+        return Ok(free);
     }
+    // So many came between these two that all of them are set apart anew.
+    db.execute(
+        "UPDATE placements SET ordinal=n*?2 FROM (
+            SELECT card c,row_number() OVER(ORDER BY ordinal,card) n FROM placements
+            WHERE workspace=?1)
+         WHERE workspace=?1 AND card=c",
+        params![key, APART],
+    )?;
+    between()
 }
 
 impl Edit<'_> {
@@ -463,7 +487,7 @@ impl Edit<'_> {
                 self.changes.push(Change::Card(w, card));
                 self.changes.push(Change::Groups(w));
                 self.touch(w)?;
-                self.remember(w, window::Step::MadeApp(app, card))?;
+                self.remember(w, Some(&Also::MadeApp(app, card)))?;
                 self.app(w, AppAction::Show(app))?;
             }
             AppAction::Keep(app, destination, bounds) => {
@@ -482,7 +506,8 @@ impl Edit<'_> {
                     FROM opened_cards o JOIN cards c ON c.id=o.card WHERE o.revision=?1)",
                     params![self.next, scroll, zoom],
                 )?;
-                self.remember(w, window::Step::KeptIn(ws.id))?;
+                // It is taken back where they were, too.
+                self.remember(w, None)?;
             }
             AppAction::Home(id) => {
                 found(db.execute("UPDATE pages SET url=(SELECT url FROM apps WHERE id=?1),title=(SELECT title FROM apps WHERE id=?1),scroll=0
@@ -552,7 +577,7 @@ impl Edit<'_> {
                      WHERE a.id=?1 AND p.anonymous=0",
                     [id.to_string()],
                     |r| {
-                        Ok(window::Step::RemovedApp {
+                        Ok(Also::RemovedApp {
                             app: App {
                                 id,
                                 title: r.get(0)?,
@@ -568,7 +593,7 @@ impl Edit<'_> {
                         })
                     },
                 )?;
-                self.remember(w, step)?;
+                self.remember(w, Some(&step))?;
                 self.apply(Intent::RemoveApp(id))?;
             }
         }
@@ -587,19 +612,10 @@ impl Edit<'_> {
         self.touch(w)
     }
 
-    pub(super) fn keep_answer(
-        &mut self,
-        w: WorkspaceId,
-        card: CardId,
-        kept: bool,
-        remember: bool,
-    ) -> Result<()> {
+    pub(super) fn keep_answer(&mut self, w: WorkspaceId, card: CardId, kept: bool) -> Result<()> {
         found(self.db.execute("UPDATE placements SET kept=?3 WHERE workspace=?1 AND card=?2 AND removed=0 AND kept<>?3
             AND EXISTS(SELECT 1 FROM cards WHERE id=?2 AND kind ->> '$.Answer' IS NOT NULL)",
             params![w.to_string(),card.to_string(),kept])?==1)?;
-        if remember {
-            self.remember(w, window::Step::KeptAnswer(card, !kept))?;
-        }
         name(self.db, w)?;
         self.changes.push(Change::Groups(w));
         self.touch(w)
@@ -610,7 +626,6 @@ impl Edit<'_> {
         w: WorkspaceId,
         ids: &[CardId],
         after: Option<CardId>,
-        remember: bool,
     ) -> Result<()> {
         let db = self.db;
         limit(ids.len() <= MAX_SELECTION)?;
@@ -618,35 +633,22 @@ impl Edit<'_> {
         require(!ids.is_empty() && selected.len() == ids.len())?;
         let rows = outline(db, w)?;
         require(after.is_none_or(|id| !selected.contains(&id) && rows.contains(&id)))?;
-        let old: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, id)| selected.contains(id))
-            .map(|(i, id)| (*id, i.checked_sub(1).map(|p| rows[p])))
-            .collect();
-        require(old.len() == ids.len())?;
-        if remember {
-            let step = match old.as_slice() {
-                [(id, prev)] => window::Step::Order(*id, *prev),
-                _ => window::Step::Orders(old),
-            };
-            self.remember(w, step)?;
-        }
-        let key = w.to_string();
-        let first = if after.is_some() {
-            reserve(db, w, after, ids.len())?
-        } else {
-            db.execute(
-                "UPDATE placements SET ordinal=ordinal+?2 WHERE workspace=?1",
-                params![key, ids.len()],
-            )?;
-            1
+        require(rows.iter().filter(|id| selected.contains(id)).count() == ids.len())?;
+        let (first, between) = match after {
+            Some(_) => reserve(db, w, after, ids.len())?,
+            None => {
+                let before: i64 = db
+                    .prepare_cached("SELECT min(ordinal) FROM placements WHERE workspace=?1")?
+                    .query_row([w.to_string()], |r| r.get(0))?;
+                (before - APART * ids.len() as i64, APART)
+            }
         };
         let mut place = db.prepare_cached(
             "UPDATE placements SET ordinal=?3 WHERE workspace=?1 AND card=?2 AND removed=0",
         )?;
-        for (ordinal, id) in (first..).zip(ids) {
-            place.execute(params![key, id.to_string(), ordinal])?;
+        for (n, id) in ids.iter().enumerate() {
+            let at = first + between * n as i64;
+            place.execute(params![w.to_string(), id.to_string(), at])?;
         }
         self.changes.push(Change::Groups(w));
         self.touch(w)

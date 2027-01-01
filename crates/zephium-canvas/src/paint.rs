@@ -134,7 +134,16 @@ impl Canvas {
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reserve(visible.len());
         self.stills.clear();
-        for &id in visible {
+        // What is in the hand goes over everything it is carried across.
+        let held: Vec<Id> = match self.lifts.is_empty() {
+            true => Vec::new(),
+            false => {
+                let held = visible.iter().filter(|id| self.lifts.contains_key(id));
+                held.copied().collect()
+            }
+        };
+        let rest = visible.iter().copied().filter(|id| !held.contains(id));
+        for id in rest.chain(held.iter().copied()) {
             let Some(card) = self.shown(id) else {
                 continue;
             };

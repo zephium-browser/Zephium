@@ -44,6 +44,13 @@ impl Product {
             watching: Default::default(),
         })
     }
+    /// The same for somebody else, who is written down with what they change.
+    pub(crate) fn by(&self, by: Author) -> Self {
+        Self {
+            writer: self.writer.by(by),
+            ..self.clone()
+        }
+    }
     pub(crate) fn makes_copies(&self) -> bool {
         self.writer.makes_copies()
     }

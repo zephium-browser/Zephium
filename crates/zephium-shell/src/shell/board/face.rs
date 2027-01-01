@@ -948,18 +948,6 @@ pub(super) fn link(from: Rect, to: Rect, window: &mut Window, cx: &App) {
     }
 }
 
-struct CarriedPin(SharedString);
-impl gpui::Render for CarriedPin {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .rounded(radius::row())
-            .bg(cx.look().tone.overlay)
-            .p(space::s12())
-            .step(text::label())
-            .child(self.0.clone())
-    }
-}
-
 fn task_face(
     card: CardId,
     task: crate::model::ResourceId,
@@ -1027,7 +1015,7 @@ fn task_face(
             let _ = shell.update(cx, |s, cx| s.open_card(card, w, cx));
         })
         .on_drag(card, move |_, _, _, cx| {
-            cx.new(|_| CarriedPin(label.clone()))
+            cx.new(|_| zephium_ui::parts::sidebar::Ghost(label.clone()))
         })
         .child(
             div()
