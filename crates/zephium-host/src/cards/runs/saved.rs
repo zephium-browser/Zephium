@@ -109,5 +109,5 @@ pub fn drawn(doc: &Document) -> Value {
         json!({"site": site(url), "host": site(url), "url": url, "picture": s.picture()})
     });
     json!({"says": said.next(), "why": said.next(), "sources": sources.collect::<Vec<_>>(),
-        "made": doc.answer.made(), "got": doc.answer.got()})
+        "made": doc.answer.made(), "got": doc.answer.got(), "order": doc.answer.order()})
 }

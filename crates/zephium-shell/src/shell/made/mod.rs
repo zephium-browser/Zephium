@@ -63,6 +63,10 @@ pub struct MadeView {
     got: Vec<(Want, Got)>,
     /// What is announced and not there yet.
     planned: Vec<Planned>,
+    /// In which order all of it stands.
+    order: Vec<Planned>,
+    /// Where the columns of what stands apart begin.
+    apart: HashMap<String, f32>,
     sources: Vec<Source>,
     works: bool,
     language: String,
@@ -118,6 +122,8 @@ impl MadeView {
             made: vec![],
             got: vec![],
             planned: vec![],
+            order: vec![],
+            apart: HashMap::new(),
             sources: vec![],
             works: false,
             language: "en".into(),
@@ -152,8 +158,13 @@ impl MadeView {
 
     /// What is still to come, as it was announced. It is seen with what is
     /// shown next.
-    pub fn announce(&mut self, planned: Vec<Planned>) {
-        self.planned = planned;
+    pub fn announce(&mut self, planned: Vec<Planned>, order: Vec<Planned>) {
+        (self.planned, self.order) = (planned, order);
+    }
+
+    /// Where a part stands among all that was announced.
+    fn rank(&self, id: &str) -> Option<usize> {
+        self.order.iter().position(|one| one.id == id)
     }
 
     /// Shows this from now on. What was there before stays where it is.
@@ -175,6 +186,11 @@ impl MadeView {
         }
         for one in &self.planned {
             self.came.entry(kept(one)).or_insert(now);
+        }
+        for (made, place) in self.made.iter().zip(&self.laid) {
+            if let (Some(_), Some(place)) = (self.is_apart(&made.id), place) {
+                self.apart.insert(made.id.clone(), place.origin.x);
+            }
         }
         if self.works && !works && !self.made.is_empty() {
             self.ended = Some(now);
@@ -221,16 +237,29 @@ impl MadeView {
 
     /// The one block they came for. It is larger than what supports it.
     fn grand(&self, made: &Made) -> bool {
-        let quiet = |m: &&Made| {
+        let loud = |m: &&Made| {
             !matches!(
                 m.what,
                 What::Control(_) | What::Weather(_) | What::Map(_) | What::Chart(_)
             )
         };
-        self.made
-            .iter()
-            .find(quiet)
-            .is_some_and(|m| m.id == made.id)
+        let first = self.made.iter().find(loud);
+        first.is_some_and(|m| m.id == made.id) && self.grand_to_come().is_none()
+    }
+
+    /// The same where it is announced and not there yet. What is there before
+    /// it doesn't take its place.
+    fn grand_to_come(&self) -> Option<usize> {
+        let quiet = |p: &Planned| matches!(&*p.block, "weather" | "map" | "chart");
+        let (at, one) = { self.planned.iter().enumerate() }.find(|(_, p)| !quiet(p))?;
+        let own = self.rank(&one.id);
+        let loud = |m: &&Made| !matches!(m.what, What::Control(_));
+        let mut before = self.made.iter().filter(loud);
+        let is_first = match own {
+            Some(_) => !before.any(|m| self.rank(&m.id) < own),
+            None => before.next().is_none(),
+        };
+        is_first.then_some(at)
     }
 
     /// How large a block is drawn beside the others.
@@ -293,6 +322,14 @@ impl MadeView {
         }
     }
 
+    /// What was there before the one they came for stands in a column of its
+    /// own, so that it stays where it is when that one comes.
+    fn is_apart(&self, id: &str) -> Option<f32> {
+        let at = self.rank(id).filter(|at| *at > 0)?;
+        let begins = || self.apart.get(id).copied().unwrap_or_default();
+        self.order[at].known.then(begins)
+    }
+
     fn places(&self, cx: &App) -> Vec<Option<Rect>> {
         let order = self.order();
         let wish = |n: usize| {
@@ -307,30 +344,46 @@ impl MadeView {
                 small: matches!(made.what, What::Control(_)),
                 // What says more of the one right over it stays under it.
                 begins: before.is_some_and(|of| of + 1 != n),
+                apart: self.is_apart(&made.id),
             }
         };
-        let wishes: Vec<_> = (0..order.len()).map(wish).collect();
-        // What is announced stands after all that is there, so nothing that
-        // can be read ever makes room for it.
-        let none = !self.made.iter().any(|m| self.grand(m));
-        let planned = self.planned.iter().enumerate().map(|(n, planned)| {
-            let part = draw::to_come(planned, Scale(1.));
-            let by = if none && n == 0 { GRAND } else { 1. };
+        let grand = self.grand_to_come();
+        let to_come = |n: usize| {
+            let planned = &self.planned[n];
+            let grand = grand == Some(n);
+            let part = draw::to_come(planned, grand, Scale(1.));
+            let by = if grand { GRAND } else { 1. };
             Wish {
                 wide: part.wide * by,
                 high: part.height() * by,
                 small: false,
                 begins: !planned.of.is_empty(),
+                apart: self.is_apart(&planned.id),
             }
-        });
+        };
+        // What is announced keeps its place before what comes after it, and
+        // else stands after all that is there.
+        let many = self.made.len();
+        let mut all: Vec<(usize, Wish)> = { order.iter().enumerate() }
+            .map(|(n, at)| (*at, wish(n)))
+            .collect();
+        for n in 0..self.planned.len() {
+            let own = self.rank(&self.planned[n].id);
+            let rank = |at: usize| match at.checked_sub(many) {
+                Some(n) => self.rank(&self.planned[n].id),
+                None => self.rank(&self.made[at].id),
+            };
+            let after = |(at, _): &(usize, Wish)| own.is_some() && rank(*at) > own;
+            let at = all.iter().position(after).unwrap_or(all.len());
+            all.insert(at, (many + n, to_come(n)));
+        }
         let over = match self.works {
             true => Crown::height(),
             false => self.crown(Scale(1.)).own(cx),
         };
-        let wishes: Vec<_> = wishes.into_iter().chain(planned).collect();
-        let kept = self.made.len()..self.made.len() + self.planned.len();
-        let mut out = vec![None; kept.end];
-        for (at, place) in order.into_iter().chain(kept).zip(lay::lay(&wishes)) {
+        let (places, wishes): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+        let mut out = vec![None; many + self.planned.len()];
+        for (at, place) in places.into_iter().zip(lay::lay(&wishes)) {
             let origin = Point::new(place.origin.x, place.origin.y + over + UNDER);
             out[at] = Some(Rect { origin, ..place });
         }
@@ -699,7 +752,8 @@ impl Render for MadeView {
             let Some(place) = self.laid.get(self.made.len() + n).copied().flatten() else {
                 continue;
             };
-            let mut part = draw::to_come(planned, s);
+            let grand = self.grand_to_come() == Some(n);
+            let mut part = draw::to_come(planned, grand, s);
             part.scale = Scale(s.0 * place.size.x / part.wide);
             let came = self.came.get(&kept(planned));
             let there = came.map_or(1., |at| rises(at.elapsed(), look.reduce_motion));
