@@ -20,7 +20,7 @@ const KINDS: &[(Kind, &str, &str)] = &[
     (Kind::Camera, "Camera", "Ask"),
     (Kind::Microphone, "Microphone", "Ask"),
     (Kind::Geolocation, "Location", "Ask"),
-    (Kind::Downloads, "Downloads", "Ask"),
+    (Kind::Downloads, "Downloads", "When you ask"),
     (Kind::Popups, "Pop-up windows", "Not allowed"),
     (Kind::Notifications, "Notifications", "Ask"),
     #[cfg(windows)]
@@ -298,6 +298,10 @@ impl Shell {
             let now = site.decided(*kind);
             let choices: &[(&'static str, Option<Decision>)] = if *kind == Kind::Popups {
                 &[("Not allowed", None), ("Allowed", Some(Decision::Allow))]
+            } else if *kind == Kind::Downloads {
+                // A file nobody asked for is always asked about, so there is
+                // nothing more to allow.
+                &[("When you ask", None), ("Never", Some(Decision::Deny))]
             } else {
                 &[
                     ("Ask", None),
@@ -305,7 +309,9 @@ impl Shell {
                     ("Not allowed", Some(Decision::Deny)),
                 ]
             };
+            let now = now.filter(|now| *kind != Kind::Downloads || *now == Decision::Deny);
             let word = match now {
+                Some(Decision::Deny) if *kind == Kind::Downloads => "Never",
                 Some(Decision::Allow) => "Allowed",
                 Some(Decision::Deny) => "Not allowed",
                 None => usual,

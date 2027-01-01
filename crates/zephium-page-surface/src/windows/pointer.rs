@@ -1,4 +1,5 @@
 use super::*;
+use crate::press::Down;
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     UI::{
@@ -208,6 +209,8 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
         return Ok(false);
     };
     let generation = page.generation.get();
+    let first = page.contacts.borrow().iter().all(|held| *held == id);
+    page.touched(msg, &info, point, first);
     if msg == WM_POINTERDOWN {
         let mut contacts = page.contacts.borrow_mut();
         ensure!(contacts.len() < 64);
@@ -289,6 +292,26 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
             .SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND(msg as i32), &pointer)?;
     }
     Ok(true)
+}
+
+impl Page {
+    /// Notes a tap of one finger or the tip of a pen.
+    fn touched(&self, msg: u32, info: &POINTER_INFO, at: POINT, alone: bool) {
+        // SAFETY: a read-only query of the system clock.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+        let time = self.by_device().then(|| pdf::ticks(info.dwTime, now));
+        if info.pointerFlags.contains(POINTER_FLAG_CANCELED) || !alone {
+            self.press.abandon();
+        } else if msg == WM_POINTERDOWN {
+            let tip = info.pointerFlags.contains(POINTER_FLAG_FIRSTBUTTON);
+            self.press
+                .down(time.filter(|_| tip).map(|t| Down::tap(t, at.x, at.y)));
+        } else if msg == WM_POINTERUP {
+            self.press.up(time.filter(|_| self.hit(at)), at.x, at.y);
+        } else {
+            self.press.moved(at.x, at.y);
+        }
+    }
 }
 
 pub(super) fn enter_focused(hwnd: HWND, window: &Window, reason: COREWEBVIEW2_MOVE_FOCUS_REASON) {

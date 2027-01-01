@@ -1,4 +1,4 @@
-//! Only watch the current UI thread while a PDF surface is attached.
+//! Only watch the current UI thread, while a page is drawn in a window of it.
 //! Plain text bypasses the controller's accelerator callbacks.
 use super::*;
 use gpui::{MouseButton, PlatformInput};
@@ -8,13 +8,13 @@ use windows::Win32::{
     UI::Input::{
         GetCurrentInputMessageSource,
         KeyboardAndMouse::{
-            GetKeyState, VK_CONTROL, VK_DELETE, VK_INSERT, VK_MENU, VK_RETURN, VK_SHIFT,
+            GetKeyState, VK_CONTROL, VK_DELETE, VK_INSERT, VK_MENU, VK_RETURN, VK_SHIFT, VK_SPACE,
         },
         IMO_HARDWARE, IMO_INJECTED, INPUT_MESSAGE_SOURCE,
     },
 };
 
-struct Queue(HHOOK);
+pub(super) struct Queue(HHOOK);
 
 impl Drop for Queue {
     fn drop(&mut self) {
@@ -160,23 +160,50 @@ impl Page {
         if !single || self.pdf.try_borrow().ok()?.upgrade().is_none() {
             return None;
         }
-        let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: read-only queries for the message being dispatched on this thread.
+        self.by_device()
+            .then(|| unsafe { Button::from_message(GetMessageTime() as u32, GetTickCount64()) })?
+    }
+
+    /// Whether the message being dispatched is a device's, for this window in
+    /// front.
+    pub(super) fn by_device(&self) -> bool {
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        // SAFETY: as above.
         unsafe {
-            GetCurrentInputMessageSource(&mut source).ok()?;
-            // Touchpads, pens and tools that press for a person count as well.
-            // A page has no way to make any of these.
-            if !matches!(source.originId, IMO_HARDWARE | IMO_INJECTED)
-                || GetForegroundWindow() != self.hwnd
-            {
-                return None;
-            }
-            Button::from_message(GetMessageTime() as u32, GetTickCount64())
+            GetCurrentInputMessageSource(&mut source).is_ok()
+                // Touchpads, pens and tools that press for a person count as
+                // well. A page has no way to make any of these.
+                && matches!(source.originId, IMO_HARDWARE | IMO_INJECTED)
+                && GetForegroundWindow() == self.hwnd
         }
+    }
+
+    /// When the main button went down or up, if a device moved it.
+    pub(super) fn button_time(&self, event: &PlatformInput) -> Option<u64> {
+        let main = match event {
+            PlatformInput::MouseDown(e) => e.button == MouseButton::Left,
+            PlatformInput::MouseUp(e) => e.button == MouseButton::Left,
+            _ => false,
+        };
+        // SAFETY: as above.
+        (main && self.by_device())
+            .then(|| unsafe { ticks(GetMessageTime() as u32, GetTickCount64()) })
     }
 }
 
+/// A message's own time on the clock that never wraps.
+pub(super) fn ticks(time: u32, now: u64) -> u64 {
+    now.saturating_sub(u64::from((now as u32).wrapping_sub(time)))
+}
+
 impl zephium_engine::PageVisual for Page {
+    fn take_press(&self) -> Option<zephium_engine::PagePress> {
+        self.press
+            .take()
+            .map(|(began, ended)| zephium_engine::PagePress { began, ended })
+    }
+
     fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool {
         // SAFETY: these queries only sample this thread's native window state.
         let focused = unsafe {
@@ -199,22 +226,24 @@ pub(crate) struct PdfWatch {
     _queue: Rc<Queue>,
 }
 
+/// The one watch of this thread's messages, kept by whoever needs it.
+pub(super) fn queue() -> Option<Rc<Queue>> {
+    if let Some(queue) = QUEUE.with_borrow(Weak::upgrade) {
+        return Some(queue);
+    }
+    // SAFETY: no DLL or cross-process hook, only messages of this UI thread.
+    let hook =
+        unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(message), None, GetCurrentThreadId()) }
+            .ok()?;
+    let queue = Rc::new(Queue(hook));
+    QUEUE.replace(Rc::downgrade(&queue));
+    Some(queue)
+}
+
 impl Host {
     pub fn watch_pdf(&self, input: std::sync::Weak<zephium_engine::PdfInput>) -> Option<PdfWatch> {
         let page = self.page.as_ref()?;
-        let queue = match QUEUE.with_borrow(Weak::upgrade) {
-            Some(queue) => queue,
-            None => {
-                // SAFETY: no DLL or cross-process hook, only messages of this UI thread.
-                let hook = unsafe {
-                    SetWindowsHookExW(WH_GETMESSAGE, Some(message), None, GetCurrentThreadId())
-                }
-                .ok()?;
-                let queue = Rc::new(Queue(hook));
-                QUEUE.replace(Rc::downgrade(&queue));
-                queue
-            }
-        };
+        let queue = queue()?;
         page.pdf_press.clear();
         page.pdf.replace(input.clone());
         Some(PdfWatch {
@@ -259,22 +288,45 @@ unsafe extern "system" fn message(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if msg.hwnd == focus
                 && unsafe { IsChild(hwnd, focus) }.as_bool()
                 && let Some(page) = owners.next()
-                && let Ok(target) = page.pdf.try_borrow()
-                && let Some(input) = target.upgrade()
             {
-                if msg.message == WM_KEYDOWN && page.showing() && owners.next().is_none() {
-                    let (down, now) =
-                        unsafe { (GetKeyState(VK_RETURN.0.into()) < 0, GetTickCount64()) };
-                    page.pdf_press.key(msg, down, now);
+                let alone = page.showing() && owners.next().is_none();
+                if msg.message == WM_KEYDOWN && alone {
+                    // SAFETY: read-only queries on the dispatch thread.
+                    let (held, now) =
+                        unsafe { (|key: u16| GetKeyState(key.into()) < 0, GetTickCount64()) };
+                    if presses(msg, held) {
+                        page.press.key(ticks(msg.time, now));
+                    }
                 }
-                if edits(msg) {
-                    input.edit();
+                if let Ok(target) = page.pdf.try_borrow()
+                    && let Some(input) = target.upgrade()
+                {
+                    if msg.message == WM_KEYDOWN && alone {
+                        // SAFETY: as above.
+                        let (down, now) =
+                            unsafe { (GetKeyState(VK_RETURN.0.into()) < 0, GetTickCount64()) };
+                        page.pdf_press.key(msg, down, now);
+                    }
+                    if edits(msg) {
+                        input.edit();
+                    }
                 }
             }
         }
     }
     // SAFETY: preserve the entire message and the hook chain.
     unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+/// Return or Space going down by itself, once, on a keyboard. A message that
+/// somebody only sent finds the key up.
+fn presses(msg: &MSG, held: impl Fn(u16) -> bool) -> bool {
+    [VK_RETURN.0, VK_SPACE.0]
+        .into_iter()
+        .any(|key| msg.wParam.0 == usize::from(key) && held(key))
+        && msg.lParam.0 & (1 << 30) == 0
+        && !held(VK_CONTROL.0)
+        && !held(VK_MENU.0)
 }
 
 fn edits(msg: &MSG) -> bool {
@@ -300,6 +352,35 @@ fn edits(msg: &MSG) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_return_and_space_struck_once_are_a_press() {
+        let msg = |key: u16, lparam| MSG {
+            message: WM_KEYDOWN,
+            wParam: WPARAM(usize::from(key)),
+            lParam: LPARAM(lparam),
+            ..Default::default()
+        };
+        for key in [VK_RETURN.0, VK_SPACE.0] {
+            assert!(presses(&msg(key, 1), |k| k == key));
+            // Held down, sent by someone, or part of a shortcut.
+            assert!(!presses(&msg(key, 1 << 30), |k| k == key));
+            assert!(!presses(&msg(key, 1), |_| false));
+            for with in [VK_CONTROL.0, VK_MENU.0] {
+                assert!(!presses(&msg(key, 1), |k| k == key || k == with));
+            }
+        }
+        for letter in [0x41, 0x33, VK_DELETE.0] {
+            assert!(!presses(&msg(letter, 1), |k| k == letter));
+        }
+    }
+
+    #[test]
+    fn a_messages_time_survives_the_wrap_of_its_clock() {
+        let wrap = 1u64 << 32;
+        assert_eq!(ticks(u32::MAX, wrap + 9), wrap - 1);
+        assert_eq!(ticks(5, wrap + 9), wrap + 5);
+    }
 
     fn at(time: u64) -> Option<Button> {
         Button::from_message(time as u32, time)

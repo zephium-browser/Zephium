@@ -1,4 +1,5 @@
 use super::*;
+use crate::press::Down;
 use gpui::{DispatchEventResult, MouseButton, NavigationDirection, PlatformInput, ScrollDelta};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 
@@ -23,7 +24,8 @@ pub(super) fn observe_entry(window: &mut Window, hitbox: gpui::Hitbox, mut insid
 pub(super) fn mouse(weak: &Weak<Page>, event: &PlatformInput) -> DispatchEventResult {
     let handled = weak.upgrade().is_some_and(|page| {
         let native = page.pdf_button(event);
-        page.route(event, true, native).unwrap_or(false)
+        let at = page.button_time(event);
+        page.route(event, true, native, at).unwrap_or(false)
     });
     DispatchEventResult {
         propagate: !handled,
@@ -92,6 +94,7 @@ impl Page {
         event: &PlatformInput,
         focus: bool,
         native: Option<pdf::Button>,
+        at: Option<u64>,
     ) -> Result<bool> {
         let Some(binding) = self.live() else {
             return Ok(false);
@@ -133,6 +136,7 @@ impl Page {
         let leave = matches!(event, PlatformInput::MouseExited(_));
         if leave || (self.buttons.get() == 0 && !self.hit(client)) {
             self.pdf_press.clear();
+            self.press.abandon();
             if self.hover.replace(false) {
                 send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE.0 as u32, 0)?;
             }
@@ -154,8 +158,11 @@ impl Page {
                 self.buttons.set(self.buttons.get() | mask);
                 self.pdf_press
                     .down(native.filter(|_| self.pdf_hit(&binding, client)), client);
+                self.press
+                    .down(at.map(|at| Down::click(at, client.x, client.y)));
                 if let Err(error) = send(kind, data) {
                     self.pdf_press.clear();
+                    self.press.abandon();
                     return Err(error.into());
                 }
             }
@@ -165,10 +172,15 @@ impl Page {
                 // down on this page and the current hit test survive that.
                 self.pdf_press
                     .up(native.filter(|_| self.pdf_hit(&binding, client)), client);
+                // Let go outside, it is no click. The page hears of the
+                // release within `send` and may answer at once.
+                self.press
+                    .up(at.filter(|_| self.hit(client)), client.x, client.y);
                 self.buttons.set(self.buttons.get() & !mask);
                 let result = send(kind, data);
                 if result.is_err() {
                     self.pdf_press.clear();
+                    self.press.clear();
                 }
                 if self.buttons.get() == 0 && unsafe { GetCapture() } == self.hwnd {
                     unsafe {
@@ -179,6 +191,7 @@ impl Page {
             }
             PlatformInput::MouseMove(_) => {
                 self.pdf_press.moved(client);
+                self.press.moved(client.x, client.y);
                 send(WM_MOUSEMOVE, 0)?;
                 #[cfg(feature = "measure-overlay")]
                 self.moves_sent.set(self.moves_sent.get().wrapping_add(1));

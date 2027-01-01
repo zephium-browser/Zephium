@@ -14,6 +14,10 @@ mod recovery;
 mod site;
 mod ui;
 use platform::{Delegate, DialogLease, DirectoryPanel, Native, SavePanel, Source, Timer};
+#[cfg(windows)]
+pub(in crate::host) use press::Heard;
+#[cfg(any(windows, test))]
+mod press;
 pub(in crate::host) use site::SiteAsk;
 
 use std::cell::{Cell, RefCell};
@@ -349,10 +353,9 @@ pub(crate) struct Downloads {
     #[cfg(target_os = "macos")]
     extension_admission: Cell<bool>,
     /// What each profile keeps per site, true to allow and false to block.
-    sites: RefCell<HashMap<ProfileId, HashMap<PageOrigin, bool>>>,
+    sites: RefCell<site::Sites>,
     prompts: RefCell<HashMap<u32, site::Prompt>>,
     next_prompt: Cell<u32>,
-    recent_sites: RefCell<HashMap<(ProfileId, PageOrigin), Instant>>,
 }
 
 impl Downloads {
@@ -445,10 +448,9 @@ impl Downloads {
             watch: RefCell::new(None),
             #[cfg(target_os = "macos")]
             extension_admission: Cell::new(false),
-            sites: RefCell::new(HashMap::new()),
+            sites: Default::default(),
             prompts: RefCell::new(HashMap::new()),
             next_prompt: Cell::new(1),
-            recent_sites: Default::default(),
         });
         manager.initialize_recovery();
         manager

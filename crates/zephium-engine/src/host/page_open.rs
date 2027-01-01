@@ -187,6 +187,11 @@ impl EngineHost {
         };
         let adoption = self.native_open_authority.adoption(child, active.clone());
         let foreground = features.foreground;
+        // The press that opened it is not good for a file of this page too.
+        #[cfg(windows)]
+        if clicked {
+            let _ = self.chrome.press(source)();
+        }
         self.native_tab_download_ask =
             self.views
                 .get(&source)
