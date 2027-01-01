@@ -1008,8 +1008,8 @@ async fn nobody_is_told_to_go_a_way_that_something_is_missing_for() {
 #[tokio::test]
 async fn what_is_known_does_not_wait_for_a_page() {
     let begin = json!({"parts":[
-            {"id":"do","block":"steps","title":"Descale it","known":true},
-            {"id":"buy","block":"thing","title":"What it takes","known":false}],
+            {"id":"buy","block":"thing","title":"What it takes","known":false},
+            {"id":"do","block":"steps","title":"Descale it","known":true}],
         "ways":[{"name":"By hand","takes":[
             {"id":"kettle","is":"buy","what":"Kettle","needs":[],"find":"kettle price"}]}]});
     let steps = json!({"id":"do","title":"Descale it","steps":[
@@ -1055,7 +1055,7 @@ async fn what_is_known_does_not_wait_for_a_page() {
             assert_eq!(stood, ("do".into(), 0));
         }
         let made: Vec<_> = run.answer().made().iter().map(|m| &*m.id).collect();
-        assert!(made.contains(&"do") && made.contains(&"buy"));
+        assert_eq!(made, ["buy", "do"], "as it was announced, not as it came");
         assert_eq!(run.status_now(), TaskState::Done);
         service.product.close().await.unwrap();
     }

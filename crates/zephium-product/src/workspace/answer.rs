@@ -525,6 +525,9 @@ pub struct Answer {
     /// Parts that were announced and are not there yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     planned: Vec<Planned>,
+    /// All that was announced, in that order, after what stood there before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Planned>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -710,8 +713,16 @@ impl Answer {
         let same = |p: &Planned| p.id == made.id;
         let at = self.planned.iter().position(same);
         let at = at.or_else(|| self.planned.iter().position(|p| p.block == block));
-        at.map(|at| self.planned.remove(at));
-        self.made.push(made);
+        if let Some(was) = at.map(|at| self.planned.remove(at))
+            && let Some(one) = self.order.iter_mut().find(|p| p.id == was.id)
+        {
+            one.id.clone_from(&made.id);
+        }
+        // What they came for stands first, however late it is there.
+        let rank = |id: &str| self.order.iter().position(|p| p.id == id);
+        let after = |m: &Made| rank(&made.id).is_some_and(|own| rank(&m.id) > Some(own));
+        let at = self.made.iter().position(after);
+        self.made.insert(at.unwrap_or(self.made.len()), made);
         Ok(())
     }
 
@@ -730,6 +741,19 @@ impl Answer {
     pub(super) fn plan(&mut self, planned: Vec<Planned>) {
         let there = |p: &Planned| self.made.iter().any(|m| m.id == p.id);
         self.planned = planned.into_iter().filter(|p| !there(p)).collect();
+        let stands = self.made.iter().map(|made| {
+            let was = self.order.iter().find(|p| p.id == made.id);
+            was.cloned().unwrap_or_else(|| Planned {
+                id: made.id.clone(),
+                ..Planned::default()
+            })
+        });
+        self.order = stands.chain(self.planned.iter().cloned()).collect();
+    }
+
+    /// In which order all of it stands.
+    pub fn order(&self) -> &[Planned] {
+        &self.order
     }
 
     /// What was announced as `id` stands in `other`.

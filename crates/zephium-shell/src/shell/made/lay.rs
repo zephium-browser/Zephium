@@ -26,6 +26,8 @@ pub(super) struct Wish {
     pub small: bool,
     /// It has a line from something and begins where that can be seen.
     pub begins: bool,
+    /// It begins a column of its own, no further left than here.
+    pub apart: Option<f32>,
 }
 
 /// From the corner of the first column.
@@ -56,6 +58,7 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
         }
         let apart = if wish.begins { BESIDE } else { UNDER };
         if !wish.small
+            && wish.apart.is_none()
             && let Some((top, end)) = large
             && end + apart + wish.wide <= left + WIDE
             && top + wish.high <= TALL
@@ -72,10 +75,15 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
             continue;
         }
         let fits = bottom + UNDER + wish.high <= TALL;
-        if !first && (!fits || (wish.begins && bottom > BEGUN)) {
+        if !first && (!fits || wish.apart.is_some() || (wish.begins && bottom > BEGUN)) {
             // The sentence stands over the first one, and nothing begins under
             // its end.
-            left = right.max(super::CROWN) + BESIDE;
+            left = right.max(super::CROWN);
+            left = match wish.apart {
+                // No line runs to it.
+                Some(least) if !wish.begins => least.max(left + UNDER),
+                _ => left + BESIDE,
+            };
             right = left;
             bottom = 0.;
         }
@@ -102,6 +110,7 @@ mod tests {
             high,
             small,
             begins,
+            apart: None,
         };
         let all = [
             wish(280., 80., true, false),

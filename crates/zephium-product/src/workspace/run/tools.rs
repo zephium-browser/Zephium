@@ -1,5 +1,9 @@
 use super::*;
-use crate::workspace::{answer::layout, evidence::same_page, ways::Ways};
+use crate::workspace::{
+    answer::layout,
+    evidence::same_page,
+    ways::{Is, Ways},
+};
 use zephium_core::{
     resources::{ResourceContent, ResourceDraft, WorkObjectV1},
     work::{
@@ -1312,12 +1316,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 needs,
                 ways,
             } => {
-                let parts = blocks::Planned::read(parts).map_err(why)?;
+                let mut parts = blocks::Planned::read(parts).map_err(why)?;
                 self.trace(|| format!("settled first: {means}"));
                 let needs = needs.into_iter().map(|need| need.trim().to_owned());
                 let needs = needs.filter(|need| safe(need, 48));
                 self.needs = needs.take(4).collect();
                 self.ways = Ways::read(ways);
+                // What one buys for the way that is theirs are the things of a
+                // set, so its place is kept as wide as it will be.
+                let first = self.ways.all.first().map_or(&[][..], |(_, takes)| takes);
+                let bought = first
+                    .iter()
+                    .filter(|at| self.ways.takes[**at].is == Is::Buy);
+                let bought = bought.count();
+                if let Some(set) = parts.iter_mut().find(|part| part.block == "set") {
+                    set.many = bought;
+                }
                 if self.state.chat.skills.contains(&guide)
                     && !self.state.chat.closed.contains(&guide)
                     && !self.state.guides.contains(&guide)

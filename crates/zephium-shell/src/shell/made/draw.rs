@@ -25,7 +25,6 @@ const DAY: f32 = 256.;
 const DAYS: f32 = 28.;
 const SKY: f32 = 76.;
 const DRAWING: f32 = 1040.;
-const PICK: f32 = 284.;
 
 fn sign(sky: thing::Sky) -> Sign {
     use thing::Sky;
@@ -202,14 +201,21 @@ impl Drawn {
     }
 }
 
-/// The place kept for a part that is announced, about as large as it will be.
-pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
-    let tiles = |n: usize| (Form::Tiles(n), n as f32 * PICK + (n as f32 - 1.) * 14.);
+/// The place kept for a part that is announced, as wide as it will be and
+/// about as high, so that nothing moves when it comes.
+pub(super) fn to_come(planned: &Planned, grand: bool, s: Scale) -> ToCome {
+    let pieces = |n: usize| {
+        let wide = n as f32 * TILE + (n as f32 - 1.) * TILES;
+        (Form::Tiles(n), wide)
+    };
     let days = 4. * DAY + 3. * DAYS;
     let (form, wide) = match &*planned.block {
         "choose" => (Form::First(3), Choice::WIDE),
-        "set" => tiles(4),
-        "thing" => tiles(1),
+        "set" => match planned.many {
+            0 | 1 => pieces(4),
+            many => pieces(columns(many, 5)),
+        },
+        "thing" => (Form::Tiles(1), ONE),
         "days" => (Form::Columns(4), days),
         "journey" | "weather" => (Form::Lines(2), PLAIN),
         "map" => (Form::Ground, super::ground::SIZE.0),
@@ -219,6 +225,7 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
         "curve" => (Form::Ground, Curve::WIDE),
         "works" => (Form::Drawing, DRAWING),
         "compare" => (Form::Lines(5), Duel::WIDE),
+        "steps" if !grand => (Form::Lines(4), BY_HAND),
         "steps" | "find_out" => (Form::Lines(4), LETTER),
         _ => (Form::Lines(4), PLAIN),
     };

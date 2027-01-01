@@ -176,8 +176,13 @@ impl Shell {
         };
         let (head, works) = shown.head();
         view.update(cx, |view, cx| {
-            let Blocks { made, got, planned } = (*blocks).clone();
-            view.announce(planned);
+            let Blocks {
+                made,
+                got,
+                planned,
+                order,
+            } = (*blocks).clone();
+            view.announce(planned, order);
             view.show(head, made, got, shown.sources, works, cx);
         });
         let doc = heard.then(|| doc.clone());

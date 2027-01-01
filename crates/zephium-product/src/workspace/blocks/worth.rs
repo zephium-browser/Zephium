@@ -618,6 +618,8 @@ pub struct Planned {
     pub of: String,
     /// It hangs on no page, so nobody waits for one to see it.
     pub known: bool,
+    /// How many things there will be in it, where that is known.
+    pub many: usize,
 }
 
 /// How a piece of work begins: what is going to stand there, so that somebody

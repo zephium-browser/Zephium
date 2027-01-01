@@ -893,7 +893,8 @@ impl Person {
                             "{ms} BLOCKS {all}, {known} known of, to come: {still}"
                         ));
                         stages.push(json!({"ms": ms as u64, "made": doc.answer.made(),
-                            "got": doc.answer.got(), "planned": doc.answer.planned()}));
+                            "got": doc.answer.got(), "planned": doc.answer.planned(),
+                            "order": doc.answer.order()}));
                     }
                     row.document = doc.answer.is_seen().then(|| Arc::new(doc));
                 }

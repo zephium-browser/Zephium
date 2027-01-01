@@ -27,6 +27,8 @@ pub struct Blocks {
     pub got: Vec<(Want, Got)>,
     /// What is announced and still to come.
     pub planned: Vec<Planned>,
+    /// In which order all of it stands.
+    pub order: Vec<Planned>,
 }
 
 impl Blocks {
@@ -38,6 +40,7 @@ impl Blocks {
                 made: made.to_vec(),
                 got: got.to_vec(),
                 planned: planned.to_vec(),
+                order: doc.answer.order().to_vec(),
             })
         })
     }
@@ -158,8 +161,13 @@ impl AnswerLayer {
         }
         let sources = doc.sources.clone();
         view.update(cx, |view, cx| {
-            let Blocks { made, got, planned } = (*blocks).clone();
-            view.announce(planned);
+            let Blocks {
+                made,
+                got,
+                planned,
+                order,
+            } = (*blocks).clone();
+            view.announce(planned, order);
             view.show(head, made, got, sources, works, cx);
         });
         // The view goes to it before it was ever drawn.
