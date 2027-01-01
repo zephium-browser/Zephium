@@ -571,6 +571,7 @@ PARTS = {
         "the first is at work", "the second waits", "the second starts after the first", "nobody is let in from outside",
         "the agent has what was given", "still there", "still says what was taken back",
     ),
+    "again": ("what was found is there", "its pictures are there", "asked once"),
     "live": (
         "live search 1",
     ),
@@ -705,7 +706,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             header = stream.read(24)
         # A live search is kept as sharp as it was.
         wide = int.from_bytes(header[16:20], "big")
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "asks") else wide != 1500)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "again", "asks") else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -791,6 +792,10 @@ def main():
                    or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
     if only == "walk":
         return walked(binary, out, os.environ["ZEPHIUM_CHECK_WALK"].split(os.pathsep))
+    if only == "again":
+        # A search, and the app closed and opened again on it.
+        os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot")
+        return walked(binary, out, ("first", "back"), "ZEPHIUM_CHECK_AGAIN")
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
         stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
                   **{one: (one,) for one in ("on", "table", "chosen", "short")}}
@@ -916,7 +921,7 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         # What asks the real web goes the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "again", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
             env.update(check_sessions.prepare(out))
@@ -947,7 +952,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across"):
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again"):
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")

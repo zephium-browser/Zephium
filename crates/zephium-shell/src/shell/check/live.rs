@@ -167,6 +167,55 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-n-pages"), None).await
     }
 
+    /// A search in one start of the app, and the same one in the next, where
+    /// nobody asks the engine again.
+    pub(super) async fn again(&mut self, asked: &str) -> Result<()> {
+        self.host()?.borrow_mut().hold_active();
+        let told = self.out.with_file_name("found.txt");
+        let back = std::env::var("ZEPHIUM_CHECK_AGAIN").as_deref() == Ok("back");
+        let was = back.then(|| std::fs::read_to_string(&told)).transpose()?;
+        let start = Instant::now();
+        if !back {
+            let mut came = self.look_up(1, asked).await?;
+            if matches!(came, Met::Consent | Met::OwnPage) {
+                self.pause(1500).await;
+                ensure!(reject_all(), "the engine's page is not there");
+                self.until(20, |s, _| s.place == Place::Canvas).await;
+                came = self.came_of(1, Instant::now()).await?;
+            }
+            println!("SEEN search {came:?}");
+            ensure!(came == Met::Results, "nothing was found");
+        }
+        let has = |s: &Shell, cx: &gpui::App| {
+            let layer = s.search.read(cx);
+            let there = layer.subject().is_some_and(|all| !all.hits().is_empty());
+            there && !layer.reading() && !layer.unseen()
+        };
+        let there = self.until(20, has).await;
+        println!("SEARCH_MS 1 shown {}", start.elapsed().as_millis());
+        // The last of its pictures come after the words, and are kept then.
+        self.pause(if back { 1200 } else { 6000 }).await;
+        let (titles, pictures, asks) = self.update(|s, _, cx| {
+            let layer = s.search.read(cx);
+            let hits = layer.subject().map(|all| all.hits()).unwrap_or_default();
+            let titles = hits.iter().map(|hit| hit.first.item.title.as_str());
+            let titles = titles.take(8).collect::<Vec<_>>().join("\n");
+            let pictures = layer.lend().map_or(0, |lent| lent.pictures().len());
+            let asks = s.store.link.feeds().searches.borrow().len();
+            (titles, pictures, asks)
+        })?;
+        println!("SEEN {pictures} pictures, {asks} asked");
+        self.picture("live-01-d-found", None).await?;
+        let same = was.as_ref().is_none_or(|was| *was == titles);
+        record("what was found is there", there && same);
+        record("its pictures are there", pictures > 0);
+        record("asked once", (asks == 0) == back);
+        if !back {
+            std::fs::write(told, titles)?;
+        }
+        Ok(())
+    }
+
     async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {

@@ -1348,8 +1348,13 @@ pub async fn run<H: Capture>(
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
-        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
-            check.live(&asked).await?;
+        let only = std::env::var("ZEPHIUM_CHECK_ONLY").unwrap_or_default();
+        if ["live", "again"].contains(&&*only) {
+            let part = match &*only {
+                "live" => check.live(&asked).await,
+                _ => check.again(&asked).await,
+            };
+            part?;
             println!("PASS journey complete");
             return Ok(());
         }
