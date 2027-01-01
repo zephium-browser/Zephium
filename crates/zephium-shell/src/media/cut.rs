@@ -5,9 +5,15 @@ use image::{Rgba, RgbaImage};
 
 /// Tones this near to the ground are the ground, where they reach the edge.
 const NEAR: u8 = 16;
-/// From here on a tone is all the thing's own. Between the two lies its
-/// shadow and the soft edge the camera gave it.
-const OWN: f32 = 52.;
+/// A shadow is no darker than this, has no colour and no edge: from one point
+/// to the next it changes by no more than a step.
+const SHADE: u8 = 120;
+const STEP: u8 = 6;
+const TINT: u8 = 9;
+/// How far in the ground can still shine through the edge of a thing.
+const RIM: usize = 2;
+/// So little of a point is nothing but noise.
+const FAINT: f32 = 0.08;
 const LIGHT: u32 = 215;
 /// Nothing but a studio is as white as this.
 const WHITE: u8 = 250;
@@ -56,68 +62,272 @@ fn ends(image: &RgbaImage) -> [bool; 4] {
     ]
 }
 
-/// Whether the ground that was followed from the edge went on into the thing,
-/// through an outline as light as that: then a good part of it lies between
-/// the thing on all four sides.
-fn eats(bare: &[bool], w: usize) -> bool {
-    let h = bare.len() / w;
-    let own = bare.iter().filter(|bare| !**bare).count();
-    // From where to where the thing goes, along one row or column.
-    let span = |long: usize, is_bare: &dyn Fn(usize) -> bool| {
-        let from = (0..long).find(|n| !is_bare(*n))?;
-        Some((from, (0..long).rfind(|n| !is_bare(*n)).unwrap_or(from)))
-    };
-    let rows = (0..h).map(|y| span(w, &|x| bare[y * w + x]));
-    let columns = (0..w).map(|x| span(h, &|y| bare[y * w + x]));
-    let (rows, columns): (Vec<_>, Vec<_>) = (rows.collect(), columns.collect());
-    let is_in =
-        |span: &Option<(usize, usize)>, n: usize| span.is_some_and(|(from, to)| from < n && n < to);
-    let inside = bare.iter().enumerate().filter(|(i, bare)| {
-        let (x, y) = (i % w, i / w);
-        **bare && is_in(&rows[y], x) && is_in(&columns[x], y)
-    });
-    inside.count() * 4 > own
+/// How far every point of a picture is off its ground.
+struct Tones {
+    w: usize,
+    h: usize,
+    off: Vec<u8>,
+    grey: Vec<bool>,
 }
 
-/// The ground also shows where one looks through the thing, as in a handle or
-/// under the band of headphones. A white label is a square, and is its own.
-fn holes(image: &RgbaImage, ground: [u8; 3], bare: &mut [bool]) {
-    const FLAT: u8 = 3;
-    let (w, h) = image.dimensions();
-    let at = |x: u32, y: u32| (y * w + x) as usize;
-    let mut seen = bare.to_vec();
-    for start in 0..w * h {
-        let (x, y) = (start % w, start / w);
-        if seen[at(x, y)] || off(image.get_pixel(x, y), ground) > FLAT {
-            continue;
+impl Tones {
+    fn of(image: &RgbaImage, ground: [u8; 3]) -> Self {
+        let is_grey = |p: &Rgba<u8>| {
+            let less = [0, 1, 2].map(|i| ground[i].saturating_sub(p[i]));
+            less.iter().max()
+                <= less
+                    .iter()
+                    .min()
+                    .map(|least| least.saturating_add(TINT))
+                    .as_ref()
+        };
+        Self {
+            w: image.width() as usize,
+            h: image.height() as usize,
+            off: image.pixels().map(|p| off(p, ground)).collect(),
+            grey: image.pixels().map(is_grey).collect(),
         }
-        let (mut open, mut here) = (vec![(x, y)], Vec::new());
-        let (mut flat, mut from, mut to) = (0, (x, y), (x, y));
-        while let Some((x, y)) = open.pop() {
-            let tone = off(image.get_pixel(x, y), ground);
-            if seen[at(x, y)] || tone > NEAR {
-                continue;
+    }
+
+    /// The point `n` further on from `i`, if the picture goes on that far.
+    fn next(&self, i: usize, (dx, dy): (i32, i32), n: i32) -> Option<usize> {
+        let x = (i % self.w).checked_add_signed((dx * n) as isize)?;
+        let y = (i / self.w).checked_add_signed((dy * n) as isize)?;
+        (x < self.w && y < self.h).then(|| y * self.w + x)
+    }
+
+    fn beside(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        SIDES.iter().filter_map(move |way| self.next(i, *way, 1))
+    }
+
+    fn around(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let ways = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y)));
+        ways.filter(|way| *way != (0, 0))
+            .filter_map(move |way| self.next(i, way, 1))
+    }
+
+    /// The ground, from every point of `open` on.
+    fn follow(&self, mut open: Vec<usize>) -> Vec<bool> {
+        let mut bare = vec![false; self.off.len()];
+        while let Some(i) = open.pop() {
+            if !bare[i] && self.off[i] <= NEAR {
+                bare[i] = true;
+                open.extend(self.beside(i));
             }
-            seen[at(x, y)] = true;
-            flat += usize::from(tone <= FLAT);
-            (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
-            here.push(at(x, y));
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let (x, y) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
-                if let (Some(x), Some(y)) = (x.filter(|x| *x < w), y.filter(|y| *y < h)) {
-                    open.push((x, y));
+        }
+        bare
+    }
+
+    /// The shadow a thing throws goes with the ground it lies on, up to where
+    /// the thing itself begins.
+    fn shadow(&self, bare: &mut [bool]) -> Vec<bool> {
+        let own = bare.iter().filter(|bare| !**bare).count();
+        let mut with = bare.to_vec();
+        let mut all = Vec::new();
+        for start in (0..bare.len()).filter(|i| bare[*i]) {
+            let (mut open, mut here) = (vec![start], Vec::new());
+            while let Some(i) = open.pop() {
+                for to in self.beside(i) {
+                    let is_near = self.off[to].abs_diff(self.off[i]) <= STEP;
+                    if !with[to] && is_near && self.off[to] <= SHADE && self.grey[to] {
+                        with[to] = true;
+                        here.push(to);
+                        open.push(to);
+                    }
+                }
+            }
+            all.extend(here);
+        }
+        let mut shade = vec![false; bare.len()];
+        // Where a thing is lit it fades into the ground as softly, but there
+        // is no edge behind that, and it is left as it is.
+        for part in self.parts(&all, bare.len()) {
+            let mut is_part = vec![false; bare.len()];
+            part.iter().for_each(|i| is_part[*i] = true);
+            if part.len() * 400 > own && !self.fades(&with, |from| is_part[from]) {
+                part.iter()
+                    .for_each(|i| (bare[*i], shade[*i]) = (true, true));
+            }
+        }
+        shade
+    }
+
+    /// The pieces that `of` falls into.
+    fn parts(&self, of: &[usize], all: usize) -> Vec<Vec<usize>> {
+        let mut left = vec![false; all];
+        of.iter().for_each(|i| left[*i] = true);
+        let whole = of.iter().filter_map(|start| {
+            let (mut open, mut here) = (vec![*start], Vec::new());
+            while let Some(i) = open.pop() {
+                if std::mem::take(&mut left[i]) {
+                    here.push(i);
+                    open.extend(self.around(i));
+                }
+            }
+            (!here.is_empty()).then_some(here)
+        });
+        whole.collect()
+    }
+
+    /// Whether what is `bare` ends somewhere inside a thing as light as that,
+    /// where one comes from `part` of it. Where a thing begins there is an
+    /// edge, and here is none.
+    fn fades(&self, bare: &[bool], part: impl Fn(usize) -> bool) -> bool {
+        let (mut ends, mut soft) = (0, 0);
+        for i in (0..bare.len()).filter(|i| !bare[*i]) {
+            for way in SIDES {
+                let from = self.next(i, way, -1);
+                if !from.is_some_and(|from| bare[from] && part(from)) {
+                    continue;
+                }
+                if let (Some(before), Some(after)) = (self.next(i, way, -3), self.next(i, way, 2)) {
+                    ends += 1;
+                    soft += usize::from(self.off[after].saturating_sub(self.off[before]) < NEAR);
                 }
             }
         }
-        let around = (to.0 - from.0 + 1) as usize * (to.1 - from.1 + 1) as usize;
-        let is_hole = here.len() * 50 > bare.len()
-            && flat * 10 > here.len() * 8
-            && here.len() * 10 < around * 8;
-        if is_hole {
-            here.into_iter().for_each(|i| bare[i] = true);
+        soft * 6 > ends
+    }
+
+    /// Whether the ground went on into the thing, through an outline as light
+    /// as that: then a good part of it lies between the thing on all sides.
+    fn eats(&self, bare: &[bool]) -> bool {
+        let (w, h) = (self.w, self.h);
+        let own = bare.iter().filter(|bare| !**bare).count();
+        // From where to where the thing goes, along one row or column.
+        let span = |long: usize, is_bare: &dyn Fn(usize) -> bool| {
+            let from = (0..long).find(|n| !is_bare(*n))?;
+            Some((from, (0..long).rfind(|n| !is_bare(*n)).unwrap_or(from)))
+        };
+        let rows: Vec<_> = (0..h).map(|y| span(w, &|x| bare[y * w + x])).collect();
+        let columns: Vec<_> = (0..w).map(|x| span(h, &|y| bare[y * w + x])).collect();
+        let is_in = |span: &Option<(usize, usize)>, n: usize| {
+            span.is_some_and(|(from, to)| from < n && n < to)
+        };
+        let inside = bare.iter().enumerate().filter(|(i, bare)| {
+            let (x, y) = (i % w, i / w);
+            **bare && is_in(&rows[y], x) && is_in(&columns[x], y)
+        });
+        inside.count() * 4 > own
+    }
+
+    /// The ground also shows where one looks through the thing, as in a handle
+    /// or under the band of headphones. A white label is a square, and is its
+    /// own.
+    fn holes(&self, bare: &mut [bool]) {
+        const FLAT: u8 = 3;
+        let mut seen = bare.to_vec();
+        for start in 0..bare.len() {
+            if seen[start] || self.off[start] > FLAT {
+                continue;
+            }
+            let (mut open, mut here, mut flat) = (vec![start], Vec::new(), 0);
+            let (mut from, mut to) = ((self.w, self.h), (0, 0));
+            while let Some(i) = open.pop() {
+                if seen[i] || self.off[i] > NEAR {
+                    continue;
+                }
+                seen[i] = true;
+                flat += usize::from(self.off[i] <= FLAT);
+                let (x, y) = (i % self.w, i / self.w);
+                (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
+                here.push(i);
+                open.extend(self.beside(i));
+            }
+            let around = (to.0 - from.0 + 1) * (to.1 - from.1 + 1);
+            let is_hole = here.len() * 50 > bare.len()
+                && flat * 10 > here.len() * 8
+                && here.len() * 10 < around * 8;
+            if is_hole {
+                here.into_iter().for_each(|i| bare[i] = true);
+            }
         }
     }
+
+    /// Takes away the specks a small file leaves around a thing. `false` where
+    /// a good part of it is nothing but small pieces: that is a page or a
+    /// drawing, and stays on its ground.
+    fn in_one(&self, bare: &mut [bool]) -> bool {
+        let own = bare.iter().filter(|bare| !**bare).count();
+        let all: Vec<usize> = (0..bare.len()).filter(|i| !bare[*i]).collect();
+        let mut small = 0;
+        for part in self.parts(&all, bare.len()) {
+            if part.len() * 1500 < own.max(18_000) {
+                part.iter().for_each(|i| bare[*i] = true);
+            } else if part.len() * 30 < own {
+                small += part.len();
+            }
+        }
+        small * 10 <= own
+    }
+
+    /// How much of every point at the edge is the thing's own. That is held
+    /// against the thing itself, where its edge is over: a black one is half
+    /// there where a white one is there whole.
+    fn rim(&self, bare: &[bool], shade: &[bool]) -> Vec<(usize, f32)> {
+        let mut deep = vec![0_u8; bare.len()];
+        let mut row: Vec<usize> = (0..bare.len()).filter(|i| bare[*i]).collect();
+        let mut seen = bare.to_vec();
+        for n in 1..=RIM as u8 + 2 {
+            let mut next = Vec::new();
+            for i in row {
+                for to in self.around(i) {
+                    if !seen[to] {
+                        (seen[to], deep[to]) = (true, n);
+                        next.push(to);
+                    }
+                }
+            }
+            row = next;
+        }
+        let deep = &deep;
+        let step = |i: usize, to: u8| {
+            let all = self.around(i).filter(move |n| !bare[*n] && deep[*n] == to);
+            all.max_by_key(|n| self.off[*n])
+        };
+        let edge = (0..bare.len()).filter(|i| (1..=RIM as u8).contains(&deep[*i]));
+        edge.filter_map(move |i| {
+            // From the outermost point through this one on into the thing.
+            let mut way = vec![i];
+            while let Some(out) = step(way[0], deep[way[0]] - 1).filter(|_| deep[way[0]] > 1) {
+                way.insert(0, out);
+            }
+            let at = way.len() - 1;
+            // A point that only hangs on by a corner goes in beside itself.
+            while let Some(on) = {
+                let end = way[way.len() - 1];
+                let aside = || step(end, deep[end]).filter(|on| self.off[*on] > self.off[end]);
+                step(end, deep[end] + 1).or_else(aside)
+            } {
+                way.push(on);
+            }
+            let tone = |n: usize| f32::from(self.off[way[n]]);
+            // The edge is over where it hardly gets any further off, and not
+            // only from one point to the next.
+            let last = way.len() - 1;
+            let most = (at..=last).map(tone).fold(0., f32::max);
+            // As light as this, before something dark, is no edge yet: it is
+            // the last of the ground or of the shadow on it.
+            let light = match self.around(way[0]).any(|n| shade[n]) {
+                true => f32::from(SHADE),
+                false => 2. * f32::from(NEAR),
+            };
+            let is_over = |n: usize| {
+                if tone(n) < light && tone(n) * 2. < most {
+                    return false;
+                }
+                let still = tone(n) + 8_f32.max(tone(n) * 0.1);
+                tone((n + 1).min(last)) < still && tone((n + 2).min(last)) < still
+            };
+            let over = (0..last).find(|n| is_over(*n)).unwrap_or(last);
+            let share = tone(at) / tone(over).max(1.);
+            (at < over && share < 0.97).then_some((i, share))
+        })
+        .collect()
+    }
 }
+
+const SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
 /// What is left of `image` with as much around it on every side.
 fn alone(image: &RgbaImage, least: u64) -> Option<Cut> {
@@ -180,7 +390,10 @@ pub fn cut(image: &RgbaImage) -> Option<Cut> {
     let rim: Vec<(u32, u32)> = rim.collect();
     let clear = rim.iter().filter(|(x, y)| image.get_pixel(*x, *y)[3] < 32);
     if clear.count() * 3 > rim.len() {
-        return alone(image, 0);
+        // A white box with nothing around it is still a white box.
+        return within(image)
+            .and_then(|own| cut(&own))
+            .or_else(|| alone(image, 0));
     }
     let mut tones: Vec<[u8; 3]> = rim
         .iter()
@@ -211,52 +424,49 @@ pub fn cut(image: &RgbaImage) -> Option<Cut> {
     {
         return None;
     }
-    let at = |x: u32, y: u32| (y * w + x) as usize;
-    let mut bare = vec![false; (w * h) as usize];
-    let mut open = rim;
-    while let Some((x, y)) = open.pop() {
-        if bare[at(x, y)] || off(image.get_pixel(x, y), ground) > NEAR {
-            continue;
-        }
-        bare[at(x, y)] = true;
-        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let (x, y) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
-            if let (Some(x), Some(y)) = (x.filter(|x| *x < w), y.filter(|y| *y < h)) {
-                open.push((x, y));
-            }
-        }
-    }
-    if eats(&bare, w as usize) {
+    let all = Tones::of(image, ground);
+    let mut bare = all.follow(rim.iter().map(|(x, y)| (y * w + x) as usize).collect());
+    if all.eats(&bare) {
         return None;
     }
-    holes(image, ground, &mut bare);
+    all.holes(&mut bare);
+    let shade = all.shadow(&mut bare);
+    if all.fades(&bare, |_| true) || !all.in_one(&mut bare) {
+        return None;
+    }
     let mut out = image.clone();
-    for (x, y, p) in out.enumerate_pixels_mut() {
-        if bare[at(x, y)] {
+    let points = out.pixels_mut().zip(&bare).filter(|(_, bare)| **bare);
+    points.for_each(|(p, _)| *p = Rgba([0; 4]));
+    for (i, share) in all.rim(&bare, &shade) {
+        let p = out.get_pixel_mut(i as u32 % w, i as u32 / w);
+        if share < FAINT {
             *p = Rgba([0; 4]);
             continue;
         }
-        // Only at its rim does the ground shine through.
-        let near = |d: i64| {
-            let there = |x: i64, y: i64| {
-                (0..i64::from(w)).contains(&x)
-                    && (0..i64::from(h)).contains(&y)
-                    && bare[at(x as u32, y as u32)]
-            };
-            let (x, y) = (i64::from(x), i64::from(y));
-            there(x - d, y) || there(x + d, y) || there(x, y - d) || there(x, y + d)
-        };
-        if !(1..=4).any(near) {
-            continue;
+        // What shone through is taken out of its colour too.
+        for c in 0..3 {
+            let bare = (1. - share) * f32::from(ground[c]);
+            p[c] = ((f32::from(p[c]) - bare) / share).clamp(0., 255.) as u8;
         }
-        let alpha = (f32::from(off(p, ground)) / OWN).clamp(0.05, 1.);
-        for i in 0..3 {
-            let bare = (1. - alpha) * f32::from(ground[i]);
-            p[i] = ((f32::from(p[i]) - bare) / alpha).clamp(0., 255.) as u8;
-        }
-        p[3] = (alpha * 255.) as u8;
+        p[3] = (share * 255.) as u8;
     }
     alone(&out, 24)
+}
+
+/// What stands on a clear ground, if that is a box again.
+fn within(image: &RgbaImage) -> Option<RgbaImage> {
+    let own = image.enumerate_pixels().filter(|(.., p)| p[3] > 250);
+    let (mut from, mut to, mut full) = ((u32::MAX, u32::MAX), (0, 0), 0_u64);
+    for (x, y, _) in own {
+        (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
+        full += 1;
+    }
+    let (w, h) = (
+        (to.0 + 1).checked_sub(from.0)?,
+        (to.1 + 1).checked_sub(from.1)?,
+    );
+    (full * 100 > u64::from(w) * u64::from(h) * 97)
+        .then(|| image::imageops::crop_imm(image, from.0, from.1, w, h).to_image())
 }
 
 #[test]
@@ -285,6 +495,53 @@ fn a_thing_leaves_its_ground_and_a_photograph_keeps_it() {
     assert_eq!(super::cut::cut(&close).unwrap().image.get_pixel(0, 0)[3], 0);
     let photo = RgbaImage::from_fn(100, 100, |x, y| Rgba([x as u8 * 2, y as u8 * 2, 90, 255]));
     assert!(super::cut::cut(&photo).is_none());
+}
+
+/// A thing on white as a small file has it: its edge is half the ground.
+#[cfg(test)]
+fn photographed(tone: u8, shade: bool) -> RgbaImage {
+    let edge = |x: u32, y: u32| {
+        let (x, y) = (x as f32 - 79.5, y as f32 - 79.5);
+        (x * x + y * y).sqrt() - 40.
+    };
+    RgbaImage::from_fn(160, 160, |x, y| {
+        let under = edge(x, y.saturating_sub(14)).max(0.);
+        let dark = if shade {
+            (70. - under * 3.).max(0.)
+        } else {
+            0.
+        };
+        let own = (0.5 - edge(x, y)).clamp(0., 1.);
+        let c = f32::from(tone) * own + (255. - dark) * (1. - own);
+        Rgba([c as u8, c as u8, c as u8, 255])
+    })
+}
+
+/// On a dark card nothing light is left around it, whatever it is made of.
+#[test]
+fn the_edge_of_a_thing_is_as_dark_as_the_thing() {
+    for (tone, shade) in [(12, false), (226, false), (110, true)] {
+        let mut whole = photographed(tone, shade);
+        // What a small file leaves beside it.
+        whole.put_pixel(30, 40, Rgba([225, 225, 225, 255]));
+        let cut = cut(&whole).unwrap();
+        let seen = cut.image.pixels().filter(|p| p[3] > 24);
+        let lightest = seen.map(|p| p[0]).max().unwrap();
+        assert!(lightest <= tone + 24, "{tone}: {lightest}");
+        let own = cut.image.pixels().filter(|p| p[3] == 255).count();
+        assert!((4_500..5_400).contains(&own), "{tone}: {own}");
+        // The speck went, so that the thing fills its place.
+        assert!(cut.image.width() < 96, "{tone}: {}", cut.image.width());
+    }
+}
+
+/// A white box that has nothing around it is taken off as well.
+#[test]
+fn a_box_within_a_clear_picture_is_no_thing() {
+    let mut whole = RgbaImage::new(260, 200);
+    image::imageops::replace(&mut whole, &photographed(12, false), 50, 20);
+    let cut = cut(&whole).unwrap();
+    assert!(cut.image.pixels().all(|p| p[3] < 200 || p[0] < 60));
 }
 
 /// A white machine on white has its panel and its feet to be known by, and its
