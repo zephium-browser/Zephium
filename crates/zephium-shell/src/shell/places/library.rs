@@ -309,7 +309,7 @@ impl Shell {
             release(cx),
         );
         let forget = self.store.link.forget_site_pictures(site);
-        cx.background_executor().spawn(forget).detach();
+        cx.spawn(async move |_, _| forget.await).detach();
     }
 
     /// A page of the workspace was drawn, and this is its picture.

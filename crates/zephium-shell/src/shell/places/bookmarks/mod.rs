@@ -264,7 +264,7 @@ impl Shell {
                     }
                     let gone = this.kept_list().map(|v| v.gone.to_vec());
                     let forget = this.store.link.forget_pictures(gone.unwrap_or_default());
-                    cx.background_executor().spawn(forget).detach();
+                    cx.spawn(async move |_, _| forget.await).detach();
                     let undo: Run = Rc::new(|this: &mut Shell, _, cx| {
                         this.unsay(cx);
                         this.keep(BookmarkAsk::Restore, cx);
