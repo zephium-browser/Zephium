@@ -4,6 +4,8 @@ mod accessibility;
 mod catch;
 #[path = "macos/hold.rs"]
 mod hold;
+#[path = "macos/pressed.rs"]
+mod pressed;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "macos/pull.rs"]
 mod pull;
@@ -208,7 +210,15 @@ fn hear_first() {
                 return event.as_ptr();
             };
             if heard.r#type() != NSEventType::ScrollWheel {
-                forget_picture(&window, heard);
+                let frame = frame_under(&window, heard);
+                let page = frame.as_ref().and_then(|frame| page_in(frame));
+                // Out of a page that fills the window nothing is taken.
+                if let (Some(frame), Some(page)) = (&frame, &page)
+                    && !frame.ivars().alone.get()
+                {
+                    pressed::ask(page, heard);
+                }
+                forget_picture(page);
             } else if window_takes(&window, heard) {
                 return std::ptr::null_mut();
             }
@@ -232,9 +242,8 @@ fn frame_under(window: &NSWindow, event: &NSEvent) -> Option<Retained<Frame>> {
 /// WebKit keeps the last picture that was dragged out of a page, and hands it
 /// over again with the link or the words that are dragged out of it next. What
 /// it does where the drag is no longer its own lets go of it.
-fn forget_picture(window: &NSWindow, press: &NSEvent) {
+fn forget_picture(page: Option<Retained<NSView>>) {
     let forget = objc2::sel!(pasteboardChangedOwner:);
-    let page = frame_under(window, press).and_then(|frame| page_in(&frame));
     if let Some(page) = page.filter(|page| page.respondsToSelector(forget)) {
         // SAFETY: AppKit's own notice to whoever wrote to a pasteboard. The
         // name is the system's.
@@ -720,10 +729,18 @@ impl Sent {
                 }
                 continue;
             }
-            match &self.page {
-                // The way the system sends them, past whoever hears first.
-                Some(_) => NSApplication::sharedApplication(self.window.mtm()).sendEvent(&event),
-                None => self.window.sendEvent(&event),
+            // The way the system sends a hand, past whoever hears first. In a
+            // window behind others it would end before the page.
+            let hand = matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown
+                    | NSEventType::LeftMouseDragged
+                    | NSEventType::LeftMouseUp
+            );
+            if self.page.is_some() || (hand && self.window.isKeyWindow()) {
+                NSApplication::sharedApplication(self.window.mtm()).sendEvent(&event);
+            } else {
+                self.window.sendEvent(&event);
             }
             if let Some(page) = &self.page {
                 match event.r#type() {

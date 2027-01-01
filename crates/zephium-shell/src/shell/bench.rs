@@ -107,9 +107,16 @@ impl Bench {
         let product = product.ok_or_else(|| anyhow::anyhow!("no product"))?;
         let scope = self.read(|s| s.store.scope().0);
         tokio::runtime::Handle::current().block_on(async {
-            let base = product.snapshot(scope).await.map_err(told)?.revision;
-            let edit = CanvasEdit::Intent(edit);
-            Ok(product.edit(scope, base, edit).await.map_err(told)?.changes)
+            // What the window saves by itself may come in between.
+            for _ in 0..20 {
+                let base = product.snapshot(scope).await.map_err(told)?.revision;
+                let edit = CanvasEdit::Intent(edit.clone());
+                match product.edit(scope, base, edit).await {
+                    Err(Error::Conflict) => {}
+                    kept => return Ok(kept.map_err(told)?.changes),
+                }
+            }
+            anyhow::bail!("others keep writing")
         })
     }
 

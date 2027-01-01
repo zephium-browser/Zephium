@@ -186,6 +186,46 @@ fn what_an_agent_did_is_not_what_they_take_back() {
 }
 
 #[test]
+fn all_that_a_run_did_goes_back_at_once() {
+    let (_dir, mut store, s) = setup();
+    let mine = opens(&mut store, s, "https://example.org/1");
+    edit(&mut store, s, place(mine, 100));
+    let own = opens(&mut store, s, "https://example.org/2");
+    let run = CanvasEdit::Intent(Intent::StartRun {
+        owner: Owner::Agent,
+        title: "Work".into(),
+        cards: vec![],
+    });
+    let Change::Task(run) = edit(&mut store, s, run).changes[0] else {
+        panic!("no run")
+    };
+    let does = |store: &mut ProductStore, change: CanvasEdit| {
+        let base = store
+            .with_records(false, |tx| tx.current_revision())
+            .unwrap();
+        store
+            .with_records(true, |tx| {
+                tx.set_by(Author::Run(run));
+                tx.edit(s, base, day(), base + 100, change)
+            })
+            .unwrap()
+    };
+    does(&mut store, place(mine, 700));
+    does(&mut store, CanvasEdit::Remove(vec![own]));
+    // They moved one of them since, and that is where it stays.
+    edit(&mut store, s, place(mine, 40));
+    let after = state(&store, s);
+    edit(&mut store, s, CanvasEdit::TakeBackRun(run));
+    assert!(there(&store, s).contains(&own));
+    let moved = state(&store, s);
+    assert!(moved
+        .iter()
+        .any(|card| card.starts_with(&mine.to_string()) && card.contains("\"x\":40")));
+    edit(&mut store, s, CanvasEdit::Undo);
+    assert_eq!(state(&store, s), after);
+}
+
+#[test]
 fn what_somebody_changed_since_stays() {
     let (_dir, mut store, s) = setup();
     let id = opens(&mut store, s, "https://example.org/1");
@@ -257,6 +297,166 @@ fn a_canvas_is_seen_and_brought_back_as_it_was() {
     assert!(!there(&store, s).contains(&third));
     at(&mut store, 7_000, CanvasEdit::Undo);
     assert_eq!(state(&store, s), now);
+}
+
+#[test]
+fn a_row_knows_when_somebody_was_last_at_it() {
+    let (_dir, mut store, s) = setup();
+    let hour = 3_600_000;
+    let at = |store: &mut ProductStore, now: i64, change: CanvasEdit| {
+        let base = store
+            .with_records(false, |tx| tx.current_revision())
+            .unwrap();
+        store.edit(s, base, day(), now, change).unwrap()
+    };
+    let used = |store: &ProductStore, card: CardId| {
+        let View::Snapshot(now) = store.read(s, day(), Query::Snapshot).unwrap() else {
+            panic!()
+        };
+        let canvas = now.canvas.unwrap();
+        let card = canvas.cards.iter().find(|c| c.id == card).unwrap();
+        canvas.used.get(&card.group).copied()
+    };
+    let page = |n: u8| {
+        CanvasEdit::Intent(Intent::Open {
+            origin: Origin::Field,
+            content: Open::Page {
+                url: format!("https://example.org/{n}"),
+                title: String::new(),
+            },
+        })
+    };
+    let first = made(&at(&mut store, hour, page(1)));
+    let second = made(&at(&mut store, 2 * hour, page(2)));
+    assert_eq!(used(&store, first), Some(hour));
+    at(&mut store, 5 * hour, place(first, 640));
+    assert_eq!(used(&store, first), Some(5 * hour));
+    assert_eq!(used(&store, second), Some(2 * hour));
+    // To look at it is enough, and it is no step they could take back.
+    let steps = |store: &ProductStore| -> i64 {
+        let count = "SELECT count(*) FROM steps";
+        store.db.query_row(count, [], |r| r.get(0)).unwrap()
+    };
+    let before = steps(&store);
+    at(&mut store, 9 * hour, CanvasEdit::Used(second));
+    assert_eq!(used(&store, second), Some(9 * hour));
+    at(&mut store, 9 * hour + 60_000, CanvasEdit::Used(second));
+    assert_eq!(used(&store, second), Some(9 * hour));
+    assert_eq!(steps(&store), before);
+    // What the app does by itself is nobody's visit.
+    at(
+        &mut store,
+        20 * hour,
+        CanvasEdit::SuggestName("Plans".into()),
+    );
+    assert_eq!(used(&store, second), Some(9 * hour));
+}
+
+/// The steps of old days become one each. What was seen of them before is seen
+/// after it, what is younger stays as it was, and forgetting still finds all.
+#[test]
+fn an_old_day_becomes_one_step_and_ends_as_it_ended() {
+    const DAY: i64 = 24 * 3_600_000;
+    let (_dir, mut store, s) = setup();
+    let at = |store: &mut ProductStore, now: i64, change: CanvasEdit| {
+        let base = store
+            .with_records(false, |tx| tx.current_revision())
+            .unwrap();
+        store.edit(s, base, day(), now, change).unwrap()
+    };
+    let page = |url: &str| {
+        CanvasEdit::Intent(Intent::Open {
+            origin: Origin::Field,
+            content: Open::Page {
+                url: url.into(),
+                title: String::new(),
+            },
+        })
+    };
+    let noon = |day: i64| 1_700_000_000_000 + day * DAY;
+    let mut all = Vec::new();
+    for day in 0..5 {
+        for n in 0..3 {
+            let url = format!("https://example.org/{day}/{n}");
+            all.push(made(&at(&mut store, noon(day) + n * 1000, page(&url))));
+        }
+        let id = all[day as usize];
+        at(&mut store, noon(day) + 10_000, place(id, 100 + day as i32));
+        at(&mut store, noon(day) + 11_000, place(id, 700 + day as i32));
+        at(
+            &mut store,
+            noon(day) + 12_000,
+            CanvasEdit::Remove(vec![all[1]]),
+        );
+        at(&mut store, noon(day) + 13_000, CanvasEdit::Undo);
+    }
+    let secret = made(&at(&mut store, noon(5), page(PAGE)));
+    at(&mut store, noon(5) + 1000, CanvasEdit::Remove(vec![secret]));
+    at(&mut store, noon(95), place(all[2], 33));
+    at(&mut store, noon(95) + 1000, place(all[2], 44));
+    let was = |store: &mut ProductStore, then: i64| {
+        let (tell, was) = std::sync::mpsc::channel();
+        let look = CanvasEdit::AsItWas(Some(then), Box::new(move |was| tell.send(was).unwrap()));
+        at(store, noon(96), look);
+        let was = was.recv().unwrap();
+        let cards = was.canvas.cards.iter().map(|c| (c.id, c.bounds.x));
+        cards.collect::<Vec<_>>()
+    };
+    let before: Vec<_> = (0..6)
+        .map(|day| was(&mut store, noon(day) + 20_000))
+        .collect();
+    let count = |store: &ProductStore| -> i64 {
+        let all = "SELECT count(*) FROM steps";
+        store.db.query_row(all, [], |r| r.get(0)).unwrap()
+    };
+    let (singles, closed) = (
+        count(&store),
+        window::closed(&store.db, s.workspace.unwrap())
+            .unwrap()
+            .len(),
+    );
+    // Four of the six days are older than ninety.
+    let mut turns = 0;
+    let due = loop {
+        let now = noon(95) - DAY / 2;
+        let next = store.with_records(false, |tx| tx.fold_steps(now)).unwrap();
+        turns += 1;
+        match next {
+            Some(due) if due > now => break due,
+            _ => assert!(turns < 20),
+        }
+    };
+    assert!((noon(94)..noon(97)).contains(&due), "{due}");
+    assert!((4..=6).contains(&turns), "{turns}");
+    assert!(count(&store) < singles - 15);
+    let after: Vec<_> = (0..6)
+        .map(|day| was(&mut store, noon(day) + 20_000))
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(
+        window::closed(&store.db, s.workspace.unwrap())
+            .unwrap()
+            .len(),
+        closed
+    );
+    // The younger ones go back one by one, and none of the old ones does.
+    let x = |store: &ProductStore| -> i64 {
+        let one = "SELECT bounds ->> '$.x' FROM placements WHERE card=?1";
+        let id = all[2].to_string();
+        store.db.query_row(one, [id], |r| r.get(0)).unwrap()
+    };
+    at(&mut store, noon(96), CanvasEdit::Undo);
+    assert_eq!(x(&store), 33);
+    for _ in 0..30 {
+        at(&mut store, noon(96), CanvasEdit::Undo);
+    }
+    assert!(there(&store, s).contains(&all[0]));
+    store
+        .with_records(false, |tx| {
+            tx.forget_closed(&Forgotten::Site("secret.example".into()))
+        })
+        .unwrap();
+    assert_eq!(kept_of(&store, secret), 0);
 }
 
 /// A year in one workspace, which is more than anybody does in one: sixty
@@ -378,4 +578,53 @@ fn a_canvas_is_found_as_they_left_it() {
     assert_eq!((was.at, was.canvas.cards[0].bounds.x), (31 * hour, 400));
     let was = look(&mut store, Some(11 * hour)).unwrap();
     assert_eq!(was.canvas.cards[0].bounds.x, 200);
+}
+
+#[test]
+fn what_a_search_showed_goes_with_its_time_and_its_sites() {
+    use zephium_core::product::FoundPicture;
+    let (_dir, mut store, s) = setup();
+    let first = opens(&mut store, s, "https://example.org/a");
+    let second = opens(&mut store, s, "https://example.org/b");
+    let picture = |page: Option<&str>| FoundPicture {
+        name: "The harbour".into(),
+        page: page.map(str::to_owned),
+        body: vec![7; 64],
+    };
+    let keep = |store: &mut ProductStore, card: CardId, seen: i64| {
+        let all = [
+            picture(Some("https://one.example/a")),
+            picture(Some("https://two.example/b")),
+            picture(None),
+        ];
+        store
+            .with_records(false, |tx| tx.keep_found(card, seen, &all))
+            .unwrap();
+    };
+    let left = |store: &mut ProductStore, card: CardId| {
+        let all = store.with_records(false, |tx| tx.found_pictures(card));
+        all.unwrap().into_iter().map(|p| p.page).collect::<Vec<_>>()
+    };
+    let forget = |store: &mut ProductStore, which: Forgotten| {
+        store
+            .with_records(false, |tx| tx.forget_seen(&which))
+            .unwrap();
+    };
+    keep(&mut store, first, 100);
+    keep(&mut store, second, 900);
+    assert_eq!(left(&mut store, first).len(), 3);
+    forget(&mut store, Forgotten::Between(50, 200));
+    assert!(left(&mut store, first).is_empty());
+    assert_eq!(left(&mut store, second).len(), 3);
+    // Nobody knows where the last one is from, and it goes with any site.
+    forget(&mut store, Forgotten::Site("one.example".into()));
+    assert_eq!(
+        left(&mut store, second),
+        [Some("https://two.example/b".to_owned())]
+    );
+    // Asked again, it has what it shows now.
+    keep(&mut store, second, 950);
+    assert_eq!(left(&mut store, second).len(), 3);
+    forget(&mut store, Forgotten::All);
+    assert!(left(&mut store, second).is_empty());
 }

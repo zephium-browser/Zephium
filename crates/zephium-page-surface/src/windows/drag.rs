@@ -264,6 +264,8 @@ fn carried(data: &IDataObject) -> Carried {
         html: bytes(data, formats.html, MAX_HTML).and_then(|html| fragment(&html)),
         bytes: png.or_else(|| bitmap(&bytes(data, CF_DIB.0, MAX_PICTURE)?)),
         pictured,
+        // What was dragged before is never handed over again here.
+        on_picture: None,
     }
 }
 

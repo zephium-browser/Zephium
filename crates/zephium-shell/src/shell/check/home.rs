@@ -78,28 +78,53 @@ impl<H: Capture> Check<'_, H> {
                 .contains(&page))
                 .await?
         );
-        let at = self.update(|s, w, cx| {
-            let cursor = s.well().center();
-            let at = s.drop_world(cursor, cx);
-            s.drop_text("Trail notes", cursor, w, cx);
-            at
-        })?;
-        ensure!(
-            self.wait("drop at the pointer", |s| s.cards().iter().any(
-                |c| matches!(c.kind, CardKind::Note(_))
-                    && (c.bounds.rect().center() - at).x.abs() <= 1.
-                    && (c.bounds.rect().center() - at).y.abs() <= 1.
-            ))
-            .await?
-        );
-        self.update(|s, _, _| {
-            s.enqueue(m::Ask::Undo);
-        })?;
-        ensure!(
-            self.wait("undo removes just the drop", |s| s.cards().len() == 1
-                && s.card(page).is_some())
+        // Where nothing stands it lies under the pointer. Let go on the page it
+        // comes to lie under it, and covers nothing.
+        let stands = self.update(|s, _, _| s.card(page).map(|c| c.bounds.rect()))?;
+        let stands = stands.context("the page is gone")?;
+        for free in [true, false] {
+            let at = self.update(|s, w, cx| {
+                let mut cursor = s.well().center();
+                if free {
+                    cursor.y = s.well().bottom() - s.well().size.height / 7.;
+                }
+                let at = s.drop_world(cursor, cx);
+                s.drop_text("Trail notes", cursor, w, cx);
+                at
+            })?;
+            let on_it = (stands.origin.x..stands.end().x).contains(&at.x)
+                && (stands.origin.y..stands.end().y).contains(&at.y);
+            ensure!(on_it != free, "{at:?} beside {stands:?}");
+            let lies = |s: &Shell| {
+                let notes = s.cards().iter();
+                let mut notes = notes.filter(|c| matches!(c.kind, CardKind::Note(_)));
+                notes.next().map(|c| c.bounds.rect())
+            };
+            let label = match free {
+                true => "drop at the pointer",
+                false => "drop on a page lies under it",
+            };
+            ensure!(
+                self.wait(label, |s| lies(s).is_some_and(|lies| {
+                    let off = lies.center() - at;
+                    let near = lies.origin.y - stands.end().y;
+                    let level = lies.origin.x < stands.end().x && lies.end().x > stands.origin.x;
+                    match free {
+                        true => off.x.abs() <= 1. && off.y.abs() <= 1.,
+                        false => level && (0. ..=40.).contains(&near),
+                    }
+                }))
                 .await?
-        );
+            );
+            self.update(|s, _, _| {
+                s.enqueue(m::Ask::Undo);
+            })?;
+            ensure!(
+                self.wait("undo removes just the drop", |s| s.cards().len() == 1
+                    && s.card(page).is_some())
+                    .await?
+            );
+        }
         Ok(())
     }
 }

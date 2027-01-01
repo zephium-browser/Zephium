@@ -199,6 +199,8 @@ pub struct CanvasView {
     app_views: Arc<BTreeMap<CardId, Card>>,
     visible: Option<Arc<std::collections::BTreeSet<CardId>>>,
     pub groups: Arc<Vec<Group>>,
+    /// When somebody was last at a row, as it was when this opened.
+    pub used: Arc<BTreeMap<zephium_core::product::GroupId, i64>>,
     pub connections: Arc<Vec<(CardId, CardId)>>,
     pub positions: Arc<BTreeMap<CardId, (ItemId, PagePosition)>>,
     pub addresses: Arc<BTreeMap<CardId, String>>,
@@ -329,6 +331,8 @@ pub enum Ask {
     GoBackTo(i64),
     /// How this canvas was then, or when they left it last. Nothing changes.
     AsItWas(Option<i64>),
+    /// Somebody opened the row this card is in, so it stays open.
+    Used(CardId),
     /// Takes back what this run did here.
     TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.

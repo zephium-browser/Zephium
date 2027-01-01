@@ -86,7 +86,10 @@ impl<H: Capture> Check<'_, H> {
         self.fullscreen(first).await?;
         let second = self.enter(&long).await?;
         let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
-        record("new page has the keyboard before a press", held);
+        // Nobody types in a window that nobody sees.
+        if !std::env::args().any(|flag| flag == "--check-unseen") {
+            record("new page has the keyboard before a press", held);
+        }
         self.picture("20-front", Some(second)).await?;
 
         self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;

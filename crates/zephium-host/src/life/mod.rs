@@ -3,7 +3,7 @@
 //! Only the drawn scenes and the check build have it.
 
 mod asked;
-mod clock;
+pub mod clock;
 mod coding;
 mod draw;
 mod kept;
@@ -11,7 +11,8 @@ mod shelves;
 mod words;
 mod write;
 
-pub(crate) use asked::read_back;
+pub(crate) use asked::{ask, read_back};
+pub use asked::{Left, Question};
 pub use kept::furnish;
 pub use shelves::FETCHED;
 

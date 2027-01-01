@@ -297,6 +297,10 @@ pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let groups=db.prepare_cached("SELECT id,name FROM card_groups g WHERE workspace=?1 AND EXISTS
         (SELECT 1 FROM placements WHERE workspace=g.workspace AND grouping=g.id AND removed=0) ORDER BY id")?
         .query_map([&key],|r|Ok(Group{id:parse(r.get(0)?)?,name:r.get(1)?}))?.collect::<Result<_>>()?;
+    let used = db
+        .prepare_cached("SELECT row,at FROM rows_used WHERE workspace=?1")?
+        .query_map([&key], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
     let connections=db.prepare_cached("SELECT source,target FROM placements a CROSS JOIN connections ON a.card=source
         CROSS JOIN placements b ON b.card=target WHERE a.workspace=?1 AND b.workspace=?1 AND a.removed=0 AND b.removed=0")?
         .query_map([&key],|r|Ok((parse(r.get(0)?)?,parse(r.get(1)?)?)))?.collect::<Result<_>>()?;
@@ -318,6 +322,7 @@ pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         workspace,
         cards,
         groups,
+        used,
         connections,
         removed_since_open,
     })
@@ -950,6 +955,9 @@ impl Edit<'_> {
                     "UPDATE workspaces SET camera=?2 WHERE id=?1",
                     params![key, json(&camera)?],
                 )?;
+                if let Some(at) = camera.at {
+                    self.looks_at(w, at.card)?;
+                }
                 self.changes.push(Change::Workspace(w));
                 return Ok(());
             }

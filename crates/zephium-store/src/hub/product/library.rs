@@ -7,6 +7,8 @@ use zephium_core::time::site_covers;
 /// take no more room than this.
 const MOST_PICTURES: u32 = 2000;
 const PICTURES_BYTES: i64 = 40 << 20;
+/// And those of the searches that were looked at last.
+const FOUND_BYTES: i64 = 60 << 20;
 
 /// A page somebody still has: in a workspace, in an app, or closed so lately
 /// that they may look for it. The plus lets it find the card by its index.
@@ -78,11 +80,17 @@ impl ProductEdit<'_> {
         Ok((taken, changed))
     }
 
+    /// Makes one old day shorter, and says when the next one is due.
+    pub fn fold_steps(&self, now: i64) -> std::result::Result<Option<i64>, Error> {
+        steps::fold(self.tx, now).map_err(error)
+    }
+
     /// What was visited then isn't to be seen in a picture either.
     pub fn forget_seen(&self, which: &Forgotten) -> std::result::Result<(), Error> {
         self.unsee(which).map_err(error)
     }
     fn unsee(&self, which: &Forgotten) -> Result<()> {
+        self.unfind(which)?;
         match which {
             Forgotten::All => self.tx.execute("DELETE FROM kept_pictures", []),
             Forgotten::Between(start, end) => self.tx.execute(
@@ -107,6 +115,139 @@ impl ProductEdit<'_> {
             }
         }
         .map(|_| ())
+    }
+
+    /// The same for what searches showed. Where a picture is from isn't always
+    /// known, and then it goes with any site.
+    fn unfind(&self, which: &Forgotten) -> Result<()> {
+        match which {
+            Forgotten::All => self.tx.execute("DELETE FROM subjects_offered", [])?,
+            Forgotten::Between(start, end) => self.tx.execute(
+                "DELETE FROM subjects_offered WHERE at>=?1 AND at<?2",
+                params![start, end],
+            )?,
+            _ => 0,
+        };
+        let page = |which: &Forgotten, page: &str| {
+            let host = url::Url::parse(page).ok();
+            let host = host.as_ref().and_then(url::Url::host_str);
+            match which {
+                Forgotten::Site(site) => host.is_none_or(|host| site_covers(site, host)),
+                Forgotten::Page { url, .. } => url == page,
+                _ => true,
+            }
+        };
+        match which {
+            Forgotten::All => self.tx.execute("DELETE FROM found_pictures", []),
+            Forgotten::Between(start, end) => self.tx.execute(
+                "DELETE FROM found_pictures WHERE seen>=?1 AND seen<?2",
+                params![start, end],
+            ),
+            Forgotten::Site(_) | Forgotten::Page { .. } => {
+                let mut all = self
+                    .tx
+                    .prepare("SELECT rowid,coalesce(page,'') FROM found_pictures")?;
+                let all = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let all: Vec<(i64, String)> = all.collect::<Result<_>>()?;
+                for (row, _) in all.iter().filter(|(_, of)| page(which, of)) {
+                    self.tx
+                        .execute("DELETE FROM found_pictures WHERE rowid=?1", [row])?;
+                }
+                Ok(0)
+            }
+        }
+        .map(|_| ())
+    }
+
+    /// Whether this may be offered as a workspace now, and keeps that it was.
+    /// It is on the day it is first asked for, until they say no.
+    pub fn may_offer(
+        &self,
+        space: SpaceId,
+        about: &str,
+        today: i64,
+        now: i64,
+    ) -> std::result::Result<bool, Error> {
+        let offer = || {
+            require(bounded(about, 1024))?;
+            let key = params![space.to_string(), about, now];
+            self.tx.execute(
+                "INSERT OR IGNORE INTO subjects_offered(space,about,at) VALUES(?1,?2,?3)",
+                key,
+            )?;
+            self.tx.query_row(
+                "SELECT at>=?3 AND refused=0 FROM subjects_offered WHERE space=?1 AND about=?2",
+                params![space.to_string(), about, today],
+                |r| r.get(0),
+            )
+        };
+        offer().map_err(error)
+    }
+
+    pub fn refuse_offer(&self, space: SpaceId, about: &str) -> std::result::Result<(), Error> {
+        self.tx
+            .execute(
+                "UPDATE subjects_offered SET refused=1 WHERE space=?1 AND about=?2",
+                params![space.to_string(), about],
+            )
+            .map(|_| ())
+            .map_err(error)
+    }
+
+    /// Keeps what a search showed first, instead of what was kept of it.
+    pub fn keep_found(
+        &self,
+        card: CardId,
+        seen: i64,
+        pictures: &[FoundPicture],
+    ) -> std::result::Result<(), Error> {
+        let card = card.to_string();
+        let keep = || {
+            let is_there = "SELECT EXISTS(SELECT 1 FROM placements WHERE card=?1 AND removed=0)";
+            if !self.tx.query_row(is_there, [&card], |r| r.get(0))? {
+                return Ok(());
+            }
+            self.tx
+                .execute("DELETE FROM found_pictures WHERE card=?1", [&card])?;
+            for (nth, picture) in pictures.iter().enumerate() {
+                self.tx
+                    .prepare_cached("INSERT INTO found_pictures VALUES(?1,?2,?3,?4,?5,?6)")?
+                    .execute(params![
+                        card,
+                        nth,
+                        seen,
+                        picture.name,
+                        picture.page,
+                        picture.body
+                    ])?;
+            }
+            self.tx
+                .execute(
+                    "DELETE FROM found_pictures WHERE card IN (SELECT card FROM
+                     (SELECT card, sum(length(body)) OVER (ORDER BY seen DESC,card,nth) room
+                      FROM found_pictures) WHERE room>?1)",
+                    [FOUND_BYTES],
+                )
+                .map(|_| ())
+        };
+        keep().map_err(error)
+    }
+
+    pub fn found_pictures(&self, card: CardId) -> std::result::Result<Vec<FoundPicture>, Error> {
+        let read = || {
+            let mut read = self.tx.prepare_cached(
+                "SELECT name,page,body FROM found_pictures WHERE card=?1 ORDER BY nth",
+            )?;
+            let all = read.query_map([card.to_string()], |r| {
+                Ok(FoundPicture {
+                    name: r.get(0)?,
+                    page: r.get(1)?,
+                    body: r.get(2)?,
+                })
+            })?;
+            all.collect::<Result<Vec<_>>>()
+        };
+        read().map_err(error)
     }
 
     /// Nothing can bring these pages back, so where they were goes too.
