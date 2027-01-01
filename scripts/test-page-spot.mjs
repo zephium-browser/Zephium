@@ -66,6 +66,7 @@ function page(texts, { active = null } = {}) {
   }
   const context = {
     document,
+    addEventListener: () => {},
     Element,
     Document: class {
       querySelectorAll() {
@@ -166,4 +167,146 @@ test('a field has no place to go back to, and a protected one says nothing', () 
   const doc = page(list, { active: field(2, 2) });
   doc.select(2, 5, 2, 11);
   assert.equal(doc.spot()[1], 'apples');
+});
+
+// Just enough of a document for what is under the hand: elements with their
+// words, and the field, button or link one stands in.
+function hand(build) {
+  const element = (localName, more, ...inside) => {
+    const made = {
+      nodeType: 1,
+      localName,
+      tagName: localName.toUpperCase(),
+      id: '',
+      type: '',
+      classList: [],
+      parentElement: null,
+      getAttribute: name => made[name] ?? null,
+      get children() {
+        return inside.filter(node => node.nodeType === 1);
+      },
+      get textContent() {
+        return inside.map(node => node.data ?? node.textContent).join('');
+      },
+      checkVisibility: () => true,
+      querySelector: () => null,
+      closest(selector) {
+        const is = selector.startsWith('label')
+          ? 'label'
+          : selector.startsWith('input')
+            ? 'field'
+            : selector.startsWith('button')
+              ? 'button'
+              : selector.startsWith('a[')
+                ? 'link'
+                : 'picture';
+        for (let node = made; node; node = node.parentElement) {
+          if (node.is === is) return node;
+        }
+        return null;
+      },
+      inside: inside.map(node =>
+        typeof node === 'string' ? { nodeType: 3, data: node } : node
+      ),
+      ...more,
+    };
+    inside = made.inside;
+    for (const node of inside) node.parentElement = made;
+    return made;
+  };
+  const target = build(element);
+  const context = {
+    document: {
+      body: {},
+      documentElement: {},
+      elementFromPoint: () => target,
+      createTreeWalker: (root, _show, filter) => {
+        const kept = [];
+        const walk = node => {
+          const taken = filter.acceptNode(node);
+          if (taken === 1) kept.push(node);
+          if (taken !== 2) (node.inside ?? []).forEach(walk);
+        };
+        root.inside.forEach(walk);
+        let at = 0;
+        return { nextNode: () => kept[at++] ?? null };
+      },
+    },
+    addEventListener: () => {},
+    Element: class {
+      getBoundingClientRect() {
+        return { left: 1, top: 2, width: 30, height: 10 };
+      }
+      querySelectorAll() {
+        return [];
+      }
+    },
+    Document: class {
+      querySelectorAll() {
+        return [];
+      }
+    },
+    NodeFilter: {
+      SHOW_ELEMENT: 1,
+      SHOW_TEXT: 4,
+      FILTER_ACCEPT: 1,
+      FILTER_REJECT: 2,
+      FILTER_SKIP: 3,
+    },
+    getComputedStyle: () => ({ display: 'block' }),
+    innerWidth: 800,
+    innerHeight: 600,
+    pickerKit: {
+      candidate: () => ({ count: 1, selector: 'x' }),
+      capital: text => text,
+      describe: () => 'part',
+      words: () => '',
+    },
+  };
+  runInNewContext(source, context);
+  return context.__zephiumPageAssistV1.recipe('Q1:under:[0.5,0.5]');
+}
+
+test('what somebody is writing is never read from under their hand', () => {
+  const draft = 'I will leave him';
+  const cases = {
+    'a field with a value': e =>
+      e('input', { is: 'field', type: 'text', value: draft, name: 'note' }),
+    'a field and the label around it': e => {
+      const field = e('textarea', { is: 'field', value: draft }, draft);
+      const label = e('label', { is: 'label', control: field }, 'Note', field);
+      field.labels = [label];
+      return field;
+    },
+    'an editable part': e =>
+      e('div', { is: 'field', isContentEditable: true }, draft),
+    'what stands around an editable part': e =>
+      e(
+        'section',
+        {},
+        e('p', {}, 'New message'),
+        e('div', { isContentEditable: true }, e('p', {}, draft))
+      ),
+    'a link around one': e =>
+      e('a', { is: 'link' }, 'Open', e('div', { isContentEditable: true }, draft)),
+    'a button around a field': e =>
+      e('div', { is: 'button' }, 'Send', e('textarea', {}, draft)),
+    'a page that is editable as a whole': e =>
+      e('p', { isContentEditable: true }, draft),
+  };
+  for (const [what, build] of Object.entries(cases)) {
+    const answer = hand(build);
+    assert.ok(answer.startsWith('U:{'), `${what}: ${answer}`);
+    assert.ok(!answer.includes(draft), `${what}: ${answer}`);
+  }
+  const said = JSON.parse(hand(cases['a field and the label around it']).slice(2));
+  assert.deepEqual([said.k, said.l, said.t], ['field', 'Note', '']);
+  const around = hand(cases['what stands around an editable part']);
+  assert.equal(JSON.parse(around.slice(2)).t, 'New message');
+});
+
+test('a protected field gives neither its name nor its words', () => {
+  const field = { is: 'field', type: 'password', 'aria-label': 'Bank' };
+  const said = JSON.parse(hand(e => e('input', field)).slice(2));
+  assert.deepEqual([said.l, said.t, said.p], ['Protected field', '', true]);
 });
