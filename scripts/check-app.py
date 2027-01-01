@@ -614,7 +614,8 @@ def required_steps(only):
             steps = {"first": ("something was found", "a private window", "the same was found there"),
                      "left": ("something was found",)}.get(os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
         if only == "left":
-            steps = {"read": ("what could be read is as it was left", "the page is in front"),
+            steps = {"work": ("the work is where it was left",),
+                     "read": ("what could be read is as it was left", "the page is in front"),
                      "behind": ("the page is in front again", "nothing moved behind the page"),
                      "between": ("where nothing could be read a thing is whole",)}.get(
                          os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
@@ -830,7 +831,7 @@ def main():
         os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
         return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
     if only == "left":
-        return walked(binary, out, ("first", "read", "behind", "between"), "ZEPHIUM_CHECK_AGAIN")
+        return walked(binary, out, ("first", "work", "read", "behind", "between"), "ZEPHIUM_CHECK_AGAIN")
     if only == "arrives":
         return walked(binary, out, ("first", "back"), "ZEPHIUM_CHECK_AGAIN", how_large)
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):

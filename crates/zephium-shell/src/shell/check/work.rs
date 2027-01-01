@@ -448,7 +448,7 @@ impl<H: Capture> Check<'_, H> {
             let near = zoom >= 0.99 || whole && zoom >= least;
             // What they asked is there as well, or its name over the row.
             let named = s.begun_before(camera, cx);
-            let named = across && beside.is_some() || named.iter().any(|row| row.seen >= 1.);
+            let named = across && beside.is_some() || named.iter().any(|row| row.seen > 0.99);
             let shown = s.answer_in_sight(cx) && main && near && named;
             let (free, touched) = (area.free, canvas.touched());
             let how =

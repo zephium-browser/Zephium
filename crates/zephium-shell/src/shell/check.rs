@@ -1470,7 +1470,7 @@ pub async fn run<H: Capture>(
         let part = match only {
             "places" => check.everyday_places().await,
             "kept" => check.kept_goes().await,
-            "left" => check.left_as_it_was().await,
+            "left" => check.left_as_it_was(port).await,
             "notes" => check.notes_among_others().await,
             "card" => check.card().await,
             "stand" => check.stand().await,

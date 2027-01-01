@@ -2,6 +2,7 @@
 //! the view could be read, or a page lay in front, it is as it was left. Where
 //! nothing could be read, the last thing they used is whole.
 use super::*;
+use crate::pages::runs::replay::Scripted;
 use crate::shell::camera;
 use zephium_canvas::model::Camera;
 
@@ -42,6 +43,10 @@ impl<H: Capture> Check<'_, H> {
                 c.touch();
             });
         })?;
+        self.writes_down().await
+    }
+
+    async fn writes_down(&mut self) -> Result<()> {
         self.pause(900).await;
         self.picture("left", None).await?;
         let now = self.view()?;
@@ -53,20 +58,51 @@ impl<H: Capture> Check<'_, H> {
         self.out.with_file_name("left.json")
     }
 
-    pub(super) async fn left_as_it_was(&mut self) -> Result<()> {
+    /// Work that asks them something is left where the view followed it to, in
+    /// a window made narrower since: its page is cut, and what was asked whole.
+    async fn leaves_work(&mut self, port: u16) -> Result<()> {
+        self.fresh().await?;
+        let script = Scripted::leaving(port).ok().context("local script")?;
+        self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
+        self.ask("Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?")?;
+        ensure!(self.wait("it asks", |s| s.flow.stop.is_some()).await?);
+        self.wait_still().await?;
+        let small = gpui::size(gpui::px(1060.), gpui::px(760.));
+        self.update(|_, w, _| w.resize(small))?;
+        self.wait_still().await?;
+        self.writes_down().await
+    }
+
+    async fn wait_still(&mut self) -> Result<()> {
+        for _ in 0..80 {
+            if !self.update(|s, _, cx| s.canvas.read(cx).travelling())? {
+                break;
+            }
+            self.pause(100).await;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn left_as_it_was(&mut self, port: u16) -> Result<()> {
         self.host()?.borrow_mut().hold_active();
         let stage = std::env::var("ZEPHIUM_CHECK_AGAIN").unwrap_or_default();
         if stage == "first" {
+            return self.leaves_work(port).await;
+        }
+        self.pause(3000).await;
+        let was: View = serde_json::from_slice(&std::fs::read(self.noted())?)?;
+        let now = self.view()?;
+        println!("SEEN {stage} left at {was:?}, found at {now:?}");
+        if stage == "work" {
+            record("the work is where it was left", now == was);
+            self.picture("found", None).await?;
+            self.fresh().await?;
             let page = self.enter(&format!("{}pond", self.url)).await?;
             self.back().await?;
             return self.leaves(page, READ).await;
         }
-        self.pause(3000).await;
-        let was: View = serde_json::from_slice(&std::fs::read(self.noted())?)?;
         let page = self.update(|s, _, _| s.cards().first().map(|card| card.id))?;
         let page = page.context("missing page")?;
-        let now = self.view()?;
-        println!("SEEN {stage} left at {was:?}, found at {now:?}");
         match &*stage {
             "read" => {
                 record("what could be read is as it was left", now == was);
