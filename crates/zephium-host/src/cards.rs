@@ -1342,6 +1342,10 @@ impl CardHost {
         self.engine.set_parent(window)
     }
     #[cfg(windows)]
+    pub fn set_memory_pressure(&self, level: MemoryPressure) {
+        self.engine.set_memory_pressure(level);
+    }
+    #[cfg(windows)]
     pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
         self.engine.running_downloads()
     }

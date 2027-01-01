@@ -209,19 +209,32 @@ pub(in crate::host) fn notifications(
         unsafe {
             let origin = text(|p| args.Uri(p), 8192)
                 .and_then(|uri| location_origin(&panels.navigation, &uri));
-            let Some(origin) =
-                origin.filter(|_| can_ask_for_notifications(&installed, &foreground))
-            else {
+            let eligible = origin.is_some() && can_ask_for_notifications(&installed, &foreground);
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            {
+                let mut user = windows_core::BOOL::default();
+                let gesture = args.IsUserInitiated(&mut user).ok().map(|_| user.as_bool());
+                println!("SEEN notification PermissionRequested gesture={gesture:?} origin_ok={} installed={} eligible={eligible}",
+                    origin.is_some(), installed.get());
+            }
+            let Some(origin) = origin.filter(|_| eligible) else {
                 return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
             };
             let panel = Panel::Notifications { origin };
             let deferred = args.GetDeferral()?;
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            println!("SEEN notification deferred");
             panels.ask(Some(panel), move |reply| {
                 let state = if matches!(reply, Reply::Accept) && foreground() {
                     COREWEBVIEW2_PERMISSION_STATE_ALLOW
                 } else {
                     COREWEBVIEW2_PERMISSION_STATE_DENY
                 };
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                println!(
+                    "SEEN notification reply allow={}",
+                    state == COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                );
                 let _ = args.SetState(state);
                 let _ = deferred.Complete();
             });

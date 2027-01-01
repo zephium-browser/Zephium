@@ -21,6 +21,7 @@ import time
 
 from check_pages import Failure, require
 from measure_support import body, temporary_profile
+import start_app
 
 ROOT = Path(__file__).resolve().parents[1]
 MOVIE = ROOT / "crates/zephium-shell/tests/overlay/movie.py"
@@ -963,7 +964,7 @@ def main():
             walk = platform.Beside() if beside else None
             skip_video = sleep_only and not args.moving
             with temporary_profile("zd-") as folder, local_site(folder, platform, walk, skip_video) as (env, site):
-                with platform.launch([binary, "--temporary", "--check-app"], env) as job:
+                with platform.launch(start_app.command(binary, "--temporary", "--check-app"), env) as job:
                     day = Day(job)
                     if beside:
                         day.wait(155, word="ready")
