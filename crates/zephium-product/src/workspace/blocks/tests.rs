@@ -657,8 +657,17 @@ fn a_curve_is_worked_out_step_by_step_and_tells_where_two_meet() {
     // 100 + 5 n is less than 20 n from the seventh on.
     let meets = course.meets.map(|at| course.names[at].as_str());
     assert_eq!(meets, Some("Month 7"));
+    let told = board(&made, &[]).sum_of(&made[1]).unwrap();
+    assert!(
+        told.starts_with("Own: €100 to €160; Hired: €0 to €240; from Month 7"),
+        "{told}"
+    );
     made[0].turn(&Turn::Set(1_000_000)).unwrap();
     assert_eq!(board(&made, &[]).course(&made[1]).unwrap().meets, None);
+    // What nothing answers is told to whoever put it up, and not drawn.
+    let open = board(&made[1..], &[]).unanswered(&made[1]);
+    assert!(open.iter().any(|why| why.contains("rides")), "{open:?}");
+    assert_eq!(board(&made[1..], &[]).course(&made[1]), None);
     // What a page gives is taken as it stands.
     let years = json!({"id":"years","step":"Year","names":["2020","2021"],"lines":[
         {"name":"Visitors","points":["1200","900"]}]});

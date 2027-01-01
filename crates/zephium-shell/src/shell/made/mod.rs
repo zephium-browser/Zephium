@@ -251,7 +251,7 @@ impl MadeView {
                 continue;
             }
             // It stands once something is there to see, and else not at all.
-            if matches!(made.what, What::Films(_) | What::Pictures(_)) && !self.is_shown(made) {
+            if !self.is_shown(made) {
                 continue;
             }
             let hangs = |m: &&Made| m.hangs_on(&made.id);
@@ -271,8 +271,12 @@ impl MadeView {
         out
     }
 
-    /// Whether there is a film in it, or a picture that comes.
+    /// Whether there is anything to see in it: a film, a picture that comes,
+    /// a line.
     fn is_shown(&self, made: &Made) -> bool {
+        if !matches!(made.what, What::Films(_) | What::Pictures(_)) {
+            return !matches!(made.what, What::Curve(_)) || self.board().course(made).is_some();
+        }
         let clips = self.board().shown(made).unwrap_or_default();
         let comes = |clip: &blocks::Clip| {
             let all: Vec<_> = clip.pictures.iter().cloned().map(From::Picture).collect();

@@ -55,6 +55,20 @@ pub struct Courses {
     pub meets: Option<usize>,
 }
 
+impl Courses {
+    /// Where each line begins and ends, and where the first two meet.
+    pub fn told(&self, curve: &Curve) -> Vec<String> {
+        let line = |(line, points): (&Course, &Vec<(f64, String)>)| {
+            let ends = [points.first(), points.last()].map(|e| e.map_or("", |(_, said)| said));
+            format!("{}: {} to {}", line.name, ends[0], ends[1])
+        };
+        let mut out: Vec<_> = curve.lines.iter().zip(&self.lines).map(line).collect();
+        let meets = self.meets.and_then(|at| self.names.get(at));
+        out.extend(meets.map(|at| format!("from {at} on it is the other way round")));
+        out
+    }
+}
+
 /// One value beside others of its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
@@ -183,20 +197,28 @@ impl<'a> Board<'a> {
     /// What a curve comes to at each of its steps. Nothing where one of them
     /// cannot be worked out.
     pub fn course(&self, made: &Made) -> Option<Courses> {
-        let What::Curve(curve) = &made.what else {
-            return None;
-        };
+        match &made.what {
+            What::Curve(curve) => self.course_of(curve, made).ok(),
+            _ => None,
+        }
+    }
+
+    fn course_of(&self, curve: &Curve, made: &Made) -> std::result::Result<Courses, String> {
         let mut lines = vec![];
         for line in &curve.lines {
-            let number = |value: &Value| self.number(value, Some(made), None, 0);
+            let none = |of: &str| format!("{}: {of} is no amount", line.name);
+            let number = |value: &Value| match value {
+                Value::Said { text, .. } => value::figure(text).ok_or_else(|| none(text)),
+                Value::Sum { sum, unit } => self.sum(sum, unit, Some(made), None, 0),
+            };
             let mut points: Vec<Number> = vec![];
             if line.points.is_empty() {
-                points.push(number(&line.start)?);
+                let mut was = number(&line.start)?;
+                points.push(was.clone());
                 let Value::Sum { sum, unit } = &line.each else {
-                    return None;
+                    return Err(none("each"));
                 };
                 for at in 1..=i128::from(curve.upto) {
-                    let was = points.last()?.clone();
                     let of = |name: &str| match name {
                         "was" => Some(was.clone()),
                         "at" => Some(Number {
@@ -205,26 +227,43 @@ impl<'a> Board<'a> {
                         }),
                         _ => self.name(name, Some(made), None, 1),
                     };
-                    let mut next = value::work_out(sum, &of).ok()?;
+                    let mut next = self.in_any_money(sum, &of)?;
                     next.unit = match unit.is_empty() {
-                        true if next.unit.is_empty() => was.unit,
+                        true if next.unit.is_empty() => was.unit.clone(),
                         true => next.unit,
                         false => unit.clone(),
                     };
-                    points.push(next);
+                    points.push(next.clone());
+                    was = next;
                 }
             } else {
-                points = line.points.iter().map(number).collect::<Option<_>>()?;
+                points = { line.points.iter() }
+                    .map(number)
+                    .collect::<std::result::Result<_, _>>()?;
             }
             lines.push(points);
         }
         let all: Vec<Option<Number>> = lines.iter().flatten().cloned().map(Some).collect();
-        let all: Vec<_> = self.in_one(all).into_iter().collect::<Option<_>>()?;
+        let mut all: Vec<_> = self.in_one(all).into_iter().flatten().collect();
+        let unit = all.iter().map(|n| n.unit.clone()).find(|u| !u.is_empty());
+        let unit = unit.unwrap_or_default();
+        for number in &mut all {
+            if number.unit.is_empty() {
+                number.unit.clone_from(&unit);
+            }
+            if number.unit != unit {
+                let why = format!(
+                    "its lines count {unit} and {}, which is not the same",
+                    number.unit
+                );
+                return Err(why);
+            }
+        }
         let mut all = all.into_iter();
         let lines: Vec<Vec<Number>> = { lines.iter() }
             .map(|line| all.by_ref().take(line.len()).collect())
             .collect();
-        let steps = lines.iter().map(Vec::len).min()?;
+        let steps = lines.iter().map(Vec::len).min().unwrap_or_default();
         // Where the first two change places is what they came for.
         let under = |at: usize| Some(lines.first()?[at].is.cmp(&lines.get(1)?[at].is));
         let begins = (0..steps).find(|at| under(*at).is_some_and(std::cmp::Ordering::is_ne));
@@ -235,7 +274,7 @@ impl<'a> Board<'a> {
             Some(name) => name.clone(),
             None => format!("{} {at}", curve.step).trim().to_owned(),
         };
-        Some(Courses {
+        Ok(Courses {
             names: (0..steps).map(called).collect(),
             lines: { lines.iter() }
                 .map(|line| {
@@ -375,15 +414,19 @@ impl<'a> Board<'a> {
             return Err("these sums go round in a circle".into());
         }
         let of = |name: &str| self.name(name, within, item, deep + 1);
-        let mut number = work_out(sum, &of).or_else(|why| {
-            // What is in two kinds of money is worked out in theirs.
-            let one = |name: &str| of(name).map(|n| self.exchanged(&n).unwrap_or(n));
-            work_out(sum, &one).map_err(|_| why)
-        })?;
+        let mut number = self.in_any_money(sum, &of)?;
         if !unit.is_empty() {
             unit.clone_into(&mut number.unit);
         }
         Ok(number)
+    }
+
+    /// What is in two kinds of money is worked out in theirs.
+    fn in_any_money(&self, sum: &str, of: &dyn Fn(&str) -> Option<Number>) -> Said {
+        work_out(sum, of).or_else(|why| {
+            let one = |name: &str| of(name).map(|n| self.exchanged(&n).unwrap_or(n));
+            work_out(sum, &one).map_err(|_| why)
+        })
     }
 
     fn number(
@@ -954,6 +997,9 @@ impl<'a> Board<'a> {
 
     /// What all of it comes to, for whoever put it up.
     pub fn sum_of(&self, made: &Made) -> Option<String> {
+        if let What::Curve(curve) = &made.what {
+            return Some(self.course(made)?.told(curve).join("; "));
+        }
         let kit = self.kit(made);
         let total = kit.total.text()?.to_owned();
         let left = kit.left.map(|(left, over)| match over {
@@ -1087,6 +1133,12 @@ impl<'a> Board<'a> {
                     ask(&row.name, &row.value, None);
                 }
             }
+            What::Table(table) => {
+                for row in &table.rows {
+                    row.cells.iter().for_each(|cell| ask(&row.name, cell, None));
+                }
+            }
+            What::Curve(curve) => out.extend(self.course_of(curve, made).err()),
             _ => {}
         }
         out

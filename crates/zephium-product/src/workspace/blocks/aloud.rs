@@ -189,16 +189,8 @@ impl Board<'_> {
                 let Some(course) = self.course(made) else {
                     return out;
                 };
-                for (line, points) in curve.lines.iter().zip(&course.lines) {
-                    let ends = [points.first(), points.last()];
-                    let ends = ends.map(|end| end.map_or("", |(_, said)| said));
-                    add(&mut out, &called(&line.name, &ends.join(" to ")));
-                }
-                let meets = course.meets.and_then(|at| course.names.get(at));
-                add(
-                    &mut out,
-                    &meets.map_or(String::new(), |at| called("They meet at", at)),
-                );
+                let told = course.told(curve);
+                told.iter().for_each(|line| add(&mut out, line));
             }
             What::Table(table) => {
                 add(&mut out, &table.columns.join(", "));
