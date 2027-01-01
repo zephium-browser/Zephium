@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, AnyElement, App, Bounds, Corners, Div, ElementId, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, Window,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 
 use super::found::{lines, say, Scale};
@@ -36,16 +36,6 @@ impl Seen {
     /// It fills its place.
     pub fn fill(self, corners: Corners<Pixels>) -> AnyElement {
         let Self { image, page } = self;
-        if !page {
-            return img(image)
-                .size_full()
-                .object_fit(gpui::ObjectFit::Cover)
-                .rounded_tl(corners.top_left)
-                .rounded_tr(corners.top_right)
-                .rounded_br(corners.bottom_right)
-                .rounded_bl(corners.bottom_left)
-                .into_any_element();
-        }
         let paint = move |at: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
             let real = image.size(0);
             let (wide, high) = (real.width.0 as f32, real.height.0 as f32);
@@ -53,7 +43,11 @@ impl Seen {
                 return;
             }
             let by = (at.size.width / wide).max(at.size.height / high);
-            let whole = Bounds::new(at.origin, gpui::size(by * wide, by * high));
+            let size = gpui::size(by * wide, by * high);
+            let whole = match page {
+                true => Bounds::new(at.origin, size),
+                false => Bounds::centered_at(at.center(), size),
+            };
             let _ = window.paint_image(at, whole, corners, image, 0, false);
         };
         gpui::canvas(|_, _, _| (), paint)

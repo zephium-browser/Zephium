@@ -639,6 +639,7 @@ impl Shell {
                 }
                 if page.loading {
                     board.loading.insert(id);
+                    board.stood.remove(&id);
                 }
                 if page.gone {
                     if !page.failed {

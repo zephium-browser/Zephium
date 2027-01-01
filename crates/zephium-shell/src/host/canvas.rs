@@ -459,8 +459,7 @@ impl Shell {
         let read = self.store.link.page_picture(url.clone(), PAGE_WIDE);
         let read = cx.background_executor().spawn(async move {
             // One kept blank before those were refused shows nothing.
-            let picture = read.await.filter(|picture| !media::blank(picture));
-            picture.map(media::page_sizes)
+            read.await.and_then(media::page_sizes)
         });
         let task = cx.spawn(async move |this, cx| {
             let picture = read.await;

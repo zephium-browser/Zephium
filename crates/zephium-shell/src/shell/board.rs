@@ -166,7 +166,7 @@ pub struct Board {
     pub opening: Option<(CardId, Bounds<Pixels>)>,
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
-    /// Pages that loaded long enough ago to be shown, whatever is on them.
+    /// Pages that drew themselves, or had long enough for it.
     pub stood: HashSet<CardId>,
     pub loading: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
@@ -318,10 +318,11 @@ impl Board {
     }
 
     /// A site's icon, tuned to show on this appearance.
-    /// A page that has loaded is often still an empty sheet. Until something
-    /// was seen on it, its site's sign stays.
+    /// A page that has loaded is often still an empty sheet, or one with a
+    /// hole where its picture comes. What was known of it stays until it shows
+    /// as much itself, or had its time.
     fn may_be_bare(&self, id: CardId) -> bool {
-        self.media.picture(id).is_none() && !self.stood.contains(&id)
+        !self.stood.contains(&id)
     }
 
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {

@@ -1945,8 +1945,17 @@ impl Shell {
                         if !this.pages.borrow().matches_picture(id, stage, navigation) {
                             return;
                         }
-                        // A blank one replaces nothing and is not kept.
+                        // A blank one replaces nothing and is not kept, nor
+                        // does one that is still drawing.
+                        let picture = picture.filter(|picture| {
+                            let board = this.board.borrow();
+                            board.stood.contains(&id) || !board.media.shows_less(id, picture)
+                        });
                         if let Some(picture) = picture {
+                            let loading = this.page_state(id).is_some_and(|page| page.loading);
+                            if !loading {
+                                this.board.borrow_mut().stood.insert(id);
+                            }
                             this.board.borrow_mut().media.set_clear(id, false);
                             this.picture_kept(id, kept, cx);
                             this.page_pictured(id, &picture.sharpest(), cx);
@@ -1994,9 +2003,9 @@ impl Shell {
     /// it stood for a while: many fade in what they show first.
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
         const STOOD: Duration = Duration::from_secs(2);
-        // Without a picture it is only seen once one shows something on it.
-        let first = self.board.borrow().media.picture(id).is_none();
-        let first = first.then_some(after / 4);
+        // It is only seen once a picture shows that it has drawn itself.
+        let first = !self.board.borrow().stood.contains(&id);
+        let first = first.then_some(after / 8);
         let steps = first.into_iter().chain([after, STOOD]);
         let task = cx.spawn(async move |this, cx| {
             for mut after in steps {
