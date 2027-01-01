@@ -185,12 +185,25 @@ function hand(build) {
       get children() {
         return inside.filter(node => node.nodeType === 1);
       },
+      get childNodes() {
+        return inside;
+      },
       get textContent() {
         return inside.map(node => node.data ?? node.textContent).join('');
       },
       checkVisibility: () => true,
       querySelector: () => null,
+      matches: selector =>
+        selector.startsWith('[role~=') &&
+        (['textbox', 'searchbox', 'combobox'].includes(made.role) ||
+          made['aria-multiline'] === 'true'),
       closest(selector) {
+        if (selector.startsWith('[role~=')) {
+          for (let node = made; node; node = node.parentElement) {
+            if (node.matches(selector)) return node;
+          }
+          return null;
+        }
         const is = selector.startsWith('label')
           ? 'label'
           : selector.startsWith('input')
@@ -291,6 +304,31 @@ test('what somebody is writing is never read from under their hand', () => {
       e('a', { is: 'link' }, 'Open', e('div', { isContentEditable: true }, draft)),
     'a button around a field': e =>
       e('div', { is: 'button' }, 'Send', e('textarea', {}, draft)),
+    'what stands around an editor drawn as ordinary parts': e =>
+      e(
+        'main',
+        {},
+        e('h2', {}, 'main.rs'),
+        e('div', { role: 'textbox' }, e('div', {}, draft))
+      ),
+    'what stands around one with several lines': e =>
+      e(
+        'main',
+        {},
+        e('div', { 'aria-multiline': 'true' }, e('div', {}, draft))
+      ),
+    'what stands around a search with its words in it': e =>
+      e(
+        'header',
+        {},
+        e('div', { role: 'searchbox' }, draft),
+        e('div', { role: 'combobox' }, draft)
+      ),
+    'a line inside such an editor': e => {
+      const line = e('div', {}, draft);
+      e('div', { role: 'textbox' }, line);
+      return line;
+    },
     'a page that is editable as a whole': e =>
       e('p', { isContentEditable: true }, draft),
   };
@@ -303,6 +341,14 @@ test('what somebody is writing is never read from under their hand', () => {
   assert.deepEqual([said.k, said.l, said.t], ['field', 'Note', '']);
   const around = hand(cases['what stands around an editable part']);
   assert.equal(JSON.parse(around.slice(2)).t, 'New message');
+});
+
+// The limit of it: nothing tells this one from a page's own text.
+test('an editor that says nothing of itself is read like text', () => {
+  const said = hand(e =>
+    e('main', {}, e('div', { class: 'editor' }, e('div', {}, 'let tide = 3;')))
+  );
+  assert.equal(JSON.parse(said.slice(2)).t, 'let tide = 3;');
 });
 
 test('a protected field gives neither its name nor its words', () => {

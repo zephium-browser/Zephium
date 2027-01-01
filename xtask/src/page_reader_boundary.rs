@@ -293,8 +293,10 @@ fn check_under(compact: &str) -> Result<(), String> {
         || under.contains("textContent")
         || under.contains("innerText")
         || under.contains("selectionStart")
-        || !compact.contains(r#"functionvisibleText(root,drafts=true){if(!drafts&&root.isContentEditable)return"";"#)
-        || !compact.contains(r#"if(SKIP.has(node.tagName)||node.tagName==="OPTION"||node.isContentEditable&&(!drafts||protectedField(node))||hidden(node))returnNodeFilter.FILTER_REJECT;"#)
+        || !compact.contains(r#"functionvisibleText(root,drafts=true){constwritten=(element)=>element.isContentEditable||element.matches(WRITTEN);if(!drafts&&(root.isContentEditable||root.closest(WRITTEN)))return"";"#)
+        || !compact.contains(r#"constWRITTEN="[role~=textboxi],[role~=searchboxi],[role~=comboboxi],[aria-multiline=truei]";"#)
+        || !compact.contains(r#"[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox],[aria-multiline=true]";"#)
+        || !compact.contains(r#"if(SKIP.has(node.tagName)||node.tagName==="OPTION"||(drafts?node.isContentEditable&&protectedField(node):written(node))||hidden(node))returnNodeFilter.FILTER_REJECT;"#)
         || !compact.contains(r#"constSKIP=newSet(["SCRIPT","STYLE","NOSCRIPT","TEMPLATE","TEXTAREA","INPUT","SELECT","OPTION","#)
     {
         return Err("what is under the hand reads what somebody is writing".to_owned());
@@ -1089,10 +1091,12 @@ mod tests {
                     "text = visibleText(target);",
                 ],
                 [
-                    "if (!drafts && root.isContentEditable) return \"\";",
+                    "if (!drafts && (root.isContentEditable || root.closest(WRITTEN))) return \"\";",
                     "",
                 ],
-                ["(!drafts || protectedField(node))", "protectedField(node)"],
+                [": written(node))", ": false)"],
+                [",[role~=combobox i]", ""],
+                ["element.isContentEditable || element.matches(WRITTEN)", "element.isContentEditable"],
                 [
                     "if (secret) { name = \"Protected field\"; text = \"\"; }",
                     "",
