@@ -64,6 +64,11 @@ impl State {
     }
 
     #[cfg(any(test, feature = "agentic-browser"))]
+    fn wait_for_picture(self, late: bool) -> bool {
+        self == Self::Capturing || (self == Self::Shown && late)
+    }
+
+    #[cfg(any(test, feature = "agentic-browser"))]
     fn answer(self) -> Self {
         match self {
             Self::Capturing => Self::Shown,
@@ -130,6 +135,13 @@ impl Pending {
     }
 }
 
+#[cfg(feature = "agentic-browser")]
+struct NextPicture {
+    screen: bool,
+    deadline: ContentPolicyTimeout,
+    start: Box<dyn FnOnce()>,
+}
+
 pub(crate) struct Preview {
     asleep: Cell<bool>,
     pending: Pending,
@@ -144,6 +156,8 @@ pub(crate) struct Preview {
     picture_deadline: Cell<Option<ContentPolicyTimeout>>,
     #[cfg(feature = "agentic-browser")]
     late_picture: RefCell<Weak<Cell<bool>>>,
+    #[cfg(feature = "agentic-browser")]
+    next_picture: RefCell<Option<NextPicture>>,
     drained: Cell<Option<Box<dyn FnOnce()>>>,
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
     pub(crate) trace: super::day_trace::Trace,
@@ -204,6 +218,8 @@ impl Preview {
             picture_deadline: Cell::default(),
             #[cfg(feature = "agentic-browser")]
             late_picture: RefCell::default(),
+            #[cfg(feature = "agentic-browser")]
+            next_picture: RefCell::default(),
             drained: Cell::default(),
             #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
             trace: Default::default(),
@@ -349,6 +365,8 @@ impl Preview {
         self.state.set(self.state.get().close());
         #[cfg(feature = "agentic-browser")]
         self.picture_deadline.take();
+        #[cfg(feature = "agentic-browser")]
+        self.next_picture.take();
         self.pending.placement.take();
         self.pending.zoom.take();
         self.pending.tracks.take();
@@ -360,6 +378,53 @@ impl Preview {
 
     pub(crate) fn busy(&self) -> bool {
         self.state.get().busy()
+    }
+
+    #[cfg(feature = "agentic-browser")]
+    pub(crate) fn picture_in_flight(&self) -> bool {
+        self.state
+            .get()
+            .wait_for_picture(self.late_picture.borrow().upgrade().is_some())
+    }
+
+    // Keep only the request, never a stream or a visibility lease. A screen
+    // picture takes precedence over a thumbnail. Dropping either refuses it.
+    #[cfg(feature = "agentic-browser")]
+    pub(crate) fn after_picture(self: &Rc<Self>, screen: bool, start: impl FnOnce() + 'static) {
+        if self
+            .next_picture
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.screen || !screen)
+        {
+            return;
+        }
+        let owner = Rc::downgrade(self);
+        let Some(deadline) = schedule_browser_timeout(GRACE, move || {
+            if let Some(view) = owner.upgrade() {
+                // A cancelled native call may release its handler silently.
+                // At the deadline either start now or refuse the request.
+                view.settle_next_picture();
+            }
+        }) else {
+            return;
+        };
+        self.next_picture.replace(Some(NextPicture {
+            screen,
+            deadline,
+            start: Box::new(start),
+        }));
+    }
+
+    #[cfg(feature = "agentic-browser")]
+    fn settle_next_picture(&self) {
+        if let Some(next) = self.next_picture.take()
+            && self.state.get() == State::Shown
+            && self.late_picture.borrow().upgrade().is_none()
+        {
+            drop(next.deadline);
+            (next.start)();
+        }
     }
 
     pub(crate) fn wait_to_suspend(
@@ -378,6 +443,8 @@ impl Preview {
         if concealed && self.state.get() == State::Capturing {
             self.state.set(State::Waiting);
             self.arm(State::Waiting);
+            #[cfg(feature = "agentic-browser")]
+            self.next_picture.take();
         }
         true
     }
@@ -467,6 +534,9 @@ impl Preview {
         {
             done();
         }
+        if self.late_picture.borrow().upgrade().is_none() {
+            self.settle_next_picture();
+        }
     }
 }
 
@@ -498,6 +568,8 @@ pub(crate) fn after_conceal(controller: &Controller, concealed: bool) -> bool {
     }
     let state = view.state.get();
     view.state.set(state.hide(concealed));
+    #[cfg(feature = "agentic-browser")]
+    view.next_picture.take();
     if !concealed {
         // Never wake a controller behind a visual that failed to hide.
         view.timer.take();
@@ -588,6 +660,17 @@ mod native {
     impl ICoreWebView2CapturePreviewCompletedHandler_Impl for Reply_Impl {
         fn Invoke(&self, status: HRESULT) -> windows_core::Result<()> {
             if self.answered.replace(true) {
+                // A deadline already settled visibility and the first caller.
+                // Only this native reply can release its outstanding capture.
+                if let Some(view) = self.view.upgrade()
+                    && view
+                        .late_picture
+                        .borrow()
+                        .ptr_eq(&Rc::downgrade(&self.answered))
+                {
+                    view.late_picture.take();
+                    view.settle_next_picture();
+                }
                 return Ok(());
             }
             let view = self.view.upgrade();
@@ -670,6 +753,18 @@ mod native {
 mod tests {
     use super::State::*;
     use super::{Cell, Duration, Pending, Rc, WAKE};
+
+    #[test]
+    fn a_visible_page_waits_for_an_active_or_late_picture_only() {
+        let taking = Shown.begin().unwrap();
+        assert!(taking.wait_for_picture(false));
+        let answered = taking.answer();
+        assert!(answered.wait_for_picture(true));
+        assert!(!answered.wait_for_picture(false));
+        for state in [taking.hide(true), Hidden, Waking, Closed] {
+            assert!(!state.wait_for_picture(true));
+        }
+    }
 
     #[test]
     fn only_a_hidden_sleeping_controller_holds_placement() {

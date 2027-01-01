@@ -383,6 +383,28 @@ impl EngineHost {
             done(None);
             return;
         };
+        #[cfg(all(windows, feature = "agentic-browser"))]
+        if target.timing != TabPreviewTiming::Background && view.preview.picture_in_flight() {
+            use std::rc::Rc;
+            // A thumbnail cannot supply screen pixels. Wait once, then check
+            // the same view and document again before preparing the stage.
+            // Dropping the request also answers a refused host dispatch.
+            let id = target.id;
+            let owner = Rc::downgrade(&view.preview);
+            let request = crate::TabPreviewRequest(std::sync::Mutex::new(Some((target, done))));
+            view.preview.after_picture(screen, move || {
+                super::dispatch::best_effort_with(move |host| {
+                    if let Some(view) = host.views.get(&id)
+                        && owner.ptr_eq(&Rc::downgrade(&view.preview))
+                        && !view.preview.picture_in_flight()
+                        && let Some((target, done)) = request.take()
+                    {
+                        host.page_picture(target, screen, done);
+                    }
+                });
+            });
+            return;
+        }
         #[cfg(target_os = "macos")]
         if target.timing == TabPreviewTiming::AfterLayout
             && !self
