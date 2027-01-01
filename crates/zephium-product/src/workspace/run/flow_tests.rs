@@ -2782,6 +2782,29 @@ async fn it_is_read_as_they_will_before_they_see_it() {
     assert_eq!(choose.items[choose.taken].name, "Tide L3");
 }
 
+/// A line that tells nothing of one of them goes, and nobody is asked again.
+#[tokio::test]
+async fn a_line_that_tells_nothing_goes() {
+    let rooms = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Kettle 2","price":"$29.50","facts":{"Quiet":"has a lid","Boils":"2 minutes"}},
+        {"name":"Kettle 3","price":"$39.50","facts":{"Quiet":"hardly heard","Boils":"3 minutes"}},
+        {"name":"Kettle 4","price":"$49.50","facts":{"Quiet":"as a whisper","Boils":"4 minutes"}}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", rooms)]),
+        (0, vec![("say", json!("# Take Kettle 2"))]),
+        (
+            0,
+            vec![("reads", json!({"open":[],"idle":["Kettle 2: Quiet"]}))],
+        ),
+    ];
+    let (_dir, _service, mut run, lead, script) = run(script).await;
+    through(&mut run, &lead).await;
+    let facts = |n: usize| run.answer().made()[0].items()[n].facts.len();
+    assert_eq!([facts(0), facts(1), facts(2)], [1, 2, 2]);
+    assert_eq!(script.1.lock().unwrap().len(), 3);
+}
+
 /// What was mended may say more, but not less: a price that is gone again
 /// or a thing that became a kind of thing leaves it as it was.
 #[tokio::test]
@@ -2811,6 +2834,49 @@ async fn what_was_mended_holds_no_less() {
     assert_eq!(choose.items[choose.taken].name, "Kettle 2");
     let says = serde_json::to_string(run.answer().blocks()).unwrap();
     assert!(says.contains("Take Kettle 2"), "{says}");
+}
+
+/// A mend adds to what stood there, and its words still answer what was
+/// asked and not whoever looked at it.
+#[tokio::test]
+async fn a_mend_adds_and_keeps_its_sentence() {
+    let kettles = |last: &str, facts: Value| {
+        let item = |name: &str| json!({"name":name,"price":"$29.50","facts":facts.clone()});
+        let items: Vec<_> = ["Kettle 2", "Kettle 3", last].map(item).into();
+        json!({"id":"one","title":"Kettles","items":items})
+    };
+    let first = kettles("Kettle 4", json!({"Boils":"2 minutes","Family size":"1 l"}));
+    let then = kettles("Kettle 5", json!({"Quiet":"hardly heard","Size":"1 litre"}));
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise"}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", first)]),
+        (
+            0,
+            vec![(
+                "say",
+                json!("# Take Kettle 2, it boils first\nIt holds enough."),
+            )],
+        ),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", then)]),
+        (
+            0,
+            vec![("say", json!("# Kettle 2 is hardly heard\nIt hums."))],
+        ),
+    ];
+    let (_dir, _service, mut run, lead, _script) = run(script).await;
+    through(&mut run, &lead).await;
+    let items = run.answer().made()[0].items().to_vec();
+    let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["Kettle 2", "Kettle 3", "Kettle 5", "Kettle 4"]);
+    let facts: Vec<_> = items[0].facts.iter().map(|(fact, _)| &**fact).collect();
+    assert_eq!(facts, ["Quiet", "Size", "Boils"]);
+    let says = serde_json::to_string(run.answer().blocks()).unwrap();
+    assert!(
+        says.contains("it boils first") && says.contains("It hums"),
+        "{says}"
+    );
 }
 
 /// What one house may see it may see in both its models, and no other may.

@@ -69,6 +69,12 @@ impl Want {
         }
     }
 
+    /// Whether asking for it tells anybody what it is. The rates of a day
+    /// come whole, and the same for everyone.
+    pub fn leaves(&self) -> bool {
+        !matches!(self, Self::Money { .. })
+    }
+
     /// What of it would be told outside.
     pub fn told(&self) -> String {
         match self {

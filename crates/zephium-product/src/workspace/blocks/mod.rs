@@ -21,7 +21,7 @@ pub use want::{about, is_sign, same_model, Got, Want};
 pub(crate) use words::written;
 pub use work::{distance, Amount, Board, Cell, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
-pub(in crate::workspace) use worth::{month_meant, spelled};
+pub(in crate::workspace) use worth::{month_meant, spelled, Calls};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -920,10 +920,16 @@ impl<'a> Evidence<'a> {
 }
 
 /// Which of these pages a place or a thing has of itself: the one whose
-/// address is called like it, with what it is before or behind that.
+/// address is called like it.
 pub(in crate::workspace) fn own_site(sources: &[Source], name: &str) -> Option<usize> {
     /// A shorter one is called like a town, or like anything.
     const LEAST: usize = 6;
+    // What it is may stand before what it is called, as in "Restaurant Green
+    // Door". One word alone at the end may be the town.
+    let words: Vec<_> = name.split_whitespace().collect();
+    let ends =
+        (1..words.len().saturating_sub(1)).map(|from| worth::spelled(&words[from..].concat()));
+    let ends: Vec<_> = ends.collect();
     let name = worth::spelled(name);
     let is_own = |source: &Source| {
         let (url, _) = source.page.as_ref()?;
@@ -934,8 +940,8 @@ pub(in crate::workspace) fn own_site(sources: &[Source], name: &str) -> Option<u
             true => (called.as_str(), name.as_str()),
             false => (name.as_str(), called.as_str()),
         };
-        let is_it = short.len() >= LEAST && short.len() * 5 >= long.len() * 2;
-        (is_it && (long.starts_with(short) || long.ends_with(short))).then_some(())
+        let starts = short.len() * 2 >= long.len() && long.starts_with(short);
+        (short.len() >= LEAST && (starts || ends.contains(&called))).then_some(())
     };
     sources.iter().position(|source| is_own(source).is_some())
 }

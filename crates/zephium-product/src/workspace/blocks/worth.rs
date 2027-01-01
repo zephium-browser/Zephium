@@ -26,6 +26,39 @@ pub(in crate::workspace) fn spelled(name: &str) -> String {
     letters.map(want::bare).collect()
 }
 
+/// What is called one thing now and was called another before: "Yearly cost"
+/// is "Annual price" where it says the same of one of them, and "Family
+/// sharing" is "Sharing".
+pub(in crate::workspace) struct Calls(Vec<(String, String)>);
+
+impl Calls {
+    pub fn of(now: &[Item], had: &[Item]) -> Self {
+        let mut out: Vec<(String, String)> = vec![];
+        for (name, said) in had.iter().flat_map(|item| &item.facts) {
+            let here = now.iter().flat_map(|item| &item.facts);
+            let is_it = |(other, says): &&(String, Value)| {
+                let words = [said, says].map(|value| key(value.words()));
+                let same = !words[0].is_empty() && words[0] == words[1];
+                !stems(name).is_disjoint(&stems(other)) || same
+            };
+            let exact = here.clone().any(|(other, _)| key(other) == key(name));
+            if exact || out.iter().any(|(had, _)| had == name) {
+                continue;
+            }
+            if let Some((other, _)) = here.clone().find(is_it) {
+                out.push((name.clone(), other.clone()));
+            }
+        }
+        Self(out)
+    }
+
+    pub fn now(&self, name: &str) -> String {
+        let all = self.0.iter();
+        let now = all.clone().find(|(had, _)| had == name);
+        now.map_or(name, |(_, now)| now).to_owned()
+    }
+}
+
 /// Whether a reason is that it costs less than another.
 pub(super) fn is_for_money(why: &str) -> bool {
     const LESS: &str =
@@ -580,6 +613,7 @@ pub fn begin() -> ToolSpec {
             "type":"object","additionalProperties":false,"required":["parts","searches"],
             "properties":{
             "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Where something is chosen: what it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, every device, person, place and limit they named among it, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
+            "ways":{"type":"array","maxItems":3,"items":{"type":"string"},"description":"Where something is chosen or done: the ways there are to it, different in kind and not in brand, two to six words each, and first the one that fits everything they told you: \"Raised, loaded from the front\", \"Loaded from above\". Each of them has a search of its own, in the words of what one would take for it there. What stands there in the end is the best of the first, and beside it the best of another with what that one asks of them, never two of one kind"},
             "guide":{"type":"string","description":"The name of the guide this kind of work goes by, if one fits"},
             "searches":{"type":"array","maxItems":6,"items":{
                 "type":"object","additionalProperties":false,"required":["query"],

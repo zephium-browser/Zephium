@@ -784,7 +784,21 @@ impl<'a> Board<'a> {
         };
         let asked = compare.by.iter().any(|m| is_price(&m.name));
         let price = (has_price && !asked).then_some(&price);
-        let by = compare.by.iter().chain(price);
+        // What repeats the price under another name is no row beside it.
+        let figures = |text: &str| asked::amounts(text).map(|n| n.is).collect::<Vec<_>>();
+        let is_cost = |measure: &&Measure| {
+            let called = key(&measure.name);
+            let told = compare.items.iter().filter_map(|item| {
+                let (_, said) = item.facts.iter().find(|(name, _)| key(name) == called)?;
+                Some((figures(said.words()), figures(self.price(item).text()?)))
+            });
+            let told: Vec<_> = told.collect();
+            let same = told
+                .iter()
+                .all(|(said, price)| !said.is_empty() && said == price);
+            price.is_some() && measure.value.is_empty() && !told.is_empty() && same
+        };
+        let by = compare.by.iter().filter(|m| !is_cost(m)).chain(price);
         let rows: Vec<_> = by.map(row).filter(|r| !is_sky(r)).collect();
         out.extend(rows);
         // Between two, a row only one of them answers settles nothing, but for

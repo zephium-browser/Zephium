@@ -167,6 +167,8 @@ fn only_the_name_of_a_thing_is_asked_for() {
         matches!(&wants[0], Want::Weather { from, to, .. } if from == "2027-03-12" && to == "2027-03-14")
     );
     assert_eq!(wants[1].told(), "Livraria Lello Porto");
+    // The rates of a day come whole, so nobody is told of any money.
+    assert!(wants[1].leaves() && !Want::Money { of: "$".into() }.leaves());
 }
 
 #[test]
@@ -553,6 +555,7 @@ fn its_own_site_is_asked_before_one_that_tells_of_it() {
     let seen = Evidence::new(&pages, "");
     assert_eq!(seen.own("Oceanário de Lisboa"), Some(2));
     assert_eq!(seen.own("Hotel Lisbon"), None);
+    assert_eq!(seen.own("Boat Lisbon By Boat"), Some(1));
     let told = put(
         "days",
         json!({"id":"sunday","place":"Lisbon","days":[{"name":"Sunday","stops":[

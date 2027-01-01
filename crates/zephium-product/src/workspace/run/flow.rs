@@ -896,20 +896,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     read
                 });
                 let words = self.state.chat.page.clone();
-                let ask = match self.repair(&read.unwrap_or_default()) {
+                let read = read.unwrap_or_default();
+                self.trace(|| format!("they would read: {read:?}"));
+                let ask = match self.repair(&read) {
                     Some(ask) => {
                         self.trace(|| format!("not to be acted on yet, told so: {ask}"));
                         (self.finds, self.rounds) = (true, self.looked + REPAIRS);
                         self.before = Some((self.answer().made().to_vec(), words));
                         ask
                     }
-                    None => match self.wrong_words(&words) {
-                        Some(ask) => ask,
-                        None => return self.settle(&[]).await,
-                    },
+                    None => {
+                        self.leave_idle_lines(&read.idle).await?;
+                        return self.settle(&[]).await;
+                    }
                 };
-                // Nothing of it was seen, so the work goes on.
-                (self.closing, self.unseen) = (false, false);
+                self.closing = false;
                 let ask = vec![WorkModelPart::Text(format!("{ask} {}", speech::UNSEEN))];
                 (self.state.chat.messages).push(WorkModelMessage::User(ask));
                 Ok(())
@@ -1736,18 +1737,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 speech::UNSEEN
             )));
         } else if self.has_made() {
-            if answers && let Some(words) = self.keep_the_better().await? {
+            if answers && let Some(words) = self.keep_the_better(text).await? {
                 self.show(&words).await?;
             } else if answers {
                 self.take_the_named(text).await?;
-                let first = hidden && self.pages() > 0 && !self.spent();
-                if first && !std::mem::replace(&mut self.weighed, true) {
-                    self.keeps(text);
-                    reads = true;
-                } else if let Some(wrong) = hidden.then(|| self.wrong_words(text)).flatten() {
+                if let Some(wrong) = hidden.then(|| self.wrong_words(text)).flatten() {
                     back = Some(speech::Back::Again(format!("{wrong} {}", speech::UNSEEN)));
                 } else {
+                    // They have it while it is read once more as they will.
                     self.show(text).await?;
+                    reads = self.pages() > 0
+                        && !self.spent()
+                        && !std::mem::replace(&mut self.weighed, true);
                 }
             }
         } else if (answers || silent) && !bare && !cut {

@@ -1302,11 +1302,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 parts,
                 guide,
                 needs,
+                ways,
             } => {
                 let parts = blocks::Planned::read(parts).map_err(why)?;
                 let needs = needs.into_iter().map(|need| need.trim().to_owned());
                 let needs = needs.filter(|need| safe(need, 48));
                 self.needs = needs.take(4).collect();
+                let ways = ways.into_iter().map(|way| way.trim().to_owned());
+                self.ways = ways.filter(|way| safe(way, 64)).take(3).collect();
                 if self.state.chat.skills.contains(&guide)
                     && !self.state.chat.closed.contains(&guide)
                     && !self.state.guides.contains(&guide)

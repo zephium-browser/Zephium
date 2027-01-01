@@ -192,9 +192,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) fn read_it_once(&mut self, writer: &LeadModel) {
         /// After that they have waited long enough for the sentence.
         const WITHIN: Duration = Duration::from_secs(12);
-        // Somebody else than who made it, where that may see what is theirs.
-        let strong = writer.page.as_deref().filter(|_| !self.private());
-        let reader = strong.unwrap_or(writer).clone();
+        // Whoever wrote it may see what is theirs, and asks nobody else.
+        let reader = writer.clone();
         let home = zephium_search::Home::get();
         let lives = home.map_or(String::new(), |home| {
             format!(
@@ -206,8 +205,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             true => String::new(),
             false => format!(" It hangs on this for you: {}.", self.needs.join(", ")),
         };
+        let ways = match &self.ways[..] {
+            [] | [_] => String::new(),
+            ways => format!(" You know of these ways to it: {}.", ways.join("; ")),
+        };
         let today = jiff::Zoned::now().strftime("%A, %-d %B %Y");
-        let asked = format!("{}\n\nToday is {today}.{lives}{needs}", self.state.words());
+        let asked = format!(
+            "{}\n\nToday is {today}.{lives}{needs}{ways}",
+            self.state.words()
+        );
         let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
         let parts = format!(
             "{}\n\n{}",
@@ -221,6 +227,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             let said = flow::told(reader, request, WITHIN).await;
             flow::Landed::Read(said.map(|(usage, said)| (usage, model::eyes::read(&said))))
         });
+    }
+
+    /// Lines that tell nothing of the one they stand at are left out.
+    pub(super) async fn leave_idle_lines(&mut self, lines: &[String]) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        for line in lines {
+            self.state.answer.drop_line(line);
+        }
+        self.stand_card().await?;
+        self.events.push(Event::Made);
+        Ok(())
     }
 
     /// How much somebody can take as it stands: how many have a price and how
@@ -254,7 +273,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// What was mended may say more and never less. Where a price is gone or
     /// a thing became a kind of thing, it stands again as it was. Tells which
     /// words belong over it then.
-    pub(super) async fn keep_the_better(&mut self) -> Result<Option<String>> {
+    pub(super) async fn keep_the_better(&mut self, text: &str) -> Result<Option<String>> {
         let Some((made, words)) = self.before.take() else {
             return Ok(None);
         };
@@ -265,8 +284,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let is_bare = priced < had && bare > were_bare || priced * 2 < had;
         let is_less = had_price && !has_price || had_name && !has_name || is_bare;
         if !is_less {
+            let had = self.state.answer.made().to_vec();
             self.state.answer.put_back(now);
-            return Ok(None);
+            self.state.answer.add_from(&had, &self.state.sources);
+            self.stand_card().await?;
+            self.events.push(Event::Made);
+            let holds = |words: &str| self.made_up(words).is_empty();
+            if !holds(text) && holds(&words) {
+                return Ok(Some(words));
+            }
+            return Ok(self.keeps_its_sentence(&words, text));
         }
         self.trace(|| {
             format!(
@@ -276,6 +303,26 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.stand_card().await?;
         self.events.push(Event::Made);
         Ok(Some(words))
+    }
+
+    /// Words written after a second look tend to answer whoever asked for it.
+    /// Where the one to take is the same, the sentence that answered them
+    /// stays, with what was found since under it.
+    fn keeps_its_sentence(&mut self, words: &str, text: &str) -> Option<String> {
+        let (had, under) = words.split_once('\n').unwrap_or((words, ""));
+        let (now, since) = text.split_once('\n').unwrap_or((text, ""));
+        let (made, _) = self.choice()?;
+        let same = made.named_in(had).is_some() && made.named_in(had) == made.named_in(now);
+        if !same || had == now || self.misses_the_choice(had).is_some() {
+            return None;
+        }
+        let under = if since.trim().is_empty() {
+            under
+        } else {
+            since
+        };
+        let words = format!("{had}\n{}", under.trim());
+        self.made_up(&words).is_empty().then_some(words)
     }
 
     /// What is still to be done before they can act on it, said once.
@@ -299,7 +346,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             ),
         };
         Some(format!(
-            "Somebody read it as they will, and could not act on it yet. They would ask:{}{idle}\nSettle that now and nothing else: everything there is to look for in this one turn, and then the parts it changes once more, whole, with the same ids. Where what stands there is no thing one can take, other things take its place. What nobody says even then goes into half a sentence of your second line, for a price with the shop where they see it.",
+            "Somebody read it as they will, and could not act on it yet. They would ask:{}{idle}\nSettle that now and nothing else: everything there is to look for in this one turn, and then the parts it changes once more, whole, with the same ids. Where what stands there is no thing one can take, other things take its place. What nobody says even then goes into half a sentence of your second line, for a price with the shop where they see it. Your words over it answer what they asked first, in one breath and about all of it, and not these questions.",
             list.collect::<String>()
         ))
     }
@@ -391,7 +438,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .collect();
         let (may, not): (Vec<_>, Vec<_>) = wants
             .into_iter()
-            .partition(|w| self.may_leave(&w.told()).is_ok());
+            .partition(|w| !w.leaves() || self.may_leave(&w.told()).is_ok());
         for want in not {
             self.state.answer.take_in(want, Got::Nothing);
         }
@@ -506,7 +553,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let is_look = |want: &&Want| matches!(want, Want::Picture { .. });
         let had = self.asked_for.iter().filter(is_look).count();
+        // What an engine shows of a program is what others wrote about it.
+        let is_program = |item: &blocks::Item| {
+            item.is().name == name && item.is().kind == Some(zephium_core::thing::Kind::Program)
+        };
+        let all = self.answer().made().iter().flat_map(|made| made.items());
         let looks = had < MOST - usize::from(!self.is_first(&name))
+            && !all.clone().any(is_program)
             && self.answer().made().iter().any(stands)
             && !self.is_shown_by_a_page(&name);
         let want = Want::Picture { name };
@@ -532,8 +585,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let Some(item) = item.map(blocks::Item::is) else {
             return (None, vec![]);
         };
-        let line = match board.price(item).text() {
-            Some(price) => format!("{}, {price}", item.name),
+        let price = board.price(item);
+        let theirs = board.theirs(&price);
+        let line = match theirs.as_deref().or(price.text()) {
+            Some(price) => format!("{}, {}", item.name, super::super::regional(price)),
             None => item.name.clone(),
         };
         let page = |(url, _): &(String, String)| ShownAt {

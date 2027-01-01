@@ -781,6 +781,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             glances: 0,
             asked_for: vec![],
             needs: Default::default(),
+            ways: Default::default(),
             recounted: false,
             raced: false,
             let_down: false,
@@ -1281,6 +1282,8 @@ pub struct Run<H> {
     asked_for: Vec<super::blocks::Want>,
     /// What the choice hangs on for them.
     needs: Vec<String>,
+    /// The ways there are to it, different in kind, first the one that is theirs.
+    ways: Vec<String>,
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
     /// Both models were asked once what this is.

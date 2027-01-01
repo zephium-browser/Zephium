@@ -83,6 +83,8 @@ pub(super) enum Tool {
         guide: String,
         #[serde(default)]
         needs: Vec<String>,
+        #[serde(default)]
+        ways: Vec<String>,
     },
     ProposePlan {
         steps: Vec<road::Proposed>,
