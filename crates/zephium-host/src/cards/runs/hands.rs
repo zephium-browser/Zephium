@@ -53,7 +53,7 @@ impl Hands {
         Self {
             desk: Desk::default(),
             profile: profile.id(),
-            product: profile.product().clone(),
+            product: profile.product().by(zephium_core::product::Author::Chat),
             store: profile.store.clone(),
             history: profile.history.line(),
             bookmarks: (profile.bookmarks.line(), profile.bookmarks.feed()),

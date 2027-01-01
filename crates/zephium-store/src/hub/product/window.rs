@@ -1,4 +1,5 @@
 use super::super::resources;
+use super::steps::Also;
 use super::*;
 use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, ResourceDraft};
 
@@ -74,7 +75,14 @@ pub enum CanvasEdit {
     /// workspace without a name takes this one.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),
     Undo,
+    Redo,
     BringBack(Vec<CardId>),
+    /// The canvas becomes what it was at this time, as one step.
+    GoBackTo(i64),
+    /// How it was then, without changing anything.
+    AsItWas(i64, AsItWas),
+    /// What a run did here, where it still is as the run left it.
+    TakeBackRun(ResourceId),
     Leave,
     Enter {
         leaving: Option<WorkspaceId>,
@@ -128,6 +136,7 @@ impl CanvasEdit {
                 | Self::LoadRun { .. }
                 | Self::SaveRun { .. }
                 | Self::AnonymousPages(_)
+                | Self::AsItWas(..)
         ) {
             return Ok(false);
         }
@@ -147,6 +156,9 @@ impl CanvasEdit {
             Self::OrderSpace(..)
                 | Self::RestoreSpace(_)
                 | Self::Undo
+                | Self::Redo
+                | Self::GoBackTo(_)
+                | Self::TakeBackRun(_)
                 | Self::TakeIn(..)
                 | Self::BringBack(_)
                 | Self::App(_)
@@ -201,22 +213,17 @@ impl CanvasEdit {
     }
 }
 
-/// A close belongs to the exact placement revision in the bounded undo log.
-/// Start with the log so a bulk close is decoded once, not once per placement.
+/// What was closed here last, as it was closed.
 pub(super) fn closed(db: &Connection, w: WorkspaceId) -> Result<Vec<ClosedPage>> {
-    closed_up_to(db, w, 32)
-}
-
-pub(super) fn closed_up_to(db: &Connection, w: WorkspaceId, most: i64) -> Result<Vec<ClosedPage>> {
     db.prepare_cached(
-        "SELECT c.id,u.revision,substr(coalesce(nullif(c.title,''),nullif(p.title,''),p.url),1,256),p.url,u.at
-         FROM canvas_undo u CROSS JOIN json_each(u.step,'$.Removed') j
-         CROSS JOIN placements a ON a.workspace=u.workspace AND a.card=j.value AND a.changed=u.revision
+        "SELECT c.id,s.revision,substr(coalesce(nullif(c.title,''),nullif(p.title,''),p.url),1,256),p.url,s.at/1000
+         FROM placements a JOIN steps s ON s.workspace=a.workspace AND s.revision=a.changed
+         JOIN step_changes x ON x.step=s.id AND x.thing=a.card AND x.field='removed' AND x.after=1
          JOIN cards c ON c.id=a.card JOIN pages p ON p.id=(c.kind ->> '$.Page')
-         WHERE u.workspace=?1 AND a.removed=1 AND p.anonymous=0
-         ORDER BY u.revision DESC,j.key DESC LIMIT ?2",
+         WHERE a.workspace=?1 AND a.removed=1 AND p.anonymous=0
+         ORDER BY s.revision DESC,a.ordinal DESC,c.id LIMIT 32",
     )?
-    .query_map(params![w.to_string(), most], |r| {
+    .query_map([w.to_string()], |r| {
         Ok(ClosedPage {
             card: parse(r.get(0)?)?,
             revision: r.get(1)?,
@@ -228,27 +235,8 @@ pub(super) fn closed_up_to(db: &Connection, w: WorkspaceId, most: i64) -> Result
     .collect()
 }
 
-/// A removal can be undone for what is left of it.
-pub(super) fn rewrite(
-    db: &Connection,
-    w: WorkspaceId,
-    revision: Revision,
-    left: Vec<CardId>,
-) -> Result<()> {
-    let key = w.to_string();
-    if left.is_empty() {
-        db.execute(
-            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
-            params![key, revision],
-        )?;
-    } else {
-        db.execute(
-            "UPDATE canvas_undo SET step=?3 WHERE workspace=?1 AND revision=?2",
-            params![key, revision, json(&Step::Removed(left))?],
-        )?;
-    }
-    Ok(())
-}
+/// Who is told how the canvas was.
+pub type AsItWas = Box<dyn FnOnce(Canvas) + Send>;
 
 impl ProductStore {
     pub fn resume(&self) -> std::result::Result<Option<(SpaceId, WorkspaceId)>, Error> {
@@ -258,212 +246,7 @@ impl ProductStore {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) enum Step {
-    Opened,
-    KeptIn(WorkspaceId),
-    AppOrder(ResourceId, usize),
-    RemovedApp {
-        app: App,
-        title: String,
-        url: String,
-        scroll: i64,
-        zoom: f64,
-        open: bool,
-        muted: bool,
-    },
-    WorkspaceOrder(WorkspaceId, usize),
-    Transfer(WorkspaceId, Vec<CardId>),
-    TakenIn {
-        from: Vec<(WorkspaceId, Vec<CardId>)>,
-        /// The name it had, and the one it got with them.
-        name: [String; 2],
-    },
-    MadeApp(ResourceId, CardId),
-    KeptAnswer(CardId, bool),
-    Orders(Vec<(CardId, Option<CardId>)>),
-    Order(CardId, Option<CardId>),
-    Removed(Vec<CardId>),
-    Moved(Vec<(CardId, Bounds, PlacedBy, Bounds)>),
-}
-
 impl Edit<'_> {
-    pub(super) fn remember(&self, w: WorkspaceId, step: Step) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO canvas_undo(workspace,revision,step,at) VALUES(?1,?2,?3,unixepoch())",
-            params![w.to_string(), self.next, json(&step)?],
-        )?;
-        // A kept card can open in another workspace. Its undo belongs to
-        // the source, so expire the supporting rows by revision alone.
-        let expired = self.db.prepare_cached(
-            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
-            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)
-            RETURNING revision",
-        )?.query_map([w.to_string()], |row| row.get::<_, Revision>(0))?.collect::<Result<Vec<_>>>()?;
-        for revision in expired {
-            self.db
-                .execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
-        }
-        Ok(())
-    }
-
-    /// The last step, or the last one that is exactly `step`.
-    fn undo(&mut self, w: WorkspaceId, step: Option<String>) -> Result<()> {
-        let key = w.to_string();
-        let db = self.db;
-        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 AND (?2 IS NULL OR step=?2) ORDER BY revision DESC LIMIT 1",
-            params![key, step], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
-        let Some((revision, step)) = row else {
-            return Ok(());
-        };
-        match step {
-            Step::KeptIn(dst) => {
-                canvas::workspace(db, dst, Some(self.scope.space))?;
-                self.scope.workspace = Some(dst);
-                self.apply(Intent::UndoOpen(revision))?;
-                self.scope.workspace = Some(w);
-            }
-            Step::WorkspaceOrder(workspace, to) => {
-                self.scope.workspace = None;
-                self.window(CanvasEdit::Reorder { workspace, to })?;
-                self.scope.workspace = Some(w);
-            }
-            Step::AppOrder(app, at) => self.app(w, AppAction::Reorder(app, at))?,
-            Step::RemovedApp {
-                app,
-                title,
-                url,
-                scroll,
-                zoom,
-                open,
-                muted,
-            } => {
-                require(valid_url(&url) && text(&title, 4096))?;
-                found(!contains(db, "SELECT 1 FROM apps WHERE id=?1", app.id)?)?;
-                let id = app.id.to_string();
-                // Give the restored tile fresh page and view handles. Late events
-                // from the removed view must not reach it.
-                self.apply(Intent::SaveApp(app))?;
-                db.execute(
-                    "UPDATE pages SET title=?2,url=?3,scroll=?4,zoom=?5
-                     WHERE id=(SELECT page FROM app_pages WHERE app=?1)",
-                    params![id, title, url, scroll, zoom],
-                )?;
-                db.execute(
-                    "UPDATE app_pages SET opened=?2,muted=?3 WHERE app=?1",
-                    params![id, open, muted],
-                )?;
-            }
-            Step::Transfer(dst, ids) => {
-                limit(ids.len() <= MAX_SELECTION)?;
-                let dest = canvas::workspace(db, dst, None)?;
-                let source = self.scope;
-                self.scope.space = dest.space;
-                self.scope.workspace = Some(dst);
-                self.move_cards(ids, Destination::Existing(w), Some(revision))?;
-                self.scope = source;
-            }
-            Step::TakenIn { from, name } => {
-                limit(from.len() <= MAX_SELECTION)?;
-                for (src, ids) in from {
-                    limit(ids.len() <= MAX_SELECTION)?;
-                    canvas::workspace(db, src, Some(self.scope.space))?;
-                    self.move_cards(ids, Destination::Existing(src), Some(revision))?;
-                }
-                // A name written since then stays.
-                let [before, taken] = name;
-                db.execute(
-                    "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=?3",
-                    params![w.to_string(), before, taken],
-                )?;
-                self.workspace = Some(w);
-            }
-            Step::MadeApp(app, card) => self.undo_app(w, app, card)?,
-            Step::KeptAnswer(card, kept) => self.keep_answer(w, card, kept, false)?,
-            Step::Orders(rows) => {
-                limit(rows.len() <= MAX_SELECTION)?;
-                for (id, after) in rows {
-                    self.reorder_rows(w, &[id], after, false)?;
-                }
-            }
-            Step::Order(card, after) => self.reorder_rows(w, &[card], after, false)?,
-            Step::Opened => self.apply(Intent::UndoOpen(revision))?,
-            Step::Removed(ids) => {
-                limit(ids.len() <= MAX_SELECTION)?;
-                for id in ids {
-                    self.apply(Intent::UndoRemove(id))?;
-                }
-            }
-            Step::Moved(moves) => {
-                limit(moves.len() <= MAX_SELECTION)?;
-                for (id, bounds, by, expected) in moves.into_iter().rev() {
-                    // One that grew since keeps its height.
-                    let now = canvas::card(db, w, id)?.ok_or(DbError::QueryReturnedNoRows)?;
-                    let now = now.bounds;
-                    let grown = now.height > expected.height;
-                    let expected = Bounds {
-                        height: if grown { now.height } else { expected.height },
-                        ..expected
-                    };
-                    let bounds = Bounds {
-                        height: if grown { now.height } else { bounds.height },
-                        ..bounds
-                    };
-                    require(bounds.valid())?;
-                    found(
-                        db.execute(
-                            "UPDATE placements SET bounds=?3,personal=?4,changed=?5
-                        WHERE workspace=?1 AND card=?2 AND removed=0 AND personal=1 AND bounds=?6",
-                            params![
-                                key,
-                                id.to_string(),
-                                json(&bounds)?,
-                                by == PlacedBy::Person,
-                                self.next,
-                                json(&expected)?
-                            ],
-                        )? == 1,
-                    )?;
-                    self.changes.push(Change::Card(w, id));
-                }
-                self.touch(w)?;
-            }
-        }
-        db.execute(
-            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
-            params![key, revision],
-        )?;
-        Ok(())
-    }
-
-    /// Some of what went together, or of what is left of it.
-    fn bring_some_back(&mut self, w: WorkspaceId, ids: &[CardId]) -> Result<()> {
-        let steps: Vec<(Revision, String)> = self
-            .db
-            .prepare_cached(
-                "SELECT revision,step FROM canvas_undo
-                 WHERE workspace=?1 AND step ->> '$.Removed' IS NOT NULL ORDER BY revision DESC",
-            )?
-            .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_>>()?;
-        let mut wanted = ids.to_vec();
-        for (revision, step) in steps {
-            let Step::Removed(mut left) = decode(&step)? else {
-                continue;
-            };
-            let back: Vec<_> = left.extract_if(.., |id| wanted.contains(id)).collect();
-            if back.is_empty() {
-                continue;
-            }
-            wanted.retain(|id| !back.contains(id));
-            for id in back {
-                self.apply(Intent::UndoRemove(id))?;
-            }
-            rewrite(self.db, w, revision, left)?;
-        }
-        Ok(())
-    }
-
     fn take_in(
         &mut self,
         w: WorkspaceId,
@@ -491,7 +274,6 @@ impl Edit<'_> {
                 None => from.push((src, vec![id])),
             }
         }
-        let before = canvas::workspace(db, w, Some(space))?.name;
         if !name.trim().is_empty() {
             home::suggest(db, w, &name)?;
         }
@@ -499,7 +281,7 @@ impl Edit<'_> {
         let mut rows = canvas::Rows::new(corner, cards.len());
         for (src, ids) in &from {
             self.scope.workspace = Some(*src);
-            self.move_cards(ids.clone(), Destination::Existing(w), None)?;
+            self.move_cards(ids.clone(), Destination::Existing(w))?;
         }
         self.scope.workspace = Some(w);
         // They lie beside each other, and each can be moved alone.
@@ -516,53 +298,8 @@ impl Edit<'_> {
                 ],
             )?;
         }
-        let taken = canvas::workspace(db, w, Some(space))?.name;
-        self.remember(
-            w,
-            Step::TakenIn {
-                from,
-                name: [before, taken],
-            },
-        )
-    }
-
-    pub(super) fn record_window_edit(&mut self, edit: CanvasEdit) -> Result<()> {
-        let opened = matches!(
-            edit,
-            CanvasEdit::OpenAddress { .. }
-                | CanvasEdit::BrowseChild { .. }
-                | CanvasEdit::Intent(Intent::Open { .. })
-                | CanvasEdit::FileNote(_, _, true)
-                | CanvasEdit::Note { note: None, .. }
-                | CanvasEdit::Paper(_)
-                | CanvasEdit::DropText(..)
-                | CanvasEdit::Media { .. }
-                | CanvasEdit::Document(_, _, None)
-        );
-        let moved = match &edit {
-            CanvasEdit::Intent(Intent::Move { cards, .. }) => {
-                Some((self.current()?, cards.clone()))
-            }
-            CanvasEdit::App(AppAction::Reorder(id, to)) => {
-                let old:usize=self.db.query_row("SELECT n FROM (SELECT id,row_number() OVER(ORDER BY position,id)-1 n FROM apps) WHERE id=?1",[id.to_string()],|r|r.get(0))?;
-                if old != *to {
-                    self.remember(self.current()?, Step::AppOrder(*id, old))?;
-                }
-                None
-            }
-            _ => None,
-        };
-        self.window(edit)?;
-        if let Some((src, cards)) = moved {
-            self.remember(
-                src,
-                Step::Transfer(self.workspace.ok_or(DbError::InvalidQuery)?, cards),
-            )?;
-        }
-        if opened {
-            self.remember(self.current()?, Step::Opened)?;
-        }
-        Ok(())
+        self.changes.push(Change::Groups(w));
+        self.touch(w)
     }
 
     fn leave(&mut self, id: WorkspaceId) -> Result<()> {
@@ -576,7 +313,7 @@ impl Edit<'_> {
         Ok(())
     }
 
-    fn window(&mut self, edit: CanvasEdit) -> Result<()> {
+    pub(super) fn window(&mut self, edit: CanvasEdit) -> Result<()> {
         if let CanvasEdit::Intent(intent) = edit {
             return self.apply(intent);
         }
@@ -609,7 +346,7 @@ impl Edit<'_> {
             if let Some(owner) = self.scope.workspace
                 && to.saturating_sub(1) != at
             {
-                self.remember(owner, Step::WorkspaceOrder(workspace, at + 1))?;
+                self.remember(owner, Some(&Also::WorkspaceOrder(workspace, at + 1)))?;
             }
             list.remove(at);
             // The shell counts Today's pinned row.
@@ -660,9 +397,19 @@ impl Edit<'_> {
             }
             CanvasEdit::Drive(action) => self.drive(action),
             CanvasEdit::Planner(action) => self.plan(action),
-            CanvasEdit::App(action) => self.app(w, action),
-            CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
-            CanvasEdit::ReorderRows(ids, after) => self.reorder_rows(w, &ids, after, true),
+            CanvasEdit::App(action) => {
+                if let AppAction::Reorder(id, to) = action {
+                    let at = db
+                        .prepare_cached("SELECT count(*) FROM apps WHERE (position,id)<(SELECT position,id FROM apps WHERE id=?1)")?
+                        .query_row([id.to_string()], |r| r.get(0))?;
+                    if at != to {
+                        self.remember(w, Some(&Also::AppOrder(id, at)))?;
+                    }
+                }
+                self.app(w, action)
+            }
+            CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept),
+            CanvasEdit::ReorderRows(ids, after) => self.reorder_rows(w, &ids, after),
             CanvasEdit::RenameRow(id, name) => {
                 require(bounded(&name, 1024))?;
                 found(home::outline(db, w)?.contains(&id))?;
@@ -673,7 +420,7 @@ impl Edit<'_> {
                 self.refresh(id)?;
                 home::name(db, w)
             }
-            CanvasEdit::ReorderRow { card, after } => self.reorder_rows(w, &[card], after, true),
+            CanvasEdit::ReorderRow { card, after } => self.reorder_rows(w, &[card], after),
             CanvasEdit::SidebarScroll(scroll) => {
                 db.execute(
                     "INSERT INTO space_home(space,workspace,scroll) VALUES(?1,?2,?3)
@@ -819,57 +566,38 @@ impl Edit<'_> {
                         .iter()
                         .any(|page| (page.card, page.revision) == (id, revision)),
                 )?;
-                let key = w.to_string();
-                let step: Step = db.query_row(
-                    "SELECT step FROM canvas_undo WHERE workspace=?1 AND revision=?2",
-                    params![key, revision],
-                    |r| decode(r.get_ref(0)?.as_str()?),
-                )?;
-                let Step::Removed(mut ids) = step else {
-                    return Err(DbError::InvalidQuery);
-                };
-                ids.retain(|card| *card != id);
-                rewrite(db, w, revision, ids)?;
                 db.execute(
                     "UPDATE placements SET opened=0 WHERE workspace=?1 AND card=?2",
-                    params![key, id.to_string()],
+                    params![w.to_string(), id.to_string()],
                 )?;
-                self.apply(Intent::UndoRemove(id))
+                self.bring_back(w, &[id])
             }
             CanvasEdit::Remove(ids) | CanvasEdit::RemovePrivate(ids) => {
                 require(!ids.is_empty())?;
                 limit(ids.len() <= MAX_SELECTION)?;
-                let mut undo = Vec::new();
+                let mut pages = Vec::new();
                 for &id in &ids {
-                    if !private
-                        || !canvas::card(db, w, id)?
-                            .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
-                    {
-                        undo.push(id);
+                    let card = canvas::card(db, w, id)?;
+                    if private && card.is_some_and(|c| matches!(c.kind, CardKind::Page(_))) {
+                        pages.push(id);
                     }
-                }
-                if !undo.is_empty() {
-                    self.remember(w, Step::Removed(undo))?;
                 }
                 for id in ids {
                     self.apply(Intent::Remove(id))?;
                 }
-                Ok(())
+                steps::forget(db, &pages).map(|_| ())
             }
             CanvasEdit::Place(moves) => {
                 require(!moves.is_empty())?;
                 limit(moves.len() <= MAX_SELECTION)?;
-                let mut before = Vec::with_capacity(moves.len());
                 for (card, bounds) in moves {
-                    let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
-                    before.push((card, old.bounds, old.placed_by, bounds));
                     self.apply(Intent::Place {
                         card,
                         bounds,
                         by: PlacedBy::Person,
                     })?;
                 }
-                self.remember(w, Step::Moved(before))
+                Ok(())
             }
             // Wherever it is by now.
             CanvasEdit::Grow(card, (width, height)) => {
@@ -896,16 +624,15 @@ impl Edit<'_> {
                 self.touch(w)
             }
             CanvasEdit::TakeIn(cards, name) => self.take_in(w, cards, name),
-            CanvasEdit::Undo => self.undo(w, None),
-            CanvasEdit::BringBack(ids) => {
-                let step = json(&Step::Removed(ids.clone()))?;
-                let whole = contains(db, "SELECT 1 FROM canvas_undo WHERE step=?1", &step)?;
-                if whole {
-                    return self.undo(w, Some(step));
-                }
-                limit(ids.len() <= MAX_SELECTION)?;
-                self.bring_some_back(w, &ids)
+            CanvasEdit::Undo => self.undo(w),
+            CanvasEdit::Redo => self.redo(w),
+            CanvasEdit::GoBackTo(at) => self.go_back_to(w, at),
+            CanvasEdit::TakeBackRun(run) => self.take_back_run(w, run),
+            CanvasEdit::AsItWas(at, tell) => {
+                tell(steps::as_it_was(self, w, at)?);
+                Ok(())
             }
+            CanvasEdit::BringBack(ids) => self.bring_back(w, &ids),
             CanvasEdit::Leave => self.leave(w),
             CanvasEdit::Enter { sidebar, leaving } => {
                 if let Some(previous) = leaving.filter(|id| *id != w) {
@@ -1044,8 +771,7 @@ impl Edit<'_> {
                     params![w.to_string(),json(&Origin::Card(answer))?], |r|r.get::<_,bool>(0))? {
                     return Ok(());
                 }
-                self.note(w, None, text, None, Origin::Card(answer))?;
-                self.remember(w, Step::Opened)
+                self.note(w, None, text, None, Origin::Card(answer))
             }
             CanvasEdit::DropText(text, bounds, from) => {
                 require(bounds.valid() && !text.trim().is_empty())?;

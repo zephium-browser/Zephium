@@ -323,6 +323,12 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Does again what was taken back last.
+    Redo,
+    /// The canvas becomes what it was at this time.
+    GoBackTo(i64),
+    /// Takes back what this run did here.
+    TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.
     BringBack(Vec<CardId>),
     Visit(CardId, Revision),
@@ -789,6 +795,7 @@ impl Window {
                     | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::Redo
                     | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)

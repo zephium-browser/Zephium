@@ -16,6 +16,7 @@ mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
 mod hours;
 mod planner;
+mod steps;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -421,13 +422,14 @@ impl ProductEdit<'_> {
             today,
             now,
             next,
+            by: self.by.get(),
             workspace: None,
             changes: vec![],
         };
         let typing = matches!(intent, CanvasEdit::TypedNote(..) | CanvasEdit::FileNote(..));
         let metadata = intent.metadata(scope);
         let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
-        edit.record_window_edit(intent).map_err(error)?;
+        edit.stepwise(intent).map_err(error)?;
         edit.remember_work().map_err(error)?;
         // Scrolling changes the home projection but never edits the space's name.
         if !scroll && !edit.changes.is_empty() {
@@ -443,6 +445,9 @@ impl ProductEdit<'_> {
         let workspace = edit.workspace;
         let changes = edit.changes;
         let revision = if changes.is_empty() {
+            // The next one has this number.
+            tx.execute("DELETE FROM steps WHERE revision=?1", [next])
+                .map_err(error)?;
             current
         } else {
             tx.execute("UPDATE product SET revision=?1", [next])
@@ -465,6 +470,7 @@ struct Edit<'a> {
     today: Date,
     now: i64,
     next: Revision,
+    by: Author,
     workspace: Option<WorkspaceId>,
     changes: Vec<Change>,
 }

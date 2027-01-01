@@ -792,7 +792,7 @@ impl ProductStore {
         let tx = self.db.transaction()?;
         // Staging file references is not an edit by the person. Undo must
         // never make imported notes vanish on the first keystroke.
-        tx.execute_batch("DELETE FROM opened_cards; DELETE FROM canvas_undo;")?;
+        tx.execute_batch("DELETE FROM opened_cards; DELETE FROM steps;")?;
         let mut rev = revision(&tx, self.profile)?;
         for (index, page) in state
             .recently_closed
@@ -838,15 +838,8 @@ impl ProductStore {
                 "UPDATE placements SET removed=1,kept=1 WHERE card=?",
                 [card.id.to_string()],
             )?;
-            tx.execute(
-                "INSERT INTO canvas_undo(workspace,revision,step,at) VALUES(?,?,?,?)",
-                params![
-                    workspace.to_string(),
-                    rev,
-                    json(&window::Step::Removed(vec![card.id]))?,
-                    page.closed_at_ms.unwrap_or_default() / 1000
-                ],
-            )?;
+            let at = page.closed_at_ms.unwrap_or_default() as i64;
+            steps::closed_then(&tx, workspace, card.id, rev, at)?;
         }
         tx.execute("UPDATE product SET revision=?", [rev])?;
         tx.commit()

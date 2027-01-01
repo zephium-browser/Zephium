@@ -1620,7 +1620,9 @@ impl Shell {
     }
 
     fn redo(&mut self) {
-        self.pages.borrow_mut().undo(true);
+        if !self.pages.borrow_mut().undo(true) {
+            self.enqueue(m::Ask::Redo);
+        }
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -57,7 +57,10 @@ impl WorkspaceControl {
         let visit = self.visit(at, words).await?;
         let session = visit.session;
         let (mut reply, steps) = visit
-            .unless_stopped(at.step(Right::Change, move |w| f(w, session)))
+            .unless_stopped(at.step(Right::Change, move |w| {
+                w.store.set_by(Author::Run(session.run));
+                f(w, session)
+            }))
             .await?;
         self.visits.settle(&at.caller.client, visit.key().workspace);
         if let Ok(web) = self.web() {

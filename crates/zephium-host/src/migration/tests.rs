@@ -1095,7 +1095,7 @@ async fn empty_then_heavy_copy_retries_a_damaged_middle_profile() {
             i == 1
         );
         let product = Connection::open(root.join(format!("product/product-{id}.sqlite"))).unwrap();
-        for table in ["focus_sessions", "canvas_undo"] {
+        for table in ["focus_sessions", "steps"] {
             assert_eq!(
                 product
                     .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r

@@ -1,6 +1,5 @@
 //! What history and bookmarks need from the canvas: pages closed lately, the
 //! place a page was left at, and the pictures of kept pages.
-use super::window::Step;
 use super::*;
 use zephium_core::time::site_covers;
 
@@ -10,12 +9,13 @@ const MOST_PICTURES: u32 = 2000;
 const PICTURES_BYTES: i64 = 40 << 20;
 
 /// A page somebody still has: in a workspace, in an app, or closed so lately
-/// that it can be brought back. The plus lets it find the card by its index.
+/// that they may look for it. The plus lets it find the card by its index.
 const HELD: &str = "SELECT u.url FROM pages u WHERE u.anonymous=0 AND (
     EXISTS(SELECT 1 FROM app_pages a WHERE a.page=u.id)
     OR EXISTS(SELECT 1 FROM cards c JOIN placements p ON p.card=c.id
-        WHERE json_extract(c.kind,'$.Page')=+u.id AND (p.removed=0 OR c.id IN
-        (SELECT j.value FROM canvas_undo q, json_each(q.step,'$.Removed') j))))";
+        WHERE json_extract(c.kind,'$.Page')=+u.id AND (p.removed=0 OR p.removed=1 AND EXISTS(
+            SELECT 1 FROM steps s WHERE s.workspace=p.workspace AND s.revision=p.changed
+            AND s.at>(SELECT max(at) FROM steps)-2592000000))))";
 
 fn covers(which: &Forgotten, page: &ClosedPage) -> bool {
     let within = |start: i64, end: i64| page.at.is_some_and(|at| at >= start && at < end);
@@ -31,52 +31,44 @@ fn covers(which: &Forgotten, page: &ClosedPage) -> bool {
     }
 }
 
+/// Every page that is not there any more and that a step could bring back.
+fn closed(db: &Connection) -> Result<Vec<ClosedPage>> {
+    db.prepare(
+        "SELECT c.id,a.changed,p.url,(SELECT s.at/1000 FROM steps s
+            WHERE s.workspace=a.workspace AND s.revision=a.changed) at
+         FROM placements a JOIN cards c ON c.id=a.card
+         JOIN pages p ON p.id=json_extract(c.kind,'$.Page')
+         WHERE a.removed<>0 AND NOT EXISTS(
+            SELECT 1 FROM placements b WHERE b.card=a.card AND b.removed=0)",
+    )?
+    .query_map([], |r| {
+        Ok(ClosedPage {
+            card: parse(r.get(0)?)?,
+            revision: r.get(1)?,
+            title: String::new(),
+            url: r.get(2)?,
+            at: r.get::<_, Option<i64>>(3)?.filter(|at| *at > 0),
+        })
+    })?
+    .collect()
+}
+
 impl ProductEdit<'_> {
-    /// Forgets closed pages in every workspace. What was taken can be put back
-    /// by `restore_closed`, except after `Forgotten::All`.
+    /// Forgets closed pages in every workspace, and that they were ever there.
+    /// What was taken can be put back by `restore_closed`, except after
+    /// `Forgotten::All`.
     pub fn forget_closed(
         &self,
         which: &Forgotten,
     ) -> std::result::Result<(Vec<ClosedStep>, Option<Operation>), Error> {
-        let workspaces: Vec<WorkspaceId> = self
-            .tx
-            .prepare_cached("SELECT DISTINCT workspace FROM canvas_undo")
-            .and_then(|mut all| all.query_map([], |r| parse(r.get(0)?))?.collect())
-            .map_err(error)?;
-        let mut taken = Vec::new();
-        let mut changed = false;
-        for workspace in workspaces {
-            let gone: Vec<_> = window::closed_up_to(self.tx, workspace, i64::MAX)
-                .map_err(error)?
-                .into_iter()
-                .filter(|page| covers(which, page))
-                .map(|page| (page.card, page.revision))
-                .collect();
-            changed |= !gone.is_empty();
-            let mut steps: Vec<Revision> = gone.iter().map(|g| g.1).collect();
-            steps.dedup();
-            for revision in steps {
-                let (words, at): (String, i64) = self
-                    .tx
-                    .query_row(
-                        "SELECT step,at FROM canvas_undo WHERE workspace=?1 AND revision=?2",
-                        params![workspace.to_string(), revision],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .map_err(error)?;
-                if let Step::Removed(cards) = decode(&words).map_err(error)? {
-                    let stays = |card: &CardId| !gone.contains(&(*card, revision));
-                    let left = cards.into_iter().filter(stays).collect();
-                    window::rewrite(self.tx, workspace, revision, left).map_err(error)?;
-                }
-                taken.push(ClosedStep {
-                    workspace,
-                    revision,
-                    step: words,
-                    at,
-                });
-            }
-        }
+        let gone: Vec<CardId> = closed(self.tx)
+            .map_err(error)?
+            .into_iter()
+            .filter(|page| covers(which, page))
+            .map(|page| page.card)
+            .collect();
+        let changed = !gone.is_empty();
+        let mut taken = steps::forget(self.tx, &gone).map_err(error)?;
         if *which == Forgotten::All {
             taken.clear();
             self.scrub().map_err(error)?;
@@ -124,8 +116,7 @@ impl ProductEdit<'_> {
              SELECT c.id card, json_extract(c.kind,'$.Page') page FROM cards c
              WHERE json_extract(c.kind,'$.Page') IS NOT NULL
              AND EXISTS(SELECT 1 FROM placements p WHERE p.card=c.id)
-             AND NOT EXISTS(SELECT 1 FROM placements p WHERE p.card=c.id AND p.removed=0)
-             AND c.id NOT IN (SELECT j.value FROM canvas_undo u, json_each(u.step,'$.Removed') j);
+             AND NOT EXISTS(SELECT 1 FROM placements p WHERE p.card=c.id AND p.removed=0);
              UPDATE pages SET url='about:blank',title='',scroll=0
              WHERE id IN (SELECT page FROM gone_pages);
              UPDATE cards SET title='' WHERE id IN (SELECT card FROM gone_pages);
@@ -140,13 +131,8 @@ impl ProductEdit<'_> {
         if steps.is_empty() {
             return Ok(None);
         }
-        for step in steps {
-            self.tx
-                .execute(
-                    "INSERT OR REPLACE INTO canvas_undo(workspace,revision,step,at) VALUES(?1,?2,?3,?4)",
-                    params![step.workspace.to_string(), step.revision, step.step, step.at],
-                )
-                .map_err(error)?;
+        for step in &steps {
+            steps::remember_again(self.tx, step).map_err(error)?;
         }
         self.closed_changed().map(Some)
     }

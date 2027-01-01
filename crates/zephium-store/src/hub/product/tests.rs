@@ -6,7 +6,36 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_steps(db: &Connection) {
+    for trigger in [
+        "laid",
+        "placed",
+        "tied",
+        "untied",
+        "row_named",
+        "named",
+        "titled",
+    ] {
+        db.execute_batch(&format!("DROP TRIGGER step_{trigger};"))
+            .unwrap();
+    }
+    db.execute_batch(
+        "DROP TABLE step_now; DROP TABLE step_changes; DROP TABLE steps;
+        UPDATE placements SET ordinal=ordinal/4294967296;",
+    )
+    .unwrap();
+    let window = include_str!("window.sql");
+    let (_, undo) = window.split_once("CREATE TABLE canvas_undo").unwrap();
+    let (undo, _) = undo.split_once(';').unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE canvas_undo{undo}; {} PRAGMA user_version=73;",
+        include_str!("library.sql").lines().next().unwrap()
+    ))
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_lists(db: &Connection) {
+    before_steps(db);
     db.execute_batch("ALTER TABLE projects DROP COLUMN ink; PRAGMA user_version=72;")
         .unwrap();
     crate::migrations::verify_product(db).unwrap();
@@ -59,7 +88,7 @@ fn before_home(db: &Connection) {
     crate::migrations::verify_product(db).unwrap();
 }
 
-fn day() -> Date {
+pub(super) fn day() -> Date {
     "2026-12-16".parse().unwrap()
 }
 fn scope() -> Scope {
@@ -81,7 +110,7 @@ fn apply(store: &mut ProductStore, s: Scope, d: Date, intent: Intent) -> Operati
     store.apply(s, rev, d, 100 + rev, intent).unwrap()
 }
 
-fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
+pub(super) fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
     let dir = tempfile::tempdir().unwrap();
     let mut s = scope();
     let path = dir.path().join(format!("product-{}.sqlite", s.profile));
@@ -892,12 +921,13 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
     store
         .apply(s, base, day(), 202, Intent::Camera(Camera::default()))
         .unwrap();
-    store
-        .apply(s, op.revision, day(), 203, Intent::UndoOpen(op.revision))
-        .unwrap();
-    let canvas = snapshot(&store, s, day()).canvas.unwrap();
-    assert_eq!(canvas.cards.len(), 1);
-    assert_eq!(canvas.cards[0].bounds, bounds);
+    // Their last step goes back first, then the one before it.
+    for left in [3, 1] {
+        edit(&mut store, s, CanvasEdit::Undo);
+        let canvas = snapshot(&store, s, day()).canvas.unwrap();
+        assert_eq!(canvas.cards.len(), left);
+        assert_ne!(canvas.cards[0].bounds, bounds);
+    }
 }
 
 #[test]
@@ -1830,7 +1860,7 @@ fn existing_field_text_moves_to_the_first_window_only() {
     assert_eq!((slot, body), (0, "waiting".into()));
 }
 
-fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
+pub(super) fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
     let base = revision(&store.db, s.profile).unwrap();
     store.edit(s, base, day(), base + 100, change).unwrap()
 }
@@ -2299,6 +2329,7 @@ fn task_list_cost() {
         today: day(),
         now: 1,
         next: 2,
+        by: Author::Person,
         workspace: None,
         changes: vec![],
     };
@@ -2921,27 +2952,6 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     let before = planner::calendar(&store.db, s, day().add_days(-1).unwrap());
     let before = before.unwrap().tasks;
     assert!(before.iter().all(|task| two.contains(&task.id)));
-}
-
-#[test]
-fn expired_undo_releases_open_history_but_keeps_the_cards() {
-    let (_dir, mut store, s) = setup();
-    let first = search(&mut store, s, "first");
-    for _ in 0..65 {
-        search(&mut store, s, "another");
-    }
-    assert_eq!(
-        store
-            .db
-            .query_row("SELECT count(*) FROM opened_cards", [], |r| r
-                .get::<_, usize>(0))
-            .unwrap(),
-        64
-    );
-    edit(&mut store, s, CanvasEdit::Undo);
-    let canvas = snapshot(&store, s, day()).canvas.unwrap();
-    assert_eq!(canvas.cards.len(), 65);
-    assert!(canvas.cards.iter().any(|c| c.id == first));
 }
 
 #[test]

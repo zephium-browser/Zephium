@@ -40,6 +40,14 @@ pub struct ProductEdit<'a> {
     pub(super) tx: &'a Transaction<'a>,
     pub(super) media: &'a crate::MediaStore,
     pub(super) profile: ProfileId,
+    pub(super) by: std::cell::Cell<Author>,
+}
+
+impl ProductEdit<'_> {
+    /// Who does what is edited from here on.
+    pub fn set_by(&self, by: Author) {
+        self.by.set(by);
+    }
 }
 
 impl ProductStore {
@@ -108,6 +116,7 @@ impl ProductStore {
             tx: &tx,
             media: &self.media,
             profile: self.profile,
+            by: Default::default(),
         })?;
         #[cfg(feature = "measure")]
         let committing = begin.map(|_| std::time::Instant::now());

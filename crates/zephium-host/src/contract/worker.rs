@@ -577,6 +577,9 @@ impl Worker {
                     ask,
                     Ask::Reorder { .. }
                         | Ask::Undo
+                        | Ask::Redo
+                        | Ask::GoBackTo(_)
+                        | Ask::TakeBackRun(_)
                         | Ask::BringBack(_)
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
@@ -715,6 +718,9 @@ impl Worker {
                     Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
+                    Ask::Redo => CanvasEdit::Redo,
+                    Ask::GoBackTo(at) => CanvasEdit::GoBackTo(at),
+                    Ask::TakeBackRun(run) => CanvasEdit::TakeBackRun(run),
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
                     Ask::Grow(id, size) => CanvasEdit::Grow(id, size),

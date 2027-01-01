@@ -63,6 +63,18 @@ pub struct ClosedStep {
 
 pub const MAX_SELECTION: usize = 4096;
 
+/// Who changed something on a canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Author {
+    #[default]
+    Person,
+    /// The chat, at their word. They take it back like something of their own.
+    Chat,
+    Run(ResourceId),
+    /// Nobody asked for it.
+    App,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub profile: ProfileId,
@@ -768,7 +780,6 @@ pub enum Intent {
         origin: Origin,
     },
     /// Revision returned by the opening operation, scoped to this workspace.
-    UndoOpen(Revision),
     Place {
         card: CardId,
         bounds: Bounds,
