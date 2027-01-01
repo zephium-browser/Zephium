@@ -2534,6 +2534,33 @@ fn note_title(text: &str) -> String {
         .collect()
 }
 
+/// Only for labels. Keep the original spelling for file operations and identity.
+fn display_path(path: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if let Some(share) = rest.strip_prefix(r"UNC\") {
+            return format!(r"\\{share}").into();
+        }
+        if matches!(
+            rest.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+        ) {
+            return rest.into();
+        }
+    }
+    path.into()
+}
+
+#[cfg(windows)]
+#[test]
+fn display_paths_keep_network_roots_and_device_names() {
+    assert_eq!(display_path(r"\\?\C:\Work\a.txt"), r"C:\Work\a.txt");
+    assert_eq!(display_path(r"\\?\UNC\host\share\a"), r"\\host\share\a");
+    for path in [r"\\host\share\a", r"\\?\Volume{abc}\a", r"C:\Work"] {
+        assert_eq!(display_path(path), path);
+    }
+}
+
 fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["bytes", "KB", "MB", "GB"];
     let mut v = bytes as f64;

@@ -214,7 +214,10 @@ impl File {
     pub fn folder(&self) -> SharedString {
         let name = self.name().len();
         let folder = &self.path[..self.path.len() - name];
-        folder.trim_end_matches(['/', '\\']).to_owned().into()
+        crate::shell::display_path(folder)
+            .trim_end_matches(['/', '\\'])
+            .to_owned()
+            .into()
     }
     /// It is looked at and not read.
     pub fn shows(&self) -> bool {
