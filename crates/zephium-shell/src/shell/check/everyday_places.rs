@@ -1,6 +1,6 @@
 //! Follow the actual button bounds and dispatch keys through the focused input.
 use super::*;
-use places::Panel;
+use places::{listed::Of, Panel};
 use zephium_core::product::TaskState;
 
 impl<H: Capture> Check<'_, H> {
@@ -232,8 +232,12 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-time", None).await?;
-        self.place_control(Panel::Bookmarks).await?;
-        self.update(|s, w, cx| s.write_in_place("https://reading.example/", w, cx))?;
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+        self.pause(300).await;
+        self.update(|s, w, cx| {
+            s.prompt_address(Of::Bookmarks, w, cx);
+            s.write_in_place("https://reading.example/", w, cx)
+        })?;
         self.key("enter")?;
         ensure!(
             self.wait("saved typed bookmark", |s| s
