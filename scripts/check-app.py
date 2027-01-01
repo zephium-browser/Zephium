@@ -445,6 +445,8 @@ WORKFLOW = ("recording", "grab preview", "workflow review", "workflow saved", "w
 AGENT = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
          "asked again for the new budget", "agent page runs on Today", "agent page released on Today")
 # What each part has to have done when it is walked alone.
+# What can be walked while somebody is at the computer.
+UNSEEN = ("hand", "across", "again", "kept", "arrives", "left", "notes", "agent")
 PARTS = {
     "documents": (
         "small first page", "large first page", "large memory", "count", "next match",
@@ -537,6 +539,9 @@ PARTS = {
         "time recorded today", "earlier time report", "saved typed bookmark",
     ),
     "arrives": (),
+    "left": (),
+    "notes": ("note suggestion", "new note", "typing", "undo typing", "personal placement",
+              "undo placement", "group selection"),
     "kept": ("kept", "its page closed", "removed", "the app goes on", "brought back"),
     "card": (
         "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
@@ -608,6 +613,12 @@ def required_steps(only):
         if only == "again":
             steps = {"first": ("something was found", "a private window", "the same was found there"),
                      "left": ("something was found",)}.get(os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
+        if only == "left":
+            steps = {"work": ("the work is where it was left",),
+                     "read": ("what could be read is as it was left", "the page is in front"),
+                     "behind": ("the page is in front again", "nothing moved behind the page"),
+                     "between": ("where nothing could be read a thing is whole",)}.get(
+                         os.getenv("ZEPHIUM_CHECK_AGAIN"), steps)
         if only == "agent" and not asked:
             steps += ("not set up",)
         if only == "voice" and windows:
@@ -819,6 +830,8 @@ def main():
         # and the app is closed the moment it is found.
         os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
         return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
+    if only == "left":
+        return walked(binary, out, ("first", "work", "read", "behind", "between"), "ZEPHIUM_CHECK_AGAIN")
     if only == "arrives":
         return walked(binary, out, ("first", "back"), "ZEPHIUM_CHECK_AGAIN", how_large)
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
@@ -1011,7 +1024,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again", "kept", "arrives"):
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in UNSEEN:
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")

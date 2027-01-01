@@ -101,6 +101,18 @@ pub fn sees(camera: Camera, world: Rect, area: Area) -> bool {
         && part(r.origin.y, r.end().y, f.origin.y, f.end().y)
 }
 
+/// Whether so much of `world` is in the free area that it can be read there:
+/// more than half of it, or a good part of the area is full of it.
+pub fn reads(camera: Camera, world: Rect, area: Area) -> bool {
+    const HALF: f32 = 0.5;
+    const PART: f32 = 0.3;
+    let (r, f) = (camera.project(world, area.view), area.free);
+    let over = |lo: f32, hi: f32, a: f32, b: f32| (hi.min(b) - lo.max(a)).max(0.);
+    let seen = over(r.origin.x, r.end().x, f.origin.x, f.end().x)
+        * over(r.origin.y, r.end().y, f.origin.y, f.end().y);
+    seen > HALF * r.size.x * r.size.y || seen > PART * f.size.x * f.size.y
+}
+
 /// Whether `world` is seen from its left edge to its right one, and any of its
 /// height.
 pub fn sees_across(camera: Camera, world: Rect, area: Area) -> bool {

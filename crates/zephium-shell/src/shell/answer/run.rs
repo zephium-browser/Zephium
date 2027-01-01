@@ -250,7 +250,7 @@ impl Shell {
                     before: f32::MAX,
                     enough: [0.; 3],
                 };
-                stand.view(area, |left| (left * ABOVE).min(OPEN))
+                stand.view(area, |left, _| (left * ABOVE).min(OPEN))
             }
         };
         self.followed = None;
@@ -282,8 +282,6 @@ impl Shell {
         const MOST: f32 = 72.;
         // What stands beside it is not cut through: none of it is seen.
         const AFTER: f32 = 16.;
-        // Over one whose row began out of sight lies the way back to there.
-        const NAMED: f32 = 48.;
         let (area, layer) = (self.area(), layer.read(cx));
         let answer = layer.bounds()?;
         let free = area.free.size.x;
@@ -353,11 +351,13 @@ impl Shell {
             },
             enough,
         };
-        let least = match stand.before < f32::MAX {
-            true => NAMED,
-            false => 0.,
-        };
-        Some(stand.view(area, |left| {
+        // Over one whose row began out of sight lies the way back to there. It
+        // is as large from wherever one looks, and over what stands highest.
+        let higher = layer.before_it().filter(|_| stand.before < f32::MAX);
+        let higher = higher.map(|before| (answer.origin.y - before.origin.y).max(0.));
+        Some(stand.view(area, |left, zoom| {
+            let name = crate::shell::edge::room_for_name() / zoom;
+            let least = higher.map_or(0., |higher| higher + name);
             let over = match whole.size.x {
                 wide if wide <= sheet::FACT => left * ABOVE,
                 wide if wide >= area.free.size.x => OPEN,

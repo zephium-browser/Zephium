@@ -296,7 +296,7 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "life-check"))]
 impl Shell {
     /// Two other browsers with icons drawn here: a picture never looks into
     /// this computer.

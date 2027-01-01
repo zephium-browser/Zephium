@@ -89,8 +89,8 @@ pub(super) fn near(
 
 impl Stand {
     /// The view of it. `over` says how much is wanted over its first line for
-    /// what is left of the height.
-    pub fn view(&self, area: camera::Area, over: impl Fn(f32) -> f32) -> Camera {
+    /// what is left of the height, seen from so near.
+    pub fn view(&self, area: camera::Area, over: impl Fn(f32, f32) -> f32) -> Camera {
         let (free, size) = (area.free.size, self.whole.size);
         let wide = (free.x / size.x).clamp(0.5, 1.);
         let clean = area.view.size.x / (size.x + self.before + self.after);
@@ -98,9 +98,9 @@ impl Stand {
         let room = free.scaled(1. / zoom);
         let left = room.y - high;
         let over = match left {
-            left if left >= 0. => over(left).min(left),
+            left if left >= 0. => over(left, zoom).min(left),
             left if self.ends => left,
-            _ => over(0.),
+            _ => over(0., zoom),
         };
         let left = (room.x - size.x).max(0.);
         // What is free ends before the window does.
@@ -141,7 +141,7 @@ impl Shell {
                     before: f32::MAX,
                     enough: [0.; 3],
                 };
-                Some(stand.view(self.area(), |_| air))
+                Some(stand.view(self.area(), |_, _| air))
             }
             Asked::Answer => self.view_of_answer(&self.answer_layer, cx),
         }
@@ -258,7 +258,7 @@ mod tests {
     }
 
     fn seen(stand: &Stand, over: f32) -> (Rect, f32) {
-        let camera = stand.view(area(), |_| over);
+        let camera = stand.view(area(), |_, _| over);
         (camera.project(stand.whole, area().view), camera.zoom())
     }
 
@@ -296,7 +296,7 @@ mod tests {
                 enough: [1200., next, 420.],
                 ..stand(1300., LEAST, false)
             };
-            let camera = stand.view(area(), |_| 24.);
+            let camera = stand.view(area(), |_, _| 24.);
             (camera.project(stand.whole, area().view), camera.zoom())
         };
         let (rect, zoom) = seen(660.);

@@ -18,12 +18,12 @@ use super::{Place, Shell};
 /// A beginning is so wide at the most, and out of sight with half of that.
 const BEGINS: f32 = 480.;
 /// A row whose beginning is out of sight.
-struct Begun {
+pub(super) struct Begun {
     id: Id,
     name: SharedString,
     /// Where its name lies in the view, and how much of it is there.
     top: f32,
-    seen: f32,
+    pub(super) seen: f32,
 }
 
 pub(super) struct EdgeLayer {
@@ -77,8 +77,13 @@ impl Render for EdgeLayer {
     }
 }
 
+/// So much of the view is free over a row that has its name there.
+pub(super) fn room_for_name() -> f32 {
+    f32::from(size::control_s()) + f32::from(space::s4()) * 2.
+}
+
 impl Shell {
-    fn begun_before(&self, camera: Camera, cx: &gpui::App) -> Vec<Begun> {
+    pub(super) fn begun_before(&self, camera: Camera, cx: &gpui::App) -> Vec<Begun> {
         if self.place != Place::Canvas || self.whole.read(cx).is_seen() {
             return Vec::new();
         }
