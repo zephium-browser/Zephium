@@ -207,7 +207,7 @@ impl Shell {
         let words = format!("# {}", self.own_name().unwrap_or_default());
         let fresh = crate::shell::note::is_blank(&words);
         self.then(
-            Ask::DropText(words, crate::model::Bounds::from_rect(rect)),
+            Ask::DropText(words, crate::model::Bounds::from_rect(rect), None),
             move |this, done, window, cx| {
                 let card = done.and_then(|done| done.card);
                 this.fresh_note = card.filter(|_| fresh);

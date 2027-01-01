@@ -148,6 +148,24 @@ impl<'a> Board<'a> {
         })
     }
 
+    /// Where pictures of it are that were looked for by its name.
+    pub fn seen(&self, item: &Item) -> &'a [String] {
+        let all = self.got.iter().find_map(|(want, got)| match (want, got) {
+            (Want::Picture { name }, Got::Seen(all)) if *name == item.name => Some(&**all),
+            _ => None,
+        });
+        all.unwrap_or_default()
+    }
+
+    /// Whether how it looks may still come: from those who know of it, or
+    /// after them by its name.
+    pub fn seen_comes(&self, item: &Item) -> bool {
+        let known =
+            |(want, _): &(Want, Got)| matches!(want, Want::Picture { name } if *name == item.name);
+        let shown = self.thing(item).is_some_and(|t| !t.pictures.is_empty());
+        self.works && !shown && !self.got.iter().any(known)
+    }
+
     /// Whether something is still on its way.
     pub fn comes(&self, want: &Want) -> bool {
         self.works && !self.got.iter().any(|(w, _)| w == want)
@@ -666,6 +684,17 @@ impl<'a> Board<'a> {
                 }
                 if self.taken(made).is_none() {
                     out.push(format!("take: nothing here is called {}", compare.take));
+                }
+            }
+            What::Choose(choose) => {
+                let free = |item: &&Item| self.price(item) == Cell::None;
+                let all = || choose.items.iter().map(Item::is);
+                let sold = all().any(|item| item.kind == Some(Kind::Ware) || !free(&item));
+                if let Some(item) = all().next().filter(|item| sold && free(item)) {
+                    out.push(format!(
+                        "{}: what it costs is missing, and it is the one you would take. Read it where it is sold today, or put one first that has its price",
+                        item.name
+                    ));
                 }
             }
             What::Chart(chart) => {

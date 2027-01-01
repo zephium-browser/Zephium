@@ -166,6 +166,8 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// The same of those that were looked at, as far back as is shown.
+    pub past: IndexMap<ResourceId, RunOutcome>,
     /// What runs anywhere in this profile wait for the person to say.
     pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
     /// What coding agents wait for, in a line. It is allowed where they work.
@@ -289,7 +291,8 @@ pub enum Ask {
     Compare([CardId; 2], bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
-    DropText(String, Bounds),
+    /// Words or an address let go there, and the page they were taken out of.
+    DropText(String, Bounds, Option<CardId>),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
@@ -333,7 +336,7 @@ pub enum Ask {
     RemoveSpace(SpaceId),
     RestoreSpace(SpaceId, Revision),
     NewSpace(String),
-    Media(String, Vec<u8>, (i32, i32)),
+    Media(String, Vec<u8>, (i32, i32), Option<CardId>),
     Document(std::path::PathBuf, (i32, i32), Option<CardId>),
     External(crate::launch::Target),
     Peek(WorkspaceId),
@@ -1026,9 +1029,10 @@ impl Window {
     pub fn outcome_picture(
         &self,
         run: ResourceId,
-    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static {
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static + use<> {
         let attention = &self.issued.attention;
-        let picture = attention.outcomes.get(&run).and_then(|row| row.picture);
+        let came = attention.outcomes.get(&run).or(attention.past.get(&run));
+        let picture = came.and_then(|row| row.picture);
         let space = attention.spaces.get(&run).map(|row| row.0);
         let allowed =
             crate::door::window_scope(self.queue.id, self.issued.window, picture.is_some());
@@ -1071,13 +1075,21 @@ impl Window {
         id: CardId,
     ) -> impl Future<Output = Result<Content>> + Send + 'static + use<> {
         let canvas = &self.issued.canvas;
+        let card = canvas.card(id).or_else(|| canvas.run_cards.get(&id));
+        let run = card.and_then(|c| match c.kind {
+            CardKind::AgentSession(run) | CardKind::Answer(run) => Some(run),
+            _ => None,
+        });
         let resource = canvas.card(id).and_then(|c| match c.kind {
             CardKind::Note(id) | CardKind::Image(id) => Some(id),
             CardKind::Piece(_) => canvas.pieces.get(&id).map(|p| p.picture),
             _ => None,
         });
-        let allowed =
-            crate::door::window_scope(self.queue.id, self.issued.window, resource.is_some());
+        let allowed = crate::door::window_scope(
+            self.queue.id,
+            self.issued.window,
+            resource.or(run).is_some(),
+        );
         let text = resource.and_then(|id| self.unsaved_text(id));
         let file = !self.private
             && canvas
@@ -1090,6 +1102,13 @@ impl Window {
         async move {
             if !allowed {
                 return Err(Error::Missing);
+            }
+            if let Some(run) = run {
+                let read = service.read(scope, Query::RunResult(run)).await?;
+                let View::RunResult(board) = read else {
+                    return Err(Error::Missing);
+                };
+                return Ok(Content::Answer(board.summary.into()));
             }
             if let Some(text) = text {
                 return Ok(Content::Note(text.to_string().into()));
@@ -1132,6 +1151,8 @@ impl Window {
 }
 pub enum Content {
     Note(Arc<str>),
+    /// What a run said at its end.
+    Answer(Arc<str>),
     Media(Arc<[u8]>),
 }
 #[derive(Clone)]

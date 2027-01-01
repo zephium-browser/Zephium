@@ -646,6 +646,12 @@ pub fn say_day(date: Date, today: Date) -> String {
     }
 }
 
+/// "19 December".
+pub fn say_date_only(date: Date) -> String {
+    let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));
+    format!("{} {month}", date.day())
+}
+
 /// "Saturday, 19 December".
 pub fn say_whole_day(date: Date) -> String {
     let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));

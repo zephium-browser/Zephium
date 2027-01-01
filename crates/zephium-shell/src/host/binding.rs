@@ -289,6 +289,7 @@ impl Shell {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
             zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
+            at: self.landmark(camera),
         };
 
         let view = &product.state.canvas;
@@ -692,11 +693,8 @@ impl Shell {
         }
     }
 
-    fn restore_camera(&self, c: m::Camera, cx: &mut Context<Self>) {
-        let camera = Camera::new(
-            Point::new(c.x as f32, c.y as f32),
-            c.zoom_milli as f32 / 1000.,
-        );
+    fn restore_camera(&self, kept: m::Camera, cx: &mut Context<Self>) {
+        let camera = crate::shell::coming::camera_of(kept);
         self.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
     }
     fn canvas_changed(&mut self, old: &CanvasView, window: &mut Window, cx: &mut Context<Self>) {

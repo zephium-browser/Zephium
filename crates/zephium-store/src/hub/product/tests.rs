@@ -306,7 +306,20 @@ fn today_carries_live_references_once_and_keeps_searchable_history() {
         (past[0].workspace, past[0].day),
         (s.workspace.unwrap(), day())
     );
-    assert_eq!(past[0].about, ["old search", "live search"]);
+    let took = |of: &Took| {
+        (
+            of.name.clone(),
+            matches!(of.of, TookPlace::Row(_)),
+            of.began,
+        )
+    };
+    assert_eq!(
+        past[0].about.iter().map(took).collect::<Vec<_>>(),
+        [
+            ("old search".into(), true, Some(old)),
+            ("live search".into(), true, Some(live))
+        ]
+    );
     apply(&mut store, new, tomorrow, Intent::Today);
     let next = tomorrow.add_days(1).unwrap();
     apply(&mut store, new, next, Intent::Today);
@@ -612,6 +625,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                came: None,
                 picture: None,
                 summary: "Price".into(),
                 pieces: vec![captured.clone()],
@@ -744,6 +758,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run: second,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                came: None,
                 picture: None,
                 summary: "Price".into(),
                 pieces: vec![captured.clone()],
@@ -1012,6 +1027,7 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
         x: -33,
         y: 102,
         zoom_milli: 720,
+        at: None,
     };
     apply(&mut store, scope, day(), Intent::Camera(camera));
     drop(store);
@@ -1695,6 +1711,7 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
                     run,
                     state,
                     result: (state == TaskState::Done).then(|| ResultBoard {
+                        came: None,
                         summary: format!("Result\n  {i}"),
                         picture: None,
                         pieces: vec![],
@@ -1722,9 +1739,10 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
     assert!(rows
         .iter()
         .any(|r| r.task.id == ids[179] && r.outcome.is_some()));
-    assert!(!rows
-        .iter()
-        .any(|r| r.task.id == ids[199] && r.outcome.is_some()));
+    // Once looked at it is no news, and what came of it is still known.
+    let seen = rows.iter().find(|r| r.task.id == ids[199]).unwrap();
+    assert!(seen.outcome.is_none());
+    assert_eq!(seen.past.as_ref().unwrap().line, "Result 199");
     for (sql, indexes) in [
         (
             tasks::WINDOW_TASKS,

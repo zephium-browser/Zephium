@@ -387,7 +387,9 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     task.plan.heading = r.get(16)?;
                     task.plan.someday = r.get(17)?;
                 }
-                let outcome = if task.review && task.state == TaskState::Done {
+                let ended: Option<i64> = r.get(11)?;
+                let came = task.review || ended.is_some();
+                let outcome = if came && task.state == TaskState::Done {
                     let line = r.get::<_, Option<String>>(12)?.unwrap_or_default();
                     // Older summaries stored the answer template without its values.
                     let template = line.split('{').skip(1).any(|s| {
@@ -399,13 +401,20 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     } else {
                         &line
                     };
+                    let came: Option<String> = r.get(18)?;
                     Some(RunOutcome {
+                        // One of another version is only not shown.
+                        came: came.and_then(|came| serde_json::from_str(&came).ok()),
                         line: line.split_whitespace().collect::<Vec<_>>().join(" "),
-                        finished_ms: r.get(11)?,
+                        finished_ms: ended,
                         picture: r.get::<_, Option<String>>(13)?.map(parse).transpose()?,
                     })
                 } else {
                     None
+                };
+                let (outcome, past) = match task.review {
+                    true => (outcome, None),
+                    false => (None, outcome),
                 };
                 let failed = (task.run
                     && task.state == TaskState::Waiting
@@ -420,6 +429,7 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                         failed,
                         task,
                         outcome,
+                        past,
                         workspace: match r.get::<_, Option<String>>(7)? {
                             Some(id) => Some((parse(id)?, r.get(8)?)),
                             None => None,

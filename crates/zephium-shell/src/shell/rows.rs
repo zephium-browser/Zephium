@@ -89,12 +89,32 @@ impl Shell {
         seats.extend((read.iter()).map(|(card, rect)| (*card, Bounds::from_rect(*rect))));
         (self.rows.laid, self.rows.order) = (laid, order);
         self.show_ground(cx);
+        self.keep_reach(cx);
         if seats != self.store.seats {
             self.store.seats = seats;
             self.store.show_placing();
         }
+        self.show_laid(cx);
         self.follow_coming(cx);
         self.follow_covers(cx);
+    }
+
+    /// What has no place any more is not drawn where it was, and what has one
+    /// again is. A run says so without a word from the store.
+    fn show_laid(&mut self, cx: &mut Context<Self>) {
+        let unlaid = self.cards().iter().filter(|card| !self.laid(card));
+        let unlaid: HashSet<CardId> = unlaid.map(|card| card.id).collect();
+        if unlaid == self.unlaid {
+            return;
+        }
+        let canvas = self.canvas.read(cx);
+        let gone = unlaid.iter().map(|id| canvas_id(*id));
+        let gone: Vec<Id> = gone.filter(|id| canvas.lies(*id).is_some()).collect();
+        let back = self.unlaid.iter().filter(|id| !unlaid.contains(id));
+        let back = back.filter_map(|id| Some((canvas_id(*id), self.card(*id)?.bounds.rect())));
+        let back: Vec<_> = back.collect();
+        self.unlaid = unlaid;
+        self.update_shapes(&back, &gone, cx);
     }
 
     /// The same where something may be seen now that was not before.
@@ -126,6 +146,10 @@ impl Shell {
             x.hypot(y)
         };
         let anchor = before.min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
+        let stays = self.coming.stays_at();
+        let stays = stays.and_then(|id| self.rows.laid.things.get_key_value(&id));
+        let stays = stays.filter(|(id, _)| laid.things.contains_key(id));
+        let anchor = stays.or(anchor);
         let by = anchor.map(|(id, at)| laid.things[id].origin - at.origin);
         let by = by.filter(|_| !canvas.manipulating()).unwrap_or_default();
         self.coming.go_along(by);
@@ -219,6 +243,11 @@ impl Shell {
         }
         if let Some((id, row, all)) = self.answer_stands(cx) {
             stand(row, id, size(all.size));
+        } else if let Some(card) = self.at_hand_unread(cx) {
+            // It keeps its place until it is drawn there again.
+            let known = self.rows.sizes.get(&card.id).copied();
+            let row = self.row_it_joins(card.group);
+            stand(row, canvas_id(card.id), known.map_or(ASKED, size));
         }
         for asked in self.asked_here().iter().filter(|asked| !asked.unsure) {
             let there = self
@@ -413,6 +442,7 @@ impl Shell {
         if let Some((id, _, all)) = self.answer_stands(cx)
             && let Some(at) = laid.things.get(&id)
         {
+            self.rows.sizes.insert(CardId::from(id), all.size);
             let by = at.origin - all.origin;
             self.answer_layer
                 .update(cx, |layer, cx| layer.shift(by, cx));

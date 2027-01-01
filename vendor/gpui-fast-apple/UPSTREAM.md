@@ -10,11 +10,6 @@ The crates.io archive `gpui-fast-apple-0.1.24.crate` has SHA-256
   for material openings, matching GPUI hit testing and D3D11.
 - `src/metal_renderer.rs` erases nothing for a native view that leaves the
   ground (`NativeView::leave_ground`).
-- `src/metal_renderer.rs` presents a frame that moves, shows or hides a native
-  view in the Core Animation transaction of that turn, so the view and what is
-  drawn around it land together. The first such frame waits for those still on
-  the GPU. No other frame changes. gpui-fast-macos does the same only for views
-  of its own composition surfaces.
 - `src/metal_atlas.rs` packs images on 512-pixel sheets and gives images
   over half a sheet their own exact-size textures. Glyph sheets are unchanged.
 

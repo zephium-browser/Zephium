@@ -54,6 +54,8 @@ pub(in crate::shell) enum Act {
     Space(SpaceId),
     /// Finished work was looked at.
     Looked(ResourceId),
+    /// They know that it failed.
+    Passed(ResourceId),
     /// Something a watched page showed: goes there, or only takes note.
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
@@ -175,55 +177,7 @@ pub(in crate::shell) fn named(
     parts.join(" · ").into()
 }
 
-/// The same in one line, for the day.
-pub(in crate::shell) struct DayNeed {
-    key: SharedString,
-    pub sign: Sign,
-    pub asks: SharedString,
-    pub about: SharedString,
-}
-
-impl DayNeed {
-    pub fn key(&self) -> &SharedString {
-        &self.key
-    }
-}
-
 impl Shell {
-    pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
-        self.findings()
-            .into_iter()
-            .take(3)
-            .map(|(r, f)| {
-                let (title, change, details) = self.finding_words(r, f);
-                DayNeed {
-                    key: format!("watch-{}-{}", r.key.task, f.id).into(),
-                    sign: Sign::Show,
-                    asks: format!("{title} {change}").into(),
-                    about: details.into(),
-                }
-            })
-            .collect()
-    }
-
-    /// Shows what a watched page brought.
-    pub(in crate::shell) fn open_change(
-        &mut self,
-        change: &SharedString,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let there = self
-            .findings()
-            .into_iter()
-            .take(3)
-            .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == change.as_ref())
-            .map(|(r, f)| (r.key, f.id.clone()));
-        if let Some((key, id)) = there {
-            self.read_finding(key, &id, true, window, cx);
-        }
-    }
-
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)
@@ -459,9 +413,13 @@ impl Shell {
                 needs.push(self.run_asks(task, *key, asked));
                 continue;
             }
+            let failed = task.state == TaskState::Failed;
+            if failed && self.places.passed.contains(&task.id) {
+                continue;
+            }
             // One that is signed out failed for the store, and waits for them.
             let waits = self.coder_asks(task.id);
-            let failed = task.state == TaskState::Failed && !waits;
+            let failed = failed && !waits;
             if !failed && !waits && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
@@ -533,6 +491,7 @@ impl Shell {
                 about,
                 means,
                 opens: Some(Act::Open(task.id)),
+                leaves: failed.then_some(Act::Passed(task.id)),
                 answers,
                 ..Need::new(
                     format!("task-{}", task.id),
@@ -700,7 +659,14 @@ impl Shell {
                     self.flow_intent(intent.clone(), cx)
                 }
             }
-            Act::Open(id) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+            Act::Open(id) => {
+                self.places.passed.insert(*id);
+                self.place_intent(PlaceIntent::OpenTask(*id), window, cx)
+            }
+            Act::Passed(id) => {
+                self.places.passed.insert(*id);
+                cx.notify()
+            }
             Act::Page(card) => {
                 self.show_panel(None, cx);
                 self.open_card(*card, window, cx);

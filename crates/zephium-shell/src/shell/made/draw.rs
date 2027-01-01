@@ -3,7 +3,7 @@
 
 use super::*;
 use zephium_core::thing;
-use zephium_host::cards::runs::blocks::{Amount, Cell, Item, Planned};
+use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Planned};
 use zephium_host::cards::runs::regional;
 use zephium_ui::parts::answer::{Dial, Setting};
 use zephium_ui::parts::block::*;
@@ -92,7 +92,7 @@ impl Drawn {
             Self::Tickets(it) => (it.wide, it.height()),
             Self::Days(it) => (it.wide, it.height(cx)),
             Self::Works(it) => it.size(cx),
-            Self::Choice(it) => (it.wide, it.height(cx)),
+            Self::Choice(it) => (Choice::WIDE, it.height(cx)),
             Self::Places(it) => (it.wide, it.height()),
             Self::Fork(it) => (it.wide, it.height(cx)),
             Self::Letter(it) => (it.wide, it.height(cx)),
@@ -127,7 +127,7 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
     let tiles = |n: usize| (Form::Tiles(n), n as f32 * PICK + (n as f32 - 1.) * 14.);
     let days = 4. * DAY + 3. * DAYS;
     let (form, wide) = match &*planned.block {
-        "choose" => tiles(3),
+        "choose" => (Form::First(3), Choice::WIDE),
         "set" => tiles(4),
         "thing" => tiles(1),
         "days" => (Form::Columns(4), days),
@@ -237,8 +237,9 @@ impl MadeView {
         out.retain(|from| seen.insert(from.clone()));
         out.truncate(PAGES);
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
+        let known = known.chain(board.seen(item));
         out.extend(known.cloned().map(From::Picture));
-        (out, board.comes(&item.wants()))
+        (out, board.seen_comes(item))
     }
 
     /// Whether a page with this title is about this one and none beside it.
@@ -398,13 +399,11 @@ impl MadeView {
                         picture: still(i),
                     }
                 };
-                let many = choose.items.len() as f32;
                 Drawn::Choice(Choice {
                     name,
                     all: choose.items.iter().enumerate().map(pick).collect(),
                     per: choose.per.clone().into(),
                     taken: choose.taken,
-                    wide: many * PICK + (many - 1.) * 14.,
                     does,
                     scale: s,
                 })
@@ -768,40 +767,4 @@ impl MadeView {
 
 fn val_text(value: &Val) -> String {
     value.known().map(|v| v.to_string()).unwrap_or_default()
-}
-
-/// Whether these words name this thing.
-fn about(title: &str, name: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        let parts = text.split(|c: char| !c.is_alphanumeric());
-        let parts = parts.filter(|w| !w.is_empty());
-        parts
-            .map(|w| w.to_lowercase().chars().map(bare).collect())
-            .collect()
-    };
-    let (title, name) = (words(title), words(name));
-    let there = name.iter().filter(|w| title.contains(w)).count();
-    !name.is_empty() && there * 3 >= name.len() * 2
-}
-
-/// A letter without its accent: the same place is written both ways.
-fn bare(letter: char) -> char {
-    const ALL: [(&str, char); 14] = [
-        ("áàâäãåą", 'a'),
-        ("çćč", 'c'),
-        ("ď", 'd'),
-        ("éèêëęě", 'e'),
-        ("ğ", 'g'),
-        ("íìîïı", 'i'),
-        ("ł", 'l'),
-        ("ñńň", 'n'),
-        ("óòôöõøő", 'o'),
-        ("ř", 'r'),
-        ("śšş", 's'),
-        ("ť", 't'),
-        ("úùûüůű", 'u'),
-        ("źżž", 'z'),
-    ];
-    let of = ALL.iter().find(|(marked, _)| marked.contains(letter));
-    of.map_or(letter, |(_, bare)| *bare)
 }

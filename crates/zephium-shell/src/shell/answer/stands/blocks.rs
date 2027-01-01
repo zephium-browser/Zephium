@@ -94,6 +94,19 @@ impl AnswerLayer {
         self.finds = finds;
     }
 
+    /// What stands over parts that never got their sentence. They stay, and
+    /// it says why there is no more of them.
+    fn unfinished(&self) -> Head {
+        let why = match self.now.as_ref().map(|now| &now.1) {
+            Some(Now::Failed { what, .. }) => what.clone(),
+            _ => SharedString::default(),
+        };
+        Head {
+            says: "This is how far it came".into(),
+            why,
+        }
+    }
+
     /// Hands the blocks of `doc` to the view that draws them, which stays
     /// the same for as long as the answer is.
     pub(in crate::shell::answer) fn keep_blocks(
@@ -101,7 +114,13 @@ impl AnswerLayer {
         doc: Option<&AnswerView>,
         cx: &mut Context<Self>,
     ) {
-        let Some((doc, blocks)) = doc.and_then(|doc| Some((doc, doc.made.clone()?))) else {
+        let blocks = doc.and_then(|doc| Some((doc, doc.made.clone()?)));
+        // Parts that were only announced when it ended never come.
+        let is_there = |(doc, blocks): &(&AnswerView, Arc<Blocks>)| {
+            let (head, works) = doc.head();
+            works || !head.says.is_empty() || !blocks.made.is_empty()
+        };
+        let Some((doc, blocks)) = blocks.filter(is_there) else {
             self.of_blocks = None;
             return;
         };
@@ -117,7 +136,10 @@ impl AnswerLayer {
         let Some(Kept { view, .. }) = &self.of_blocks else {
             return;
         };
-        let (head, works) = doc.head();
+        let (mut head, works) = doc.head();
+        if head.says.is_empty() && !works {
+            head = self.unfinished();
+        }
         let sources = doc.sources.clone();
         view.update(cx, |view, cx| {
             let Blocks { made, got, planned } = (*blocks).clone();

@@ -18,7 +18,8 @@ use zephium_ui::parts::beside::{self, Find, Top};
 use zephium_ui::parts::place::{self, column, content_width, Empty};
 use zephium_ui::parts::{Body, Menu};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, Chip, Fold, Lead, Month, MonthDay, Opens, Typed as _,
+    Button, ButtonKind, ButtonSize, Chip, Fold, Lead, Month, MonthDay, Opens, Segment, Segmented,
+    Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
@@ -101,6 +102,13 @@ pub(super) struct Listed {
     pub list: ListState,
     /// What stands in each row, to know which of them are new.
     keys: Vec<u64>,
+    /// As rows, also where there is room for pictures.
+    pub plain: bool,
+    /// Where several rows stand beside each other, the first of them, which
+    /// draws them all. Empty while each has a line of its own.
+    grid: Vec<usize>,
+    /// How many pictures have room beside each other.
+    pub across: usize,
 }
 
 impl Default for Listed {
@@ -117,6 +125,9 @@ impl Default for Listed {
             failed: false,
             list: ListState::new(0, ListAlignment::Top, size::card()),
             keys: Vec::new(),
+            plain: false,
+            grid: Vec::new(),
+            across: 1,
         }
     }
 }
@@ -153,6 +164,29 @@ impl Listed {
             self.at = was.and_then(|was| keys.iter().position(|key| key == was));
         }
         self.keys = keys;
+    }
+
+    /// Which rows stand beside each other.
+    pub fn arrange(&mut self, grid: Vec<usize>) {
+        if self.grid != grid {
+            self.grid = grid;
+            self.list.remeasure();
+        }
+    }
+
+    pub fn grid(&self) -> &[usize] {
+        &self.grid
+    }
+
+    /// The row that draws this one.
+    pub fn drawn_by(&self, row: usize) -> usize {
+        self.grid.get(row).copied().unwrap_or(row)
+    }
+
+    /// The rows that this one draws, itself first.
+    pub fn beside(&self, row: usize) -> std::ops::Range<usize> {
+        let rest = self.grid.iter().skip(row);
+        row..row + rest.take_while(|first| **first == row).count().max(1)
     }
 
     pub fn to_top(&self) {
@@ -439,9 +473,9 @@ impl Shell {
         chips
     }
 
-    fn site_chip(
+    pub(super) fn site_chip(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         site: &SharedString,
         name: impl Into<SharedString>,
         cx: &Context<Self>,
@@ -560,9 +594,18 @@ impl Shell {
         menu: Option<Menu>,
         cx: &Context<Self>,
     ) -> Top {
-        let inset = if side { self.side_inset() } else { px(0.) };
+        let inset = match side {
+            true => self.side_inset(),
+            // Its name begins where those of the pictures do.
+            false if of != Of::Passwords && !self.listed(of).plain => -space::s4(),
+            false => px(0.),
+        };
         let name = self.tr(super::everyday::called(of.panel()));
-        let top = Top::new(name, inset).large(!side);
+        let mut top = Top::new(name, inset).large(!side);
+        let private = self.store.link.private;
+        if !side && (of == Of::Downloads || of == Of::History && !private) {
+            top = top.end(self.views(of, cx));
+        }
         self.top_end(top, of.panel(), side, menu, cx)
     }
 
@@ -751,10 +794,43 @@ impl Shell {
         let line = match (next, of) {
             (0, _) => 0,
             (_, Of::Bookmarks) => self.bookmark_line(rows[next]),
-            _ => rows[next],
+            _ => self.listed(of).drawn_by(rows[next]),
         };
         self.listed(of).list.scroll_to_reveal_item(line);
         cx.notify();
+    }
+
+    /// To the one above or below, where several stand beside each other. False
+    /// where there is nothing above.
+    fn step_over(&mut self, of: Of, down: bool, cx: &mut Context<Self>) -> bool {
+        let rows = match of {
+            Of::History => self.history_across(),
+            _ => self.downloads_across(),
+        };
+        let at = self.listed(of).at;
+        let now = at.and_then(|at| {
+            let rows = rows.iter().enumerate();
+            let mut found =
+                rows.filter_map(|(n, row)| Some((n, row.iter().position(|r| *r == at)?)));
+            found.next()
+        });
+        let next = match now {
+            None => Some((0, 0)),
+            Some((row, column)) if down => Some((row + 1, column)),
+            Some((row, column)) => row.checked_sub(1).map(|row| (row, column)),
+        };
+        let Some((row, column)) = next else {
+            return false;
+        };
+        if let Some(row) = rows.get(row)
+            && let Some(to) = row.get(column).or(row.last())
+        {
+            self.listed_mut(of).at = Some(*to);
+            let line = self.listed(of).drawn_by(*to);
+            self.listed(of).list.scroll_to_reveal_item(line);
+            cx.notify();
+        }
+        true
     }
 
     /// Return on the search line opens the first thing found.
@@ -821,6 +897,7 @@ impl Shell {
             return;
         }
         let k = &e.keystroke;
+        let several = !self.listed(of).grid.is_empty();
         let across = if of == Of::Bookmarks {
             self.kept_across()
         } else {
@@ -830,8 +907,14 @@ impl Shell {
             "up" | "down" if k.modifiers.alt && of == Of::Bookmarks => {
                 self.shift_bookmark(if k.key == "up" { -1 } else { 1 }, cx);
             }
-            "left" if across > 1 => self.step(of, -1, cx),
-            "right" if across > 1 => self.step(of, 1, cx),
+            "left" if several || across > 1 => self.step(of, -1, cx),
+            "right" if several || across > 1 => self.step(of, 1, cx),
+            "up" | "down" if several => {
+                if !self.step_over(of, k.key == "down", cx) {
+                    self.focus_line(At::List(of), window, cx);
+                    self.listed_mut(of).at = None;
+                }
+            }
             "down" => self.step(of, across as isize, cx),
             "up" => {
                 let rows = self.rows_to_choose(of);
@@ -898,6 +981,9 @@ impl Shell {
             None => gpui::list(
                 state,
                 cx.processor(move |this, n, window, cx| {
+                    if this.listed(of).drawn_by(n) != n {
+                        return div().into_any_element();
+                    }
                     div()
                         .w_full()
                         .flex()
@@ -951,6 +1037,35 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Puts what belongs beside each other there, where so many have room.
+    pub(super) fn lay_wall(&mut self, of: Of, across: usize) {
+        self.listed_mut(of).across = across;
+        let grid = match of {
+            _ if across < 2 => Vec::new(),
+            Of::History => self.everyday.lines.borrow().grid(across),
+            _ => self.downloads_grid(across),
+        };
+        self.listed_mut(of).arrange(grid);
+    }
+
+    /// Pictures or rows, where there is room for both.
+    pub(super) fn views(&self, of: Of, cx: &Context<Self>) -> AnyElement {
+        let owner = cx.weak_entity();
+        let names = vec![
+            Segment::icon("Pictures", Sign::Canvas),
+            Segment::icon("List", Sign::Task),
+        ];
+        let now = usize::from(self.listed(of).plain);
+        let views = Segmented::new(("list-views", of as usize), "View", names, now);
+        let views = views.on_change(move |to, _, cx| {
+            let _ = owner.update(cx, |s, cx| {
+                s.listed_mut(of).plain = to == 1;
+                cx.notify();
+            });
+        });
+        views.into_any_element()
+    }
+
     /// Choices under the line, in as many lines as they need.
     pub(super) fn chips(chips: Vec<AnyElement>) -> Option<AnyElement> {
         (!chips.is_empty()).then(|| {
@@ -981,11 +1096,7 @@ impl Shell {
             Of::Downloads => self.everyday.got.clear(),
             Of::Passwords => self.everyday.passwords.leave(),
         }
-        // Their pictures are for all of them.
-        let pictured = [Panel::History, Panel::Bookmarks, Panel::Downloads];
-        if !pictured.into_iter().any(|panel| self.in_sight(panel)) {
-            self.leave_library(cx);
-        }
+        self.leave_pictures(cx);
     }
 
     /// Back after a while it begins anew; back at once it is as it was left.

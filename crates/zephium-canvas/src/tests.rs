@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{
     div, point, px, rgb, size, AppContext, HeadlessAppContext, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render, Styled as _,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,6 +22,11 @@ struct Probe {
     takes: bool,
     /// Pages are pictures only.
     small: bool,
+    /// Nobody has clicked into one yet.
+    unused: bool,
+    /// What a page of the system was given, which has the wheel before anybody
+    /// who hears of it only on the way back.
+    given: Rc<std::cell::Cell<usize>>,
 }
 impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
@@ -40,6 +45,25 @@ impl Cards for Probe {
     }
     fn interactive(&self, _: Id) -> bool {
         self.takes
+    }
+    fn in_use(&self, _: Id) -> bool {
+        !self.unused
+    }
+    fn over(&self, _: &CardFrame, _: &mut App) -> Option<AnyElement> {
+        let given = self.given.clone();
+        let hears = gpui::canvas(
+            |_, _, _| (),
+            move |at, (), window, _| {
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && at.contains(&e.position) {
+                        given.set(given.get() + 1);
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .size_full();
+        self.takes.then(|| hears.into_any_element())
     }
     fn pages(&mut self, p: &[PagePlacement], _: bool, _: &mut Window, _: &mut App) {
         self.placements.replace(p.to_vec());
@@ -316,6 +340,35 @@ fn pressed_and_dragged(small: bool) -> anyhow::Result<()> {
         vec![button(175., 150., true), drag, button(215., 150., false)],
     )?;
     assert!(presses(&heard).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_page_is_scrolled_only_once_somebody_clicked_into_it() -> anyhow::Result<()> {
+    use gpui::TouchPhase::*;
+    for unused in [true, false] {
+        let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+        let probe = Probe {
+            takes: true,
+            unused,
+            ..Default::default()
+        };
+        let (canvas, _) = one_page(&mut cx, probe.clone())?;
+        // Over the page itself, which lies in the middle.
+        let page = probe.placements.borrow()[0].bounds.center();
+        let over = |phase, y| {
+            let PlatformInput::Scroll(mut e) = fingers(phase, 0., y) else {
+                unreachable!()
+            };
+            e.position = point(px(page.x), px(page.y));
+            PlatformInput::Scroll(e)
+        };
+        let events = vec![over(Started, 0.), over(Moved, -30.), over(Ended, 0.)];
+        send(&mut cx, canvas, events)?;
+        let went = at(&mut cx, canvas)?.y;
+        let expected = if unused { (30., 0) } else { (0., 3) };
+        assert_eq!((went, probe.given.get()), expected);
+    }
     Ok(())
 }
 

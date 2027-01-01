@@ -906,6 +906,11 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
                     heard[0] = time.monotonic()
                     if len(log) < 4096:
                         line = cut(raw)
+                        # What an agent did and how long it took, without a word
+                        # of what it was about.
+                        if line.startswith("TRACE "):
+                            with (out / "trace.txt").open("a") as trace:
+                                trace.write(line)
                         if document_run is not None:
                             document_run.observe(app, line)
                         log.append(line)

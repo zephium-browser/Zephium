@@ -1,6 +1,8 @@
 //! Notes are Markdown files the person owns. The folder is the record; the
 //! index, identities and everything below only describe it, and all of it can
 //! be rebuilt from the files.
+pub mod table;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 

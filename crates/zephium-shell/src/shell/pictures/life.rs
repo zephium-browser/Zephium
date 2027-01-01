@@ -51,6 +51,33 @@ pub(super) fn seen_pages(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A page on the canvas that is being used, and the choice of what stands
+/// beside it.
+pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
+    workspace(shots, "Pottery", "01-film")?;
+    shots.bench.update(|s, w, cx| {
+        let is_page = |c: &&std::sync::Arc<crate::model::Card>| {
+            matches!(c.kind, crate::model::CardKind::Page(_))
+        };
+        let page = s.cards().iter().find(is_page).map(|c| c.id).unwrap();
+        let near = s.view_at(crate::shell::canvas_id(page)).unwrap();
+        s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+        s.close_covers(true, cx);
+        s.use_here(Some(page), w, cx);
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("02-used")?;
+    shots.bench.update(|s, w, cx| {
+        let page = s.board.borrow().in_use.unwrap();
+        let at = s.area().free.center();
+        let at = gpui::point(gpui::px(at.x), gpui::px(at.y));
+        s.open_menu(crate::shell::menu::Subject::Beside(page), at, w, cx);
+    })?;
+    shots.rest()?;
+    shots.take("03-beside")
+}
+
 /// Comes back to a workspace, looks at all of it and goes into one subject.
 pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.quiet(cx))?;
@@ -62,6 +89,7 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     shots.take("02-today-all")?;
+    days(shots)?;
     for (name, step) in [
         ("Pottery", "03-film"),
         ("Flat", "04-flat"),
@@ -71,6 +99,7 @@ pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
         workspace(shots, name, step)?;
         if name == "Pottery" {
             far_right(shots)?;
+            asked_there(shots)?;
         }
         if name == "Dad" {
             asked_from_anywhere(shots)?;
@@ -126,6 +155,155 @@ fn far_right(shots: &mut Shots) -> anyhow::Result<()> {
     shots.rest()?;
     seen_pages(shots)?;
     shots.take("03-film-right")
+}
+
+/// The morning after: nothing stands on Today yet. Run with
+/// `ZEPHIUM_AFTER=22`.
+pub(super) fn new_day(shots: &mut Shots) -> anyhow::Result<()> {
+    let days = |s: &Shell, cx: &gpui::App| s.only_day(cx) && s.has_days(cx);
+    for _ in 0..40 {
+        shots.rest()?;
+        if shots.bench.update(|s, _, cx| days(s, cx))? {
+            break;
+        }
+    }
+    shots.take("00-now")?;
+    let is_empty = shots.bench.update(|s, _, cx| days(s, cx))?;
+    anyhow::ensure!(is_empty, "something stands on Today");
+    shots.rest()?;
+    shots.take("01-morning")?;
+    shots.bench.update(|s, _, cx| {
+        s.walk_days("down", cx);
+        s.walk_days("down", cx);
+        s.walk_days("down", cx);
+    })?;
+    shots.rest()?;
+    shots.take("02-older")?;
+    shots.bench.update(|s, _, cx| s.walk_days("enter", cx))?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("03-there")
+}
+
+/// A run that was stopped with two pages read, and a workspace of nothing but
+/// notes.
+pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
+    use std::sync::Arc;
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    workspace(shots, "Pottery", "00-there")?;
+    let run = shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        let canvas = &s.store.state.canvas;
+        let runs = canvas
+            .run_cards
+            .values()
+            .filter_map(|card| match card.kind {
+                CardKind::AgentSession(run) => Some((card.clone(), run)),
+                _ => None,
+            });
+        let runs = runs.filter(|(_, run)| {
+            let row = s.store.state.runs.entries.get(run);
+            row.is_some_and(|row| row.asks.is_none() && !row.live)
+        });
+        let (session, run) = runs.max_by_key(|(card, _)| card.changed)?;
+        let pages = canvas.cards.iter();
+        let pages = pages.filter(|card| matches!(card.kind, CardKind::Page(_)));
+        let pages: Vec<_> = pages.rev().take(2).map(|card| card.id).collect();
+        let state = Arc::make_mut(&mut s.store.state);
+        let canvas = Arc::make_mut(&mut state.canvas);
+        let mut cards = canvas.cards.to_vec();
+        for card in cards.iter_mut().filter(|card| pages.contains(&card.id)) {
+            let card = Arc::make_mut(card);
+            card.origin = crate::model::Origin::Agent(session.id);
+            card.group = session.group;
+            Arc::make_mut(&mut canvas.bindings)
+                .anonymous
+                .insert(card.id);
+        }
+        canvas.cards = cards.into();
+        let row = Arc::make_mut(&mut state.runs).entries.get_mut(&run);
+        let row = Arc::make_mut(row?);
+        (row.live, row.answer, row.document) = (false, None, None);
+        row.state = zephium_core::product::TaskState::Waiting;
+        s.follow_stands(cx);
+        s.settle_rows(cx);
+        Some(super::super::canvas_id(session.id))
+    })?;
+    let run = run.ok_or_else(|| anyhow::anyhow!("no run is known here"))?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        if let Some(to) = s.view_at(run) {
+            s.canvas.update(cx, |canvas, cx| canvas.set_camera(to, cx));
+        }
+    })?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("01-stopped")?;
+    shots.bench.update(|s, w, cx| s.create_workspace(w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, _, _| {
+        for n in 0..NOTES.len() * 3 {
+            let note = NOTES[n % NOTES.len()];
+            s.new_note(note.to_owned());
+        }
+    })?;
+    for _ in 0..6 {
+        shots.rest()?;
+    }
+    shots.take("02-notes")?;
+    shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    for _ in 0..3 {
+        shots.rest()?;
+    }
+    shots.take("03-notes-all")
+}
+
+const NOTES: [&str; 7] = [
+    "Follow-up video",
+    "Things to cut\n\nThe second take of the wheel, and everything after the kiln opens. Nobody waits four minutes for a door.",
+    "# Recording setup\n\n- Camera left of the wheel, a hand over the clay\n- The small microphone under the apron\n- No window behind",
+    "Ask Dad about the **blue glaze** before Sunday",
+    "Lighting",
+    "Upload checklist\n\n- [x] Title\n- [ ] Chapters\n- [ ] The picture with the cracked bowl\n- [ ] Ask Ada whether her name may be on it",
+    "0:14 wrong colour\n2:31 the sound drops\n6:02 too long",
+];
+
+/// Two days back, and one on again.
+fn days(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| s.close_covers(true, cx))?;
+    shots.rest()?;
+    for (n, before) in [true, true, false].into_iter().enumerate() {
+        anyhow::ensure!(shots.bench.update(|s, w, cx| s.turn_day(before, w, cx))?);
+        shots.rest()?;
+        seen_pages(shots)?;
+        shots.take(&format!("02-day-{}", n + 1))?;
+    }
+    Ok(())
+}
+
+/// Every question that was asked there, with what came of it.
+fn asked_there(shots: &mut Shots) -> anyhow::Result<()> {
+    let runs = shots.bench.read(|s| {
+        let cards = s.run_cards().values();
+        let runs = cards.filter(|c| matches!(c.kind, CardKind::AgentSession(_)));
+        runs.map(|card| super::super::canvas_id(card.id))
+            .collect::<Vec<_>>()
+    });
+    for (n, id) in runs.into_iter().enumerate() {
+        let is_there = shots.bench.update(|s, _, cx| {
+            let to = s.view_at(id);
+            if let Some(to) = to {
+                s.canvas.update(cx, |canvas, cx| canvas.set_camera(to, cx));
+            }
+            to.is_some()
+        })?;
+        if is_there {
+            shots.rest()?;
+            seen_pages(shots)?;
+            shots.take(&format!("03-film-asked-{}", n + 1))?;
+        }
+    }
+    Ok(())
 }
 
 /// From all of it and from an open page a press leads to the question, and

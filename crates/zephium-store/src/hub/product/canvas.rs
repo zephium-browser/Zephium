@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashSet;
-use zephium_core::{spaces::MAX_PROFILE_SPACES, work::environment::valid_work_coordinates};
+use zephium_core::spaces::MAX_PROFILE_SPACES;
 
 #[cfg(target_os = "macos")]
 fn search_day(ms: i64) -> Option<String> {
@@ -926,7 +926,7 @@ impl Edit<'_> {
                 )?;
             }
             Intent::Camera(camera) => {
-                require(valid_work_coordinates(camera.x, camera.y) && camera.zoom_milli > 0)?;
+                require(camera.is_valid())?;
                 db.execute(
                     "UPDATE workspaces SET camera=?2 WHERE id=?1",
                     params![key, json(&camera)?],

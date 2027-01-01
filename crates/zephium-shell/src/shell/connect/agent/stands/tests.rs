@@ -116,3 +116,58 @@ fn one_that_works_beside_goes_on_being_told() -> anyhow::Result<()> {
         })
     })
 }
+
+/// What it read stays with it where there will never be an answer, and leaves
+/// the canvas again for one that goes on.
+#[test]
+fn a_stopped_run_shows_what_it_had_read() -> anyhow::Result<()> {
+    run(|b| {
+        let asked = asked(b)?;
+        b.update(|s, _, cx| {
+            let (run, session) = asked[1];
+            let page = CardId::generate();
+            let turn = |s: &mut Shell, live: bool| {
+                let state = Arc::make_mut(&mut s.store.state);
+                let runs = Arc::make_mut(&mut state.runs);
+                let row = runs.entries.get_mut(&run).map(Arc::make_mut);
+                let row = row.unwrap_or_else(|| panic!("no run"));
+                (row.live, row.answer, row.document) = (live, None, None);
+                row.state = match live {
+                    true => p::TaskState::Running,
+                    false => p::TaskState::Waiting,
+                };
+            };
+            let state = Arc::make_mut(&mut s.store.state);
+            let canvas = Arc::make_mut(&mut state.canvas);
+            let group = canvas.run_cards[&session].group;
+            let card = p::Card {
+                id: page,
+                kind: p::CardKind::Page(zephium_core::ids::ItemId::generate()),
+                title: "Cameras".into(),
+                origin: p::Origin::Agent(session),
+                group,
+                bounds: canvas.run_cards[&session].bounds,
+                placed_by: p::PlacedBy::System,
+                open: false,
+                changed: 9,
+            };
+            let mut cards = canvas.cards.to_vec();
+            cards.push(Arc::new(card));
+            canvas.cards = cards.into();
+            Arc::make_mut(&mut canvas.bindings).anonymous.insert(page);
+
+            let lies = |s: &Shell, cx: &gpui::App| s.canvas.read(cx).lies(canvas_id(page));
+            turn(s, true);
+            s.settle_rows(cx);
+            assert!(lies(s, cx).is_none(), "it is read for the answer");
+            turn(s, false);
+            s.settle_rows(cx);
+            let to = s.rows.laid.things.get(&canvas_id(page)).copied();
+            assert!(to.is_some());
+            assert_eq!(lies(s, cx), to, "it stands beside the question");
+            turn(s, true);
+            s.settle_rows(cx);
+            assert!(lies(s, cx).is_none(), "nothing is drawn where it was");
+        })
+    })
+}

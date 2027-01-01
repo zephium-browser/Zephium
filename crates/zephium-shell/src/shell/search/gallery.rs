@@ -389,6 +389,8 @@ impl SearchLayer {
         let engine = self.subject().and_then(|s| s.engine());
         let is_asked = match of {
             Grow::Images | Grow::Videos => engine.is_some(),
+            // What was found is there without any more of it.
+            Grow::Pages => return self.has_room(),
             // Only one of them has a page of news that can be read.
             Grow::News => engine == Some(SearchEngine::Google),
             // All of those came with the search, and none is asked for.
@@ -417,9 +419,15 @@ impl SearchLayer {
         let told = |page: &Page| {
             let mut page = page.clone();
             page.price = page.price.as_deref().map(regional);
+            // A place or a thing in a shop is chosen by other things.
+            page.text = page.text.filter(|_| of == Grow::Pages);
             Piece::of_page(&page)
         };
         match of {
+            Grow::Pages => {
+                let pages = sheet.pages.iter().filter(|page| !page.is_story);
+                pages.map(told).collect()
+            }
             Grow::Images => sheet.shots.iter().map(Piece::of_shot).collect(),
             Grow::Videos => sheet.clips.iter().map(Piece::of_clip).collect(),
             Grow::News => stories().map(Piece::of_page).collect(),
@@ -506,7 +514,7 @@ impl SearchLayer {
         let bare = pieces.iter().filter(|piece| piece.picture.is_none());
         let told = match of {
             Grow::Images | Grow::Videos => false,
-            Grow::News => true,
+            Grow::News | Grow::Pages => true,
             Grow::Places | Grow::Shops => 4 * bare.count() > pieces.len(),
         };
         let from = pieces.iter().enumerate();
@@ -518,7 +526,12 @@ impl SearchLayer {
         self.walls.tickets += 1;
         let ticket = self.walls.tickets;
         let known = self.known_wall(of);
-        let is_known = known.is_some() || matches!(of, Grow::Places | Grow::Shops);
+        // Only one of them goes on after its first page, and in a private
+        // window none is asked to.
+        let asks = self.reads.reader.as_ref().is_some_and(|r| r.has_films());
+        let goes_on = asks && subject.engine() == Some(SearchEngine::Google);
+        let is_last = of == Grow::Pages && !goes_on;
+        let is_known = known.is_some() || is_last || matches!(of, Grow::Places | Grow::Shops);
         let subject_of_wall = known.map(|(more, subject)| {
             merge(&mut pieces, more);
             subject
@@ -784,6 +797,8 @@ impl SearchLayer {
         Some(Line {
             title: clip.title.clone().into(),
             by: by.map(|words| words.clone().into()).collect(),
+            said: piece.said.clone().unwrap_or_default().into(),
+            says: 2,
             icon: self.place_icon(&clip.site, &clip.url, clip.icon.as_ref()),
             site: clip.site.clone().into(),
             sign: None,
@@ -1048,6 +1063,7 @@ impl SearchLayer {
             Came::Consent if gallery.large.is_none() => {
                 let kind = match of {
                     Grow::Videos => zephium_search::Kind::Video,
+                    Grow::Pages => zephium_search::Kind::Web,
                     _ => zephium_search::Kind::Image,
                 };
                 if let Some(page) = subject.spread_page(kind) {

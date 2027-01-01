@@ -428,7 +428,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
     run(|b| {
         draw(b)?;
         let (scope, revision) = b.update(|s, _, cx| {
-            assert!(s.shows_day() && s.only_day(cx));
+            assert!(s.only_day(cx));
             s.store.scope()
         })?;
         // The host makes its card, as it does for every search.
@@ -466,7 +466,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
             s.enqueue(m::Ask::Remove(vec![id]));
         })?;
         b.settle(|_| true, |s| s.cards().is_empty())?;
-        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+        b.update(|s, _, cx| assert!(s.only_day(cx)))
     })
 }
 
@@ -863,7 +863,14 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
                 key => press(b, key)?,
             }
             let now = seen(b)?;
-            assert!(now.0 == before.0 && now.1 >= 1, "{way} {now:?}");
+            // One that still stands is come back to, where what they saw before
+            // it does not show it.
+            let is_at_it = b.read(|s| {
+                let at = s.rows.laid.things.get(&canvas_id(page));
+                at.is_some_and(|at| camera::sees(now.0, *at, s.area()))
+            });
+            let is_back = now.0 == before.0 || way != close && is_at_it;
+            assert!(is_back && now.1 >= 1, "{way} {now:?} {before:?}");
             // One that was only left still stands, and is not needed again.
             b.update(|s, w, cx| {
                 if s.card(page).is_some() {
@@ -873,6 +880,7 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
             b.settle(|_| true, |s| s.card(page).is_none())?;
         }
         // One after another, and both at once.
+        let before = seen(b)?;
         visit(b, "https://wikipedia.org")?;
         press(b, close)?;
         assert_eq!(seen(b)?.0, before.0);
@@ -887,7 +895,9 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
         let page = visit(b, "https://wikipedia.org")?;
         press(b, "escape")?;
         seen(b)?;
-        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        let stands = b.read(|s| s.rows.laid.things.get(&canvas_id(page)).copied());
+        let stands = stands.unwrap_or_default().center();
+        let since = Camera::new(stands + Point::new(40., -90.), 0.8);
         b.update(|s, w, cx| {
             s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
             s.open(page, w, cx);
@@ -1795,6 +1805,7 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
                     width: 480,
                     height: 394,
                 },
+                None,
             ));
         }
     })?;
@@ -4389,6 +4400,44 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
             let mut last = s.ask_pdf(id, 3, w, cx).unwrap();
             s.answer(ask::Answer::Proceed, cx);
             assert_eq!(last.try_recv(), Ok(true));
+        })
+    })
+}
+
+/// A run that broke off after an earlier answer is not a finished one.
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{TaskRow, TaskState, TasksView};
+    run(|b| {
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
+                    ..Default::default()
+                };
+                s.set_tasks(tasks, cx);
+            };
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
+            assert!(s.finished().is_empty());
+            assert!(told(s));
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
+            assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
         })
     })
 }

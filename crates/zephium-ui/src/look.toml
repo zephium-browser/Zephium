@@ -439,6 +439,11 @@ ring_m = 11
 row = 30
 # A row of a table, which carries a picture.
 table_row = 44
+# A column of a table a person writes in: how narrow and how wide it fits its
+# words, and how wide a person can pull it.
+column_least = 80
+column_most = 320
+column_widest = 640
 menu_row = 30
 menu_tall = 34
 # A line that says more about itself under its name.

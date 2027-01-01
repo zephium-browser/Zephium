@@ -13,13 +13,12 @@ use zephium_canvas::{CardFrame, Shape};
 use zephium_ui::maker::MakerMark;
 use zephium_ui::material::{mix, round_off, Edge, Outline, Reach, Relief};
 use zephium_ui::parts::ground::paint_link;
-use zephium_ui::parts::{
-    card, Button, ButtonKind, ButtonSize, RunMark, RunState, Turning, Typed as _,
-};
+use zephium_ui::parts::{card, Button, ButtonSize, RunMark, RunState, Turning, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
 
 use super::{bounds, Board, Face, Kind};
+use crate::shell::menu::Subject;
 use crate::shell::{head, paint, CardId, Shell};
 
 /// The smallest a name is drawn, however far the view draws back.
@@ -714,10 +713,7 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
             let ground = div().flex_none().bg(look.tone.raised).pl(space::s8());
             ground.child(MakerMark::new(*maker).size(plan.mark()))
         }))
-        .children(tools.then(|| {
-            let used = (!beside).then_some(used);
-            tools_for(id, used, plan.head, board, &look)
-        }))
+        .children(tools.then(|| tools_for(id, beside, plan.head, board, &look, cx)))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);
             div()
@@ -762,20 +758,28 @@ fn identical_device_marks_on_different_cards_have_distinct_parents() {
     assert_eq!(parent(7), parent(7));
 }
 
-/// Using the page where it lies, or opening it whole.
+/// What one does with a page that lies on the canvas. It is used by a click
+/// into it. One that lies in an answer goes with the answer.
 fn tools_for(
     id: CardId,
-    used: Option<bool>,
+    in_answer: bool,
     high: Pixels,
     board: &Board,
     look: &Look,
+    cx: &App,
 ) -> impl IntoElement {
-    let on = |act: fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>)| {
+    type Act = fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>);
+    let tool = |key: &'static str, sign, name: &'static str, act: Act| {
         let shell = board.shell.clone();
-        move |window: &mut Window, cx: &mut App| {
-            let _ = shell.update(cx, |this, cx| act(this, id, window, cx));
-        }
+        Button::icon(key, sign, name)
+            .size(ButtonSize::Small)
+            .help(name)
+            .help_above()
+            .on_press(move |window, cx| {
+                let _ = shell.update(cx, |this, cx| act(this, id, window, cx));
+            })
     };
+    let back = board.shell.read_with(cx, |shell, _| shell.goes_back(id));
     div()
         .flex()
         .flex_none()
@@ -786,20 +790,42 @@ fn tools_for(
         // The card's name goes on under it.
         .bg(look.tone.raised)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(used.map(|used| {
-            Button::new("use", if used { "Done" } else { "Use here" })
-                .kind(ButtonKind::Bare)
-                .size(ButtonSize::Small)
-                .on_press(on(|this, id, window, cx| {
-                    let used = this.board.borrow().in_use == Some(id);
-                    this.use_here((!used).then_some(id), window, cx)
-                }))
+        .children(back.unwrap_or_default().then(|| {
+            tool("page-back", Sign::Back, "Back", |this, id, _, _| {
+                this.travel(id, false)
+            })
         }))
-        .child(
-            Button::icon("open", Sign::Whole, "Open")
-                .size(ButtonSize::Small)
-                .on_press(on(|this, id, window, cx| this.open_card(id, window, cx))),
-        )
+        .child(tool(
+            "page-reload",
+            Sign::Reload,
+            "Reload",
+            |this, id, window, cx| this.reload_page(id, false, window, cx),
+        ))
+        .children((!in_answer).then(|| {
+            tool(
+                "page-split",
+                Sign::Split,
+                "Side by side with…",
+                |this, id, window, cx| {
+                    let at = window.mouse_position();
+                    this.open_menu(Subject::Beside(id), at, window, cx);
+                },
+            )
+        }))
+        .child(tool(
+            "page-open",
+            Sign::Whole,
+            "Open",
+            |this, id, window, cx| this.open_card(id, window, cx),
+        ))
+        .children((!in_answer).then(|| {
+            tool(
+                "page-close",
+                Sign::Close,
+                "Close",
+                |this, id, window, cx| this.remove(vec![id], window, cx),
+            )
+        }))
 }
 
 pub(in crate::shell) fn run_state(state: crate::shell::flow::RunState) -> RunState {

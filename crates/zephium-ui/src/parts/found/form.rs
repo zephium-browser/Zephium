@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, px, App, Div, Hsla, IntoElement,
-    ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, px, relative, App, Div, Hsla,
+    IntoElement, ParentElement, PathBuilder, RenderImage, RenderOnce, SharedString, Styled, Window,
 };
 
 use super::sheet::{ground, width, PAD};
@@ -628,6 +628,10 @@ pub struct Line {
     pub title: SharedString,
     /// Whose it is and when, as far as there is room.
     pub by: Vec<SharedString>,
+    /// A few of its own words, in at most so many lines. Whose it is then
+    /// stands at the end of its title.
+    pub said: SharedString,
+    pub says: usize,
     pub icon: Option<Arc<RenderImage>>,
     pub site: SharedString,
     pub sign: Option<Sign>,
@@ -646,6 +650,9 @@ impl Line {
     const SEEN: (f32, f32) = (76., 50.);
     /// The least of one that shows a picture.
     const PICTURED: f32 = Self::SEEN.1 + 2. * Self::ROOM;
+    /// How much of a line whose it is may take from the title.
+    const BESIDE: f32 = 0.36;
+    const BETWEEN: f32 = 16.;
 
     fn room(&self, cx: &App) -> f32 {
         let end = match self.end.is_empty() {
@@ -668,12 +675,34 @@ impl Line {
         self.most > 1
     }
 
+    /// Whose it is, where that stands beside the title, and what this leaves.
+    fn beside(&self, room: f32, cx: &App) -> (SharedString, f32) {
+        if self.said.is_empty() || self.is_story() {
+            return (SharedString::default(), room);
+        }
+        let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
+        let by = fit_line(&by, text::small(), room * Self::BESIDE, cx);
+        let wide = match by.is_empty() {
+            true => 0.,
+            false => width(&by, text::small(), cx) + Self::BETWEEN,
+        };
+        (by, room - wide)
+    }
+
     pub fn height(&self, cx: &App) -> f32 {
         let room = self.room(cx);
-        let title = fit(&self.title, text::label(), room, self.most, cx);
-        let title = lines(&title, text::label(), room, self.most, cx);
-        let by = usize::from(!self.by.is_empty());
-        let words = high(text::label(), title) + high(text::small(), by) + 2. * Self::ROOM;
+        let (beside, left) = self.beside(room, cx);
+        let title = fit(&self.title, text::label(), left, self.most, cx);
+        let title = lines(&title, text::label(), left, self.most, cx);
+        let by = usize::from(!self.by.is_empty() && beside.is_empty());
+        let said = match self.said.is_empty() {
+            true => 0,
+            false => {
+                let said = fit(&self.said, text::small(), room, self.says, cx);
+                lines(&said, text::small(), room, self.says, cx)
+            }
+        };
+        let words = high(text::label(), title) + high(text::small(), by + said) + 2. * Self::ROOM;
         match self.picture.is_none() {
             true => words,
             false => words.max(Self::PICTURED),
@@ -686,8 +715,16 @@ impl RenderOnce for Line {
         let look = cx.look();
         let s = self.scale;
         let room = self.room(cx);
-        let title = fit(&self.title, text::label(), room, self.most, cx);
-        let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
+        let (beside, left) = self.beside(room, cx);
+        let title = fit(&self.title, text::label(), left, self.most, cx);
+        let said = match self.said.is_empty() {
+            true => SharedString::default(),
+            false => fit(&self.said, text::small(), room, self.says, cx),
+        };
+        let by: Vec<&str> = match beside.is_empty() {
+            true => self.by.iter().map(AsRef::as_ref).collect(),
+            false => Vec::new(),
+        };
         let own = self.icon.clone().filter(|_| self.is_story());
         let own = own.map(|icon| site_mark(Some(icon), Seen::MARK, &look, s));
         let by = match own.is_some() {
@@ -718,7 +755,18 @@ impl RenderOnce for Line {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(say(title, text::label(), self.most, look.ink.primary, s))
+                    .child(match beside.is_empty() {
+                        true => say(title, text::label(), self.most, look.ink.primary, s),
+                        false => div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(say(title, text::label(), 1, look.ink.primary, s))
+                            .child(say(beside, text::small(), 1, look.ink.tertiary, s).flex_none()),
+                    })
+                    .when(!said.is_empty(), |el| {
+                        el.child(say(said, text::small(), self.says, look.ink.secondary, s))
+                    })
                     .when(!by.is_empty(), |el| {
                         let by = say(by, text::small(), 1, look.ink.tertiary, s);
                         let line = div().flex().items_center().gap(s.at(6.));
@@ -851,6 +899,8 @@ impl RenderOnce for Chip {
 /// A part of what a page says, in our own type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Passage {
+    /// What the next parts are about.
+    Head(SharedString),
     Words(SharedString),
     /// Several short ones, each on a line of its own.
     Points(Vec<SharedString>),
@@ -864,12 +914,18 @@ impl Passage {
     /// Around code.
     const PAD: f32 = 12.;
     const CODE: usize = 12;
+    /// More air over a name than under it.
+    const OVER: f32 = 6.;
+    const LONG: usize = 4;
 
     fn height(&self, step: Step, wide: f32, cx: &App) -> f32 {
         match self {
+            Self::Head(words) => {
+                Self::OVER + high(text::label(), lines(words, text::label(), wide, 2, cx))
+            }
             Self::Words(words) => high(step, lines(words, step, wide, 40, cx)),
             Self::Points(all) => {
-                let one = |w: &SharedString| lines(w, step, wide - Self::POINT, 3, cx);
+                let one = |w: &SharedString| lines(w, step, wide - Self::POINT, Self::LONG, cx);
                 high(step, all.iter().map(one).sum())
             }
             Self::Code(all) => high(text::small(), all.len().min(Self::CODE)) + 2. * Self::PAD,
@@ -888,6 +944,15 @@ impl Passage {
     ) -> Option<(Self, f32)> {
         let most = (left / f32::from(step.line)).floor().max(0.) as usize;
         match self {
+            // A name stands with some of what it is about, or not at all.
+            Self::Head(words) => {
+                let takes =
+                    Self::OVER + high(text::label(), lines(words, text::label(), wide, 2, cx));
+                (left > takes + high(step, 3)).then(|| {
+                    let words = fit(words, text::label(), wide, 2, cx);
+                    (Self::Head(words), takes)
+                })
+            }
             Self::Words(words) => {
                 if most < 2 && !first || most == 0 {
                     return None;
@@ -900,12 +965,12 @@ impl Passage {
                 let mut room = most;
                 let mut out = Vec::new();
                 for one in all {
-                    let takes = lines(one, step, wide - Self::POINT, 3, cx);
+                    let takes = lines(one, step, wide - Self::POINT, Self::LONG, cx);
                     if takes > room {
                         break;
                     }
                     room -= takes;
-                    out.push(fit(one, step, wide - Self::POINT, 3, cx));
+                    out.push(fit(one, step, wide - Self::POINT, Self::LONG, cx));
                 }
                 (!out.is_empty()).then(|| (Self::Points(out), high(step, most - room)))
             }
@@ -928,6 +993,9 @@ impl Passage {
     fn shown(self, step: Step, look: &Look, s: Scale) -> Div {
         let ink = look.ink.secondary;
         match self {
+            Self::Head(words) => {
+                say(words, text::label(), 2, look.ink.primary, s).pt(s.at(Self::OVER))
+            }
             Self::Words(words) => say(words, step, 40, ink, s),
             Self::Points(all) => div().flex().flex_col().children(all.into_iter().map(|one| {
                 let dot = div()
@@ -941,7 +1009,7 @@ impl Passage {
                     .items_start()
                     .gap(s.at(Self::POINT - 4.))
                     .child(dot)
-                    .child(say(one, step, 3, ink, s).flex_1())
+                    .child(say(one, step, Self::LONG, ink, s).flex_1())
             })),
             Self::Code(all) => div()
                 .w_full()
@@ -989,6 +1057,8 @@ impl SetPage {
     pub const CORNER: f32 = 16.;
     const LINES: usize = 3;
     const ASIDE: f32 = 64.;
+    /// How long the lines are that stand for its words until they are there.
+    const WAITS: [f32; 6] = [1., 0.94, 0.98, 0.62, 0.96, 0.4];
 
     fn pad(&self) -> f32 {
         if self.tight {
@@ -1098,7 +1168,8 @@ impl RenderOnce for SetPage {
         let over = self.over_facts() + self.under_aside(cx);
         let mut left = self.high - top - 14. - pad;
         let mut words = Vec::new();
-        for part in &self.words {
+        let is_coming = self.came <= 0.;
+        for part in self.words.iter().filter(|_| !is_coming) {
             let Some((part, takes)) = part.fitted(step, wide, left, words.is_empty(), cx) else {
                 break;
             };
@@ -1189,6 +1260,20 @@ impl RenderOnce for SetPage {
                                     .filled(),
                                 ),
                         )
+                    })
+                    .when(is_coming, |el| {
+                        let line = f32::from(step.line);
+                        let most = ((left / line).max(0.) as usize).min(Self::WAITS.len());
+                        let bar = |part: &f32| {
+                            let bar = div()
+                                .h(s.of(step.size) * 0.62)
+                                .w(relative(*part))
+                                .rounded_full()
+                                .bg(look.ink.primary.opacity(0.06));
+                            div().h(s.at(line)).flex().items_center().child(bar)
+                        };
+                        let bars = Self::WAITS[..most].iter().map(bar);
+                        el.child(div().mt(s.at(14.)).children(bars))
                     })
                     .children(words.into_iter().enumerate().map(|(i, part)| {
                         let air = if i == 0 { 14. } else { Passage::AFTER };

@@ -84,6 +84,27 @@ pub struct Camera {
     pub x: i32,
     pub y: i32,
     pub zoom_milli: u16,
+    /// What was seen there. Rows stand elsewhere until all of them has been
+    /// read again, and the view is found by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Landmark>,
+}
+
+/// A card, and where it stood when the view was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landmark {
+    pub card: CardId,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Camera {
+    pub fn is_valid(&self) -> bool {
+        let is_there = crate::work::environment::valid_work_coordinates;
+        self.zoom_milli > 0
+            && is_there(self.x, self.y)
+            && self.at.is_none_or(|at| is_there(at.x, at.y))
+    }
 }
 
 impl Default for Camera {
@@ -92,6 +113,7 @@ impl Default for Camera {
             x: 0,
             y: 0,
             zoom_milli: 1000,
+            at: None,
         }
     }
 }
@@ -499,6 +521,101 @@ pub struct ResultBoard {
     pub picture: Option<ResourceId>,
     pub summary: String,
     pub pieces: Vec<Piece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came: Option<Came>,
+}
+
+/// The thing a run left, as much of it as is seen in a list of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Came {
+    /// The files that were changed, those that changed most first.
+    Files {
+        first: Vec<Changed>,
+        all: u32,
+        added: u32,
+        removed: u32,
+    },
+    /// The upper left of a comparison.
+    Table {
+        head: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+/// One file by its name, without where it lies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changed {
+    pub name: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl Came {
+    const FILES: usize = 4;
+    const ROWS: usize = 4;
+    const COLUMNS: usize = 3;
+    const CELL: usize = 48;
+
+    /// Every file once, with all that was changed in it.
+    pub fn files(all: impl IntoIterator<Item = Changed>) -> Option<Self> {
+        let mut files: Vec<Changed> = Vec::new();
+        for file in all {
+            match files.iter_mut().find(|old| old.name == file.name) {
+                Some(old) => {
+                    old.added = old.added.saturating_add(file.added);
+                    old.removed = old.removed.saturating_add(file.removed);
+                }
+                None => files.push(file),
+            }
+        }
+        let sum = |of: fn(&Changed) -> u32| files.iter().map(of).fold(0, u32::saturating_add);
+        let (added, removed) = (sum(|f| f.added), sum(|f| f.removed));
+        let all = files.len() as u32;
+        files.sort_by_key(|f| std::cmp::Reverse(u64::from(f.added) + u64::from(f.removed)));
+        files.truncate(Self::FILES);
+        (all > 0).then_some(Self::Files {
+            first: files,
+            all,
+            added,
+            removed,
+        })
+    }
+
+    /// None where it compares nothing.
+    pub fn table(head: Vec<String>, rows: Vec<Vec<String>>) -> Option<Self> {
+        let cut = |row: Vec<String>| -> Vec<String> {
+            let cells = row.into_iter().take(Self::COLUMNS);
+            let cells = cells.map(|cell| {
+                let line = cell.lines().next().unwrap_or_default().trim();
+                line.chars().take(Self::CELL).collect()
+            });
+            cells.collect()
+        };
+        let rows: Vec<_> = rows.into_iter().take(Self::ROWS).map(cut).collect();
+        (head.len() > 1 && rows.len() > 1).then(|| Self::Table {
+            head: cut(head),
+            rows,
+        })
+    }
+
+    /// Nothing larger or stranger is kept.
+    pub fn valid(&self) -> bool {
+        let fits =
+            |s: &String, most: usize| s.chars().count() <= most && !s.chars().any(char::is_control);
+        match self {
+            Self::Files { first, all, .. } => {
+                (1..=Self::FILES).contains(&first.len())
+                    && first.len() as u64 <= u64::from(*all)
+                    && first.iter().all(|f| fits(&f.name, 255))
+            }
+            Self::Table { head, rows } => {
+                rows.len() <= Self::ROWS
+                    && std::iter::once(head).chain(rows).all(|row| {
+                        row.len() <= Self::COLUMNS && row.iter().all(|c| fits(c, Self::CELL))
+                    })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -678,6 +795,7 @@ pub struct FieldEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
     pub line: String,
+    pub came: Option<Came>,
     pub picture: Option<ResourceId>,
     pub finished_ms: Option<i64>,
 }
@@ -687,7 +805,10 @@ pub struct WindowTask {
     pub task: Task,
     pub workspace: Option<(WorkspaceId, String)>,
     pub space: Option<(SpaceId, String)>,
+    /// What came of it, and nobody has looked at yet.
     pub outcome: Option<RunOutcome>,
+    /// What came of it, and was looked at. Only of the latest.
+    pub past: Option<RunOutcome>,
     /// Why a run stopped by itself. One that was paused has none.
     pub failed: Option<String>,
 }
@@ -736,9 +857,32 @@ pub struct PastDay {
     pub day: Date,
     /// What took most of it: the workspaces one was in longest, then what
     /// most was opened for.
-    pub about: Vec<String>,
+    pub about: Vec<Took>,
     /// The tasks that got finished.
     pub done: Vec<String>,
+}
+
+/// Something that took a good part of a day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Took {
+    pub name: String,
+    pub of: TookPlace,
+    /// The page of it that was read last, where one was opened.
+    pub page: Option<String>,
+    /// What came of it last: the answer of a run, or else what that page is
+    /// called.
+    pub said: Option<String>,
+    /// The search or the run it began with.
+    pub began: Option<CardId>,
+    pub things: u32,
+}
+
+/// Where one goes on with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TookPlace {
+    Workspace(WorkspaceId),
+    /// A row on the canvas of that day.
+    Row(GroupId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -863,5 +1007,46 @@ impl Workflow {
                         .enumerate()
                         .all(|(i, d)| (1..=7).contains(d) && !s.weekdays[..i].contains(d))
             })
+    }
+}
+
+#[cfg(test)]
+mod came {
+    use super::*;
+
+    #[test]
+    fn only_the_upper_left_of_a_comparison_is_kept_and_nothing_larger_is_taken() {
+        let row = |n: usize| (0..9).map(|c| format!("{n}.{c}\nmore")).collect::<Vec<_>>();
+        let came = Came::table(row(0), (1..9).map(row).collect()).unwrap();
+        assert!(came.valid());
+        let Came::Table { head, rows } = &came else {
+            panic!()
+        };
+        assert_eq!(head, &["0.0", "0.1", "0.2"]);
+        assert_eq!((rows.len(), rows[3][2].as_str()), (4, "4.2"));
+        // One thing, or one column, compares nothing.
+        assert_eq!(Came::table(row(0), vec![row(1)]), None);
+        assert_eq!(Came::table(vec!["a".into()], vec![row(1), row(2)]), None);
+
+        assert_eq!(Came::files([]), None);
+        let table = |cell: &str| Came::Table {
+            head: vec![cell.into()],
+            rows: vec![],
+        };
+        assert!(!table(&"x".repeat(49)).valid() && !table("a\u{7}").valid());
+        let files = |n| Came::Files {
+            first: vec![
+                Changed {
+                    name: "a".into(),
+                    added: 1,
+                    removed: 0
+                };
+                n
+            ],
+            all: 9,
+            added: 1,
+            removed: 0,
+        };
+        assert!(files(4).valid() && !files(5).valid() && !files(0).valid());
     }
 }
