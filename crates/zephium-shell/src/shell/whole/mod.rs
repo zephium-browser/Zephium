@@ -5,6 +5,8 @@
 mod before;
 mod earlier;
 pub(super) mod gather;
+mod hand;
+mod together;
 
 use std::rc::Rc;
 
@@ -28,6 +30,8 @@ use crate::model::CardId;
 
 pub(super) use self::earlier::Past;
 pub(super) use self::gather::{first_line_of, plain_words, Reads, Subject};
+pub(super) use self::hand::HandLayer;
+pub(super) use self::together::Days;
 
 /// The canvas is seen as it is where that can still be read, and from
 /// further away where a person arranged it: they know it by its places.
@@ -67,6 +71,8 @@ pub(super) struct WholeLayer {
     here: Option<usize>,
     /// The one that comes out of its place on the canvas, or goes back into it.
     goes: Option<Id>,
+    /// Every one comes out of its place.
+    spreads: bool,
     by_keys: bool,
     /// Where one was before.
     back: Camera,
@@ -99,6 +105,7 @@ impl WholeLayer {
             open: cx.new(|_| false),
             here: None,
             goes: None,
+            spreads: false,
             by_keys: false,
             back: Camera::default(),
             far: None,
@@ -359,7 +366,8 @@ impl Render for WholeLayer {
         let subjects = self.subjects.clone();
         let covers = drawn.into_iter().map(|(n, to)| {
             let subject = &subjects[n];
-            let from = subject.from.filter(|_| self.goes == Some(subject.id));
+            let comes = self.spreads || self.goes == Some(subject.id);
+            let from = subject.from.filter(|_| comes);
             let goes = from.is_some();
             let at = if let Some(from) = from {
                 let from = camera.project(from, view);
@@ -525,6 +533,9 @@ impl Shell {
 
     /// What is seen from far away: what is here now, or what was.
     fn covers(&self, cx: &gpui::App) -> (Vec<Subject>, Vec<Before>) {
+        if let Some(of) = &self.rows.together {
+            return (Vec::new(), self.things_by_day(of, cx));
+        }
         match self.past_covers() {
             Some(was) => (was, Vec::new()),
             None => (self.subjects(cx), self.days_before()),
@@ -537,11 +548,13 @@ impl Shell {
         let was = self.thing_seen(back).and_then(|id| self.row_with(id));
         let area = self.area();
         let past = self.past.is_some();
+        let spreads = self.rows.together.is_some();
         let focus = self.whole.update(cx, |layer, cx| {
             layer.let_go();
             let here = subjects.iter().position(|s| Some(s.id) == was);
             layer.lay(subjects, days, area);
             (layer.here, layer.goes) = (here, was);
+            layer.spreads = spreads;
             layer.by_keys = false;
             layer.pinched = 0.;
             (layer.back, layer.far) = (back, Some(far));
@@ -572,11 +585,16 @@ impl Shell {
         }
         let row = to.and_then(|id| self.rows.laid.row(id).copied());
         let back = self.back_from_covers(cx);
-        let to = row.as_ref();
-        let to = to.map_or(back, |row| self.view_of_row(row, cx));
-        let goes = row.map(|row| row.id);
+        // One thing of a row, where each stood by itself.
+        let thing = to.filter(|_| row.is_none());
+        let near = thing.and_then(|id| self.view_at_thing(id, cx));
+        let to = row.as_ref().map(|row| self.view_of_row(row, cx));
+        let to = to.or(near).unwrap_or(back);
+        let goes = row.map(|row| row.id).or(thing);
         let goes = goes.or_else(|| self.row_with(self.thing_seen(back)?));
-        self.whole.update(cx, |layer, _| layer.goes = goes);
+        self.whole.update(cx, |layer, _| {
+            (layer.goes, layer.spreads) = (goes, false);
+        });
         // The rows are there at once, and the covers go into them.
         self.canvas
             .update(cx, |canvas, cx| canvas.set_camera(to, cx));
@@ -611,6 +629,7 @@ impl Shell {
             self.canvas
                 .update(cx, |canvas, cx| canvas.set_camera(back, cx));
         }
+        self.rows.together = None;
         self.whole
             .update(cx, |layer, cx| layer.turn(false, at_once, cx));
         cx.notify();

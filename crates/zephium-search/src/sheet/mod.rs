@@ -26,7 +26,7 @@ pub use guide::guide;
 pub use known::{Figure, Known};
 pub(crate) use names::{is_book, is_posts};
 pub(crate) use pair::cost;
-pub use pair::{times, without_length, Held, Pair};
+pub use pair::{times, without_length, Held, Pair, Shop};
 
 /// Whether two names say the same.
 pub fn same(a: &str, b: &str) -> bool {

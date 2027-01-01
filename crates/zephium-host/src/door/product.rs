@@ -343,6 +343,17 @@ impl Product {
     ) -> Result<Vec<String>, Error> {
         self.writer.keep_picture(url, seen, body).await
     }
+    pub(crate) async fn heavy_pictures(&self) -> Result<Vec<(String, i64, Vec<u8>)>, Error> {
+        self.writer.heavy_pictures().await
+    }
+    pub(crate) async fn lighter_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.writer.lighter_picture(url, seen, body).await
+    }
     pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.writer.kept_picture(url).await
     }

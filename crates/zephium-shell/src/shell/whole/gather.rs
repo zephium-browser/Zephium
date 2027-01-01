@@ -11,7 +11,7 @@ use zephium_canvas::model::{Id, Rect};
 use zephium_core::notes::table::Table;
 use zephium_core::product::{Canvas, Group, PastDay, Took, TookPlace};
 use zephium_host::contract::Content;
-use zephium_ui::parts::cover::Inside;
+use zephium_ui::parts::cover::{Inside, Seen};
 use zephium_ui::parts::table::TableData;
 use zephium_ui::sign::Sign;
 
@@ -19,12 +19,12 @@ use crate::media;
 use crate::model::{Card, CardId, CardKind, GroupId, WorkspaceId};
 use crate::shell::board::Board;
 use crate::shell::note::table::data_of;
-use crate::shell::search::{self, unpacked};
+use crate::shell::search::{self, unpacked, First};
 use crate::shell::{canvas_id, work, Shell};
 
 /// So many pictures one cover has at the most, and so many places are asked
 /// for them.
-const PICTURES: usize = 3;
+pub(super) const PICTURES: usize = 3;
 const ASKED: usize = 8;
 /// So many marks of sites stand before what came of it.
 const MARKS: usize = 4;
@@ -40,7 +40,7 @@ pub(in crate::shell) struct Subject {
     /// Where that page or picture stands on the canvas which is large on it.
     pub from: Option<Rect>,
     /// A picture that is there already.
-    pub there: Option<Arc<RenderImage>>,
+    pub there: Option<Seen>,
     pub name: SharedString,
     pub said: SharedString,
     pub when: SharedString,
@@ -73,7 +73,7 @@ pub(in crate::shell) enum Goes {
 
 #[derive(Clone)]
 enum Asks {
-    There(Arc<RenderImage>),
+    There(Seen),
     /// What was seen of a page.
     Page(String),
     Picture(CardId),
@@ -86,7 +86,7 @@ enum Asks {
 /// What had to be read for it.
 #[derive(Clone, Default)]
 pub(in crate::shell) struct Read {
-    pub pictures: Vec<Arc<RenderImage>>,
+    pub pictures: Vec<Seen>,
     pub words: Option<SharedString>,
     pub table: Option<TableData>,
     /// What it waits to hear.
@@ -113,6 +113,15 @@ impl Reads {
         let near: HashSet<Id> = near.collect();
         self.got.retain(|id, _| near.contains(id));
         self.works.retain(|id, _| near.contains(id));
+    }
+
+    /// All of it is known already.
+    pub fn knows(&mut self, id: Id, pictures: Vec<Arc<RenderImage>>) {
+        let read = Read {
+            pictures: pictures.into_iter().map(Seen::picture).collect(),
+            ..Read::default()
+        };
+        self.got.insert(id, read);
     }
 
     /// There is something better to be seen of it now.
@@ -191,11 +200,19 @@ impl Reads {
             (None, Some(_)) => match subject.marks.first() {
                 Some(mark) => Inside::Mark(Some(mark.clone())),
                 None if subject.sought => Inside::Bare(Sign::Search),
+                None if subject.is_page() => Inside::Mark(None),
                 None => Inside::Words(subject.name.clone()),
             },
             (None, None) => Inside::Waits,
         };
         (inside, state.unwrap_or_else(|| subject.said.clone()))
+    }
+}
+
+impl Subject {
+    /// Its name stands under it already, and its site is all there is of it.
+    fn is_page(&self) -> bool {
+        self.asks.iter().any(|asks| matches!(asks, Asks::Page(_)))
     }
 }
 
@@ -228,14 +245,7 @@ impl Shell {
             let search = cards.find(|card| matches!(card.kind, CardKind::Search(_)))?;
             Some(self.search_name(search, cx))
         };
-        let first = || {
-            let first = cards.first()?;
-            let job = match first.kind {
-                CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
-                _ => None,
-            };
-            Some(job.map_or_else(|| self.card_row(first).name, |job| job.title))
-        };
+        let first = || Some(self.thing_called(cards.first()?, cx));
         named.or_else(asked).or_else(first)
     }
 
@@ -272,7 +282,8 @@ impl Shell {
         for card in pictures.clone().rev().chain(pages.clone().rev()) {
             let is_page = matches!(card.kind, CardKind::Page(_));
             asks.extend(match (board.media.plain_picture(card.id), is_page) {
-                (Some(picture), _) => Some(Asks::There(picture)),
+                (Some(picture), true) => Some(Asks::There(Seen::page(picture))),
+                (Some(picture), false) => Some(Asks::There(Seen::picture(picture))),
                 (None, true) => self
                     .store
                     .address(card.id)
@@ -414,6 +425,16 @@ impl Shell {
         })
     }
 
+    /// What one thing is called by itself.
+    pub(super) fn thing_called(&self, card: &Card, cx: &gpui::App) -> SharedString {
+        let job = match card.kind {
+            CardKind::Search(_) => return self.search_name(card, cx),
+            CardKind::AgentSession(run) | CardKind::Answer(run) => self.job_of(run),
+            _ => None,
+        };
+        job.map_or_else(|| self.card_row(card).name, |job| job.title)
+    }
+
     fn search_name(&self, card: &Card, cx: &gpui::App) -> SharedString {
         let there = self.search_of(card.id, cx);
         let there = there.and_then(|layer| layer.read(cx).called());
@@ -436,7 +457,7 @@ impl Shell {
                 match asks {
                     Asks::There(picture) => Box::pin(async move { vec![Got::Picture(picture)] }),
                     Asks::Page(url) => {
-                        let read = link.page_picture(url);
+                        let read = link.page_picture(url, side);
                         let pages = pages.clone();
                         Box::pin(async move {
                             let Some(picture) = read.await else {
@@ -445,7 +466,7 @@ impl Shell {
                             let draws = pages.spawn(async move {
                                 (!media::blank(&picture)).then(|| media::render(picture))
                             });
-                            let drawn = draws.await.map(|p| Got::Picture(Arc::new(p)));
+                            let drawn = draws.await.map(|p| Got::Picture(Seen::page(Arc::new(p))));
                             drawn.into_iter().collect()
                         })
                     }
@@ -457,15 +478,24 @@ impl Shell {
                                 return Vec::new();
                             };
                             let draws = pages.spawn(async move { media::decode(&bytes, side) });
-                            let drawn = draws.await.map(|p| Got::Picture(Arc::new(p)));
+                            let drawn = draws
+                                .await
+                                .map(|p| Got::Picture(Seen::picture(Arc::new(p))));
                             drawn.into_iter().collect()
                         })
                     }
                     Asks::Found(card) => {
-                        let kept = self.found.first(card, PICTURES);
+                        let there = self.layer_of(card, cx);
+                        let there = there.map(|layer| layer.read(cx).covers(PICTURES));
+                        let there = there.filter(|all| !all.is_empty());
+                        let known = there.is_some();
+                        let kept = match there {
+                            Some(all) => First::Drawn(all),
+                            None => self.found.first(card, PICTURES),
+                        };
                         let pages = pages.clone();
                         // After the app was closed, only the first are left.
-                        let first = self.found.back(card).is_none();
+                        let first = !known && self.found.back(card).is_none();
                         let first = first.then(|| link.found_pictures(card));
                         Box::pin(async move {
                             let first = match first {
@@ -479,7 +509,9 @@ impl Shell {
                                 unpacked(kept, side).into_iter().chain(first).collect()
                             });
                             let all: Vec<_> = draws.await;
-                            all.into_iter().map(Got::Picture).collect()
+                            all.into_iter()
+                                .map(|picture| Got::Picture(Seen::picture(picture)))
+                                .collect()
                         })
                     }
                     Asks::Note(card) => {
@@ -627,7 +659,7 @@ pub(super) fn past_subject(
 }
 
 enum Got {
-    Picture(Arc<RenderImage>),
+    Picture(Seen),
     Words(SharedString),
     Asks(SharedString),
     Table(TableData),

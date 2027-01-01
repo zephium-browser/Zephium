@@ -545,6 +545,8 @@ pub struct Shell {
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     whole: Entity<whole::WholeLayer>,
+    /// A search that is carried, as its cover.
+    hand: Entity<whole::HandLayer>,
     /// The canvas of another day is looked at instead of this one.
     past: Option<whole::Past>,
     edge: Entity<edge::EdgeLayer>,
@@ -698,6 +700,10 @@ impl Shell {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| whole::WholeLayer::new(shell, &canvas, cx))
         };
+        let hand = {
+            let frame = canvas.read(cx).projection.frame.clone();
+            cx.new(|_| whole::HandLayer::new(frame))
+        };
         let edge = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| edge::EdgeLayer::new(shell, &canvas, cx))
@@ -845,6 +851,7 @@ impl Shell {
             session_layer,
             working: Default::default(),
             whole,
+            hand,
             edge,
             aged,
             offering,
@@ -1725,9 +1732,10 @@ impl Shell {
                     return self.give_session(to, given, window, cx);
                 }
                 // One search pushed onto another is held against it.
-                if let (&[(moved, _)], &[at]) = (moves.as_slice(), at.as_slice())
-                    && let Some(other) = self.compares_with(moved, at, cx)
+                if let &[(moved, _)] = moves.as_slice()
+                    && let Some(other) = self.takes_held(moved, cx)
                 {
+                    self.hand_gave(cx);
                     return self.hold_beside(other, moved, cx);
                 }
                 let old = self.store.state.canvas.clone();
@@ -1948,6 +1956,7 @@ impl Shell {
                                 &this.visible,
                                 cx,
                             );
+                            this.canvas.update(cx, |_, cx| cx.notify());
                         }
                         cx.notify();
                     });
@@ -1985,14 +1994,21 @@ impl Shell {
     /// it stood for a while: many fade in what they show first.
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
         const STOOD: Duration = Duration::from_secs(2);
+        // Without a picture it is only seen once one shows something on it.
+        let first = self.board.borrow().media.picture(id).is_none();
+        let first = first.then_some(after / 4);
+        let steps = first.into_iter().chain([after, STOOD]);
         let task = cx.spawn(async move |this, cx| {
-            for mut after in [after, STOOD] {
+            for mut after in steps {
                 loop {
                     cx.background_executor().timer(after).await;
                     let taken = this.update(cx, |this, cx| {
                         let moves = this.canvas.read(cx).manipulating();
-                        if !moves && this.pages.borrow().presented(id) {
-                            this.pages.borrow().capture(id);
+                        let pages = this.pages.borrow();
+                        if !moves && pages.presented(id) && !pages.capture(id) {
+                            // Nobody takes a picture of this one.
+                            this.board.borrow_mut().stood.insert(id);
+                            this.canvas.update(cx, |_, cx| cx.notify());
                         }
                         !moves
                     });
@@ -2003,7 +2019,12 @@ impl Shell {
                     }
                 }
             }
-            let _ = this.update(cx, |this, _| this.captures.remove(&id));
+            let _ = this.update(cx, |this, cx| {
+                this.captures.remove(&id);
+                if this.board.borrow_mut().stood.insert(id) {
+                    this.canvas.update(cx, |_, cx| cx.notify());
+                }
+            });
         });
         self.captures.insert(id, task);
     }

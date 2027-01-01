@@ -536,6 +536,7 @@ PARTS = {
         "reordered by keyboard", "formatted note", "matching task count", "board columns",
         "time recorded today", "earlier time report", "saved typed bookmark",
     ),
+    "arrives": (),
     "kept": ("kept", "its page closed", "removed", "the app goes on", "brought back"),
     "card": (
         "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
@@ -818,6 +819,8 @@ def main():
         # and the app is closed the moment it is found.
         os.environ.setdefault("ZEPHIUM_CHECK_SEARCHES", "moka pot|cast iron pan")
         return walked(binary, out, ("first", "back", "left", "last"), "ZEPHIUM_CHECK_AGAIN", kept)
+    if only == "arrives":
+        return walked(binary, out, ("first", "back"), "ZEPHIUM_CHECK_AGAIN", how_large)
     if only == "asks" and os.getenv("ZEPHIUM_CHECK_TALKS"):
         stages = {"canvas": ("canvas", "look"), "made": ("made", "back"),
                   **{one: (one,) for one in ("on", "table", "chosen", "short")}}
@@ -886,6 +889,18 @@ def kept(folder):
     good = len(searches) == 2 and all(0 < n <= 4 for n in pictures)
     print("PASS" if good else "FAIL", f"kept {searches} with {pictures} pictures", flush=True)
     return int(not good)
+
+
+def how_large(folder):
+    """What the pictures of pages take in the store."""
+    from contextlib import closing
+    import sqlite3
+
+    for file in folder.rglob("product-*.sqlite"):
+        with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            sizes = [n for n, in db.execute("SELECT length(body) FROM kept_pictures ORDER BY seen")]
+            print("SEEN pictures of pages", sizes, flush=True)
+    return 0
 
 
 def walked(binary, out, walks, tells="ZEPHIUM_CHECK_WALK", then=None):
@@ -996,10 +1011,11 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = start_app.command(binary, "--temporary", "--check-app")
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again", "kept"):
+        if os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across", "again", "kept", "arrives"):
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")
+        env = dict(env, ZEPHIUM_CHECK_BEGAN=str(time.time_ns() // 1_000_000))
         with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
             log = []

@@ -30,6 +30,8 @@ pub(super) struct Rows {
     pub laid: Laid,
     /// The same as it was told: what stands in each, in its order.
     pub order: Vec<Row>,
+    /// They have just become a workspace, and are seen one by one.
+    pub together: Option<super::whole::Days>,
     /// How large what draws itself came out here. It is asked for again where
     /// that is away.
     pub sizes: HashMap<CardId, Point>,
@@ -586,8 +588,7 @@ impl Shell {
     /// The searches go along with their cards while those move, in the hand
     /// or to another place.
     pub(super) fn follow_cards(&mut self, cx: &mut Context<Self>) {
-        let held = self.canvas.read(cx).in_hand();
-        let onto = held.and_then(|(id, at)| self.compares_with(CardId::from(id), at, cx));
+        let onto = self.follow_carried(cx);
         for stander in &self.searches {
             let card = stander.layer.read(cx).card();
             let Some(at) = card.and_then(|id| self.canvas.read(cx).shown(canvas_id(id))) else {

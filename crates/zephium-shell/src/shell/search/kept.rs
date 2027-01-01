@@ -221,7 +221,7 @@ impl Found {
 }
 
 /// A site's mark is no picture of anything.
-fn shows(image: &Arc<RenderImage>) -> bool {
+pub(super) fn shows(image: &Arc<RenderImage>) -> bool {
     let size = image.size(0);
     size.width.0.min(size.height.0) >= LEAST
 }

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use gpui::{App, RenderImage};
 use image::{Frame, RgbaImage};
 
+use zephium_host::contract::PAGE_WIDE;
+
 use crate::model::CardId;
 
 /// Retained payload budget. Replacement goes to the back, reads don't change order.
@@ -249,8 +251,13 @@ fn a_line_stands_in_the_middle_of_what_is_shown_of_its_page() {
 
 /// The same of a capture just taken, unless the page had drawn nothing yet.
 pub fn page_snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    let image = pixels(bytes, 960)?;
-    (!blank(&image)).then(|| sized(image, 336))
+    let image = pixels(bytes, PAGE_WIDE)?;
+    (!blank(&image)).then(|| page_sizes(image))
+}
+
+/// As it is drawn close by, and as it is from further away.
+pub fn page_sizes(image: RgbaImage) -> Snapshot {
+    sized(image, 336)
 }
 
 /// Whether a picture of a page shows its ground and next to nothing else, as

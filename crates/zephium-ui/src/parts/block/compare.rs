@@ -30,6 +30,17 @@ pub struct Measured {
     pub best: bool,
     /// The sign of the page that says so.
     pub from: Icon,
+    /// Several who answer, each on a line of its own. `value` says the same in
+    /// one line.
+    pub each: Vec<Each>,
+}
+
+/// One of them, with what it says.
+#[derive(Clone)]
+pub struct Each {
+    pub from: Icon,
+    pub name: SharedString,
+    pub says: SharedString,
 }
 
 #[derive(Clone, Default)]

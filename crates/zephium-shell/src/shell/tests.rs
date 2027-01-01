@@ -4224,7 +4224,8 @@ fn a_page_is_pictured_again_once_it_stood_for_a_while() -> anyhow::Result<()> {
             s.picture_soon(second, Duration::ZERO, cx);
         })?;
         later(b);
-        assert_eq!(of(b, first), before + 2);
+        // Once early too, as there is no picture of it yet.
+        assert_eq!(of(b, first), before + 3);
         assert_eq!(of(b, second), elsewhere);
         assert!(b.read(|s| s.captures.is_empty()));
         Ok(())

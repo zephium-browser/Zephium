@@ -166,6 +166,8 @@ pub struct Board {
     pub opening: Option<(CardId, Bounds<Pixels>)>,
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
+    /// Pages that loaded long enough ago to be shown, whatever is on them.
+    pub stood: HashSet<CardId>,
     pub loading: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
     pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
@@ -272,6 +274,7 @@ impl Board {
             open: None,
             opening: None,
             reveals: HashMap::new(),
+            stood: HashSet::new(),
             loading: HashSet::new(),
             devices: Default::default(),
             interruptions: Default::default(),
@@ -315,6 +318,12 @@ impl Board {
     }
 
     /// A site's icon, tuned to show on this appearance.
+    /// A page that has loaded is often still an empty sheet. Until something
+    /// was seen on it, its site's sign stays.
+    fn may_be_bare(&self, id: CardId) -> bool {
+        self.media.picture(id).is_none() && !self.stood.contains(&id)
+    }
+
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
         let own = self.extensions.get(site);
         let icon = own
@@ -719,8 +728,9 @@ impl Cards for Painter {
             shown.insert(id);
             // Nothing is seen of a page on the canvas before it has loaded,
             // or it would flash white. What was seen once stays.
+            let waits = board.loading.contains(&id) || board.unread.contains(&id);
             let blank = entered.is_none()
-                && (board.loading.contains(&id) || board.unread.contains(&id))
+                && (waits || board.may_be_bare(id))
                 && !board.reveals.contains_key(&id);
             let presented = pages.presented(id) && !blank;
             // A page that comes beside another moves by itself, and a picture

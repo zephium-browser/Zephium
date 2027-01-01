@@ -630,6 +630,7 @@ impl Shell {
                 {
                     board.media.forget(id, cx);
                     board.reveals.remove(&id);
+                    board.stood.remove(&id);
                 }
                 if page.capture.is_capturing() {
                     board
@@ -644,6 +645,7 @@ impl Shell {
                         board.crashed.insert(id);
                     }
                     board.reveals.remove(&id);
+                    board.stood.remove(&id);
                 }
             }
             drop(board);

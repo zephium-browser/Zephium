@@ -31,7 +31,7 @@ pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub(super) use kept::how_many_show;
-pub(super) use kept::{pack, seen, to_keep, unpacked, Back, Found, Seen};
+pub(super) use kept::{pack, seen, to_keep, unpacked, Back, First, Found, Seen};
 pub(super) use ours::Brief;
 pub(super) use pair::{Compare, Lent, Paired, Toward, Unlike};
 pub(super) use rows::{made, made_when, Row};
@@ -49,6 +49,8 @@ use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
 use zephium_host::product::CardId;
 use zephium_search::{Error, Said, Sheet, Subject};
+use zephium_ui::movement::Opening;
+use zephium_ui::tokens::motion;
 
 /// How the results are chosen and drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -269,6 +271,10 @@ impl Now {
 /// After this a search says that it takes longer than usual.
 const SLOW: Duration = Duration::from_secs(4);
 
+/// A search and its cover take each other's place where they lie on each
+/// other, so this close to where it lies.
+pub(super) const UNSEEN: f32 = 0.08;
+
 pub struct SearchLayer {
     #[cfg(feature = "check-app")]
     pub(super) first_results: Option<Instant>,
@@ -289,6 +295,9 @@ pub struct SearchLayer {
     other: Option<pair::Other>,
     /// The one in somebody's hand would come to stand beside it.
     takes: bool,
+    /// How far its cover stands for it, while it is carried. Both go the same
+    /// way at the same pace.
+    away: Opening,
     reads: reads::Reads,
     leads: told::Leads,
     wonders: wonder::Wonders,
@@ -340,6 +349,7 @@ impl SearchLayer {
             now: None,
             other: None,
             takes: false,
+            away: Opening::new(motion::fold(), motion::open()),
             reads: Default::default(),
             leads: Default::default(),
             wonders: Default::default(),

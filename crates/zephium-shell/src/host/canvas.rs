@@ -3,7 +3,7 @@ use crate::shell::board::spoken;
 use crate::shell::side::NO_TITLE;
 use std::rc::Rc;
 use std::sync::Arc;
-use zephium_host::contract::{CanvasView, Content};
+use zephium_host::contract::{CanvasView, Content, PAGE_WIDE};
 
 impl Shell {
     pub(super) fn sync(
@@ -53,6 +53,7 @@ impl Shell {
                     self.captures.remove(&c.id);
                     self.decoding.remove(&c.id);
                     board.reveals.remove(&c.id);
+                    board.stood.remove(&c.id);
                     board.in_use.take_if(|id| *id == c.id);
                     self.notes.remove(&c.id);
                     board.notes.remove(&c.id);
@@ -455,10 +456,14 @@ impl Shell {
         let Some(url) = self.store.address(id).map(str::to_owned) else {
             return;
         };
-        let read = self.store.link.page_picture(url.clone());
-        let task = cx.spawn(async move |this, cx| {
+        let read = self.store.link.page_picture(url.clone(), PAGE_WIDE);
+        let read = cx.background_executor().spawn(async move {
             // One kept blank before those were refused shows nothing.
             let picture = read.await.filter(|picture| !media::blank(picture));
+            picture.map(media::page_sizes)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let picture = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.reads.remove(&id);
                 let mut board = this.board.borrow_mut();
@@ -467,7 +472,6 @@ impl Shell {
                     && still
                     && board.media.picture(id).is_none()
                 {
-                    let picture = media::Snapshot::small(picture);
                     board.media.set_snapshot(id, picture, &this.visible, cx);
                     // One with a question of its site over it is never kept.
                     board.media.set_clear(id, true);

@@ -11,7 +11,7 @@ use url::Url;
 use zephium_canvas::model::search::{self as model, SheetPlace};
 use zephium_host::cards::runs::regional;
 use zephium_search::{without_length, Pair, Request};
-use zephium_ui::parts::block::{Duel, Held, Measure, Measured, Val};
+use zephium_ui::parts::block::{Duel, Each, Held, Measure, Measured, Val};
 use zephium_ui::parts::found::{Head, Scale, Shelf, Still};
 use zephium_ui::parts::Typed as _;
 use zephium_ui::tokens::{line, radius, size, space, text, Depth, Look};
@@ -106,6 +106,7 @@ struct Value {
     page: Option<Url>,
     whose: Option<String>,
     best: bool,
+    shops: Vec<zephium_search::Shop>,
 }
 
 impl Halves {
@@ -133,6 +134,7 @@ fn lines_of(pair: &Pair) -> Vec<Line> {
         of: std::array::from_fn(|i| Value {
             page: row.values[i].of.clone(),
             whose: row.values[i].whose.clone(),
+            shops: row.values[i].shops.clone(),
             best: row.share.is_some_and(|share| share[i] > share[1 - i]),
             ..value(&row.values[i].value)
         }),
@@ -146,6 +148,23 @@ fn lines_of(pair: &Pair) -> Vec<Line> {
     let mut all: Vec<_> = price.into_iter().chain(rows).chain(same).collect();
     all.sort_by_key(|line| !line.loud);
     all
+}
+
+/// As it is written here. A number is never parted from what it counts.
+fn as_one(says: &str) -> String {
+    let mut out = String::new();
+    let says = regional(says);
+    let mut after = says.chars().skip(1);
+    for c in says.chars() {
+        let next = after.next();
+        let counts = out.ends_with(|c: char| c.is_ascii_digit());
+        let is_unit = next.is_some_and(|next| !next.is_ascii_digit() && !next.is_whitespace());
+        out.push(match c == ' ' && counts && is_unit {
+            true => '\u{a0}',
+            false => c,
+        });
+    }
+    out
 }
 
 /// The marks of the sites a sheet names, and its small pictures.
@@ -252,6 +271,10 @@ impl SearchLayer {
         }
     }
 
+    pub(in crate::shell) fn takes(&self) -> bool {
+        self.takes
+    }
+
     /// Which one it is held against.
     pub(in crate::shell) fn against(&self) -> Option<CardId> {
         self.other.as_ref()?.row.card()
@@ -260,8 +283,12 @@ impl SearchLayer {
     /// The same with its pictures, to stand beside another one too.
     pub(in crate::shell) fn lend(&self) -> Option<Lent> {
         let row = &self.now.as_ref()?.row;
-        let pictures = pictures(&row.sheet).into_iter();
-        let pictures = pictures.filter_map(|url| Some((url.clone(), self.reads.ready(&url)?)));
+        // What it is known by comes first.
+        let mut all: indexmap::IndexSet<Url> = self.large_picture().into_iter().collect();
+        all.extend(pictures(&row.sheet));
+        let pictures = all
+            .into_iter()
+            .filter_map(|url| Some((url.clone(), self.reads.ready(&url)?)));
         Some(Lent {
             row: row.lent(),
             pictures: pictures.collect(),
@@ -502,15 +529,24 @@ impl SearchLayer {
             cells: vec![coming.clone(); 2],
             ..Measure::default()
         });
+        let sign = |page: &Url| {
+            let icon = self.site_icon(page, None)?;
+            Some(self.icons.tune(icon, dark))
+        };
         let lines = halves.lines.iter().map(|line| Measure {
             name: line.name.clone().into(),
             cells: (line.of.iter())
                 .map(|value| Measured {
-                    value: regional(&value.says).into(),
+                    value: as_one(&value.says).into(),
                     best: value.best,
-                    from: (value.page.as_ref())
-                        .and_then(|page| self.site_icon(page, None))
-                        .map(|icon| self.icons.tune(icon, dark)),
+                    from: value.page.as_ref().and_then(sign),
+                    each: (value.shops.iter())
+                        .map(|shop| Each {
+                            from: sign(&shop.of),
+                            name: shop.name.clone().into(),
+                            says: as_one(&shop.price).into(),
+                        })
+                        .collect(),
                     ..Measured::default()
                 })
                 .collect(),
@@ -635,6 +671,16 @@ impl SearchLayer {
             self.reads.show(url);
         }
     }
+}
+
+#[test]
+fn a_number_stays_with_what_it_counts() {
+    assert_eq!(
+        as_one("165 m (with its mast)"),
+        "165\u{a0}m (with its mast)"
+    );
+    assert_eq!(as_one("2 of 3"), "2\u{a0}of 3");
+    assert_eq!(as_one("Intel Core 7"), "Intel Core 7");
 }
 
 #[test]

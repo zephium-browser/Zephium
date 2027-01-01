@@ -38,6 +38,8 @@ pub(super) struct Coming {
     leads: Option<Leads>,
     /// They go to the day before the one that was in front, or to one after.
     pub turns: Option<bool>,
+    /// What came together there, which they see once.
+    pub together: Option<super::whole::Days>,
     /// This row is what they go there for.
     row: Option<GroupId>,
     /// These questions they were led to already. Who leaves one open and comes
@@ -77,7 +79,7 @@ impl Coming {
     /// Something else is to be looked at.
     pub fn let_go(&mut self) {
         (self.stays, self.leads, self.chosen) = (None, None, false);
-        self.row = None;
+        (self.row, self.together) = (None, None);
     }
 
     /// The canvas that opens next is to be seen at this row of it.
@@ -156,6 +158,9 @@ impl Shell {
         // They left it from so far away that it was its covers they saw.
         if to.zoom() < self.least_read() {
             self.show_far(true, cx);
+        }
+        if let Some(of) = self.coming.together.take() {
+            self.show_together(of, cx);
         }
     }
 

@@ -598,16 +598,34 @@ pub(super) fn together(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     shots.take("01-apart")?;
+    let goes = |shots: &mut Shots, from: gpui::Point<gpui::Pixels>, to, step: &str| {
+        let to: gpui::Point<gpui::Pixels> = to;
+        for n in 1..=10 {
+            let part = n as f32 / 10.;
+            let at = from + gpui::point((to.x - from.x) * part, (to.y - from.y) * part);
+            super::tools::carry(shots, at)?;
+            shots.film(&format!("{step}-{n:02}"), 1)?;
+        }
+        anyhow::Ok(())
+    };
+    // Carried over it, and let go elsewhere.
     super::tools::hand(shots, from, true)?;
-    for step in 1..=8 {
-        let part = step as f32 / 8.;
-        let at = from + gpui::point((to.x - from.x) * part, (to.y - from.y) * part);
-        super::tools::carry(shots, at)?;
-    }
-    shots.take("02-over")?;
-    super::tools::hand(shots, to, false)?;
+    goes(shots, from, to, "02-goes")?;
     shots.rest()?;
-    shots.take("03-held")
+    shots.take("02-over")?;
+    let free = gpui::point(to.x * 1.4, from.y * 1.08);
+    goes(shots, to, free, "03-leaves")?;
+    super::tools::hand(shots, free, false)?;
+    shots.film("04-grows", 24)?;
+    shots.rest()?;
+    shots.take("04-there")?;
+    // And let go on it.
+    super::tools::hand(shots, free, true)?;
+    goes(shots, free, to, "05-back")?;
+    super::tools::hand(shots, to, false)?;
+    shots.point(gpui::Point::default())?;
+    shots.rest()?;
+    shots.take("06-held")
 }
 
 /// Pages chosen with the keyboard, one of them pointed at, and what is kept

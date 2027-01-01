@@ -2267,13 +2267,13 @@ async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
     assert!(link.keep_page_picture(url(), picture).await);
     let (start, end) = (now - 60, now + 60);
     ask(HistoryAsk::Range { start, end }).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     assert!(settles(&mut link, 0).await);
     ask(HistoryAsk::Restore).await;
     assert!(settles(&mut link, 1).await);
     assert!(link.keep_page_picture(url(), picture).await);
     ask(HistoryAsk::Clear).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     assert!(settles(&mut link, 0).await);
     assert!(writer.finish().await);
 }
@@ -2358,12 +2358,15 @@ async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     // Not taken again on every visit.
     assert!(!link.keep_page_picture(url(), || panic!()).await);
     link.forget_pictures(vec![url()]).await;
-    let kept = link.page_picture(url()).await.unwrap();
-    assert_eq!(kept.dimensions(), (480, 350));
+    let kept = link.page_picture(url(), PAGE_WIDE).await.unwrap();
+    // As large as it was seen, and no larger than somebody asks for.
+    assert_eq!(kept.dimensions(), (960, 700));
+    let small = link.page_picture(url(), 480).await.unwrap();
+    assert_eq!(small.dimensions(), (480, 350));
     ask(BookmarkAsk::Remove(row)).await;
     assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
     link.forget_pictures(vec![url()]).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
 
     let card = done(&mut link, page()).await.card.unwrap();
     let item = link.current().canvas.positions[&card].0;
@@ -2371,11 +2374,11 @@ async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     // Closed, it can still be brought back, and has its picture then.
     done(&mut link, Ask::Remove(vec![card])).await;
     link.forget_pictures(vec![url()]).await;
-    assert!(link.page_picture(url()).await.is_some());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_some());
     done(&mut link, Ask::Undo).await;
     // It goes with the data of its site and with the history.
     link.forget_site_pictures("example.org".into()).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     let at = PagePosition {
         scroll: 721,
         zoom_percent: 100,
@@ -2432,10 +2435,14 @@ async fn what_a_window_is_asked_may_be_waited_for_from_anywhere() {
     ask(add).await;
     let row = profile.bookmarks.latest().value.rows[0].id;
     assert!(outside(link.keep_page_picture(other(), move || Some(picture()))).await);
-    assert!(outside(link.page_picture(other())).await.is_some());
+    assert!(outside(link.page_picture(other(), PAGE_WIDE))
+        .await
+        .is_some());
     ask(BookmarkAsk::Remove(row)).await;
     outside(link.forget_pictures(vec![other()])).await;
-    assert!(outside(link.page_picture(other())).await.is_none());
+    assert!(outside(link.page_picture(other(), PAGE_WIDE))
+        .await
+        .is_none());
     assert!(outside(link.unchecked_pages(i64::MAX, 5)).await.is_empty());
     assert!(writer.finish().await);
 }

@@ -2,12 +2,14 @@
 //! things that took most of it. An empty Today begins with them, so that one
 //! goes on where one was.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use zephium_canvas::model::covers;
 use zephium_canvas::model::{Point, Rect};
+use zephium_core::product::Date;
 use zephium_ui::parts::cover::shape;
 use zephium_ui::parts::Typed as _;
 use zephium_ui::tokens::{space, text, ActiveLook as _};
@@ -30,7 +32,8 @@ pub(super) const SHARE: f32 = 0.84;
 
 /// One of them.
 pub(super) struct Before {
-    pub day: WorkspaceId,
+    /// The canvas it has, where it is one of its own.
+    pub day: Option<WorkspaceId>,
     pub name: SharedString,
     pub date: SharedString,
     pub things: Vec<Subject>,
@@ -38,7 +41,7 @@ pub(super) struct Before {
 
 /// The same where it lies on the page.
 pub(super) struct Laid {
-    day: WorkspaceId,
+    day: Option<WorkspaceId>,
     name: SharedString,
     date: SharedString,
     head: Rect,
@@ -57,9 +60,18 @@ impl WholeLayer {
             true => f32::from(space::s16()),
             false => covers::height(&self.laid, self.page) + apart,
         };
+        // A few days with nothing over them are all seen at once.
+        let each = (self.page.high - top) / days.len().max(1) as f32;
+        let each = each - head_high() - self.page.words - apart;
+        let each = each.clamp(HIGH.0, FIRST);
+        let alone = self.laid.is_empty() && !self.stands;
         for (n, before) in days.into_iter().enumerate() {
             let shapes: Vec<f32> = before.things.iter().map(|s| shape(s.things)).collect();
-            let most = if n == 0 && self.stands { FIRST } else { HIGH.1 };
+            let most = match n == 0 && self.stands {
+                true => FIRST,
+                false if alone => each,
+                false => HIGH.1,
+            };
             let line = covers::line(&shapes, self.page, (HIGH.0, most));
             self.days.push(Laid {
                 day: before.day,
@@ -89,7 +101,7 @@ impl WholeLayer {
         there
             .map(|(day, at)| {
                 let id = day.day;
-                let key = SharedString::from(format!("day-{id}"));
+                let key = SharedString::from(format!("day-{}", day.date));
                 let spoken = format!("{}, {}", day.name, day.date);
                 div()
                     .absolute()
@@ -99,10 +111,7 @@ impl WholeLayer {
                     .child(
                         div()
                             .id(key)
-                            .role(Role::Link)
                             .aria_label(spoken)
-                            .tab_index(0)
-                            .cursor_pointer()
                             .flex()
                             .items_baseline()
                             .gap(space::s8())
@@ -118,10 +127,17 @@ impl WholeLayer {
                                     .text_color(look.ink.tertiary)
                                     .child(day.date.clone()),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.go_elsewhere(Goes::Workspace(id), cx);
-                            })),
+                            .map(|el| match id {
+                                None => el.role(Role::Heading),
+                                Some(id) => {
+                                    el.role(Role::Link).tab_index(0).cursor_pointer().on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.go_elsewhere(Goes::Workspace(id), cx);
+                                        }),
+                                    )
+                                }
+                            }),
                     )
                     .into_any_element()
             })
@@ -145,12 +161,8 @@ impl Shell {
         }
         let days = self.store.state.places.days.iter().take(DAYS);
         let days = days.map(|past| Before {
-            day: past.workspace,
-            // Whatever day it is, its date stands beside it.
-            name: match self.day_called(past.day).split_once(',') {
-                Some((weekday, _)) => weekday.to_owned().into(),
-                None => self.day_called(past.day),
-            },
+            day: Some(past.workspace),
+            name: self.weekday_called(past.day),
             date: words::say_date_only(past.day).into(),
             things: past
                 .about
@@ -159,6 +171,14 @@ impl Shell {
                 .collect(),
         });
         days.filter(|day| !day.things.is_empty()).collect()
+    }
+
+    /// What a day is called where its date stands beside it.
+    pub(super) fn weekday_called(&self, day: Date) -> SharedString {
+        match self.day_called(day).split_once(',') {
+            Some((weekday, _)) => weekday.to_owned().into(),
+            None => self.day_called(day),
+        }
     }
 
     /// Goes to where something of another day stands.

@@ -2381,6 +2381,10 @@ impl SearchLayer {
         Some(match view {
             View::Large => {
                 let (picture, name) = self.large(formed, spot, sheet, dark)?;
+                let picture = match self.is_on_cover(spot) {
+                    true => Still::Away,
+                    false => picture,
+                };
                 let el = Shot {
                     picture,
                     leads: name.clone(),
@@ -2396,8 +2400,12 @@ impl SearchLayer {
                     return None;
                 }
                 let leads = shot.page.as_ref().map_or(&shot.name, |(_, title)| title);
+                let picture = match self.is_on_cover(spot) {
+                    true => Still::Away,
+                    false => self.picture(Some(&shot.picture)),
+                };
                 let el = Shot {
-                    picture: self.picture(Some(&shot.picture)),
+                    picture,
                     leads: leads.clone().into(),
                     shelf,
                     scale,
@@ -2627,6 +2635,23 @@ impl SearchLayer {
             }
             _ => None,
         }
+    }
+
+    /// The picture of the thing itself, as it is known by it.
+    pub(super) fn large_picture(&self) -> Option<Url> {
+        let (form, sheet) = (&self.laid.form.as_ref()?.form, self.sheet()?);
+        let url = match form.large {
+            Large::None | Large::Clip(_) => None,
+            Large::Ware(i) => self.shown(sheet, At::Ware(i)).map(|(url, _)| url),
+            Large::Shot(i) => Some(sheet.shots.get(i)?.picture.url.clone()),
+            Large::Own => match (self.own_picture(form, sheet), form.instead) {
+                (Some((url, _)), _) => url,
+                (None, Some(At::Shot(i))) => Some(sheet.shots.get(i)?.picture.url.clone()),
+                (None, Some(at)) => self.shown(sheet, at).map(|(url, _)| url),
+                (None, None) => None,
+            },
+        };
+        url.filter(|url| self.reads.still(url).is_some())
     }
 
     /// What is only read at a place of the form.

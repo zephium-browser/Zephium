@@ -553,6 +553,11 @@ impl Canvas {
         let id = self.gesture.as_ref()?.carries()?;
         Some((id, self.scene.cards.rect(id)?))
     }
+    /// The point of the canvas under the hand that carries something.
+    pub fn hand(&self) -> Option<Point> {
+        let gesture = self.gesture.as_ref().filter(|_| self.carries())?;
+        Some(self.camera.world(gesture.at, self.viewport))
+    }
     /// A card goes along with something that is moved by hand.
     pub fn carry(&mut self, id: Id, to: Rect, cx: &mut Context<Self>) {
         self.moves.remove(&id);

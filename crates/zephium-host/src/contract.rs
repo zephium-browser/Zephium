@@ -15,6 +15,7 @@ use crate::owner;
 mod library;
 mod services;
 pub use crate::settings::SettingChange;
+pub use library::PAGE_WIDE;
 pub use zephium_product::{workspace::SkillInfo, SkillEdit};
 #[derive(Default)]
 pub struct Prompts {

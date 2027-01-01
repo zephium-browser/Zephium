@@ -123,7 +123,8 @@ impl Shell {
             let (first, others) = cards.split_first()?;
             let again = others.iter().any(|card| self.card_row(card).name == name);
             let day = again.then(|| super::search::made_when(first.id));
-            let name = day.filter(|day| !day.is_empty()).unwrap_or(name);
+            let day = day.filter(|day| !day.is_empty());
+            let name = day.map_or(name, |day| format!("Earlier, {day}").into());
             Some(Begun {
                 id: row.id,
                 name,

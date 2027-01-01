@@ -555,6 +555,18 @@ impl ProductService {
         self.on_worker(move |w| w.store.keep_picture(&url, seen, &body))
             .await
     }
+    pub async fn heavy_pictures(&self) -> Result<Vec<(String, i64, Vec<u8>)>, Error> {
+        self.on_worker(|w| w.store.heavy_pictures()).await
+    }
+    pub async fn lighter_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.lighter_picture(&url, seen, &body))
+            .await
+    }
     pub async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.on_worker(move |w| w.store.kept_picture(&url)).await
     }

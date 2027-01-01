@@ -3,6 +3,7 @@ use super::*;
 use crate::model::Title as _;
 use crate::shell::places::Panel;
 use std::sync::Arc;
+use zephium_host::contract::PAGE_WIDE;
 
 /// The list of downloads comes from the web engine, which scenes do not have.
 #[cfg(debug_assertions)]
@@ -35,7 +36,7 @@ pub(super) fn seen_pages(shots: &mut Shots) -> anyhow::Result<()> {
     let pages = shots.bench.read(|s| {
         let of = |card: &std::sync::Arc<crate::model::Card>| {
             let url = s.store.address(card.id)?.to_owned();
-            Some((card.id, s.store.link.page_picture(url)))
+            Some((card.id, s.store.link.page_picture(url, PAGE_WIDE)))
         };
         s.cards().iter().filter_map(of).collect::<Vec<_>>()
     });
