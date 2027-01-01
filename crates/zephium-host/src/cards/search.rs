@@ -30,6 +30,26 @@ use zephium_search::{
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
 
+/// This one soon wants to see a person, and then it is the person's own next
+/// search there that has to prove itself.
+const DOUBTS: SearchEngine = SearchEngine::Google;
+
+/// Who is asked for an agent, one after the other: the person's own engine
+/// first, if it is not one that comes to doubt them for it.
+fn asked_by_agents(own: SearchEngine) -> Vec<SearchEngine> {
+    let free = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Bing,
+        SearchEngine::Brave,
+    ];
+    let (first, last) = match own {
+        DOUBTS => (None, Some(own)),
+        _ => (Some(own), None),
+    };
+    let others = free.into_iter().filter(|engine| *engine != own);
+    first.into_iter().chain(others).chain(last).collect()
+}
+
 /// Result pages an agent has open at once. More wait their turn.
 const AGENT_READS: usize = 3;
 /// How long an agent leaves an engine alone that shut it out.
@@ -725,8 +745,7 @@ impl Search {
     pub fn atlas(&self) -> Option<Arc<zephium_atlas::Atlas>> {
         self.atlas.clone()
     }
-    /// Where pictures of something are that only has a name, as the person's
-    /// own engine finds them.
+    /// Where pictures of something are that only has a name.
     pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<String>> {
         const MOST: usize = 3;
         /// Smaller ones are not looked at large.
@@ -736,7 +755,7 @@ impl Search {
         }
         let page = HiddenPage {
             reader: &ForAgent(self),
-            engine: self.engine_choice(),
+            engine: asked_by_agents(self.engine_choice())[0],
         };
         let found = self.looks.take(page.pictures(name)).await?;
         let is_of = |piece: &&zephium_search::Piece| {
@@ -830,8 +849,8 @@ impl Search {
         Some(offers).filter(|offers| !offers.is_empty())
     }
 
-    /// What an agent asks for: the person's own engine, and where that shuts
-    /// it out, the next free results page.
+    /// What an agent asks for: one free results page after the other, until
+    /// one answers.
     pub(crate) async fn agent_results(
         &self,
         request: Request,
@@ -845,14 +864,7 @@ impl Search {
                 .await;
         }
         let own = self.engine_choice();
-        let next = [
-            SearchEngine::DuckDuckGo,
-            SearchEngine::Bing,
-            SearchEngine::Brave,
-        ];
-        let mut order: Vec<_> = std::iter::once(own)
-            .chain(next.into_iter().filter(|e| *e != own))
-            .collect();
+        let mut order = asked_by_agents(own);
         if let Ok(mut shut) = self.hidden.agents.shut.lock() {
             shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
             let open = |engine: &SearchEngine| !shut.iter().any(|(e, _)| e == engine);
@@ -866,9 +878,15 @@ impl Search {
         }
         let mut why = None;
         for engine in order {
-            let found = self
-                .results_of(&reader, engine, request.clone(), &mut update)
-                .await;
+            let asks = self.results_of(&reader, engine, request.clone(), &mut update);
+            let found = match engine {
+                // One after the other, and no more on a day it wanted a proof.
+                DOUBTS => {
+                    let found = self.looks.take(asks).await;
+                    found.ok_or(Error::Unavailable)
+                }
+                _ => asks.await,
+            };
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 let said = found.as_ref().map(|(s, _)| s.hits().len());
@@ -1753,6 +1771,13 @@ mod tests {
         let private = dispatch(page, request, Access::Private, configured, |_| panic!());
         assert!(matches!(private.await, Err(Error::Refused)));
     }
+}
+
+#[test]
+fn a_run_asks_the_one_that_doubts_people_last() {
+    use SearchEngine::{Bing, Brave, DuckDuckGo, Google};
+    assert_eq!(asked_by_agents(Google), [DuckDuckGo, Bing, Brave, Google]);
+    assert_eq!(asked_by_agents(Brave), [Brave, DuckDuckGo, Bing]);
 }
 
 #[cfg(test)]

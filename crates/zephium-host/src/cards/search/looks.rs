@@ -1,5 +1,6 @@
-//! When the person's own engine may be asked how something looks that only has
-//! a name: at a person's pace, and no more on a day it turned somebody away.
+//! When an engine may be asked that soon wants to see a person, or how
+//! something looks that only has a name: at a person's pace, and no more on a
+//! day it turned somebody away.
 //! Their own next search would be the one that is asked for a proof.
 use super::*;
 
