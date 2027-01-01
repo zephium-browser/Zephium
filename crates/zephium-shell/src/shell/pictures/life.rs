@@ -59,8 +59,10 @@ pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
         let is_page = |c: &&std::sync::Arc<crate::model::Card>| {
             matches!(c.kind, crate::model::CardKind::Page(_))
         };
-        let page = s.cards().iter().find(is_page).map(|c| c.id).unwrap();
-        let near = s.view_at(crate::shell::canvas_id(page)).unwrap();
+        // One in a row that rests has no place of its own.
+        let pages = s.cards().iter().filter(is_page);
+        let mut pages = pages.map(|c| (c.id, s.view_at(crate::shell::canvas_id(c.id))));
+        let (page, near) = pages.find_map(|(id, at)| Some((id, at?))).unwrap();
         s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
         s.close_covers(true, cx);
         s.use_here(Some(page), w, cx);
@@ -479,7 +481,7 @@ pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
             });
         let runs = runs.filter(|(_, run)| {
             let row = s.store.state.runs.entries.get(run);
-            row.is_some_and(|row| row.asks.is_none() && !row.live)
+            row.is_some_and(|row| !row.live)
         });
         let (session, run) = runs.max_by_key(|(card, _)| card.changed)?;
         let pages = canvas.cards.iter();
@@ -499,7 +501,7 @@ pub(super) fn stopped(shots: &mut Shots) -> anyhow::Result<()> {
         canvas.cards = cards.into();
         let row = Arc::make_mut(&mut state.runs).entries.get_mut(&run);
         let row = Arc::make_mut(row?);
-        (row.live, row.answer, row.document) = (false, None, None);
+        (row.asks, row.answer, row.document) = (None, None, None);
         row.state = zephium_core::product::TaskState::Waiting;
         s.follow_stands(cx);
         s.settle_rows(cx);
