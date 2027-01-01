@@ -67,8 +67,10 @@ impl<H: Capture> Check<'_, H> {
         self.ask("Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?")?;
         ensure!(self.wait("it asks", |s| s.flow.stop.is_some()).await?);
         self.wait_still().await?;
-        let small = gpui::size(gpui::px(1060.), gpui::px(760.));
-        self.update(|_, w, _| w.resize(small))?;
+        self.update(|_, w, _| {
+            let was = w.bounds().size;
+            w.resize(gpui::size(was.width * 0.85, was.height));
+        })?;
         self.wait_still().await?;
         self.writes_down().await
     }
