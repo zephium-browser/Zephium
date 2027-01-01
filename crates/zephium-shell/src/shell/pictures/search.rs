@@ -593,6 +593,38 @@ pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One search is carried onto another, and is held against it.
+pub(super) fn together(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let names: Vec<_> = only.split(',').collect();
+    let first = ask(shots.bench, names[0], None)?;
+    let second = ask(shots.bench, names[1], None)?;
+    let [to, from] = shots.bench.update(|s, _, cx| {
+        let at = [first, second].map(|id| s.rows.laid.things[&crate::shell::canvas_id(id)]);
+        let all = at[0].union(at[1]);
+        let far = crate::shell::camera::fit(all, s.area(), 0.05, 1.);
+        s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
+        let canvas = s.canvas.read(cx);
+        at.map(|at| {
+            let at = canvas.camera().screen(at.center(), canvas.viewport());
+            gpui::point(gpui::px(at.x), gpui::px(at.y))
+        })
+    })?;
+    shots.rest()?;
+    shots.take("01-apart")?;
+    super::tools::hand(shots, from, true)?;
+    for step in 1..=8 {
+        let part = step as f32 / 8.;
+        let at = from + gpui::point((to.x - from.x) * part, (to.y - from.y) * part);
+        super::tools::carry(shots, at)?;
+    }
+    shots.take("02-over")?;
+    super::tools::hand(shots, to, false)?;
+    shots.rest()?;
+    shots.take("03-held")
+}
+
 /// Pages chosen with the keyboard, one of them pointed at, and what is kept
 /// of them and of the whole answer.
 pub(super) fn several(shots: &mut Shots) -> anyhow::Result<()> {

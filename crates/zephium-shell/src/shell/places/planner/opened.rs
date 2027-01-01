@@ -37,17 +37,6 @@ pub(super) struct Editor {
 }
 
 struct Step(ResourceId, usize);
-struct Label(String);
-impl gpui::Render for Label {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p(space::s8())
-            .rounded(radius::row())
-            .bg(cx.look().tone.overlay)
-            .step(text::body())
-            .child(self.0.clone())
-    }
-}
 
 /// The labels written into a name, and the name without them.
 fn labels(title: &str) -> (String, Vec<String>) {
@@ -793,7 +782,7 @@ impl Shell {
             .on_change(move |_, w, cx| toggle(w, cx));
             let mut row = line(i)
                 .on_drag(Step(id, i), move |_, _, _, cx| {
-                    cx.new(|_| Label(title.clone()))
+                    cx.new(|_| zephium_ui::parts::sidebar::Ghost(title.clone().into()))
                 })
                 .drag_over::<Step>(move |el, _, _, _| {
                     el.border_t_1().border_color(look.ink.secondary)

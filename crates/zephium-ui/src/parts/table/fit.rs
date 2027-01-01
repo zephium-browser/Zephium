@@ -3,7 +3,7 @@
 
 use gpui::{px, Pixels, SharedString, TextRun, Window};
 
-use super::data::{figure, TableData};
+use super::data::{figure, TableAlign, TableData};
 use crate::tokens::{line, size, space, text, Step};
 
 /// The longest words of a column, which alone decide how wide it has to be.
@@ -51,6 +51,20 @@ fn wide_of(words: &str, step: Step, window: &Window) -> f32 {
         None,
     );
     f32::from(shaped.width)
+}
+
+/// How wide each column is in points at full size, and whether it stands to
+/// the right, for a table that is only drawn.
+pub fn column_widths(data: &TableData, window: &Window) -> Vec<(f32, bool)> {
+    let fit = Fit::measure(data, window);
+    let right = |at: usize| match data.columns[at].align {
+        TableAlign::Auto => fit.figures[at],
+        align => align == TableAlign::Right,
+    };
+    let columns = 0..data.columns.len();
+    columns
+        .map(|at| (fit.points(data, at), right(at)))
+        .collect()
 }
 
 impl Fit {

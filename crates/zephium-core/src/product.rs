@@ -63,6 +63,18 @@ pub struct ClosedStep {
 
 pub const MAX_SELECTION: usize = 4096;
 
+/// Who changed something on a canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Author {
+    #[default]
+    Person,
+    /// The chat, at their word. They take it back like something of their own.
+    Chat,
+    Run(ResourceId),
+    /// Nobody asked for it.
+    App,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub profile: ProfileId,
@@ -152,11 +164,37 @@ impl Bounds {
     }
 }
 
+/// The longest note a canvas keeps, in bytes.
+pub const MAX_CANVAS_NOTE: usize = 64 * 1024;
+
+/// How wide a note lies there until somebody makes it wider.
+pub const NOTE_WIDE: u16 = 280;
+
+/// A note that nobody made wider is no wider than this. A table always is, and
+/// a document is [`DOCUMENT`].
+pub const NOTE_WIDEST: u16 = 360;
+
+/// How large a file lies on a canvas that shows nothing of itself.
+pub const FILE: (u16, u16) = (260, 76);
+
+/// How large a picture lies on a canvas until somebody changes it.
+pub fn picture_size(wide: u32, high: u32) -> (u16, u16) {
+    const WIDE: u32 = 320;
+    let high = u64::from(high) * u64::from(WIDE) / u64::from(wide.max(1));
+    (WIDE as u16, high.clamp(120, 480) as u16)
+}
+
+/// How large a document lies on the canvas: a page to write on.
+pub const DOCUMENT: (u16, u16) = (640, 820);
+
 /// How large a note lies on the canvas: as high as its words are, so that they
-/// can be read where they lie.
+/// can be read where they lie. A table is as large as what it holds.
 pub fn note_size(words: &str) -> (u16, u16) {
     const ACROSS: usize = 31;
     const MOST: usize = 18;
+    if let Some(table) = crate::notes::table::Table::whole(words) {
+        return table_size(&table);
+    }
     let rows = words.trim_end().lines().take(MOST).map(|line| {
         let long = line.chars().take(ACROSS * MOST).count();
         long.div_ceil(ACROSS).max(1)
@@ -165,7 +203,33 @@ pub fn note_size(words: &str) -> (u16, u16) {
         0 | 1 => 56,
         rows => 40 + rows * 22,
     };
-    (280, height)
+    (NOTE_WIDE, height)
+}
+
+/// The same from its letters alone. Whoever draws it measures it and says so.
+fn table_size(table: &crate::notes::table::Table) -> (u16, u16) {
+    /// A letter, the air beside a cell, and how narrow and wide a column is.
+    const LETTER: usize = 7;
+    const AIR: usize = 46;
+    const COLUMN: (usize, usize) = (80, 320);
+    /// What stands over the rows and what is free under them, and one row.
+    const NAMED: usize = 54;
+    const ROW: usize = 30;
+    const FREE: usize = 36;
+    const WIDEST: usize = 1120;
+    const HIGHEST: usize = 760;
+    let columns = table.columns.iter().enumerate().map(|(at, column)| {
+        let cells = table.rows.iter().map(|row| row[at].as_str());
+        let all = cells.chain([column.name.as_str()]);
+        let long = all.map(|cell| cell.lines().next().unwrap_or_default().chars().count());
+        match long.max().unwrap_or(0) {
+            0 => COLUMN.0 * 2,
+            long => (long * LETTER + AIR).clamp(COLUMN.0, COLUMN.1),
+        }
+    });
+    let wide = (columns.sum::<usize>() + FREE).clamp(usize::from(NOTE_WIDEST) + 12, WIDEST);
+    let high = (NAMED + (table.rows.len() + 2) * ROW).min(HIGHEST);
+    (wide as u16, high as u16)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +379,23 @@ pub struct Canvas {
     pub connections: Vec<(CardId, CardId)>,
     pub removed_since_open: Vec<CardId>,
     pub tasks_changed_since_open: Vec<ResourceId>,
+}
+
+/// A canvas as it was when they left it, and when else they left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub canvas: Canvas,
+    pub at: i64,
+    /// The end of every time they were at it, the earliest first. What is
+    /// there now is not among them.
+    pub left: Vec<i64>,
+}
+
+/// Neither is there for a run that is at work or came to nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunSays {
+    pub came: Option<String>,
+    pub asks: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -709,7 +790,6 @@ pub enum Intent {
         origin: Origin,
     },
     /// Revision returned by the opening operation, scoped to this workspace.
-    UndoOpen(Revision),
     Place {
         card: CardId,
         bounds: Bounds,
@@ -852,6 +932,8 @@ pub enum Query {
     Card(CardId),
     Resource(ResourceId),
     RunResult(ResourceId),
+    /// What a run came to, or what it waits to hear.
+    RunSays(ResourceId),
     Piece(ResourceId),
     Page(ItemId),
     Search(SearchId),
@@ -921,6 +1003,7 @@ pub enum View {
     Card(Option<Card>),
     Resource(Box<crate::resources::ResourceRecord>),
     RunResult(ResultBoard),
+    RunSays(RunSays),
     Piece(Piece),
     Page {
         url: String,

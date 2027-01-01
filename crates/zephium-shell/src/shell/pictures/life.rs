@@ -78,6 +78,189 @@ pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("03-beside")
 }
 
+/// Several things are chosen, and become a table.
+pub(super) fn chosen(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::model::{CardId, CardKind};
+    workspace(shots, "Pottery", "00-there")?;
+    let choose = |shots: &mut Shots, many: usize| -> anyhow::Result<()> {
+        shots.bench.update(|s, _, cx| {
+            s.close_covers(true, cx);
+            let pages = s.cards().iter();
+            let pages = pages.filter(|c| matches!(c.kind, CardKind::Page(_)));
+            let ids: Vec<_> = pages
+                .take(many)
+                .map(|c| crate::shell::canvas_id(c.id))
+                .collect();
+            if let Some(first) = ids.first().and_then(|id| s.view_at(*id)) {
+                let first = zephium_canvas::model::Camera::new(first.center, 0.5);
+                s.canvas.update(cx, |c, cx| c.set_camera(first, cx));
+            }
+            s.canvas.update(cx, |c, cx| c.choose(ids, cx));
+        })?;
+        shots.rest()?;
+        seen_pages(shots)
+    };
+    choose(shots, 2)?;
+    shots.take("01-two")?;
+    choose(shots, 4)?;
+    shots.take("02-four")?;
+    let before = shots.bench.read(|s| s.cards().len());
+    shots.bench.update(|s, w, cx| {
+        let chosen: Vec<CardId> = s.several();
+        s.make_table(&chosen, w, cx);
+    })?;
+    shots.bench.settle(|_| true, |s| s.cards().len() > before)?;
+    shots.rest()?;
+    shots.take("03-table")?;
+    // A note goes along with the hand.
+    let at = shots.bench.read(|s| {
+        let is_note = |c: &&std::sync::Arc<crate::model::Card>| {
+            matches!(c.kind, CardKind::Note(_)) && c.title.starts_with("Shot")
+        };
+        let note = s.cards().iter().find(is_note).map(|c| c.id)?;
+        let at = s.rows.laid.things.get(&crate::shell::canvas_id(note))?;
+        Some(at.center())
+    });
+    let at = at.expect("the list of shots");
+    shots.bench.update(|s, _, cx| {
+        let near = zephium_canvas::model::Camera::new(at, 1.);
+        s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+    })?;
+    shots.rest()?;
+    let middle = shots.bench.update(|s, _, _| s.area().view.center())?;
+    let from = gpui::point(gpui::px(middle.x), gpui::px(middle.y));
+    super::tools::hand(shots, from, true)?;
+    for step in 1..=6 {
+        let by = gpui::px(step as f32 * 24.);
+        super::tools::carry(shots, from + gpui::point(by, by))?;
+    }
+    shots.take("04-carried")?;
+    super::tools::hand(shots, from, false)
+}
+
+/// The workspace as they left it on another day.
+pub(super) fn earlier(shots: &mut Shots) -> anyhow::Result<()> {
+    workspace(shots, "Pottery", "00-there")?;
+    shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        let now = s.store.link.current().canvas.clone();
+        let rows: Vec<_> = now.groups.iter().map(|group| group.id).collect();
+        let kept = &rows[..rows.len() * 2 / 3];
+        let cards = now.cards.iter().filter(|card| kept.contains(&card.group));
+        let position = zephium_core::product::PagePosition {
+            scroll: 0,
+            zoom_percent: 100,
+        };
+        let pages = now.addresses.iter().map(|(card, url)| {
+            let page = zephium_core::product::PageMetadata {
+                document: None,
+                url: url.clone(),
+                position,
+                anonymous: false,
+            };
+            (*card, page)
+        });
+        let canvas = zephium_core::product::Canvas {
+            pages: pages.collect(),
+            outline: now.outline.to_vec(),
+            workspace: now.workspace.clone(),
+            cards: cards.map(|card| (**card).clone()).collect(),
+            groups: (*now.groups).clone(),
+            connections: vec![],
+            removed_since_open: vec![],
+            tasks_changed_since_open: vec![],
+        };
+        let hour = 3_600_000;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let left = [26, 20, 9, 5, 3]
+            .map(|days| now - days * 24 * hour)
+            .to_vec();
+        let was = zephium_core::product::Earlier {
+            at: left[3],
+            canvas,
+            left,
+        };
+        s.show_past(was, cx);
+    })?;
+    shots.rest()?;
+    shots.take("01-then")
+}
+
+/// A table and a document somebody writes in, from near and from afar.
+pub(super) fn sheets(shots: &mut Shots) -> anyhow::Result<()> {
+    const TABLE: &str = "# Cameras for the film\n\n\
+        | Camera | Price | Weight | Battery | What speaks for it |\n\
+        | --- | --- | --- | --- | --- |\n\
+        | Sony FX30 | $1,798 | 646 g | 2 h | The colour holds up next to the older footage |\n\
+        | Fujifilm X-S20 | $1,299 | 491 g | 3.5 h | Light enough for the wheel |\n\
+        | Panasonic GH6 | $1,698 | 823 g | 2.5 h | Fan, so it never stops by itself |\n\
+        | Canon R7 | $1,499 | 612 g | 4 h |  |\n\
+        | Borrow from Maya | $0 |  |  | Only until the 20th |\n";
+    const DOCUMENT: &str = "# The film about the pottery\n\n\
+        Twelve minutes, one workshop, one day. It begins before anybody \
+        speaks: the kiln is opened, and you hear it cool.\n\n\
+        ## What it is about\n\n\
+        Her hands know more than she can say. The film is the attempt to \
+        say it anyway, and it is allowed to fail.\n\n\
+        ## What is still open\n\n\
+        - Who speaks first, Maya or her father\n\
+        - Whether there is music at all\n\
+        - The last shot: the shelf, or the door\n\n\
+        ## The day\n\n\
+        We have one. Rain is fine, wind is not.";
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    workspace(shots, "Pottery", "00-there")?;
+    shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        s.new_note(TABLE.to_owned());
+    })?;
+    let holds = |words: &'static str| {
+        move |s: &crate::shell::Shell| {
+            let mut all = s.cards().iter();
+            all.any(|card| card.title == words) && s.focus_note.is_none()
+        }
+    };
+    shots
+        .bench
+        .settle(|_| true, holds("Cameras for the film"))?;
+    shots.rest()?;
+    shots.take("01-table")?;
+    let key = gpui::Keystroke::parse("down")?;
+    let window = shots.bench.window;
+    shots
+        .bench
+        .cx
+        .update_window(window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+    shots.rest()?;
+    shots.take("02-chosen")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        let text = DOCUMENT.to_owned();
+        s.lay_note(crate::model::Ask::Paper(text), false);
+    })?;
+    shots
+        .bench
+        .settle(|_| true, holds("The film about the pottery"))?;
+    shots.rest()?;
+    shots.take("03-document")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        s.new_table();
+    })?;
+    shots.bench.settle(|_| true, holds("Table"))?;
+    shots.rest()?;
+    shots.take("04-empty")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        s.canvas.update(cx, |c, cx| {
+            let center = c.camera().center;
+            c.set_camera(zephium_canvas::model::Camera::new(center, 0.34), cx);
+        });
+    })?;
+    shots.rest()?;
+    shots.take("05-afar")
+}
+
 /// Comes back to a workspace, looks at all of it and goes into one subject.
 pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.quiet(cx))?;

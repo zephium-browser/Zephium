@@ -20,6 +20,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import check_quit
+import start_app
 
 # The names the proxies lead to the check's own pages. Every other name is
 # written down and refused, so nothing of the check reaches a real site.
@@ -484,7 +485,7 @@ def start(binary, part, env, limit, requests, world):
     env = dict(env, ZEPHIUM_CHECK_PART=part)
     log, heard = [], [time.monotonic()]
     quit_at = []
-    with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
+    with subprocess.Popen(start_app.command(binary, "--temporary", "--check-app"), env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
         def drain():
             for raw in iter(lambda: app.stdout.readline(1024), b""):
@@ -569,7 +570,7 @@ def run(binary, out, site):
         def requests(what, log):
             address = [f"http://127.0.0.1:{port}/link"] if what == "address" else []
             try:
-                done = subprocess.run([binary, "--temporary", *address], env=env, timeout=15,
+                done = subprocess.run(start_app.command(binary, "--temporary", *address), env=env, timeout=15,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 ok = done.returncode == 0
             except subprocess.TimeoutExpired:

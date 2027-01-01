@@ -267,7 +267,7 @@ pub(super) fn card(db: &Connection, w: WorkspaceId, id: CardId) -> Result<Option
         .optional()
 }
 
-fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
+pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let workspace = workspace(db, id, None)?;
     let key = id.to_string();
     let mut pages = std::collections::BTreeMap::new();
@@ -591,14 +591,14 @@ impl Edit<'_> {
     }
 
     pub(super) fn open(&mut self, content: Open, origin: Origin) -> Result<()> {
-        self.open_sized(content, origin, 220)
+        self.open_sized(content, origin, (NOTE_WIDE, 220))
     }
 
     pub(super) fn open_sized(
         &mut self,
         content: Open,
         origin: Origin,
-        note_height: u16,
+        note: (u16, u16),
     ) -> Result<()> {
         let db = self.db;
         let w = self.current()?;
@@ -623,8 +623,9 @@ impl Edit<'_> {
         require(!batch.is_empty())?;
         limit(batch.len() <= MAX_SELECTION)?;
         let mut rows = Rows::new(corner(db, w, group_id)?, batch.len());
-        let first = home::reserve(db, w, origin.parent(), batch.len())?;
-        for (ordinal, (content, position)) in (first..).zip(batch) {
+        let (first, between) = home::reserve(db, w, origin.parent(), batch.len())?;
+        for (at, (content, position)) in batch.into_iter().enumerate() {
+            let ordinal = first + between * at as i64;
             let (kind, title) = match content {
                 Open::Batch(_) => return Err(DbError::InvalidQuery),
                 Open::Page { .. } | Open::Extension { .. } => {
@@ -713,7 +714,7 @@ impl Edit<'_> {
             let size = match &kind {
                 CardKind::Page(_) => PAGE,
                 CardKind::Search(_) => (376, 216),
-                CardKind::Note(_) => (280, note_height),
+                CardKind::Note(_) => note,
                 CardKind::File(_) => (260, 76),
                 CardKind::Image(_) => (320, 240),
                 _ => (360, 240),
@@ -754,16 +755,16 @@ impl Edit<'_> {
                 params![self.next, key, id.to_string()],
             )?;
         }
+        // Only what is still being looked for asks when its card was opened.
+        db.execute(
+            "DELETE FROM opened_cards WHERE revision<?1-4096",
+            [self.next],
+        )?;
         home::name(db, w)?;
         self.touch(w)
     }
 
-    pub(super) fn move_cards(
-        &mut self,
-        ids: Vec<CardId>,
-        to: Destination,
-        undo: Option<Revision>,
-    ) -> Result<()> {
+    pub(super) fn move_cards(&mut self, ids: Vec<CardId>, to: Destination) -> Result<()> {
         let db = self.db;
         let src = self.current()?;
         require(!ids.is_empty())?;
@@ -795,30 +796,40 @@ impl Edit<'_> {
             let args = params![src.to_string(), dst.to_string(), id.to_string()];
             db.execute("INSERT OR IGNORE INTO card_groups SELECT ?2,id,name FROM card_groups WHERE workspace=?1 AND id=
                 (SELECT grouping FROM placements WHERE workspace=?1 AND card=?3)",args)?;
-            if let Some(revision) = undo {
-                // Restore the original placement while it still remembers this
-                // very move. A page may have gone on here meanwhile.
-                found(db.execute("UPDATE placements SET removed=0,changed=?4 WHERE workspace=?2 AND card=?3 AND removed=2 AND changed=?5
-                    AND EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?3 AND removed=0)",
-                    params![src.to_string(),dst.to_string(),id.to_string(),self.next,revision])?==1)?;
-            } else {
-                db.execute(
-                    "DELETE FROM placements WHERE workspace=?2 AND card=?3 AND removed=2 AND ?1<>?2",
-                    args,
-                )?;
-            }
+            // Where it was before, it keeps what it had there until now.
+            db.execute(
+                "INSERT INTO placements
+                 SELECT ?2,card,grouping,bounds,personal,0,0,?4,(SELECT coalesce(max(ordinal),0)+?5
+                    FROM placements WHERE workspace=?2),kept
+                 FROM placements WHERE workspace=?1 AND card=?3
+                 ON CONFLICT(workspace,card) DO UPDATE SET grouping=excluded.grouping,
+                    bounds=excluded.bounds,personal=excluded.personal,opened=0,removed=0,
+                    changed=excluded.changed,ordinal=excluded.ordinal,kept=excluded.kept
+                 WHERE placements.removed<>0",
+                params![
+                    src.to_string(),
+                    dst.to_string(),
+                    id.to_string(),
+                    self.next,
+                    home::APART
+                ],
+            )?;
             db.execute(
                 "UPDATE placements SET removed=2,changed=?3 WHERE workspace=?1 AND card=?2",
                 params![src.to_string(), id.to_string(), self.next],
             )?;
-            if undo.is_none() {
-                db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,0,0,changed,(SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?2 AND removed=0),kept FROM placements WHERE workspace=?1 AND card=?3",args)?;
-            }
             self.changes.push(Change::Card(src, id));
             self.changes.push(Change::Card(dst, id));
         }
-        // A task follows a selection when all the cards it carries moved together.
-        let mut attached=db.prepare_cached("SELECT id FROM task_index t
+        self.bring_tasks(src, dst)?;
+        home::name(db, dst)?;
+        self.touch(src)?;
+        self.touch(dst)
+    }
+
+    /// A task follows a selection when all the cards it carries moved together.
+    pub(super) fn bring_tasks(&mut self, src: WorkspaceId, dst: WorkspaceId) -> Result<()> {
+        let mut attached=self.db.prepare_cached("SELECT id FROM task_index t
             WHERE json_extract(context,'$.workspace')=?1 AND json_array_length(context,'$.cards')>0
             AND NOT EXISTS(SELECT 1 FROM json_each(t.context,'$.cards') j WHERE NOT EXISTS(
                 SELECT 1 FROM placements p WHERE p.workspace=?2 AND p.card=j.value AND p.changed=?3 AND removed=0))")?;
@@ -830,9 +841,7 @@ impl Edit<'_> {
         {
             self.rehome(task, dst)?;
         }
-        home::name(db, dst)?;
-        self.touch(src)?;
-        self.touch(dst)
+        Ok(())
     }
 
     pub(super) fn canvas(&mut self, intent: Intent) -> Result<()> {
@@ -884,7 +893,7 @@ impl Edit<'_> {
                 self.touch(id)?;
             }
             Intent::Open { content, origin } => return self.open(content, origin),
-            Intent::Move { cards, to } => return self.move_cards(cards, to, None),
+            Intent::Move { cards, to } => return self.move_cards(cards, to),
             other => return self.edit_canvas(other),
         }
         Ok(())
@@ -1025,20 +1034,6 @@ impl Edit<'_> {
                 }
                 found(db.execute("UPDATE placements SET opened=?3,changed=?4 WHERE workspace=?1 AND card=?2 AND removed=0",params![key,id.to_string(),open,self.next])?==1)?;
                 self.changes.push(Change::Card(w, id));
-            }
-            Intent::UndoOpen(revision) => {
-                let ids = db
-                    .prepare_cached(
-                        "SELECT card FROM opened_cards WHERE revision=?1 AND workspace=?2",
-                    )?
-                    .query_map(params![revision, key], |r| parse(r.get(0)?))?
-                    .collect::<Result<Vec<CardId>>>()?;
-                found(!ids.is_empty())?;
-                check_cards(db, w, &ids)?;
-                db.execute("UPDATE placements SET removed=1,changed=?3 WHERE workspace=?1 AND card IN (SELECT card FROM opened_cards WHERE revision=?2)",params![key,revision,self.next])?;
-                db.execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
-                self.changes
-                    .extend(ids.into_iter().map(|id| Change::Card(w, id)));
             }
             Intent::Remove(id) | Intent::UndoRemove(id) => {
                 let remove = matches!(intent, Intent::Remove(_));

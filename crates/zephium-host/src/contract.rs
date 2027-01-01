@@ -297,6 +297,8 @@ pub enum Ask {
         note: Option<ResourceId>,
         text: ropey::Rope,
     },
+    /// A new note as large as a page.
+    Paper(String),
     AddTask {
         answer: CardId,
         title: String,
@@ -321,6 +323,14 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Does again what was taken back last.
+    Redo,
+    /// The canvas becomes what it was at this time.
+    GoBackTo(i64),
+    /// How this canvas was then, or when they left it last. Nothing changes.
+    AsItWas(Option<i64>),
+    /// Takes back what this run did here.
+    TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.
     BringBack(Vec<CardId>),
     Visit(CardId, Revision),
@@ -407,6 +417,7 @@ pub struct Done {
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
     pub preview: Option<Box<Canvas>>,
+    pub earlier: Option<Box<zephium_core::product::Earlier>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -778,6 +789,7 @@ impl Window {
                     | Ask::Download(_)
                     | Ask::Look(_)
                     | Ask::Note { .. }
+                    | Ask::Paper(_)
                     | Ask::DropText(..)
                     | Ask::ReorderRows(..)
                     | Ask::RenameRow(..)
@@ -786,6 +798,7 @@ impl Window {
                     | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::Redo
                     | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
@@ -1104,11 +1117,11 @@ impl Window {
                 return Err(Error::Missing);
             }
             if let Some(run) = run {
-                let read = service.read(scope, Query::RunResult(run)).await?;
-                let View::RunResult(board) = read else {
+                let read = service.read(scope, Query::RunSays(run)).await?;
+                let View::RunSays(says) = read else {
                     return Err(Error::Missing);
                 };
-                return Ok(Content::Answer(board.summary.into()));
+                return Ok(Content::Run(says));
             }
             if let Some(text) = text {
                 return Ok(Content::Note(text.to_string().into()));
@@ -1151,8 +1164,8 @@ impl Window {
 }
 pub enum Content {
     Note(Arc<str>),
-    /// What a run said at its end.
-    Answer(Arc<str>),
+    /// What a run came to, or what it waits to hear.
+    Run(zephium_core::product::RunSays),
     Media(Arc<[u8]>),
 }
 #[derive(Clone)]

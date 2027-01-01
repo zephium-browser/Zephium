@@ -774,3 +774,48 @@ fn copied_cells_read_back_as_they_were() {
     assert_eq!(separated(&text), rows);
     assert_eq!(separated("one, two\n"), [["one, two"]]);
 }
+
+#[gpui::test]
+fn what_was_done_goes_back_and_comes_again(cx: &mut TestAppContext) {
+    let (open, cx) = open(cx, prices());
+    let before = open.data(cx);
+    cx.simulate_keystrokes("down enter ! enter");
+    let written = open.data(cx);
+    assert_ne!(before, written);
+    open.does(cx, |table, _, cx| table.remove_rows(0, 1, cx));
+    let removed = open.data(cx);
+    assert_eq!(removed.rows.len() + 2, written.rows.len());
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    cx.simulate_keystrokes(undo);
+    assert_eq!(open.data(cx), written);
+    cx.simulate_keystrokes(undo);
+    assert_eq!(open.data(cx), before);
+    // There is nothing more, and nobody else hears of it.
+    cx.simulate_keystrokes(undo);
+    assert_eq!(open.data(cx), before);
+    cx.simulate_keystrokes(redo);
+    cx.simulate_keystrokes(redo);
+    assert_eq!(open.data(cx), removed);
+}
+
+#[gpui::test]
+fn what_others_wrote_over_it_stays(cx: &mut TestAppContext) {
+    let (open, cx) = open(cx, prices());
+    cx.simulate_keystrokes("down enter ! enter");
+    let mine = open.data(cx).rows[1][0].clone();
+    let theirs = TableStep::Cell {
+        row: 1,
+        column: 0,
+        before: mine,
+        after: "Theirs".into(),
+    };
+    open.does(cx, |table, window, cx| table.apply(&[theirs], window, cx));
+    open.does(cx, |table, window, cx| {
+        table.undo(window, cx);
+    });
+    assert_eq!(open.data(cx).rows[1][0], "Theirs");
+}

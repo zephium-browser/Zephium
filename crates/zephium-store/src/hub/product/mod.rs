@@ -16,6 +16,7 @@ mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
 mod hours;
 mod planner;
+mod steps;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -311,6 +312,7 @@ fn read(
             ),
             Query::Resource(id) => workflows::check_picture(db,scope.space,id).and_then(|_|super::resources::get(db,&id.to_string())).and_then(|r| r.filter(|r|!r.trashed).map(Box::new).map(View::Resource).ok_or(DbError::QueryReturnedNoRows)),
             Query::RunResult(id) => db.query_row("SELECT result FROM runs WHERE id=?1 AND result IS NOT NULL AND (workflow IS NULL OR workflow IN (SELECT id FROM workflows WHERE space=?2))",params![id.to_string(),scope.space.to_string()],|r|decode(r.get_ref(0)?.as_str()?).map(View::RunResult)),
+            Query::RunSays(id) => tasks::says(db, scope.space, id).map(View::RunSays),
             Query::Piece(id) => db.query_row(
                 "SELECT j.value FROM workflows w
                  JOIN runs r ON r.workflow=w.id AND (r.id=w.last_good OR r.state IN ('running','needs_you','waiting')),
@@ -420,13 +422,14 @@ impl ProductEdit<'_> {
             today,
             now,
             next,
+            by: self.by.get(),
             workspace: None,
             changes: vec![],
         };
         let typing = matches!(intent, CanvasEdit::TypedNote(..) | CanvasEdit::FileNote(..));
         let metadata = intent.metadata(scope);
         let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
-        edit.record_window_edit(intent).map_err(error)?;
+        edit.stepwise(intent).map_err(error)?;
         edit.remember_work().map_err(error)?;
         // Scrolling changes the home projection but never edits the space's name.
         if !scroll && !edit.changes.is_empty() {
@@ -442,6 +445,9 @@ impl ProductEdit<'_> {
         let workspace = edit.workspace;
         let changes = edit.changes;
         let revision = if changes.is_empty() {
+            // The next one has this number.
+            tx.execute("DELETE FROM steps WHERE revision=?1", [next])
+                .map_err(error)?;
             current
         } else {
             tx.execute("UPDATE product SET revision=?1", [next])
@@ -464,6 +470,7 @@ struct Edit<'a> {
     today: Date,
     now: i64,
     next: Revision,
+    by: Author,
     workspace: Option<WorkspaceId>,
     changes: Vec<Change>,
 }

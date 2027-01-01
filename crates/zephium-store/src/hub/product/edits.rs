@@ -139,12 +139,6 @@ pub(super) fn conflicts(
         | PlaceTalk(id)
         | SetRun { run: id, .. } => changed(format!("task:{id}")),
         Correct(id, _) | Forget(id) => changed(format!("knowledge:{id}")),
-        UndoOpen(revision) => db
-            .prepare_cached(
-                "SELECT 1 FROM opened_cards o JOIN placements p USING(workspace,card)
-            WHERE o.workspace=?1 AND o.revision=?2 AND p.changed>?3",
-            )?
-            .exists(params![w, revision, base]),
         SaveSpace(_)
         | UndoRemoveSpace
         | Today

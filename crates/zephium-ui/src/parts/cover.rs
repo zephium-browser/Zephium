@@ -12,7 +12,7 @@ use gpui::{
 
 use super::{Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook as _, Look};
+use crate::tokens::{line as hair, radius, size, space, text, ActiveLook as _, Look};
 
 /// What one sees of it.
 #[derive(Clone, Default)]
@@ -24,6 +24,8 @@ pub enum Inside {
     Pictures(Vec<Arc<RenderImage>>),
     /// What somebody wrote, or the sentence that came of it.
     Words(SharedString),
+    /// Its first lines and columns, as many as there is room for.
+    Table(super::table::TableData),
     /// Nothing but its site or its name.
     Mark(Option<Arc<RenderImage>>),
     /// What was found, each with the mark of its site.
@@ -207,6 +209,49 @@ fn names(all: Vec<(Option<Arc<RenderImage>>, SharedString)>, high: Pixels, look:
         .children(rows.collect::<Vec<_>>())
 }
 
+fn table(data: &super::table::TableData, size: Size<Pixels>, look: &Look, window: &Window) -> Div {
+    let (pad, line) = (space::s16(), text::body().line + space::s12());
+    let (mut left, mut columns) = (size.width - pad * 2., Vec::new());
+    for (at, (wide, right)) in super::table::column_widths(data, window)
+        .into_iter()
+        .enumerate()
+    {
+        // The last one may be cut, as long as a word of it is seen.
+        if left < px(wide).min(line * 2.) {
+            break;
+        }
+        columns.push((at, px(wide).min(left), right));
+        left -= px(wide);
+    }
+    let fits = ((size.height - pad) / line).floor().max(1.) as usize;
+    let names = data.columns.iter().map(|column| &column.name).collect();
+    let rows = data.rows.iter().map(|row| row.iter().collect());
+    let rows = std::iter::once(names).chain(rows).take(fits).enumerate();
+    let rows = rows.map(|(n, cells): (usize, Vec<&String>)| {
+        let cells = columns.iter().map(|(at, wide, right)| {
+            let cell = cells.get(*at).map(|cell| SharedString::from(*cell));
+            let to = div().flex_none().w(*wide).pr(space::s12()).one_line();
+            to.when(*right, |cell| cell.text_right()).children(cell)
+        });
+        div()
+            .flex()
+            .items_center()
+            .h(line)
+            .border_b(hair::edge())
+            .border_color(super::answer::rule(look))
+            .when(n == 0, |row| row.text_color(look.ink.tertiary))
+            .children(cells.collect::<Vec<_>>())
+    });
+    div()
+        .size_full()
+        .px(pad)
+        .pt(space::s8())
+        .overflow_hidden()
+        .step(text::body())
+        .text_color(look.ink.secondary)
+        .children(rows.collect::<Vec<_>>())
+}
+
 fn written(words: SharedString, high: Pixels, look: &Look) -> Div {
     let (pad, step) = (space::s16(), text::reading());
     let fits = ((high - pad * 2.) / step.line).floor().max(1.) as usize;
@@ -238,6 +283,7 @@ impl RenderOnce for Cover {
             Inside::Mark(mark) => super::tile::stand_in(mark, &self.name, (round, px(0.)), &look),
             Inside::Pictures(all) => pictures(all, self.size, self.alone).into_any_element(),
             Inside::Names(all) => names(all, self.size.height, &look).into_any_element(),
+            Inside::Table(data) => table(&data, self.size, &look, window).into_any_element(),
             Inside::Words(words) => written(words, self.size.height, &look).into_any_element(),
         };
         let is_here = touch.pointer(cx) != Pointer::Away || self.cursor;

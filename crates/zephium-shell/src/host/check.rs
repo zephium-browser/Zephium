@@ -79,8 +79,8 @@ pub(super) fn allow_answer(
     allowed
 }
 
-#[cfg(windows)]
 impl Surfaces {
+    #[cfg(windows)]
     pub(crate) fn voice_item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
         self.main.as_ref()?.borrow().resident(id).map(|p| p.item)
     }
@@ -94,13 +94,16 @@ impl Surfaces {
             .resident(id)
             .map(|p| p.presentation_status())
             .unwrap_or_default();
+        let surface = self.surfaces.get(&id);
+        #[cfg(windows)]
+        let showing = surface.is_some_and(|(_, surface)| surface.showing());
+        #[cfg(not(windows))]
+        let showing = surface.is_some_and(|(_, surface)| surface.ready_for_input());
         format!(
             "{state} covered={} surface={} showing={} fault={:?}",
             main.covered,
             self.surfaces.contains_key(&id),
-            self.surfaces
-                .get(&id)
-                .is_some_and(|(_, surface)| surface.showing()),
+            showing,
             self.faults.get(&id),
         )
     }
@@ -211,6 +214,12 @@ impl crate::check::Capture for Surfaces {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn page(&self, id: CardId) -> Result<&zephium_page_surface::Surface> {
+        let (_, surface) = self.surfaces.get(&id).context("missing surface")?;
+        Ok(surface)
+    }
+
     fn product(&self) -> Result<zephium_host::product::Fixture> {
         self.main
             .as_ref()
@@ -289,7 +298,7 @@ impl crate::check::Capture for Surfaces {
         let mut captures = vec![];
         let main = self.main.as_ref().context("missing host")?.borrow();
         for (id, p) in main.shown_pages() {
-            if except == Some(id) {
+            if except == Some(id) || !p.has_come() {
                 continue;
             }
             ensure!(!main.covered, "nothing of the window is seen");
@@ -318,18 +327,27 @@ impl crate::check::Capture for Surfaces {
         Ok(captures)
     }
 
+    fn still_comes(&self, except: Option<CardId>) -> Option<String> {
+        let main = self.main.as_ref()?.borrow();
+        let mut pages = main.shown_pages();
+        let (_, p) = pages.find(|(id, p)| except != Some(*id) && !p.has_come())?;
+        Some(p.presentation_status())
+    }
+
     fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)> {
         let Some(main) = self.main.as_ref() else {
             return vec![];
         };
         let main = main.borrow();
-        let pages = main.shown_pages().filter(|(id, _)| except != Some(*id));
+        let pages = main.shown_pages();
+        let pages = pages.filter(|(id, p)| except != Some(*id) && p.has_come());
         pages.map(|(id, p)| (id, p.presented)).collect()
     }
 
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()> {
         let main = self.main.as_ref().context("missing host")?.borrow();
-        ensure!(main.shown_pages().count() == frames.len());
+        let there = main.shown_pages().filter(|(_, p)| p.has_come());
+        ensure!(there.count() == frames.len());
         for frame in &frames {
             ensure!(
                 self.presented(frame.id)
@@ -351,6 +369,16 @@ impl crate::check::Capture for Surfaces {
 }
 
 impl Surfaces {
+    /// How many pages there are besides this one.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn exists_but(&self, id: CardId) -> usize {
+        let main = self.main.as_ref().map(|main| main.borrow());
+        main.map_or(0, |main| {
+            let pages = main.shown_pages();
+            pages.filter(|(page, _)| *page != id).count()
+        })
+    }
+
     pub(crate) fn retains_page(&self, id: CardId) -> bool {
         self.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
     }

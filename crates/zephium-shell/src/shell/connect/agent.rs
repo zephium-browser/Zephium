@@ -2030,6 +2030,7 @@ fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
                 card: None,
                 workspace: None,
                 preview: None,
+                earlier: None,
             };
             s.run_settled(late, &Outcome::Done(done), w, cx);
             let agent = &s.connected.agent;
@@ -2075,6 +2076,7 @@ fn what_is_asked_too_soon_comes_right_after() -> anyhow::Result<()> {
                 card: None,
                 workspace: None,
                 preview: None,
+                earlier: None,
             };
             s.run_settled(first, &Outcome::Done(done), w, cx);
             assert_eq!(s.connected.agent.words, "The second question");

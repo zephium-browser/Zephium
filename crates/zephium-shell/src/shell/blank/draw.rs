@@ -54,7 +54,6 @@ fn blank_looks(way: Way) -> Pixels {
             Way::Note => space::s32(),
             Way::Paste => -space::s24(),
             Way::File => space::s8(),
-            Way::Bring => -space::s16(),
         }
 }
 
@@ -355,7 +354,6 @@ impl Way {
             Self::Note => ("way-note", Sign::Note, "Write a note"),
             Self::Paste => ("way-paste", Sign::Copy, "Paste"),
             Self::File => ("way-file", Sign::File, "Choose a file"),
-            Self::Bring => ("way-bring", Sign::Bookmark, "Import from another browser"),
         }
     }
 

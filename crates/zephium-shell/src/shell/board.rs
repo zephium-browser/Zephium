@@ -172,6 +172,8 @@ pub struct Board {
     /// Pages a run has open and has found nothing on yet.
     pub unread: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
+    /// Why a page did not come. Nothing of it can be live.
+    pub halted: HashMap<CardId, SharedString>,
     /// A stop screen replaces the native view until Back or a retry.
     pub stopped: Vec<CardId>,
     pub notes: HashMap<CardId, AnyView>,
@@ -275,6 +277,7 @@ impl Board {
             interruptions: Default::default(),
             unread: HashSet::new(),
             crashed: HashSet::new(),
+            halted: HashMap::new(),
             stopped: Vec::new(),
             notes: HashMap::new(),
             waits: false,
@@ -406,7 +409,7 @@ impl Cards for Painter {
         }
         // An unopened document always shows its first page. A live viewer
         // would cover it and retain a native process just for a thumbnail.
-        if face.pdf {
+        if face.pdf || board.halted.contains_key(&id) {
             return None;
         }
         let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
@@ -425,6 +428,7 @@ impl Cards for Painter {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
         let page = board.faces.get(&id)?.kind == Kind::Page;
+        let page = page && !board.halted.contains_key(&id);
         let slot = page.then(|| rect(Plan::of(frame).pane))?;
         (slot.size.x / board.width_of(id) >= FOLLOWED).then_some(slot)
     }
@@ -463,6 +467,11 @@ impl Cards for Painter {
 
     fn in_use(&self, card: Id) -> bool {
         self.board.borrow().in_use == Some(card.into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn passes_wheel(&self) {
+        zephium_page_surface::pass_wheel();
     }
 
     fn interactive(&self, card: Id) -> bool {

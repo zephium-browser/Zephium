@@ -24,8 +24,8 @@ struct Probe {
     small: bool,
     /// Nobody has clicked into one yet.
     unused: bool,
-    /// What a page of the system was given, which has the wheel before anybody
-    /// who hears of it only on the way back.
+    /// What a page of the system was given. It gets the wheel only once nobody
+    /// here took it, and says nothing when it does.
     given: Rc<std::cell::Cell<usize>>,
 }
 impl Cards for Probe {
@@ -54,10 +54,9 @@ impl Cards for Probe {
         let hears = gpui::canvas(
             |_, _, _| (),
             move |at, (), window, _| {
-                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, _, _| {
                     if phase == gpui::DispatchPhase::Bubble && at.contains(&e.position) {
                         given.set(given.get() + 1);
-                        cx.stop_propagation();
                     }
                 });
             },

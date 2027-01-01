@@ -288,6 +288,8 @@ pub struct SearchLayer {
     /// The search it is held against, as that was when they were put beside
     /// each other.
     other: Option<pair::Other>,
+    /// The one in somebody's hand would come to stand beside it.
+    takes: bool,
     reads: reads::Reads,
     leads: told::Leads,
     wonders: wonder::Wonders,
@@ -338,6 +340,7 @@ impl SearchLayer {
             corner: Point::default(),
             now: None,
             other: None,
+            takes: false,
             reads: Default::default(),
             leads: Default::default(),
             wonders: Default::default(),

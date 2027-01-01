@@ -6,13 +6,14 @@
 use super::place::{Below, AIR};
 use super::*;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, px, AnyElement, App, IntoElement as _, ParentElement as _, Styled as _};
+use gpui::{div, px, AnyElement, App, IntoElement as _, ParentElement as _, Pixels, Styled as _};
 use url::Url;
 use zephium_canvas::model::search::{self as model, PairPlace, PairPlan, SheetPlace};
 use zephium_host::cards::runs::regional;
 use zephium_search::{without_length, Pair, Request};
 use zephium_ui::parts::found::{Head, Held, HeldName, Pane, Scale, Shelf, Told, Whose};
-use zephium_ui::tokens::{radius, Look};
+use zephium_ui::parts::Typed as _;
+use zephium_ui::tokens::{line, radius, space, text, Depth, Look};
 
 /// The most pictures of each. In half the width more are too small to see.
 const SHOTS: usize = 4;
@@ -134,6 +135,32 @@ fn pictures(sheet: &Sheet) -> HashSet<Url> {
     small(sheet).chain(shots).cloned().collect()
 }
 
+/// What is around a search that would take the one in the hand, and begins
+/// this far down in the canvas.
+pub(super) fn taking(top: Pixels, look: &Look) -> AnyElement {
+    let below = crate::shell::head::bar() + space::s12();
+    let says = div()
+        .absolute()
+        .top((below - top).max(space::s12()))
+        .left(space::s12())
+        .px(space::s12())
+        .py(space::s6())
+        .rounded(radius::card())
+        .bg(look.tone.overlay)
+        .shadow(look.shadow(Depth::Overlay))
+        .step(text::body())
+        .text_color(look.ink.primary)
+        .child("Compare the two");
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(radius::card())
+        .border(line::focus())
+        .border_color(look.focus)
+        .child(says)
+        .into_any_element()
+}
+
 impl SearchLayer {
     /// The two that stand beside each other now, from the left.
     pub(super) fn both(&self) -> Option<[&Row; 2]> {
@@ -169,6 +196,13 @@ impl SearchLayer {
             let is_there = now.shown.is_some() && now.row.card().is_some();
             is_there && !now.run && now.row.sheet.compares()
         })
+    }
+
+    /// Another search is carried over it, and is held against it when let go.
+    pub(in crate::shell) fn may_take(&mut self, takes: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.takes, takes) != takes {
+            cx.notify();
+        }
     }
 
     /// Which one it is held against.

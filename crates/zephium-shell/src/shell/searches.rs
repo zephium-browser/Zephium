@@ -788,6 +788,22 @@ impl Shell {
             .collect()
     }
 
+    /// The search that one carried here would be held against: the one its
+    /// middle lies on, where both are about a thing.
+    pub(super) fn compares_with(&self, card: CardId, at: Rect, cx: &gpui::App) -> Option<CardId> {
+        let of = |card| {
+            let all = self.searches.iter().map(|stander| stander.layer.read(cx));
+            all.clone().find(|layer| layer.card() == Some(card))
+        };
+        of(card).filter(|layer| layer.can_compare())?;
+        let all = self.searches.iter().map(|stander| stander.layer.read(cx));
+        let under = all.filter(|layer| layer.card() != Some(card) && layer.can_compare());
+        let middle = at.center();
+        let on = |at: Rect| at.overlaps(Rect::new(middle.x, middle.y, 1., 1.));
+        let mut under = under.filter(|layer| layer.bounds().is_some_and(on));
+        under.next()?.card()
+    }
+
     /// The next search is held against the one in front.
     pub(super) fn compare_next(&mut self, cx: &gpui::App) {
         let front = self.search.read(cx);

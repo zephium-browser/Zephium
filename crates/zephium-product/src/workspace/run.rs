@@ -761,8 +761,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     fn attach(&self, state: State) -> Run<H> {
         let (control, recv) = Control::bounded(8);
         Run {
+            product: self.product.by(Author::Run(state.key.run)),
             state,
-            product: self.product.clone(),
             host: self.host.clone(),
             control,
             recv,

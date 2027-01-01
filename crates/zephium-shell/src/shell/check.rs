@@ -9,6 +9,8 @@ mod everyday_places;
 #[cfg(feature = "measure")]
 mod feel;
 mod front;
+#[cfg(target_os = "macos")]
+mod hand;
 mod home;
 mod live;
 mod look;
@@ -98,6 +100,8 @@ pub trait Capture {
     /// Only whether the agent reader and workflow recorder got access.
     fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
     fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)>;
+    /// How it is with a page that has its place in the window and no document.
+    fn still_comes(&self, except: Option<CardId>) -> Option<String>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -108,6 +112,9 @@ pub trait Capture {
     /// The same at a point of the window, on a page however it lies.
     fn press_at(&self, id: CardId, x: f64, y: f64) -> Result<Option<Press>>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
+    /// The page itself, for a hand over it.
+    #[cfg(target_os = "macos")]
+    fn page(&self, id: CardId) -> Result<&zephium_page_surface::Surface>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -380,8 +387,16 @@ impl<H: Capture> Check<'_, H> {
         // A page on its way to the screen has no picture until it is there.
         let since = std::time::Instant::now();
         let previews = loop {
-            let previews = self.host()?.borrow().previews(except);
-            if previews.is_ok() || since.elapsed() > Duration::from_secs(2) {
+            let host = self.host()?;
+            let (previews, comes) = (
+                host.borrow().previews(except),
+                host.borrow().still_comes(except),
+            );
+            let late = since.elapsed() > Duration::from_secs(2);
+            if late && let Some(how) = &comes {
+                println!("SEEN a page has nothing to show yet ({how})");
+            }
+            if late || previews.is_ok() && comes.is_none() {
                 break previews?;
             }
             self.pause(35).await;
@@ -1182,6 +1197,16 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
     }
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
+        // Nobody is here to answer an engine that wants to see a person, and
+        // theirs is never to doubt them because of a check.
+        let engine = check.update(|s, _, cx| {
+            s.set(
+                zephium_core::preferences::Preference::Engine,
+                zephium_core::preferences::PreferenceValue::Text("duckduckgo".into()),
+                cx,
+            )
+        });
+        record("questions go to another engine", engine.is_ok());
         for (i, words) in asked.lines().enumerate() {
             let asked = check.asked(words, i).await;
             if let Err(e) = &asked {
@@ -1417,7 +1442,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1432,6 +1457,8 @@ pub async fn run<H: Capture>(
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
             "sessions" => check.sessions().await,
+            #[cfg(target_os = "macos")]
+            "hand" => check.hand().await,
             #[cfg(feature = "measure")]
             "feel" => check.feel().await,
             #[cfg(not(feature = "measure"))]
@@ -1459,6 +1486,11 @@ pub async fn run<H: Capture>(
     }
     if scene!(front, check.front()).is_err() {
         record("front interrupted", false);
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(why) = scene!(hand, check.hand()) {
+        println!("SEEN hand interrupted ({why:#})");
+        record("hand interrupted", false);
     }
     if zephium_host::passwords::FORMS && scene!(password_journey, check.password_journey()).is_err()
     {

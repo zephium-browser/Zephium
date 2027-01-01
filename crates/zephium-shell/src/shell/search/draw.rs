@@ -1,6 +1,7 @@
 //! Draws the searches over the canvas, at the canvas's place and size.
 
 use super::hand::Carried;
+use super::pair::taking;
 use super::place::Beside;
 use super::*;
 use gpui::prelude::FluentBuilder as _;
@@ -12,7 +13,10 @@ use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{cables, heading, Cable, Scale, Shelf, Shot, Still};
-use zephium_ui::tokens::{motion, ActiveLook, Look};
+use zephium_ui::tokens::{motion, opacity, ActiveLook, Look};
+
+/// How far around a search the line goes that says it takes another.
+const AROUND: f32 = 20.;
 
 /// How the canvas lies under the window in this frame.
 pub(super) struct Sight {
@@ -557,7 +561,15 @@ impl SearchLayer {
             );
         }
         self.wall_things(sight, &mut out, cx);
-        out
+        let Some(at) = self.bounds().filter(|_| self.takes) else {
+            return out;
+        };
+        // It steps back, so that the one in the hand can be read over it.
+        let back = div().absolute().top_0().left_0();
+        let back = back.opacity(opacity::disabled()).children(out);
+        let at = sight.at(at.expand(Point::new(AROUND, AROUND)));
+        let taking = placed(div(), at).child(taking(px(at.origin.y), &look));
+        vec![back.into_any_element(), taking.into_any_element()]
     }
 
     /// Holds on to what is drawn, so its pictures stay.

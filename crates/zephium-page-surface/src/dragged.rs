@@ -3,7 +3,7 @@
 
 use gpui::{App, AsyncWindowContext, Pixels, Point, Window};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use zephium_core::geometry::Rect;
+use zephium_core::{geometry::Rect, ids::ItemId};
 
 pub(crate) const MAX_TEXT: usize = 64 * 1024;
 pub(crate) const MAX_URL: usize = 8 * 1024;
@@ -14,6 +14,8 @@ const MAX_TITLE: usize = 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dragged {
     pub what: What,
+    /// The page it was taken out of, where the system says so.
+    pub from: Option<ItemId>,
     /// In the window, from its top left.
     pub at: Point<Pixels>,
 }

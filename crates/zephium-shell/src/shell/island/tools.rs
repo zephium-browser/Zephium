@@ -67,18 +67,45 @@ impl Shell {
     }
 
     pub(super) fn adds(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let item = |id: &'static str, name: &'static str, sign, pick: fn() -> Pick| {
-            MenuItem::new(id, name)
-                .sign(sign)
-                .on_press(self.on_shell(cx, move |this, window, cx| this.pick(pick(), window, cx)))
+        type Add = fn(&mut Shell, &mut gpui::Window, &mut Context<Shell>);
+        let item = |id: &'static str, name: &'static str, sign, add: Add| {
+            let item = MenuItem::new(id, name).sign(sign);
+            item.on_press(self.on_shell(cx, add))
         };
-        let mut items = vec![item("island-note", "A note", Sign::Note, || {
-            Pick::Note(String::new())
-        })];
+        let written = vec![
+            item("island-note", "Note", Sign::Note, |s, _, _| {
+                s.new_note(String::new())
+            }),
+            item("island-document", "Document", Sign::File, |s, _, _| {
+                s.new_document()
+            }),
+            item("island-table", "Table", Sign::Table, |s, _, _| {
+                s.new_table()
+            }),
+            item("island-task", "Task", Sign::Task, Shell::add_task_here),
+        ];
+        let brought = vec![
+            item(
+                "island-page",
+                "Page or link",
+                Sign::Page,
+                |s, window, cx| s.new_field(window, cx),
+            ),
+            item(
+                "island-file",
+                "Picture or PDF",
+                Sign::Picture,
+                |s, window, cx| s.choose_file(window, cx),
+            ),
+        ];
+        let mut menu = Menu::new("island-add-menu", size::menu_choices())
+            .group(written)
+            .group(brought);
         if !self.store.link.private {
-            items.push(item("island-workflow", "A workflow", Sign::Record, || {
-                Pick::Record
-            }));
+            let record = item("island-workflow", "Workflow", Sign::Record, |s, w, cx| {
+                s.pick(Pick::Record, w, cx)
+            });
+            menu = menu.group(vec![record]);
         }
         Opens::new(
             "island-adds",
@@ -88,7 +115,7 @@ impl Shell {
                     .when(!open, |b| b.help("Add to the canvas").help_above())
                     .on_press(move |window, cx| key(window, cx))
             },
-            Body::Menu(Menu::new("island-add-menu", size::menu_choices()).group(items)),
+            Body::Menu(menu),
         )
         .anchor(Anchor::BottomLeft)
     }
@@ -168,6 +195,12 @@ impl Shell {
             item("whole", "Everything", |this, cx| this.show_all(cx))
                 .keys(self.shortcut("zoom.reset")),
         ]);
+        let menu = match self.store.link.private {
+            true => menu,
+            false => menu.group(vec![item("earlier", "As it was before", |this, _| {
+                this.look_back(None)
+            })]),
+        };
         Opens::new(
             "zoom-opens",
             move |open, key| {

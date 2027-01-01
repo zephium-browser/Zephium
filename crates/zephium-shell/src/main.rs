@@ -139,7 +139,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
-    let unseen = windows::walking();
+    let unseen = windows::unseen();
     let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
@@ -378,7 +378,7 @@ fn main() -> Result<()> {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            #[cfg(feature = "measure")]
+            #[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
             if unseen {
                 zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
             }

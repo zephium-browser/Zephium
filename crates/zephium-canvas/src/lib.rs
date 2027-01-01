@@ -133,6 +133,8 @@ pub trait Cards: 'static {
     fn in_use(&self, _card: Id) -> bool {
         true
     }
+    /// The wheel that is on its way is for the page on a card in use.
+    fn passes_wheel(&self) {}
     /// Only a revealed native page may receive a press through its card.
     fn interactive(&self, card: Id) -> bool {
         self.in_use(card)
@@ -289,6 +291,8 @@ pub struct Canvas {
     page_press: Option<(Id, Point, f32)>,
     /// Fingers are still on the pad for a gesture the canvas took.
     fingers: bool,
+    /// What the wheel sends just now is for a page.
+    passes: bool,
     reach: Option<Reach>,
     swipe: Option<swipe::Swipe>,
     space: bool,
@@ -366,6 +370,7 @@ impl Canvas {
             first_press: None,
             page_press: None,
             fingers: false,
+            passes: false,
             reach: None,
             swipe: None,
             space: false,
@@ -542,6 +547,11 @@ impl Canvas {
     /// Where a card lies.
     pub fn lies(&self, id: Id) -> Option<Rect> {
         self.scene.cards.rect(id)
+    }
+    /// The one card somebody is carrying, and where it is now.
+    pub fn in_hand(&self) -> Option<(Id, Rect)> {
+        let id = self.gesture.as_ref()?.carries()?;
+        Some((id, self.scene.cards.rect(id)?))
     }
     /// A card goes along with something that is moved by hand.
     pub fn carry(&mut self, id: Id, to: Rect, cx: &mut Context<Self>) {

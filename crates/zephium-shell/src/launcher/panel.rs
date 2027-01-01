@@ -62,11 +62,15 @@ impl Panel {
         Self::with(around, computer, true)
     }
 
-    /// Puts any window on screen like that.
-    #[cfg(feature = "measure")]
+    /// Puts any window on screen like that, where no other comes to cover it.
+    #[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
     pub fn lay_unseen(window: AnyWindowHandle, cx: &mut AsyncApp) {
         let laid = window.update(cx, |_, window, _| {
             float(window, true);
+            #[cfg(target_os = "macos")]
+            if let Some(window) = native(window) {
+                window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            }
             Laid::of(window)
         });
         if let Ok(laid) = laid {

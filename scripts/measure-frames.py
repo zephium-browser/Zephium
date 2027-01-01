@@ -6,12 +6,13 @@ from pathlib import Path
 import runpy
 memory = runpy.run_path(str(Path(__file__).with_name("check-app.py")))["memory"]
 from measure_support import H, temporary_profile
+import start_app
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
 with temporary_profile("zephium-frames-") as folder, (folder / "err").open("wb") as err:
     tmp = str(folder)
     env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp, ZEPHIUM_MEASURE_URL=f"http://127.0.0.1:{srv.server_port}/"); env.pop("ZEPHIUM_MODEL_ORIGIN", None)
-    with subprocess.Popen([sys.argv[1], "--temporary", "--measure"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as app:
+    with subprocess.Popen(start_app.command(sys.argv[1], "--temporary", "--measure"), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as app:
         dog = threading.Timer(300, app.kill); dog.start()
         def wait(*words):
             for raw in iter(app.stdout.readline, b""):

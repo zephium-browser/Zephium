@@ -8,11 +8,15 @@ use std::sync::Arc;
 use gpui::{Context, RenderImage, SharedString};
 use zephium_canvas::model::rows::Row;
 use zephium_canvas::model::{Id, Rect};
-use zephium_core::product::{PastDay, Took, TookPlace};
+use zephium_core::notes::table::Table;
+use zephium_core::product::{Canvas, Group, PastDay, Took, TookPlace};
 use zephium_host::contract::Content;
+use zephium_ui::parts::table::TableData;
 
 use crate::media;
 use crate::model::{Card, CardId, CardKind, GroupId, WorkspaceId};
+use crate::shell::board::Board;
+use crate::shell::note::table::data_of;
 use crate::shell::search::{self, unpacked};
 use crate::shell::{canvas_id, work, Shell};
 
@@ -22,8 +26,6 @@ const PICTURES: usize = 3;
 const ASKED: usize = 8;
 /// So many marks of sites stand before what came of it.
 const MARKS: usize = 4;
-/// So many of the sites it is from are named.
-const SITES: usize = 3;
 /// So many names of what was found.
 const NAMES: usize = 8;
 
@@ -43,10 +45,12 @@ pub(super) struct Subject {
     pub things: usize,
     /// What was found, where there is nothing else to be seen.
     pub names: Vec<(Option<Arc<RenderImage>>, SharedString)>,
-    /// What came of it in a sentence.
-    pub line: Option<SharedString>,
-    /// There are pages in it.
-    pub pages: bool,
+    /// What came of it in a sentence, or what the day says of it.
+    pub words: Option<SharedString>,
+    /// It was asked, and is its question where nothing came of it.
+    pub asked: bool,
+    /// How that stands: it works, it waits, or it came to nothing.
+    pub state: Option<SharedString>,
     /// It stands on another canvas than this one.
     pub goes: Option<Goes>,
     asks: Vec<Asks>,
@@ -76,6 +80,9 @@ enum Asks {
 pub(super) struct Read {
     pub pictures: Vec<Arc<RenderImage>>,
     pub words: Option<SharedString>,
+    pub table: Option<TableData>,
+    /// What it waits to hear.
+    pub asks: Option<SharedString>,
 }
 
 impl Shell {
@@ -203,49 +210,42 @@ impl Shell {
             1 => Some(one.to_owned()),
             n => Some(format!("{n} {many}")),
         };
-        let addresses = pages.clone().filter_map(|card| self.store.address(card.id));
-        let mut told = HashSet::new();
-        let sites = addresses.filter_map(media::site_name);
-        let sites = sites.filter(|name| !name.is_empty() && told.insert(name.clone()));
-        let sites: Vec<_> = sites.take(SITES).collect();
-        let has_pages = pages.clone().next().is_some();
-        let parts = [
-            match sites.is_empty() {
-                true => count(pages.count(), "One page", "pages"),
-                false => Some(sites.join(", ")),
-            },
-            count(notes.count(), "a note", "notes"),
-            count(pictures.count(), "a picture", "pictures"),
-        ];
-        let parts: Vec<_> = parts.into_iter().flatten().collect();
-        let said = match parts.is_empty() {
-            false if sites.is_empty() => capital(&parts.join(", ")),
-            false => parts.join(", "),
-            true => {
-                let mut told = HashSet::new();
-                let sites = found.iter().map(|hit| hit.first.item.site.name.as_str());
-                let sites = sites.filter(|name| told.insert(*name)).take(SITES);
-                sites.collect::<Vec<_>>().join(", ")
-            }
+        // The signs of its sites say where it is from. One name does where
+        // none of them has a sign.
+        let named = || {
+            let mut addresses = pages.clone().filter_map(|card| self.store.address(card.id));
+            let own = addresses.find_map(media::site_name);
+            let hit = || found.first().map(|hit| hit.first.item.site.name.clone());
+            own.or_else(hit).filter(|name| !name.is_empty())
         };
-        let line = run.and_then(|job| match job.at {
-            work::At::Asks if job.line.is_empty() => Some("Asks you".into()),
+        let parts = [
+            named().filter(|_| marks.is_empty()),
+            count(notes.count(), "A note", "notes"),
+            count(pictures.count(), "A picture", "pictures"),
+        ];
+        let said = parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let asked = cards.iter().any(|card| is_run(&card.kind));
+        let state = run.as_ref().and_then(|job| match job.at {
+            work::At::Asks => Some("Asks you".into()),
             work::At::Working => Some("At work".into()),
             work::At::Failed => Some(work::FAILED.into()),
-            _ => Some(job.line).filter(|line| !line.is_empty()),
+            _ => None,
         });
+        let words = run.filter(|job| state.is_none() && !job.line.is_empty());
+        let words = words.map(|job| job.line);
         Some(Subject {
             id: row.id,
             from,
             there,
             name,
-            said: line.clone().unwrap_or_else(|| said.into()),
+            said: said.into(),
             when: newest.map(search::made_when).unwrap_or_default(),
             marks,
             things: cards.len(),
             names: names.collect(),
-            line,
-            pages: has_pages,
+            words,
+            asked,
+            state,
             goes: None,
             asks,
         })
@@ -276,8 +276,7 @@ impl Shell {
         let said = SharedString::from(said.unwrap_or_default());
         Some(Subject {
             id: Id::from_be_bytes(id),
-            pages: page.is_some(),
-            line: (page.is_none() && !said.is_empty()).then(|| said.clone()),
+            words: (page.is_none() && !said.is_empty()).then(|| said.clone()),
             said: said.lines().next().unwrap_or_default().to_owned().into(),
             marks: mark.clone().into_iter().collect(),
             things: took.things as usize,
@@ -348,7 +347,10 @@ impl Shell {
                         let read = link.content(card);
                         Box::pin(async move {
                             match read.await {
-                                Ok(Content::Note(text)) => vec![Got::Words(first_words(&text))],
+                                Ok(Content::Note(text)) => vec![match first_lines(&text) {
+                                    Some(table) => Got::Table(table),
+                                    None => Got::Words(first_words(&text)),
+                                }],
                                 _ => Vec::new(),
                             }
                         })
@@ -357,8 +359,11 @@ impl Shell {
                         let read = link.content(card);
                         Box::pin(async move {
                             match read.await {
-                                Ok(Content::Answer(text)) => {
-                                    vec![Got::Words(plain_words(text.lines()))]
+                                Ok(Content::Run(says)) => {
+                                    let came = says.came.as_deref().map(str::lines);
+                                    let came = came.map(|all| Got::Words(plain_words(all)));
+                                    let asks = says.asks.map(|asks| Got::Asks(asks.into()));
+                                    asks.or(came).into_iter().collect()
                                 }
                                 _ => Vec::new(),
                             }
@@ -376,6 +381,8 @@ impl Shell {
                             out.pictures.push(picture)
                         }
                         Got::Words(words) if !words.is_empty() => out.words = Some(words),
+                        Got::Asks(asks) => out.asks = Some(asks),
+                        Got::Table(table) => out.table = Some(table),
                         _ => {}
                     }
                 }
@@ -385,17 +392,86 @@ impl Shell {
     }
 }
 
+/// A subject as it was on another day, known by what is still kept of it.
+pub(super) fn past_subject(
+    row: GroupId,
+    named: Option<&Group>,
+    cards: &[&Card],
+    was: &Canvas,
+    board: &Board,
+) -> Option<Subject> {
+    let of = |is: fn(&CardKind) -> bool| cards.iter().filter(move |card| is(&card.kind));
+    let title = |card: &&&Card| {
+        let title = card.title.trim();
+        (!title.is_empty()).then(|| SharedString::from(title.to_owned()))
+    };
+    let named = named.map(|group| group.name.trim());
+    let named = named.filter(|name| !name.is_empty() && *name != "Group");
+    let named = named.map(|name| SharedString::from(name.to_owned()));
+    let first = named.or_else(|| cards.iter().find_map(|card| title(&card)));
+    let newest = cards
+        .iter()
+        .map(|card| card.id)
+        .max_by_key(|id| id.bytes())?;
+
+    let url = |card: &&&Card| was.pages.get(&card.id).map(|page| page.url.clone());
+    let pages: Vec<String> = of(|kind| matches!(kind, CardKind::Page(_)))
+        .filter_map(|card| url(&card))
+        .collect();
+    let pictures = of(|kind| matches!(kind, CardKind::Image(_) | CardKind::Piece(_)));
+    let mut asks: Vec<_> = pictures.rev().map(|card| Asks::Picture(card.id)).collect();
+    asks.extend(pages.iter().rev().cloned().map(Asks::Page));
+    let searches = of(|kind| matches!(kind, CardKind::Search(_)));
+    asks.extend(searches.map(|card| Asks::Found(card.id)));
+    asks.truncate(ASKED);
+    let mut notes = of(|kind| matches!(kind, CardKind::Note(_)));
+    asks.extend(notes.next_back().map(|card| Asks::Note(card.id)));
+    let is_run = |kind: &CardKind| matches!(kind, CardKind::AgentSession(_) | CardKind::Answer(_));
+    let answers = of(is_run).next_back();
+    asks.extend(answers.map(|card| Asks::Answer(card.id)));
+
+    let mut marks: Vec<Arc<RenderImage>> = Vec::new();
+    let mut known = HashSet::new();
+    let sites = pages.iter().filter_map(|url| media::site(url));
+    for mark in sites.filter(|site| known.insert(site.clone())) {
+        marks.extend(board.site_icon(&mark).filter(|_| marks.len() < MARKS));
+    }
+    let site = pages.iter().find_map(|url| media::site_name(url));
+    let name = first.or_else(|| site.clone().map(SharedString::from))?;
+    Some(Subject {
+        id: Id::from_be_bytes(row.bytes()),
+        said: site.filter(|_| marks.is_empty()).unwrap_or_default().into(),
+        when: search::made_when(newest),
+        marks,
+        things: cards.len(),
+        names: cards
+            .iter()
+            .filter_map(|card| Some((None, title(&card)?)))
+            .take(NAMES)
+            .collect(),
+        asked: answers.is_some(),
+        name,
+        asks,
+        ..Subject::default()
+    })
+}
+
 enum Got {
     Picture(Arc<RenderImage>),
     Words(SharedString),
+    Asks(SharedString),
+    Table(TableData),
 }
 
-fn capital(words: &str) -> String {
-    let mut all = words.chars();
-    match all.next() {
-        Some(first) => first.to_uppercase().chain(all).collect(),
-        None => String::new(),
+/// As much of a table as a cover has room for.
+fn first_lines(text: &str) -> Option<TableData> {
+    let mut table = data_of(&Table::whole(text)?);
+    table.columns.truncate(6);
+    table.rows.truncate(8);
+    for row in &mut table.rows {
+        row.truncate(6);
     }
+    Some(table)
 }
 
 /// What a note says after its name.
