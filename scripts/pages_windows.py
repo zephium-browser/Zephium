@@ -309,7 +309,7 @@ class Watch:
         if self.error:
             raise self.error
         require(listed, "enumerate windows")
-        for key in tops:
+        for key in list(tops):  # A window found below one can join the list.
             children(key[-1], collect, 0)
         if self.error:
             raise self.error
