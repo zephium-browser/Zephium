@@ -387,17 +387,43 @@ impl Canvas {
                     this.first_press = None;
                 }
             }))
-            // A page is scrolled once somebody has clicked into it. Before,
-            // the canvas goes on under the fingers, whatever comes to lie
-            // there. A pinch is always the canvas's.
-            .on_scroll(cx.listener(move |this, e, window, cx| {
-                if this.fingers || !this.cards.in_use(id) {
-                    this.scroll(e, window, cx);
-                }
-            }))
+            // A pinch over a page on the canvas is the canvas's.
             .on_pinch(cx.listener(Self::pinch))
-            .on_mouse_move(cx.listener(Self::point))
+            .relative()
+            .child(self.before_page(id, cx))
             .into_any_element()
+    }
+
+    /// Hears of the wheel and the pointer over a page before the page does,
+    /// which has them for itself otherwise. A page is scrolled once somebody
+    /// has clicked into it. Before, the canvas goes on under the fingers,
+    /// whatever comes to lie there.
+    fn before_page(&self, id: Id, cx: &mut Context<Self>) -> impl IntoElement {
+        let (wheel, pointer) = (cx.weak_entity(), cx.weak_entity());
+        gpui::canvas(
+            |at, window, _| window.insert_hitbox(at, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let over = hitbox.clone();
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !over.should_handle_scroll(window) {
+                        return;
+                    }
+                    let _ = wheel.update(cx, |this, cx| {
+                        if this.fingers || !this.cards.in_use(id) {
+                            this.scroll(e, window, cx);
+                        }
+                    });
+                });
+                window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && hitbox.is_hovered(window) {
+                        let _ = pointer.update(cx, |this, cx| this.point(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     fn guard(&self, page: Option<(Id, Rect)>, cx: &mut Context<Self>) -> AnyElement {

@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{
     div, point, px, rgb, size, AppContext, HeadlessAppContext, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render, Styled as _,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,6 +24,9 @@ struct Probe {
     small: bool,
     /// Nobody has clicked into one yet.
     unused: bool,
+    /// What a page of the system was given, which has the wheel before anybody
+    /// who hears of it only on the way back.
+    given: Rc<std::cell::Cell<usize>>,
 }
 impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
@@ -45,6 +48,22 @@ impl Cards for Probe {
     }
     fn in_use(&self, _: Id) -> bool {
         !self.unused
+    }
+    fn over(&self, _: &CardFrame, _: &mut App) -> Option<AnyElement> {
+        let given = self.given.clone();
+        let hears = gpui::canvas(
+            |_, _, _| (),
+            move |at, (), window, _| {
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && at.contains(&e.position) {
+                        given.set(given.get() + 1);
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .size_full();
+        self.takes.then(|| hears.into_any_element())
     }
     fn pages(&mut self, p: &[PagePlacement], _: bool, _: &mut Window, _: &mut App) {
         self.placements.replace(p.to_vec());
@@ -347,7 +366,8 @@ fn a_page_is_scrolled_only_once_somebody_clicked_into_it() -> anyhow::Result<()>
         let events = vec![over(Started, 0.), over(Moved, -30.), over(Ended, 0.)];
         send(&mut cx, canvas, events)?;
         let went = at(&mut cx, canvas)?.y;
-        assert_eq!(went, if unused { 30. } else { 0. });
+        let expected = if unused { (30., 0) } else { (0., 3) };
+        assert_eq!((went, probe.given.get()), expected);
     }
     Ok(())
 }
