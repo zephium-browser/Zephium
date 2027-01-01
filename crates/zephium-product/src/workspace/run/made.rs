@@ -419,6 +419,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             self.state.answer.take_in(want, got);
         }
+        let bare_still: Vec<_> = { self.answer().got().iter() }
+            .filter_map(|(want, got)| match (want, got) {
+                (Want::Picture { name }, Got::Nothing) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        for name in bare_still {
+            if let Some(url) = self.shown_on_its_site(&name) {
+                let seen = Got::Seen(vec![url]);
+                self.state.answer.take_in(Want::Picture { name }, seen);
+            }
+        }
         // The one they are to look at first comes before the others.
         bare.sort_by_key(|name| !self.is_first(name));
         for name in bare {
@@ -567,6 +579,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut shown = pages.flat_map(|source| &source.shown);
         let says = shown.clone().find(|shown| is_it(&shown.says));
         let shown = says.or_else(|| shown.find(|shown| is_it(&shown.under)))?;
+        Some(shown.url.clone())
+    }
+
+    /// The first picture on the page it has of itself, where nobody else has
+    /// one of it.
+    fn shown_on_its_site(&self, name: &str) -> Option<String> {
+        let at = blocks::own_site(&self.state.sources, name)?;
+        let shown = self.state.sources.get(at)?.shown.first()?;
         Some(shown.url.clone())
     }
 

@@ -595,9 +595,9 @@ pub struct Source {
     extraction: WorkArtifactId,
 }
 impl Source {
-    /// Whether the page names a picture of its own.
+    /// Whether the page names a picture of its own, and not only its sign.
     fn pictured(&self) -> bool {
-        self.picture.is_some()
+        { self.picture.as_deref() }.is_some_and(|url| !blocks::is_sign(url))
     }
 
     /// Whether it calls something by just this name, without what stands

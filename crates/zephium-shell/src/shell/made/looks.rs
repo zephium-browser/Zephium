@@ -94,6 +94,14 @@ impl Looks {
     }
 
     #[cfg(test)]
+    pub fn stand(&mut self, from: From, ready: Option<Ready>) {
+        if let Some(mut ready) = ready {
+            ready.at = Instant::now() - motion::open();
+            self.ready.insert(from, ready);
+        }
+    }
+
+    #[cfg(test)]
     pub fn show(&mut self, from: From, image: image::RgbaImage, dark: bool) {
         let mut ready = stood(image, dark);
         ready.at = Instant::now() - motion::open();
@@ -159,10 +167,9 @@ impl MadeView {
             if self.looks.failed.contains(from) {
                 continue;
             }
-            return match self.fetch(from, cx) {
-                true => Still::Coming,
-                false => Still::None,
-            };
+            if self.fetch(from, cx) {
+                return Still::Coming;
+            }
         }
         Still::None
     }
@@ -191,7 +198,10 @@ impl MadeView {
         let dark = cx.look().is_dark();
         let found = beside(TIME, async move {
             let picture = match page {
-                true => reader.of_page(&url).await.ok()?,
+                true => {
+                    let named = reader.of_page(&url).await.ok()?;
+                    (!blocks::is_sign(named.url.as_str())).then_some(named)?
+                }
                 false => Picture {
                     url,
                     width: None,

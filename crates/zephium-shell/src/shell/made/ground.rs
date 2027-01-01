@@ -99,8 +99,8 @@ impl Grounds {
 
 /// How large the streets around one place are drawn, and how far from it they
 /// go, in degrees: as far as one walks in a few minutes.
-const ROUND: f32 = 280.;
-const NEAR: f64 = 0.006;
+const ROUND: (f32, f32) = (420., 320.);
+const NEAR: f64 = 0.008;
 /// A dot where it is, and its rim.
 const DOT: f32 = 6.;
 const RIM: f32 = 3.;
@@ -140,7 +140,7 @@ impl MadeView {
         let [lat, lon] = at.each_ref().map(|part| part.parse::<f64>());
         let (lat, lon) = (lat.ok()?, lon.ok()?);
         let corners = [(lat - NEAR, lon), (lat + NEAR, lon)];
-        let frame = Frame::around(&corners, ROUND, ROUND, 0.);
+        let frame = Frame::around(&corners, ROUND.0, ROUND.1, 0.);
         let look = cx.look();
         let colours = [look.ink.primary, look.tone.overlay].map(|colour| {
             let c = gpui::Rgba::from(colour);
@@ -230,6 +230,17 @@ impl MadeView {
             ground.came(drawn.and_then(still));
             ground.since = Instant::now() - motion::open();
             self.keep(&made.id, ground, cx);
+        }
+        self.dark = cx.look().is_dark();
+        let all = self.made.iter().flat_map(|made| self.seen_things(made));
+        let all: Vec<_> = all.flat_map(|(list, _)| list).collect();
+        for from in all {
+            let super::looks::From::Around { at, .. } = &from else {
+                continue;
+            };
+            let drawn = self.around(at, cx);
+            let drawn = drawn.and_then(|drawn| tokio::runtime::Handle::current().block_on(drawn));
+            self.looks.stand(from, drawn);
         }
         self.laid = self.places(cx);
     }

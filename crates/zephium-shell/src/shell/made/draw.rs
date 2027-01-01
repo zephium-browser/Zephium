@@ -233,7 +233,10 @@ impl MadeView {
 
     /// Where the pictures of a block are looked for, in the order its things
     /// stand, and whether one may still come.
-    fn seen_things<'a>(&'a self, made: &'a Made) -> impl Iterator<Item = (Vec<From>, bool)> + 'a {
+    pub(super) fn seen_things<'a>(
+        &'a self,
+        made: &'a Made,
+    ) -> impl Iterator<Item = (Vec<From>, bool)> + 'a {
         let map = matches!(made.what, What::Map(_));
         let known = matches!(&made.what, What::Compare(compare) if compare.known);
         let items = made.items().iter().filter(move |_| !map && !known);

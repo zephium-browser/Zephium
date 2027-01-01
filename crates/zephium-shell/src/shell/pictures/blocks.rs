@@ -165,15 +165,18 @@ impl Stock {
     pub fn of(name: &str, got: &[(Want, Got)], told: &Value) -> Self {
         let mut wanted: Vec<(bool, String, String)> = vec![];
         for (_, got) in got {
-            if let Got::Thing(thing) = got {
-                let first = thing.pictures.first();
-                wanted.extend(first.map(|url| (false, url.clone(), url.clone())));
-            }
+            let all = match got {
+                Got::Thing(thing) => &thing.pictures[..thing.pictures.len().min(1)],
+                Got::Seen(all) => all,
+                _ => &[],
+            };
+            wanted.extend(all.iter().map(|url| (false, url.clone(), url.clone())));
         }
         for source in list(&told["sources"]) {
             let page = text(&source["url"]);
             let own = source["picture"].as_str().map(str::to_owned);
             let own = own.or_else(|| named_by(&page));
+            let own = own.filter(|url| !zephium_host::cards::runs::blocks::is_sign(url));
             wanted.extend(own.map(|url| (true, page, url)));
         }
         let urls = wanted

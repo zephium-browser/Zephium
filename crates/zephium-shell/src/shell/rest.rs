@@ -67,7 +67,7 @@ pub(super) fn near(
     const EASY: f32 = 0.8;
     /// So much smaller than its width allows it may be, before its last line
     /// waits behind the bar.
-    const GIVES: f32 = 0.94;
+    const GIVES: f32 = 0.88;
     let wide = (free.x / size.x).clamp(0.5, 1.);
     let easy = if enough[0] > 0. {
         least.max(EASY).min(wide * GIVES)

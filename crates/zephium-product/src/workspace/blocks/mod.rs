@@ -17,7 +17,7 @@ mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub(in crate::workspace) use value::says_nothing;
 pub use value::{figure, key, priced, Number, Value, THEIRS};
-pub use want::{about, same_model, Got, Want};
+pub use want::{about, is_sign, same_model, Got, Want};
 pub(crate) use words::written;
 pub use work::{distance, Amount, Board, Cell, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
@@ -904,23 +904,7 @@ impl<'a> Evidence<'a> {
 
     /// The page that a place or a thing has of itself, if it was found.
     fn own(&self, name: &str) -> Option<Citation> {
-        /// A shorter one is called like a town, or like anything.
-        const LEAST: usize = 6;
-        let name = worth::spelled(name);
-        let is_own = |source: &Source| {
-            let (url, _) = source.page.as_ref()?;
-            let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
-            let called = host.split('.').rev().skip(1).map(worth::spelled);
-            let called = called.max_by_key(String::len)?;
-            let (short, long) = match called.len() < name.len() {
-                true => (&called, &name),
-                false => (&name, &called),
-            };
-            let is_it = short.len() >= LEAST && short.len() * 2 >= long.len();
-            (is_it && long.starts_with(short.as_str())).then_some(())
-        };
-        let at = self.sources.iter().position(|s| is_own(s).is_some())?;
-        Citation::try_from(at + 1).ok()
+        Citation::try_from(own_site(self.sources, name)? + 1).ok()
     }
 
     fn note(&self, note: String) {
@@ -933,4 +917,25 @@ impl<'a> Evidence<'a> {
     pub fn notes(self) -> Vec<String> {
         self.notes.into_inner()
     }
+}
+
+/// Which of these pages a place or a thing has of itself: the one whose
+/// address is called like it, with what it is before or behind that.
+pub(in crate::workspace) fn own_site(sources: &[Source], name: &str) -> Option<usize> {
+    /// A shorter one is called like a town, or like anything.
+    const LEAST: usize = 6;
+    let name = worth::spelled(name);
+    let is_own = |source: &Source| {
+        let (url, _) = source.page.as_ref()?;
+        let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
+        let called = host.split('.').rev().skip(1).map(worth::spelled);
+        let called = called.max_by_key(String::len)?;
+        let (short, long) = match called.len() < name.len() {
+            true => (called.as_str(), name.as_str()),
+            false => (name.as_str(), called.as_str()),
+        };
+        let is_it = short.len() >= LEAST && short.len() * 5 >= long.len() * 2;
+        (is_it && (long.starts_with(short) || long.ends_with(short))).then_some(())
+    };
+    sources.iter().position(|source| is_own(source).is_some())
 }

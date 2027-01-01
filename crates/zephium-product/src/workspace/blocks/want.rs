@@ -190,6 +190,22 @@ pub fn about(title: &str, name: &str) -> bool {
     !name.is_empty() && there * 3 >= name.len() * 2 && name.iter().filter(is_model).all(has)
 }
 
+/// Whether the picture a page names is its sign, or stands for all its pages
+/// alike: that shows nothing of what the page is about.
+pub fn is_sign(picture: &str) -> bool {
+    const SIGNS: [&str; 7] = [
+        "logo",
+        "og-image",
+        "og_image",
+        "og-default",
+        "placeholder",
+        "default",
+        "fb-image",
+    ];
+    let file = picture.rsplit('/').next().unwrap_or(picture).to_lowercase();
+    SIGNS.iter().any(|sign| file.contains(sign))
+}
+
 /// Whether two names are of one model, by the code its maker gave it: what is
 /// around that is written in many ways.
 pub fn same_model(one: &str, other: &str) -> bool {

@@ -117,7 +117,7 @@ pub fn tools() -> Vec<ToolSpec> {
     add(
         "compare",
         "Two to five things held against each other by what decides for them, three to six measures, and always where it is one or the other. Both are seen, with the same rows between them and the better one of each marked. Each value stands in the facts of its thing, one to six words or a figure, and every thing answers every measure. why is when one would take it. take is the id of the one to take, or \"least Price\", \"most Battery\" where that follows from what they set.",
-        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string,"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to,"reach":reach}),
+        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string,"per":{"type":"string","description":"What the price is for, as it is said behind it: \"a night\", \"a main dish\""},"from":from,"to":to,"reach":reach}),
         "items by take",
     );
     let rating = (
@@ -130,7 +130,7 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
-        )])),"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to,"reach":reach}),
+        )])),"per":{"type":"string","description":"What the price is for, as it is said behind it: \"a night\", \"a main dish\""},"from":from,"to":to,"reach":reach}),
         "items",
     );
     let bar = object(
