@@ -817,7 +817,7 @@ impl CardPages {
             self.sleep_hidden();
         }
     }
-    fn sleep_hidden(&mut self) {
+    pub(crate) fn sleep_hidden(&mut self) {
         let settings = self.settings.borrow().value.clone();
         self.serial += 1;
         let mut hidden = Vec::new();
@@ -842,6 +842,7 @@ impl CardPages {
         }
         self.engine.set_page_dormancy(hidden, placed, self.serial);
     }
+    #[cfg(target_os = "macos")]
     pub fn pressure(&mut self, level: MemoryPressure) {
         self.engine.set_memory_pressure(level);
         if level != MemoryPressure::Normal {

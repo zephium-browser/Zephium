@@ -278,6 +278,39 @@ struct Playback {
     playing: bool,
 }
 
+#[cfg(windows)]
+fn pressure_priority(
+    used: Instant,
+    shown: bool,
+    playing: bool,
+    rank: Option<bool>,
+) -> Option<(bool, Instant)> {
+    if shown || playing {
+        return None;
+    }
+    Some((rank?, used))
+}
+
+#[cfg(windows)]
+#[test]
+fn pressure_keeps_protected_pages_and_orders_the_rest_by_last_use() {
+    let now = Instant::now();
+    let old = now - std::time::Duration::from_secs(30);
+    let mut due = [
+        pressure_priority(now, false, false, Some(false)),
+        pressure_priority(old, true, false, Some(false)),
+        pressure_priority(old, false, true, Some(false)),
+        pressure_priority(old, false, false, None),
+        pressure_priority(old, false, false, Some(true)),
+        pressure_priority(old, false, false, Some(false)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    due.sort_unstable();
+    assert_eq!(due, [(false, old), (false, now), (true, old)]);
+}
+
 pub struct Page {
     document: Option<crate::documents::Opened>,
     /// The look for a document that shows nothing, while one goes on.
@@ -791,6 +824,55 @@ impl MainThread {
             };
             self.rest(oldest);
         }
+    }
+
+    #[cfg(windows)]
+    pub fn pressure(
+        windows: &[std::rc::Rc<std::cell::RefCell<Self>>],
+        level: zephium_core::ports::engine::MemoryPressure,
+    ) {
+        // Use the same order as trim, across windows. Safety probes are
+        // asynchronous, so the order of their replies can still differ.
+        let mut due = Vec::new();
+        for window in windows {
+            let mut host = window.borrow_mut();
+            host.save_positions();
+            if level == zephium_core::ports::engine::MemoryPressure::Normal {
+                continue;
+            }
+            host.core.sleep_hidden();
+            for (&id, page) in &host.pages {
+                if let Some(priority) = host.pressure_priority(id, page) {
+                    due.push((priority, window, id));
+                }
+            }
+        }
+        due.sort_unstable_by_key(|(priority, _, _)| *priority);
+        for (_, window, id) in due {
+            let mut host = window.borrow_mut();
+            if let Some(page) = host.pages.get(&id)
+                && host.pressure_priority(id, page).is_some()
+            {
+                if page.document.is_some() {
+                    host.rest(id);
+                } else {
+                    host.core.discard(id);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn pressure_priority(&self, id: CardId, page: &Page) -> Option<(bool, Instant)> {
+        if !self.core.discardable(id) {
+            return None;
+        }
+        pressure_priority(
+            page.used,
+            page.shown,
+            page.playback.playing,
+            self.core.rest_priority(id),
+        )
     }
 
     // A local viewer has no script world to probe and no replayable URL.

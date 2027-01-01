@@ -806,6 +806,9 @@ impl App {
                 self.host.borrow_mut().rest_documents(false);
                 return;
             }
+            #[cfg(windows)]
+            Event::Pressure(_) => return, // Handled across all windows in Desktop::route.
+            #[cfg(target_os = "macos")]
             Event::Pressure(level) => {
                 self.host.borrow_mut().save_positions();
                 self.host.borrow_mut().core.pressure(level);

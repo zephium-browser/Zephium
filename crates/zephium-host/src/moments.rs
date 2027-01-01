@@ -8,6 +8,7 @@ use std::{
     sync::{LazyLock, Once},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(target_os = "macos")]
 pub(crate) use system::pressure;
 use tokio::{
     sync::{broadcast::error::RecvError, watch},
@@ -25,7 +26,11 @@ const LONGEST: Duration = Duration::from_secs(15 * 60);
 type Signal = LazyLock<watch::Sender<u64>>;
 static CLOCK: Signal = LazyLock::new(|| watch::Sender::new(0));
 static SUPPLY: Signal = LazyLock::new(|| watch::Sender::new(0));
+#[cfg(target_os = "macos")]
 static MEMORY: Signal = LazyLock::new(|| watch::Sender::new(0));
+#[cfg(windows)]
+static MEMORY: LazyLock<watch::Sender<(u64, bool)>> =
+    LazyLock::new(|| watch::Sender::new((0, false)));
 static LOOK: LazyLock<Look> = LazyLock::new(Look::new);
 
 /// The time zone in use is remembered this long, so what depends on it looks
@@ -51,7 +56,15 @@ pub(crate) fn supply() -> watch::Receiver<u64> {
     SUPPLY.subscribe()
 }
 /// Memory may have become short, or free again.
+#[cfg(target_os = "macos")]
 pub(crate) fn memory() -> watch::Receiver<u64> {
+    listen();
+    MEMORY.subscribe()
+}
+/// Count low-memory episodes as well as recording the current state. A
+/// recovery before the receiver runs must not erase the warning.
+#[cfg(windows)]
+pub(crate) fn memory() -> watch::Receiver<(u64, bool)> {
     listen();
     MEMORY.subscribe()
 }

@@ -1157,6 +1157,26 @@ impl Desktop {
             return;
         }
         let Some(s) = &state.session else { return };
+        #[cfg(windows)]
+        if let Event::Pressure(level) = &event {
+            // The shared engine outlives the last window in the tray. It
+            // must also hear recovery there, or it can never warm a spare.
+            let primary = s.profiles[0].core.clone();
+            let open = cx.windows();
+            let windows = s
+                .windows
+                .iter()
+                .filter(|w| {
+                    open.iter().any(|h| h.window_id() == w.handle.window_id())
+                        && w.app.read_with(cx, |app, _| app.live).unwrap_or(false)
+                })
+                .map(|w| w.host.clone())
+                .collect::<Vec<_>>();
+            drop(state);
+            primary.set_memory_pressure(*level);
+            Host::pressure(&windows, *level);
+            return;
+        }
         let item = match &event {
             Event::Page(e) => Host::event_item(e),
             Event::Panel(id) | Event::SignIn(id) => Some(*id),
