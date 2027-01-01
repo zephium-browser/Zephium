@@ -1306,13 +1306,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Begin {
-                means: _,
+                means,
                 parts,
                 guide,
                 needs,
                 ways,
             } => {
                 let parts = blocks::Planned::read(parts).map_err(why)?;
+                self.trace(|| format!("settled first: {means}"));
                 let needs = needs.into_iter().map(|need| need.trim().to_owned());
                 let needs = needs.filter(|need| safe(need, 48));
                 self.needs = needs.take(4).collect();

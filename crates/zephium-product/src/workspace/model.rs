@@ -82,7 +82,7 @@ pub(super) enum Tool {
         args: Value,
     },
     Begin {
-        /// What it settled before anything else. Only the writer needs it.
+        /// What it settled before anything else, which is for itself.
         #[serde(default)]
         means: String,
         parts: Vec<super::blocks::Planned>,
