@@ -114,7 +114,13 @@ impl AnswerLayer {
         doc: Option<&AnswerView>,
         cx: &mut Context<Self>,
     ) {
-        let Some((doc, blocks)) = doc.and_then(|doc| Some((doc, doc.made.clone()?))) else {
+        let blocks = doc.and_then(|doc| Some((doc, doc.made.clone()?)));
+        // Parts that were only announced when it ended never come.
+        let is_there = |(doc, blocks): &(&AnswerView, Arc<Blocks>)| {
+            let (head, works) = doc.head();
+            works || !head.says.is_empty() || !blocks.made.is_empty()
+        };
+        let Some((doc, blocks)) = blocks.filter(is_there) else {
             self.of_blocks = None;
             return;
         };

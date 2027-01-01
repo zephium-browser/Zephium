@@ -94,8 +94,27 @@ impl Shell {
             self.store.seats = seats;
             self.store.show_placing();
         }
+        self.show_laid(cx);
         self.follow_coming(cx);
         self.follow_covers(cx);
+    }
+
+    /// What has no place any more is not drawn where it was, and what has one
+    /// again is. A run says so without a word from the store.
+    fn show_laid(&mut self, cx: &mut Context<Self>) {
+        let unlaid = self.cards().iter().filter(|card| !self.laid(card));
+        let unlaid: HashSet<CardId> = unlaid.map(|card| card.id).collect();
+        if unlaid == self.unlaid {
+            return;
+        }
+        let canvas = self.canvas.read(cx);
+        let gone = unlaid.iter().map(|id| canvas_id(*id));
+        let gone: Vec<Id> = gone.filter(|id| canvas.lies(*id).is_some()).collect();
+        let back = self.unlaid.iter().filter(|id| !unlaid.contains(id));
+        let back = back.filter_map(|id| Some((canvas_id(*id), self.card(*id)?.bounds.rect())));
+        let back: Vec<_> = back.collect();
+        self.unlaid = unlaid;
+        self.update_shapes(&back, &gone, cx);
     }
 
     /// The same where something may be seen now that was not before.

@@ -508,7 +508,15 @@ mod tests {
                 draw(b)?;
             }
             b.update(|s, _, cx| {
-                // Nobody has been here in this window before.
+                // Nobody has been here before.
+                let state = std::sync::Arc::make_mut(&mut s.store.state);
+                let canvas = std::sync::Arc::make_mut(&mut state.canvas);
+                canvas.workspace.camera = m::Camera::default();
+                let mut cards = canvas.cards.to_vec();
+                for card in cards.iter_mut().filter(|c| c.id == middle) {
+                    std::sync::Arc::make_mut(card).changed = i64::MAX;
+                }
+                canvas.cards = cards.into();
                 s.frame_cards(cx);
                 let (camera, area) = (s.canvas.read(cx).camera(), s.area());
                 let rows: Vec<Rect> = s.rows.laid.rows.iter().map(|r| r.rect).collect();

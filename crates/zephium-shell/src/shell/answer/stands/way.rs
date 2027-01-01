@@ -296,7 +296,12 @@ impl AnswerLayer {
             || 120f32.max((measures(most).0 + 110.) * most as f32),
             |size| size.y,
         );
-        Some(Rect::new(q.at.x, q.at.y, wide_of(most > 0), high))
+        // What stands beside it keeps clear of what it asks as well.
+        let wide = match most == 0 && self.waits_for_them() {
+            true => self.room_to_ask(),
+            false => wide_of(most > 0),
+        };
+        Some(Rect::new(q.at.x, q.at.y, wide, high))
     }
 
     /// What was asked, while nothing else is there yet.
