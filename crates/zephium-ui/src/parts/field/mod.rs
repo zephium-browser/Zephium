@@ -509,6 +509,11 @@ fn line_of(ink: Hsla) -> Div {
         .text_color(ink)
 }
 
+/// The caret has its own room before what an empty line says.
+fn hint_from() -> Pixels {
+    space::s2()
+}
+
 impl Rest {
     fn words(&self, near: bool, look: &Look) -> Div {
         let ink = match (self.hint, near) {
@@ -518,6 +523,7 @@ impl Rest {
         };
         line_of(ink)
             .gap(space::s8())
+            .when(self.hint, |el| el.pl(hint_from()))
             .child(div().min_w_0().one_line().child(self.words.clone()))
             .children(
                 self.detail
@@ -574,7 +580,12 @@ impl RenderOnce for Field {
                 el.child(self.rest.words(near, &look).opacity(seen.rest))
             })
             .when(writes && !typed && !stays, |el| {
-                el.child(line_of(look.ink.tertiary).opacity(seen.typed).child(hint))
+                el.child(
+                    line_of(look.ink.tertiary)
+                        .pl(hint_from())
+                        .opacity(seen.typed)
+                        .child(hint),
+                )
             })
             .when(writes, |el| {
                 let from = (size::field_bar() - text::reading().line) / 2.;

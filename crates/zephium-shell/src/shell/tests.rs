@@ -157,6 +157,7 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
 fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
+        b.cx.update(bind_keys);
         b.update(|s, w, cx| {
             s.new_field(w, cx);
             s.type_in_field("Coastal walk", w, cx);
@@ -176,9 +177,9 @@ fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
         assert_eq!(press(b, "down")?, 0);
         // Tab turns to the agent and back, and writes nothing.
         press(b, "tab")?;
-        assert!(b.read(|s| s.agent_first()));
+        assert!(b.read(|s| s.field.agent == Some(true)));
         press(b, "tab")?;
-        assert!(b.read(|s| !s.agent_first()));
+        assert!(b.read(|s| s.field.agent != Some(true)));
         b.update(|s, _, cx| assert_eq!(s.field.text(cx), "Coastal walk"))?;
         // In several lines for the agent they belong to the words.
         b.update(|s, w, cx| {
@@ -4398,6 +4399,44 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
             let mut last = s.ask_pdf(id, 3, w, cx).unwrap();
             s.answer(ask::Answer::Proceed, cx);
             assert_eq!(last.try_recv(), Ok(true));
+        })
+    })
+}
+
+/// A run that broke off after an earlier answer is not a finished one.
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{TaskRow, TaskState, TasksView};
+    run(|b| {
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
+                    ..Default::default()
+                };
+                s.set_tasks(tasks, cx);
+            };
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
+            assert!(s.finished().is_empty());
+            assert!(told(s));
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
+            assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
         })
     })
 }

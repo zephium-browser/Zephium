@@ -9,6 +9,7 @@ use gpui::{
 };
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::{self, Compose, Empty, GroupHead, PlaceRow};
+use zephium_ui::parts::tile;
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunState, Tone, Turning, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
@@ -26,15 +27,17 @@ pub(in crate::shell) enum Stage {
     NeedsYou,
     Today,
     Running,
+    Paused,
     Later,
     Done,
 }
 
 impl Stage {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Today,
         Self::Running,
+        Self::Paused,
         Self::Later,
         Self::Done,
     ];
@@ -42,18 +45,20 @@ impl Stage {
     pub(in crate::shell) fn of(task: &TaskRow, today: Date) -> Self {
         match task.state {
             TaskState::Waiting | TaskState::Failed => Self::NeedsYou,
-            TaskState::Running | TaskState::Paused => Self::Running,
+            TaskState::Running => Self::Running,
+            TaskState::Paused => Self::Paused,
             TaskState::Stopped | TaskState::Done => Self::Done,
             TaskState::Ready if task.due.is_some_and(|due| due <= today) => Self::Today,
             TaskState::Ready => Self::Later,
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Today => "Today",
-            Self::Running => "Running",
+            Self::Running => "At work",
+            Self::Paused => "Paused",
             Self::Later => "Later",
             Self::Done => "Done",
         }
@@ -61,7 +66,7 @@ impl Stage {
 }
 
 #[derive(Clone)]
-enum Line {
+pub(super) enum Line {
     Head(Stage, usize),
     Task(Box<TaskRow>),
 }
@@ -89,7 +94,7 @@ fn lines(tasks: &[TaskRow], today: Date, done_open: bool) -> Vec<Line> {
     lines
 }
 
-fn run_state(state: TaskState) -> RunState {
+pub(super) fn run_state(state: TaskState) -> RunState {
     match state {
         TaskState::Running => RunState::Working(Turning::Going),
         TaskState::Waiting => RunState::Waiting,
@@ -101,30 +106,28 @@ fn run_state(state: TaskState) -> RunState {
 }
 
 impl Shell {
-    fn task_lines(&self) -> Vec<Line> {
-        lines(
-            &self
-                .places
-                .tasks
-                .tasks
-                .iter()
-                .filter(|t| t.run)
-                .cloned()
-                .collect::<Vec<_>>(),
-            self.today(),
-            self.places.done_open,
-        )
+    pub(super) fn task_lines(&self) -> Vec<Line> {
+        let runs = self.places.tasks.tasks.iter().filter(|t| t.run);
+        let mut runs: Vec<TaskRow> = runs.cloned().collect();
+        // In the middle there is room for what came of it: first the things
+        // that were made, then what was only said.
+        let whole = self.places.runs.across > 1;
+        if whole {
+            runs.sort_by_key(|run| !super::runs::leaves(run));
+        }
+        lines(&runs, self.today(), self.places.done_open || whole)
     }
 
     pub(super) fn render_runs(
         &mut self,
         wide: Pixels,
+        narrow: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.lay_runs(if narrow { 1 } else { tile::across(wide).0 });
         let lines = Rc::new(self.task_lines());
         let today = self.today();
-        let narrow = place::narrow(wide);
         let left = self
             .places
             .tasks
@@ -132,7 +135,9 @@ impl Shell {
             .iter()
             .filter(|t| t.run)
             .any(|t| !matches!(t.state, TaskState::Done | TaskState::Stopped));
-        let list: AnyElement = if lines.is_empty() || !left && !self.places.done_open {
+        let list: AnyElement = if !narrow && !lines.is_empty() {
+            self.runs_wall(wide, cx)
+        } else if lines.is_empty() || !left && !self.places.done_open {
             let (name, about) = if lines.is_empty() {
                 (
                     "No work given yet",
@@ -449,7 +454,7 @@ impl Shell {
     }
 
     /// What an agent does on it, or what it needs.
-    fn say_row(&self, task: &TaskRow) -> SharedString {
+    pub(super) fn say_row(&self, task: &TaskRow) -> SharedString {
         use zephium_core::product::TaskState as At;
         match task.state {
             TaskState::Waiting if task.run => self.say_work(task.id, At::NeedsYou).1,
@@ -460,7 +465,7 @@ impl Shell {
         }
     }
 
-    fn task_row(
+    pub(super) fn task_row(
         &mut self,
         task: &TaskRow,
         today: Date,
@@ -479,12 +484,12 @@ impl Shell {
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
         let lead = at_work(run_state(task.state));
-        let detail = self.say_row(task);
-        let home = match (&task.by, &task.workspace) {
-            (Some(by), _) => Some(by.clone()),
-            (None, Some((_, name))) => Some(name.clone()),
-            _ => None,
-        };
+        let mut detail = self.say_row(task);
+        let came = task.outcome.as_ref().filter(|_| closed);
+        if let Some(came) = came.filter(|came| detail.is_empty() && came.line != task.title) {
+            detail = came.line.clone();
+        }
+        let home = super::runs::home_of(task);
         let (when, tone) = match task.due.filter(|_| !closed) {
             Some(due) => {
                 let mut when = say_day(due, today);
@@ -493,7 +498,13 @@ impl Shell {
                 }
                 (when, if due < today { Tone::Bad } else { Tone::Plain })
             }
-            None => (String::new(), Tone::Plain),
+            None => {
+                let when = came.and_then(|came| came.when.as_ref());
+                (
+                    when.map_or(String::new(), |when| when.to_string()),
+                    Tone::Plain,
+                )
+            }
         };
         let mut spoken = vec![task.title.to_string()];
         spoken.extend(
@@ -527,7 +538,8 @@ impl Shell {
         if let Some(home) = home {
             row = row.home(home);
         }
-        if closed {
+        // What came of it is read; one that left nothing steps back.
+        if closed && came.is_none() {
             row = row.quiet();
         }
         if task.fresh {
@@ -575,7 +587,7 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn open_row(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_row(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.places_task(id) else {
             return;
         };
@@ -588,6 +600,9 @@ impl Shell {
     /// Moves along the tasks that show. Before the first is the line to write
     /// on.
     fn move_cursor(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        if self.places.runs.across > 1 {
+            return self.move_over_wall(step, cx);
+        }
         let lines = self.task_lines();
         let rows: Vec<(usize, ResourceId)> = lines
             .iter()
@@ -646,6 +661,9 @@ impl Shell {
             .cursor
             .and_then(|id| self.places_task(id));
         match (k.key.as_str(), task) {
+            (key @ ("left" | "right"), _) if self.places.runs.across > 1 => {
+                self.step_run(if key == "left" { -1 } else { 1 }, cx);
+            }
             ("down" | "j", _) => {
                 self.move_cursor(1, cx);
             }
@@ -703,8 +721,9 @@ mod tests {
             "overdue",
             "at nine",
             "today",
-            "Running 2",
+            "At work 1",
             "works",
+            "Paused 1",
             "paused",
             "Later 2",
             "next week",

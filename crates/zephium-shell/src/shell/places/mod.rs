@@ -71,6 +71,7 @@ pub(super) mod people;
 mod person;
 mod plan;
 pub(crate) mod planner;
+mod runs;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
@@ -171,6 +172,10 @@ pub struct Outcome {
     /// The result in one line.
     pub line: SharedString,
     pub picture: Option<Arc<RenderImage>>,
+    /// Whether there is a picture, also before it was read.
+    pub pictured: bool,
+    /// The thing it left.
+    pub came: Option<zephium_core::product::Came>,
     /// When it ended, in words: "07:40", "Yesterday".
     pub when: Option<SharedString>,
     pub ended_ms: Option<i64>,
@@ -262,6 +267,10 @@ pub struct PlacesState {
     lines: bell::Lines,
     /// The bell shows what is watched.
     watching: bool,
+    /// Failed work they know of. It is told anew once it fails again.
+    pub(super) passed: std::collections::HashSet<ResourceId>,
+    /// Agent’s work as it stands in the middle.
+    runs: listed::Listed,
     watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
@@ -340,6 +349,11 @@ impl gpui::EventEmitter<PlaceIntent> for Shell {}
 
 impl Shell {
     pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
+        // One that was begun again may fail again, which is news.
+        let again = tasks.tasks.iter().filter(|t| t.state == TaskState::Running);
+        for task in again {
+            self.places.passed.remove(&task.id);
+        }
         self.places.tasks = tasks;
         self.refresh_calendar_cards();
         cx.notify();

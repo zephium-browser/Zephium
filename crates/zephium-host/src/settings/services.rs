@@ -109,6 +109,17 @@ fn offers(entries: Vec<WorkModelEntry>) -> Vec<Offer> {
     all.into_iter().map(|(_, offer)| offer).collect()
 }
 
+/// Those of its models that are known here, without asking the service.
+pub fn known(of: WorkModelProvider) -> Vec<Offer> {
+    let all = models::builtin().into_iter();
+    offers(all.filter(|entry| entry.model.provider == of).collect())
+}
+
+/// How thorough this one can be told to be.
+pub fn levels(id: &str) -> Vec<WorkModelReasoning> {
+    parts(id).map_or_else(Vec::new, |(of, model)| models::efforts(of, model))
+}
+
 /// The service carries whose key it is: Windows knows an item by that alone.
 fn item(profile: ProfileId, of: WorkModelProvider) -> (String, &'static str) {
     let slug = models::provider_slug(of);
@@ -299,6 +310,7 @@ mod tests {
         for offer in &all {
             let (maker, name) = named(&offer.id).unwrap();
             assert!(SERVICES.contains(&maker) && name == offer.name, "{offer:?}");
+            assert!(known(maker).contains(offer));
         }
         assert_eq!(
             named(":own/openrouter/some/model"),

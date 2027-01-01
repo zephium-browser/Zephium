@@ -449,3 +449,96 @@ fn one_comes_back_with_no_more_than_is_known_of_it() {
     }
     assert_eq!(asks(said("edits")).or(asks(Some(Way::Itself))), None);
 }
+
+/// Asked for more after it was done, what it said and changed last is what
+/// came of it.
+#[tokio::test]
+async fn what_came_of_it_is_the_last_answer_and_every_file_once() {
+    let (dir, p, s) = setup().await;
+    let mut driver = Sessions::new(p.clone(), agent::HostConfig::Fake);
+    let doer = coding(&agent::Provider::Codex, dir.path().canonicalize().unwrap()).unwrap();
+    let one = crate::work::tests::step(doer, vec![]);
+    let at = p.snapshot(s).await.unwrap().revision;
+    let accept = CanvasEdit::Planner(PlannerEdit::Accept(vec![one]));
+    p.edit(s, at, accept).await.unwrap();
+    let job = p.work_queue().await.unwrap().next.unwrap();
+    let words = Message {
+        words: "Sort them".into(),
+        ..Default::default()
+    };
+    let key = driver.assigned(job, words).await.unwrap();
+    drain_turns(&mut driver, 1).await;
+    let came = async || {
+        let View::WindowTasks(rows) = p.read(s, Query::WindowTasks).await.unwrap() else {
+            panic!()
+        };
+        let mut rows = rows.into_iter();
+        rows.find(|r| r.task.id == key.run)
+            .unwrap()
+            .outcome
+            .unwrap()
+    };
+    assert_eq!(came().await.came, None);
+
+    let id = driver.id(key).unwrap();
+    let mut seq = 1000;
+    for (said, files) in [
+        (
+            "I sorted them.",
+            &[("src/a.rs", 3, 1), ("src/b.rs", 40, 0)][..],
+        ),
+        ("Now by date.\nMore of it.", &[("src/a.rs", 2, 2)]),
+    ] {
+        let turn = agent::TurnId(format!("turn-{seq}"));
+        let mut events = vec![SessionEvent::TurnStarted { turn: turn.clone() }];
+        let diff = |&(path, added, removed): &(&str, u32, u32)| agent::FileDiff {
+            path: path.into(),
+            kind: agent::FileChangeKind::Update,
+            diff: String::new(),
+            added,
+            removed,
+        };
+        let files = files.iter().map(diff).collect();
+        let bodies = [
+            agent::ItemBody::Agent {
+                markdown: "I will look first.".into(),
+            },
+            agent::ItemBody::FileChange { files },
+            agent::ItemBody::Agent {
+                markdown: said.into(),
+            },
+        ];
+        for body in bodies {
+            seq += 1;
+            events.push(SessionEvent::Item(agent::Item {
+                id: agent::ItemId(format!("item-{seq}")),
+                turn: turn.clone(),
+                seq,
+                rev: 0,
+                parent: None,
+                status: agent::ItemStatus::Done,
+                body,
+            }));
+        }
+        let outcome = agent::TurnOutcome::Completed;
+        events.push(SessionEvent::TurnEnded { turn, outcome });
+        for event in &events {
+            driver.receive(&id, key, event).await.unwrap();
+        }
+        assert_eq!(came().await.line, said.lines().next().unwrap());
+    }
+    let file = |name: &str, added, removed| Changed {
+        name: name.into(),
+        added,
+        removed,
+    };
+    let files = Came::Files {
+        first: vec![file("b.rs", 40, 0), file("a.rs", 5, 3)],
+        all: 2,
+        added: 45,
+        removed: 3,
+    };
+    assert_eq!(came().await.came, Some(files));
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}

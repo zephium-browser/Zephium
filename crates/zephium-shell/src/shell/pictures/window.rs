@@ -35,6 +35,8 @@ pub(super) fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> Tas
             TaskRow {
                 fresh: true,
                 outcome: Some(Outcome {
+                    came: None,
+                    pictured: false,
                     line: "Three flats fit, two with a balcony".into(),
                     picture: None,
                     ended_ms: None,

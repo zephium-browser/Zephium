@@ -3216,6 +3216,8 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         agent: true,
         fresh: true,
         outcome: Some(Outcome {
+            came: None,
+            pictured: false,
             line: s(line),
             picture,
             ended_ms: None,

@@ -166,6 +166,7 @@ impl Shell {
                 At::Time => self.places.planner.pause_calendar(),
                 At::List(of) if seen => self.tool_here(of, cx),
                 At::List(of) => self.tool_gone(of, cx),
+                At::Tasks if !seen => self.leave_pictures(cx),
                 At::Extensions if seen => self.arrive_extensions(cx),
                 At::Extensions => self.everyday.added.open = None,
                 _ => {}
