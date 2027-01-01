@@ -25,7 +25,6 @@ const DAY: f32 = 256.;
 const DAYS: f32 = 28.;
 const SKY: f32 = 76.;
 const DRAWING: f32 = 1040.;
-const PICK: f32 = 284.;
 
 fn sign(sky: thing::Sky) -> Sign {
     use thing::Sky;
