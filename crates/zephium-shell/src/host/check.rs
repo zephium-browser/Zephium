@@ -292,7 +292,8 @@ impl crate::check::Capture for Surfaces {
             if except == Some(id) {
                 continue;
             }
-            ensure!(self.presented(id) && !main.covered);
+            ensure!(!main.covered, "nothing of the window is seen");
+            ensure!(self.presented(id), "{}", p.presentation_status());
             let nav = p.presented.context("missing navigation")?;
             let (send, receive) = tokio::sync::oneshot::channel();
             main.engine.capture_screen_page(
