@@ -6,6 +6,7 @@ Read it as somebody who wants to be done with this. One thing decides: could you
 - Everything you named in your question is answered: the devices, the people, the place, the day, the limit. What you named and nothing speaks of is open.
 - What settles it can be counted or seen: what it costs, how long it takes, how far it is, when it is open, what it does and what it does not. Where you have to get somewhere from a place you named, that is the minutes and the way.
 - A line that would be true of every one of its kind, or that names a thing and then says nothing of it ("varies", "depends", "established", "generally good"), tells you nothing.
+- What you said in your question is so. An answer that says "if that is so, another one is better" has chosen the wrong one.
 - A claim needs what it rests on beside it: cheaper needs both prices, closer both distances.
 - The large sentence and the parts speak of the same choice.
 

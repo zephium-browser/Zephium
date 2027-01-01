@@ -898,7 +898,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let words = self.state.chat.page.clone();
                 let ask = match self.repair(&read.unwrap_or_default()) {
                     Some(ask) => {
-                        self.trace(|| "not to be acted on yet, told so".into());
+                        self.trace(|| format!("not to be acted on yet, told so: {ask}"));
                         (self.finds, self.rounds) = (true, self.looked + REPAIRS);
                         self.before = Some((self.answer().made().to_vec(), words));
                         ask

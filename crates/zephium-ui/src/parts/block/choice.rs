@@ -150,14 +150,15 @@ impl Choice {
         2. * IN + told + Self::under(pick)
     }
 
-    /// How high the large one is. Those with a picture are all as high as the
-    /// one that says the most, so that nothing moves when another is taken.
-    fn first(&self, pick: &Pick, cx: &App) -> f32 {
-        let seen = self.all.iter().filter(|p| p.is_seen());
-        match pick.is_seen() {
-            true => seen.map(|p| Self::words(p, cx)).fold(LEAST, f32::max),
-            false => Self::words(pick, cx),
-        }
+    /// How high the large one is: as the one that says the most, so that
+    /// nothing moves when another is taken.
+    fn first(&self, cx: &App) -> f32 {
+        let least = match self.all.iter().any(Pick::is_seen) {
+            true => LEAST,
+            false => 0.,
+        };
+        let all = self.all.iter().map(|pick| Self::words(pick, cx));
+        all.fold(least, f32::max)
     }
 
     /// How high the others are: as their picture, or as what they say.
@@ -183,9 +184,7 @@ impl Choice {
         let others = self.all.len().saturating_sub(1);
         let other = self.other(Self::columns(others), cx);
         let rows = Self::rows(self.all.len().saturating_sub(1)) as f32;
-        let first = self.all.iter().map(|p| self.first(p, cx));
-        let first = first.fold(0., f32::max);
-        name_high(&self.name) + first + rows * (other + GAP)
+        name_high(&self.name) + self.first(cx) + rows * (other + GAP)
     }
 
     /// The one that is taken.
@@ -193,7 +192,7 @@ impl Choice {
         let s = self.scale;
         let room = Self::room(pick);
         let corner = s.of(radius::card());
-        let (high, is_seen) = (self.first(pick, cx), pick.is_seen());
+        let (high, is_seen) = (self.first(cx), pick.is_seen());
         let name = {
             let most = lines(&pick.name, text::heading(), room, 2, cx).max(1);
             let name = fit(&pick.name, text::heading(), room, 2, cx);

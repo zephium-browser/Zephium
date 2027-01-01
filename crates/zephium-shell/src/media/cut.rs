@@ -56,6 +56,33 @@ fn ends(image: &RgbaImage) -> [bool; 4] {
     ]
 }
 
+/// Whether the ground that was followed from the edge went on into the thing,
+/// through an outline as light as that: then a good part of it lies between
+/// the thing on all four sides.
+fn eats(bare: &[bool], w: usize) -> bool {
+    let h = bare.len() / w;
+    let own = bare.iter().filter(|bare| !**bare).count();
+    // From where to where the thing goes, along one row or column.
+    let span = |line: &mut dyn DoubleEndedIterator<Item = (usize, bool)>| {
+        let from = line.find(|(_, bare)| !bare).map(|(n, _)| n);
+        let to = line.rfind(|(_, bare)| !bare).map(|(n, _)| n);
+        from.map(|from| (from, to.unwrap_or(from)))
+    };
+    let rows: Vec<_> = (0..h)
+        .map(|y| span(&mut (0..w).map(|x| (x, bare[y * w + x]))))
+        .collect();
+    let columns: Vec<_> = (0..w)
+        .map(|x| span(&mut (0..h).map(|y| (y, bare[y * w + x]))))
+        .collect();
+    let is_in =
+        |span: &Option<(usize, usize)>, n: usize| span.is_some_and(|(from, to)| from < n && n < to);
+    let inside = bare.iter().enumerate().filter(|(i, bare)| {
+        let (x, y) = (i % w, i / w);
+        **bare && is_in(&rows[y], x) && is_in(&columns[x], y)
+    });
+    inside.count() * 4 > own
+}
+
 /// The ground also shows where one looks through the thing, as in a handle or
 /// under the band of headphones. A white label is a square, and is its own.
 fn holes(image: &RgbaImage, ground: [u8; 3], bare: &mut [bool]) {
@@ -203,6 +230,9 @@ pub fn cut(image: &RgbaImage) -> Option<Cut> {
             }
         }
     }
+    if eats(&bare, w as usize) {
+        return None;
+    }
     holes(image, ground, &mut bare);
     let mut out = image.clone();
     for (x, y, p) in out.enumerate_pixels_mut() {
@@ -259,4 +289,22 @@ fn a_thing_leaves_its_ground_and_a_photograph_keeps_it() {
     assert_eq!(super::cut::cut(&close).unwrap().image.get_pixel(0, 0)[3], 0);
     let photo = RgbaImage::from_fn(100, 100, |x, y| Rgba([x as u8 * 2, y as u8 * 2, 90, 255]));
     assert!(super::cut::cut(&photo).is_none());
+}
+
+/// A white machine on white has its panel and its feet to be known by, and its
+/// body goes with the ground.
+#[test]
+fn what_is_as_light_as_its_ground_keeps_it() {
+    let mut thing = RgbaImage::from_pixel(120, 120, Rgba([255, 255, 255, 255]));
+    for (x, y, p) in thing.enumerate_pixels_mut() {
+        if !(30..90).contains(&x) || !(10..110).contains(&y) {
+            continue;
+        }
+        let is_dark = y < 25 || y > 104 || (x < 32 || x > 87) && y % 9 > 1;
+        *p = match is_dark {
+            true => Rgba([60, 60, 60, 255]),
+            false => Rgba([250, 250, 250, 255]),
+        };
+    }
+    assert!(cut(&thing).is_none());
 }

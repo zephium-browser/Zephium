@@ -3,9 +3,11 @@
 
 use super::*;
 use zephium_host::maps::{Atlas, Drawn, Frame, Inks, NameKind};
-use zephium_ui::parts::block::{Pin, Places, Written};
+use zephium_ui::parts::block::{Choice, Duel, Pin, Places, Written};
 
 pub(super) const SIZE: (f32, f32) = (600., 440.);
+/// Under what they choose from it is as wide as that, and lower.
+const UNDER: f32 = 340.;
 /// Room around the outermost of the things.
 const EDGE: f32 = 56.;
 /// Pixels to a point, sharp a little closer than it stands.
@@ -195,8 +197,9 @@ impl MadeView {
         if of.is_empty() || self.grounds.all.get(&made.id).is_some_and(same) {
             return None;
         }
+        let (wide, high) = self.map_size(made);
         let ground = Ground {
-            frame: Frame::around(&of, SIZE.0, SIZE.1, EDGE),
+            frame: Frame::around(&of, wide, high, EDGE),
             of,
             dark,
             still: Still::Coming,
@@ -231,6 +234,24 @@ impl MadeView {
         self.laid = self.places(cx);
     }
 
+    /// One of places they choose from is read with them, so the two are of one
+    /// width.
+    fn map_size(&self, made: &Made) -> (f32, f32) {
+        let What::Map(map) = &made.what else {
+            return SIZE;
+        };
+        let wide = map.shows.iter().find_map(|id| {
+            let of = self.board().block(id)?;
+            let wide = match &of.what {
+                What::Choose(_) => Choice::WIDE,
+                What::Compare(compare) if compare.items.len() == 2 => Duel::WIDE,
+                _ => return None,
+            };
+            Some(wide * self.by(of))
+        });
+        wide.map_or(SIZE, |wide| (wide, UNDER))
+    }
+
     /// Whether there is anything to show a map of. One without its ground or
     /// without a place on it is not there at all.
     pub(super) fn mapped(&self, made: &Made) -> bool {
@@ -251,6 +272,7 @@ impl MadeView {
     ) -> Places {
         let board = self.board();
         let places = board.places(made);
+        let (wide, high) = self.map_size(made);
         let ground = self.grounds.all.get(&made.id);
         let named = places.iter().all(|p| board.price(&p.item).text().is_none());
         let shows = match &made.what {
@@ -300,8 +322,8 @@ impl MadeView {
             pins: if shown { pins } else { vec![] },
             names: ground.map_or(vec![], |g| g.names.clone()),
             ground: still,
-            wide: SIZE.0,
-            high: SIZE.1,
+            wide,
+            high,
             credit: if shown {
                 "© OpenStreetMap, OpenMapTiles"
             } else {

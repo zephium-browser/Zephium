@@ -159,10 +159,15 @@ impl<'a> Board<'a> {
 
     /// Where pictures of it are that were looked for by its name.
     pub fn seen(&self, item: &Item) -> &'a [String] {
-        let all = self.got.iter().find_map(|(want, got)| match (want, got) {
-            (Want::Picture { name }, Got::Seen(all)) if *name == item.name => Some(&**all),
-            _ => None,
-        });
+        let of = |is: &dyn Fn(&str) -> bool| {
+            self.got.iter().find_map(|(want, got)| match (want, got) {
+                (Want::Picture { name }, Got::Seen(all)) if is(name) => Some(&**all),
+                _ => None,
+            })
+        };
+        // One that is called a little otherwise now still looks the same.
+        let all = of(&|name| *name == item.name);
+        let all = all.or_else(|| of(&|name| want::same_model(name, &item.name)));
         all.unwrap_or_default()
     }
 
@@ -769,10 +774,23 @@ impl<'a> Board<'a> {
             let is_heat = |cell: &Held| cell.value.text().is_some_and(|said| said.contains('°'));
             !out.is_empty() && row.cells.iter().all(is_heat)
         };
-        let rows: Vec<_> = compare.by.iter().map(row).filter(|r| !is_sky(r)).collect();
+        let is_price = |name: &str| key(name) == "price";
+        let has_price = compare.items.iter().any(|i| self.price(i) != Cell::None);
+        // What one costs is always seen, whether it was asked for or not.
+        let price = Measure {
+            name: "Price".into(),
+            better: Some(Better::Less),
+            ..Measure::default()
+        };
+        let asked = compare.by.iter().any(|m| is_price(&m.name));
+        let price = (has_price && !asked).then_some(&price);
+        let by = compare.by.iter().chain(price);
+        let rows: Vec<_> = by.map(row).filter(|r| !is_sky(r)).collect();
         out.extend(rows);
-        // Between two, a row only one of them answers settles nothing.
-        let whole = |row: &Row| row.cells.iter().all(|c| c.value != Cell::None);
+        // Between two, a row only one of them answers settles nothing, but for
+        // what it costs.
+        let whole =
+            |row: &Row| is_price(&row.name) || row.cells.iter().all(|c| c.value != Cell::None);
         if !self.works && compare.items.len() == 2 && out.iter().filter(|r| whole(r)).count() > 1 {
             out.retain(whole);
         }

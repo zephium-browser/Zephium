@@ -17,7 +17,7 @@ mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub(in crate::workspace) use value::says_nothing;
 pub use value::{figure, key, priced, Number, Value, THEIRS};
-pub use want::{about, Got, Want};
+pub use want::{about, same_model, Got, Want};
 pub(crate) use words::written;
 pub use work::{distance, Amount, Board, Cell, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};

@@ -268,7 +268,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.answer.put_back(now);
             return Ok(None);
         }
-        self.trace(|| "what was mended holds less, so it stands as before".into());
+        self.trace(|| {
+            format!(
+                "what was mended holds less, so it stands as before: {priced} with a price and {bare} without, were {had} and {were_bare}; the one to take {has_price} {has_name}, was {had_price} {had_name}"
+            )
+        });
         self.stand_card().await?;
         self.events.push(Event::Made);
         Ok(Some(words))
@@ -469,6 +473,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         const MOST: usize = 3;
         if let Some(url) = self.shown_beside(&name) {
             let seen = Got::Seen(vec![url]);
+            return self.state.answer.take_in(Want::Picture { name }, seen);
+        }
+        // The same one under another name was looked for before.
+        let same = self
+            .answer()
+            .got()
+            .iter()
+            .find_map(|(want, got)| match want {
+                Want::Picture { name: had } if blocks::same_model(had, &name) => Some(got),
+                _ => None,
+            });
+        if let Some(Got::Seen(urls)) = same {
+            let seen = Got::Seen(urls.clone());
             return self.state.answer.take_in(Want::Picture { name }, seen);
         }
         let stands = |made: &blocks::Made| {

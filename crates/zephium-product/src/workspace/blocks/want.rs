@@ -190,6 +190,21 @@ pub fn about(title: &str, name: &str) -> bool {
     !name.is_empty() && there * 3 >= name.len() * 2 && name.iter().filter(is_model).all(has)
 }
 
+/// Whether two names are of one model, by the code its maker gave it: what is
+/// around that is written in many ways.
+pub fn same_model(one: &str, other: &str) -> bool {
+    let codes = |name: &str| -> Vec<String> {
+        let parts = name.split(|c: char| !c.is_alphanumeric());
+        let is_code = |w: &&str| {
+            let digits = w.chars().filter(char::is_ascii_digit).count();
+            w.len() > 4 && digits > 1 && digits < w.len()
+        };
+        parts.filter(is_code).map(str::to_lowercase).collect()
+    };
+    let other = codes(other);
+    codes(one).iter().any(|code| other.contains(code))
+}
+
 /// A letter without its accent: the same place is written both ways.
 pub(super) fn bare(letter: char) -> char {
     const ALL: [(&str, char); 14] = [
