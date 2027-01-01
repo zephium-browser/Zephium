@@ -16,6 +16,8 @@ const TILES: f32 = 12.;
 const DIAL: f32 = 288.;
 const PLAIN: f32 = 520.;
 const LETTER: f32 = 600.;
+/// Steps for the hands, with room for films along them.
+const BY_HAND: f32 = 500.;
 const ONE: f32 = 440.;
 const MEASURE: f32 = 148.;
 const COLUMN: f32 = 236.;
@@ -642,8 +644,11 @@ impl MadeView {
                     length: clip.length.clone().into(),
                     picture: still(n),
                 };
+                let of = made.of.split('.').next().unwrap_or_default();
+                let of = board.block(of).map(|made| &made.what);
                 Drawn::Films(Films {
                     name,
+                    tall: matches!(of, Some(What::Steps(_))),
                     all: clips.enumerate().map(film).collect(),
                     does,
                     scale: s,
@@ -838,11 +843,15 @@ impl MadeView {
                     code: step.code.clone().into(),
                     of: self.whose(step.page),
                 });
+                let is_typed = steps
+                    .steps
+                    .iter()
+                    .any(|step| !step.code.is_empty() && !StepOf::is_said(&step.code));
                 Drawn::Steps(Steps {
                     name,
                     steps: steps_of.collect(),
                     done: steps.done,
-                    wide: LETTER,
+                    wide: if is_typed { LETTER } else { BY_HAND },
                     does,
                     scale: s,
                 })

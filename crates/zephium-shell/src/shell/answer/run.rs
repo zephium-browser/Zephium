@@ -301,15 +301,20 @@ impl Shell {
                     size: Point::new(layer.whole_in(free, before) + before, answer.size.y),
                 };
                 // All of it alone, or from the lines that lead to it.
-                let alone = match free / answer.size.x >= reads {
+                let is_all = free / answer.size.x >= reads;
+                let alone = match is_all {
                     true => answer,
                     false => with(stands::way::ENDS),
                 };
-                let all = [answer, with(answer.origin.x - before.origin.x)];
-                let all = all.map(|of| crate::model::union(before, of));
+                // None of it is given up for what stands before it.
+                let all = match is_all {
+                    true => vec![answer],
+                    false => vec![answer, with(answer.origin.x - before.origin.x)],
+                };
+                let mut all = all.into_iter().map(|of| crate::model::union(before, of));
                 // What those are called is to be read as well, or it stands
                 // hardly nearer without them.
-                let seen = all.into_iter().find(|both| {
+                let seen = all.find(|both| {
                     let near_both = near(both);
                     let is_near = near_both >= layer.reads_beside().min(near(&alone) - 0.05);
                     near_both >= reads && is_near

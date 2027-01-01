@@ -745,7 +745,7 @@ impl Activity {
             Self::Model(_) => "Considered the evidence",
             Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
-            Self::Refusing => "Refused the optional cookies of a page",
+            Self::Refusing => "Refused cookies on a page",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
             Self::Visited(_) => "Opened a site as you",

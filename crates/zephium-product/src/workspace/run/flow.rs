@@ -183,6 +183,30 @@ fn beside_the_beginning(call: &mut WorkModelToolCall) -> Vec<WorkModelToolCall> 
     calls.map(one).collect()
 }
 
+/// A search as a person types it. What should stand there letter for letter
+/// finds one page where there are ten, and "site.gov.pl" is no word at all.
+fn plain_query(query: &str) -> String {
+    let query = query.replace(['"', '“', '”', '„'], " ");
+    let words = query.split_whitespace();
+    let words = words.filter(|word| !word.strip_prefix("site.").is_some_and(|w| w.contains('.')));
+    let plain = words.collect::<Vec<_>>().join(" ");
+    if plain.is_empty() {
+        query
+    } else {
+        plain
+    }
+}
+
+#[test]
+fn a_search_is_typed_as_a_person_types_it() {
+    let plain = plain_query("site.gov.pl \"kaucja\" zwrot \"miesiąc\"");
+    assert_eq!(plain, "kaucja zwrot miesiąc");
+    assert_eq!(
+        plain_query("site:example.org opening hours"),
+        "site:example.org opening hours"
+    );
+}
+
 /// The writer's second look at its own page.
 async fn reread(
     writer: LeadModel,
@@ -1280,6 +1304,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             && (self.state.searches() > 0 || !self.answer().planned().is_empty());
         if call.name == "begin" {
             beside = beside_the_beginning(&mut call);
+        }
+        if call.name == "web_search"
+            && let Some(query) = call.arguments["query"].as_str()
+        {
+            call.arguments["query"] = json!(plain_query(query));
         }
         let mut reply = Reply {
             id: call.id.clone(),

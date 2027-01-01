@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::answer::ringed;
-use super::found::{even, fit, high, lines, say, site_mark, Scale, Still, Whose};
+use super::found::{even, fit, fit_told, high, lines, say, site_mark, Scale, Still, Whose};
 use super::Typed as _;
 use crate::tokens::{radius, text, ActiveLook as _, Look, Step};
 

@@ -1,0 +1,5 @@
+Get what is theirs
+Somebody keeps, owes or demands something: a deposit, a refund, a repair, a fine, a contract they want to leave.
+What counts is the law or the terms where they live, as they hold today. Read them where they are published, or with an office that helps people for nothing, and never with a firm that lives off such cases.
+Say first whether they are in the right, and what that hangs on in a case like theirs. Then what they do, in order, beginning with what can be done today: what to gather as proof, what to ask of the other side in writing, with the two or three sentences to send word for word in their language, and the day by which it has to answer. Then where they go if it doesn't, what that costs, how long it takes, and who helps for free. Each of these is a name, an amount or a number of days, with its page.
+What the other side may rightly keep or ask stands beside what it may not, for that is what they will argue about. If a day is running out, or they could lose more than they can win, that comes before everything else.

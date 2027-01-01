@@ -628,10 +628,10 @@ pub fn begin() -> ToolSpec {
             "ways":{"type":"array","maxItems":3,"items":{"type":"string"},"description":"Where something is chosen or done: the ways there are to it, different in kind and not in brand, two to six words each, and first the one that fits everything they told you: \"Raised, loaded from the front\", \"Loaded from above\". Each of them has a search of its own, in the words of what one would take for it there. What stands there in the end is the best of the first, and beside it the best of another with what that one asks of them, never two of one kind"},
             "guide":{"type":"string","description":"The name of the guide this kind of work goes by, if one fits"},
             "searches":{"type":"array","maxItems":6,"items":{
-                "type":"object","additionalProperties":false,"required":["query"],
+                "type":"object","additionalProperties":false,"required":["query","step"],
                 "properties":{
-                    "query":{"type":"string","description":"One question, a few plain words"},
-                    "step":{"type":"string","description":"What this one finds, in their language, two to five words"},
+                    "query":{"type":"string","description":"One question in a few plain words, as people there type it: no quotes, no signs, no address"},
+                    "step":{"type":"string","description":"What this one finds, in the language they wrote in, two to five words: \"What the law says\""},
                     "pages":{"type":"integer","minimum":1,"maximum":8}
                 }
             }},

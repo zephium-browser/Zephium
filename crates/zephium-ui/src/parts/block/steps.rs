@@ -16,6 +16,16 @@ pub struct StepOf {
     pub of: Whose,
 }
 
+impl StepOf {
+    /// It is said to somebody and not to a machine.
+    pub fn is_said(code: &str) -> bool {
+        let code = code.trim();
+        code.starts_with(char::is_uppercase)
+            && !code.contains('\n')
+            && code.split_whitespace().nth(5).is_some()
+    }
+}
+
 #[derive(Clone, IntoElement)]
 pub struct Steps {
     pub name: SharedString,
@@ -40,9 +50,12 @@ impl Steps {
         self.wide - MARK - IN
     }
 
-    fn code_rows(code: &SharedString) -> usize {
+    fn code_rows(&self, code: &SharedString, cx: &App) -> usize {
         match code.trim().is_empty() {
             true => 0,
+            false if StepOf::is_said(code) => {
+                lines(code, text::body(), self.room() - 2. * CODE, ROWS, cx)
+            }
             false => code.trim().lines().count().min(ROWS),
         }
     }
@@ -55,7 +68,7 @@ impl Steps {
             0 => 0.,
             n => high(text::reading(), n) + UNDER,
         };
-        let code = match Self::code_rows(&step.code) {
+        let code = match self.code_rows(&step.code, cx) {
             0 => 0.,
             n => high(text::body(), n) + 2. * CODE + UNDER + 6.,
         };
@@ -109,7 +122,7 @@ impl RenderOnce for Steps {
             };
             let does = lines(&step.does, text::lead(), room, 2, cx).max(1);
             let how = lines(&step.how, text::reading(), room, HOW, cx);
-            let code = Self::code_rows(&step.code);
+            let code = self.code_rows(&step.code, cx);
             let words = div()
                 .w(s.at(room))
                 .flex_none()
@@ -119,7 +132,12 @@ impl RenderOnce for Steps {
                     el.child(how.mt(s.at(UNDER)))
                 })
                 .when(code > 0, |el| {
-                    let rows = step.code.trim().lines().take(ROWS);
+                    let is_said = StepOf::is_said(&step.code);
+                    let said = is_said.then(|| {
+                        let said = fit(&step.code, text::body(), room - 2. * CODE, ROWS, cx);
+                        say(said, text::body(), code, ink, s)
+                    });
+                    let rows = step.code.trim().lines().take(ROWS).filter(|_| !is_said);
                     let rows = rows.map(|row| {
                         say(row.to_owned(), text::body(), 1, ink, s)
                             .font_family(mono())
@@ -132,6 +150,7 @@ impl RenderOnce for Steps {
                             .rounded(s.of(radius::groove()))
                             .bg(look.fill.quiet)
                             .overflow_hidden()
+                            .children(said)
                             .children(rows),
                     )
                 });

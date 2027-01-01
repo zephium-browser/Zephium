@@ -247,12 +247,12 @@ pub fn tools() -> Vec<ToolSpec> {
         "questions ends",
     );
     let step = object(
-        json!({"does":{"type":"string","description":"What to do, up to ten words"},"how":{"type":"string","description":"How, or what to watch, one or two sentences"},"code":{"type":"string","description":"What they type or paste, exactly"},"page":integer}),
+        json!({"does":{"type":"string","description":"What to do, up to ten words"},"how":{"type":"string","description":"One line, up to sixteen words: how, or how to see that it is right. Nothing where that is plain"},"code":{"type":"string","description":"What they type, paste or send, word for word"},"page":integer}),
         "does",
     );
     add(
         "steps",
-        "How to do something, two to nine steps in their order: a repair, a dish, a setting, a fix in code. Only for what they do with their hands or at a keyboard.",
+        "How to do something, two to seven steps in their order: a repair, a dish, a setting, a fix in code. Each is something one does, never \"identify\", \"consider\" or \"prepare\". Only for what they do with their hands or at a keyboard.",
         json!({"steps":list(&step)}),
         "steps",
     );
@@ -276,6 +276,23 @@ pub fn tools() -> Vec<ToolSpec> {
         "asked body",
     );
     out
+}
+
+/// So much is read beside a step. Beyond it, it is a text.
+const HOW: usize = 180;
+
+/// Ends some prose with the last whole sentence that has room. One that is
+/// longer by itself stays.
+fn shorten(text: &mut String, most: usize) {
+    if text.len() <= most {
+        return;
+    }
+    let ends = text.match_indices(". ").map(|(at, _)| at + 1);
+    let fits = |at: &usize| *at <= most;
+    let end = ends.clone().take_while(fits).last().or(ends.clone().next());
+    if let Some(end) = end {
+        text.truncate(end);
+    }
 }
 
 /// Whether a function of this name puts something up.
@@ -546,7 +563,10 @@ impl Made {
             }
             What::Steps(steps) => {
                 within("steps", steps.steps.len(), 2, 12)?;
-                steps.steps.iter_mut().for_each(|s| line(&mut s.does));
+                for step in &mut steps.steps {
+                    line(&mut step.does);
+                    shorten(&mut step.how, HOW);
+                }
             }
             What::Letter(letter) => {
                 if letter.body.trim().is_empty() || letter.body.len() > 16 * 1024 {
