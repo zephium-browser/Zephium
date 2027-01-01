@@ -4087,6 +4087,12 @@ fn covering_a_window_finishes_both_current_and_future_travel() -> anyhow::Result
 fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
     run(|b| {
         let id = moving_page(b)?;
+        // It was opened from far away, and something else changes meanwhile.
+        b.update(|s, _, cx| {
+            assert!(s.whole.read(cx).is_open());
+            s.follow_covers(cx);
+            assert!(s.canvas.read(cx).travelling());
+        })?;
         b.cx.run_until_parked();
         b.cx.advance_clock(Duration::from_secs(1));
         b.cx.run_until_parked();

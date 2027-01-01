@@ -603,9 +603,10 @@ impl Shell {
     }
 
     pub(super) fn close_covers(&mut self, at_once: bool, cx: &mut Context<Self>) {
-        // The canvas is never left where it rests under them.
+        // The canvas is never left where it rests under them. A page that is
+        // opening takes it along itself.
         let is_far = self.canvas.read(cx).camera().zoom() < self.least_read();
-        if self.whole.read(cx).is_open() && is_far {
+        if self.place == Place::Canvas && self.whole.read(cx).is_open() && is_far {
             let back = self.back_from_covers(cx);
             self.canvas
                 .update(cx, |canvas, cx| canvas.set_camera(back, cx));
