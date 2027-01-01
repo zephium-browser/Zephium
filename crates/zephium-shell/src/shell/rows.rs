@@ -31,6 +31,10 @@ pub(super) struct Rows {
     /// What was seen of the pages of older searches is on its way, or was
     /// looked for.
     pub seen: HashMap<CardId, Task<()>>,
+    /// Of these searches the first pictures are kept, and soon those of the
+    /// others that are here.
+    pub kept: HashSet<CardId>,
+    pub keeps: Option<Task<()>>,
     /// How large the canvas was seen last, and from where one began to go
     /// away from it.
     pub zoom: f32,

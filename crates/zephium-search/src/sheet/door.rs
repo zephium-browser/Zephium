@@ -16,7 +16,7 @@ pub struct Door {
 
 impl Door {
     pub(super) fn of(url: &Url, facts: &[Fact], title: &str) -> Option<Self> {
-        if !crate::is_result_redirect(url) {
+        if !crate::is_hidden(url) {
             return crate::address(url).then(|| Self {
                 url: url.clone(),
                 is_sure: true,

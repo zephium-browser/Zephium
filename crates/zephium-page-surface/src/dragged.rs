@@ -113,6 +113,8 @@ pub(crate) struct Carried {
     pub bytes: Option<Vec<u8>>,
     /// A picture is said to be there, whether or not its bytes could be taken.
     pub pictured: bool,
+    /// Whether the hand took hold of a picture, where the page says so.
+    pub on_picture: Option<bool>,
 }
 
 /// One drag is one thing, whatever number of kinds it carries.
@@ -137,8 +139,10 @@ pub(crate) fn choose(carried: Carried) -> Option<What> {
         .filter(|bytes| bytes.len() <= MAX_PICTURE && is_picture(bytes));
     // Marked words with a picture among them are words.
     let marked = markup.words && prose.is_some();
+    // And a link is one, whatever picture comes along with it.
+    let marked = marked || (carried.on_picture == Some(false) && url.is_some());
     let pictured = (carried.pictured || bytes.is_some()) && !marked;
-    if pictured || (markup.image.is_some() && !markup.words) {
+    if pictured || (markup.image.is_some() && !markup.words && !marked) {
         let mut source = None;
         let mut bytes = bytes;
         if let Some(image) = markup.image.as_deref().map(str::trim) {
@@ -569,6 +573,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(choose(only_text), link("https://a.example/y", None));
+    }
+
+    #[test]
+    fn a_link_stays_one_whatever_picture_comes_along_with_it() {
+        let carried = |on_picture| Carried {
+            url: text("https://a.example/walk"),
+            title: text("The walk"),
+            text: text("https://a.example/walk"),
+            bytes: Some(PNG.to_vec()),
+            pictured: true,
+            on_picture,
+            ..Default::default()
+        };
+        let walk = link("https://a.example/walk", Some("The walk"));
+        assert_eq!(choose(carried(Some(false))), walk);
+        let lead = picture(None, Some(PNG), Some("https://a.example/walk"));
+        // So it is where the page can't tell.
+        assert_eq!(choose(carried(Some(true))), lead);
+        assert_eq!(choose(carried(None)), lead);
+        // Nothing else is there to take.
+        let alone = Carried {
+            url: None,
+            text: None,
+            title: None,
+            ..carried(Some(false))
+        };
+        assert_eq!(choose(alone), picture(None, Some(PNG), None));
     }
 
     #[test]

@@ -6,7 +6,17 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_aged(db: &Connection) {
+    db.execute_batch(
+        "DROP TABLE rows_used; DROP TABLE found_pictures; DROP TABLE subjects_offered;
+        DROP INDEX steps_single;
+        PRAGMA user_version=74;",
+    )
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_steps(db: &Connection) {
+    before_aged(db);
     for trigger in [
         "laid",
         "placed",
@@ -928,6 +938,36 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
         assert_eq!(canvas.cards.len(), left);
         assert_ne!(canvas.cards[0].bounds, bounds);
     }
+}
+
+#[test]
+fn a_subject_is_offered_on_one_day_and_a_no_holds() {
+    let (_dir, mut store, s) = setup();
+    const DAY: i64 = 86_400_000;
+    let mut may = |about: &str, day: i64, hour: i64| {
+        let (today, now) = (day * DAY, day * DAY + hour * 3_600_000);
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, today, now))
+            .unwrap()
+    };
+    assert!(may("coffee grinder", 10, 9) && may("coffee grinder", 10, 17));
+    assert!(!may("coffee grinder", 11, 9) && may("trains", 11, 9));
+    store
+        .with_records(true, |tx| tx.refuse_offer(s.space, "trains"))
+        .unwrap();
+    let mut may = |about: &str| {
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, 11 * DAY, 12 * DAY))
+            .unwrap()
+    };
+    assert!(!may("trains") && may("paint"));
+    // Those words go with the history of that time.
+    store
+        .with_records(true, |tx| tx.forget_seen(&Forgotten::Between(0, 99 * DAY)))
+        .unwrap();
+    let left = "SELECT count(*) FROM subjects_offered";
+    let left: i64 = store.db.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

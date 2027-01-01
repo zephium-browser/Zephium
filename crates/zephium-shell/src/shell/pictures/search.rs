@@ -418,14 +418,27 @@ pub(in crate::shell) fn show(
     let runtime = tokio::runtime::Handle::current();
     let product = bench.product.as_ref();
     let product = product.ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
-    let open = CanvasEdit::Intent(Intent::Open {
-        content: Open::Search(query),
-        origin: Origin::Field,
-    });
+    let open = || {
+        CanvasEdit::Intent(Intent::Open {
+            content: Open::Search(query.clone()),
+            origin: Origin::Field,
+        })
+    };
     let refused = |e| anyhow::anyhow!("{e:?}");
-    let opened = runtime
-        .block_on(product.edit(scope.0, scope.1, open))
-        .map_err(refused)?;
+    // What the window saves by itself may come in between.
+    let keep = |edit: &dyn Fn() -> CanvasEdit| {
+        runtime.block_on(async {
+            for _ in 0..20 {
+                let now = product.snapshot(scope.0).await.map_err(refused)?.revision;
+                match product.edit(scope.0, now, edit()).await {
+                    Err(zephium_host::product::Error::Conflict) => {}
+                    kept => return kept.map_err(refused),
+                }
+            }
+            anyhow::bail!("{name}: others keep writing")
+        })
+    };
+    let opened = keep(&open)?;
     let card = opened.changes.iter().find_map(|change| match change {
         zephium_core::product::Change::Card(_, id) => Some(*id),
         _ => None,
@@ -434,15 +447,13 @@ pub(in crate::shell) fn show(
     let Intent::SearchFinished { results, .. } = subject.archive(card)? else {
         anyhow::bail!("nothing to keep");
     };
-    let finish = CanvasEdit::FinishSearch {
+    let finish = || CanvasEdit::FinishSearch {
         card,
         opened: opened.revision,
         title: subject.display_name(),
-        results,
+        results: results.clone(),
     };
-    runtime
-        .block_on(product.edit(scope.0, opened.revision, finish))
-        .map_err(refused)?;
+    keep(&finish)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);
     let leads = leads(name, &subject);

@@ -573,6 +573,15 @@ async fn session_navigation_is_neither_a_preview_nor_a_saved_address() {
     };
     assert!(results.contains("library.org/index"));
     assert!(!results.contains("CAES") && !results.contains("gsessionid"));
+    // Its name stays, and the engine finds it again by that.
+    let later = Sheet::new(&Subject::restore("book", &results).unwrap());
+    let page = later.pages.iter().find(|page| page.site == "Library");
+    let page = page.unwrap();
+    assert_eq!(page.title, entries[0].title);
+    assert_eq!(page.at, entries[0].at);
+    assert!(page.door.is_none());
+    let words = Google.search("The complete collection of books Library");
+    assert_eq!(Some(&page.url), words.as_ref());
 }
 
 #[test]

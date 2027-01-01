@@ -335,15 +335,16 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif self.path == "/garden.png":
             return self.html(picture(320, 240), "image/png")
         elif self.path == "/garden" or self.path == "/pond":
-            # A picture that leads somewhere, a link and some words.
+            # A picture that leads somewhere, a link and some words. They hang on
+            # the width: a page may still be as tall as it was elsewhere.
             name = self.path[1:].title().encode()
             data = (b"<!doctype html><title>%s</title><style>body{margin:0;height:300vh;"
                     b"background:#174c42;color:white;font:28px system-ui}a,p{position:absolute;"
-                    b"left:10vw;margin:0;color:white;line-height:8vh}img{width:40vw;height:40vh;"
+                    b"left:10vw;margin:0;color:white;line-height:5.8vw}img{width:40vw;height:29vw;"
                     b"display:block}</style>"
-                    b"<a href='/link' style='top:10vh'><img src='/garden.png' alt='Kiln'></a>"
-                    b"<a href='/window' style='top:60vh' title='Walking map'>The walk along the"
-                    b" coast</a><p style='top:75vh'>Two marked words and more of them</p><script>"
+                    b"<a href='/link' style='top:7.3vw'><img src='/garden.png' alt='Kiln'></a>"
+                    b"<a href='/window' style='top:43.6vw' title='Walking map'>The walk along the"
+                    b" coast</a><p style='top:54.5vw'>Two marked words and more of them</p><script>"
                     b"let heard={},name=document.title;for(const kind of ['mousedown','mousemove',"
                     b"'mouseup','click','dragstart','dragend','wheel'])addEventListener(kind,e=>{"
                     b"heard[kind]=(heard[kind]||0)+1;if(kind=='mousedown')heard.on=e.target.tagName;"
@@ -598,6 +599,9 @@ def required_steps(only):
         return check_quit.required(os.getenv("ZEPHIUM_QUIT_WITH", "nothing"))
     if only:
         steps = PARTS[only]
+        if only == "hand":
+            steps += ("the day before is seen", "looking changes nothing", "a press brings it back",
+                      "the canvas is what it was", "one undo brings today back")
         if only == "agent" and not asked:
             steps += ("not set up",)
         if only == "voice" and windows:
@@ -627,6 +631,9 @@ TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "
 def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
+    expected = {f"view-create: {what}": True for what in (
+        "WebKit navigation failure stage=provisional domain=NSURLErrorDomain code=-1004",
+        "provisional first-load navigation failed before commit")}
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
     # an empty path. The check refuses one download, so a second line counts.
@@ -649,6 +656,10 @@ def report(out, log, status, samples, windows, *, camera=True):
             continue  # What an extension writes about itself.
         elif only == "sessions" and re.fullmatch(r"agent session=\w+ provider=\w+ (phase=|exit |handshake_ms=|failed step=|stderr=).*", line):
             continue  # Two of them fail on purpose, and the steps tell which.
+        elif "CFPasteboardSetExpirationDate returns error: Pasteboard already has contents" in line:
+            continue  # macOS says so of every drag a page begins.
+        elif only == "across" and expected.pop(line.strip(), None):
+            continue  # One page is asked for that nobody answers for, once.
         elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
@@ -979,7 +990,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
                         # These lists open nothing but the check's own pages.
-                        if env.get("ZEPHIUM_CHECK_ONLY") in ("everyday", "map") and not line.startswith(("PASS ", "SEEN ")) \
+                        if env.get("ZEPHIUM_CHECK_ONLY") in ("everyday", "map", "hand", "across") and not line.startswith(("PASS ", "SEEN ")) \
                                 and any(s in line.lower() for s in TROUBLE):
                             print("SEEN", line.rstrip()[:400], flush=True)
                         if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):

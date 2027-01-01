@@ -734,6 +734,7 @@ impl Worker {
                     Ask::Redo => CanvasEdit::Redo,
                     Ask::GoBackTo(at) => CanvasEdit::GoBackTo(at),
                     Ask::TakeBackRun(run) => CanvasEdit::TakeBackRun(run),
+                    Ask::Used(card) => CanvasEdit::Used(card),
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
                     Ask::Grow(id, size) => CanvasEdit::Grow(id, size),

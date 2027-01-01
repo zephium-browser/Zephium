@@ -1458,7 +1458,7 @@ pub async fn run<H: Capture>(
             "outside" => check.outside(port).await,
             "sessions" => check.sessions().await,
             #[cfg(target_os = "macos")]
-            "hand" => check.hand().await,
+            "hand" => check.hand_at_length().await,
             #[cfg(feature = "measure")]
             "feel" => check.feel().await,
             #[cfg(not(feature = "measure"))]

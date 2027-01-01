@@ -172,7 +172,7 @@ fn model(turns: Vec<Turn>) -> LeadModel {
 }
 
 /// Asks it, in the workspace of `scope`, and leaves it as it was left.
-pub(super) async fn ask(product: &Product, scope: Scope, question: Question) -> Result<()> {
+pub(crate) async fn ask(product: &Product, scope: Scope, question: Question) -> Result<()> {
     let web = Arc::new(Web {
         product: product.clone(),
         pages: question.pages.clone(),

@@ -5,10 +5,23 @@ use super::*;
 use gpui::{point, px, Pixels, Point};
 use zephium_page_surface::{pulled, Fingers, Hand, Pulled};
 
-/// Where things lie in the page of the check, as shares of it.
+/// Where things lie in the page of the check, as shares of it on a card. They
+/// hang on its width, also where it fills the window.
+const CARD: f64 = 0.726;
 const PICTURE: (f64, f64) = (0.3, 0.3);
 const LINK: (f64, f64) = (0.14, 0.64);
 const WORDS: (f64, f64) = (0.11, 0.79);
+
+/// Everything of the canvas a person could tell apart.
+fn there(s: &Shell) -> Vec<String> {
+    let cards = s.cards().iter();
+    let cards = cards.map(|c| format!("{:?} {:?} {:?}", c.id, c.group, c.bounds));
+    let lines = s.connections();
+    let lines = lines.iter().map(|(from, to)| format!("{from} to {to}"));
+    let mut all: Vec<String> = cards.chain(lines).collect();
+    all.sort();
+    all
+}
 
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn hand_does(
@@ -24,7 +37,12 @@ impl<H: Capture> Check<'_, H> {
     }
 
     fn point_in(&self, page: CardId, at: (f64, f64)) -> Result<Point<Pixels>> {
-        self.host()?.borrow().page(page)?.point_of(at.0, at.1)
+        let host = self.host()?;
+        let host = host.borrow();
+        let page = host.page(page)?;
+        let size = page.point_of(1., 1.)? - page.point_of(0., 0.)?;
+        let shape = f64::from(f32::from(size.x)) / f64::from(f32::from(size.y));
+        page.point_of(at.0, at.1 * CARD * shape)
     }
 
     async fn turns_wheel(&mut self, page: CardId, at: (f64, f64)) -> Result<(f32, i32)> {
@@ -164,6 +182,96 @@ impl<H: Capture> Check<'_, H> {
         })
     }
 
+    /// In a fresh window behind every other, and again after hours of use in
+    /// one that they type in, which is where a person does it.
+    pub(super) async fn hand_at_length(&mut self) -> Result<()> {
+        self.hand().await?;
+        self.brings_back().await?;
+        let page = self.update(|s, _, _| {
+            let mut cards = s.cards().iter().map(|card| card.id);
+            cards.find(|id| s.pages.borrow().presented(*id))
+        })?;
+        let page = page.context("no page")?;
+        self.host()?.borrow().page(page)?.feel_front()?;
+        self.walk_front(false).await?;
+        self.back().await?;
+        self.hand().await
+    }
+
+    /// Goes back to how the canvas was before much was done to it, by the press
+    /// a person makes for it, and comes back from there with one ⌘Z.
+    async fn brings_back(&mut self) -> Result<()> {
+        self.pause(600).await;
+        let then = self.all_there()?;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let at = at.as_millis() as i64;
+        self.pause(60).await;
+        let notes: Vec<CardId> = self.update(|s, _, _| {
+            let notes = s.cards().iter();
+            let notes = notes.filter(|card| !matches!(card.kind, CardKind::Page(_)));
+            notes.map(|card| card.id).collect()
+        })?;
+        let (Some(moves), Some(goes)) = (notes.first().copied(), notes.last().copied()) else {
+            anyhow::bail!("nothing lies there");
+        };
+        self.update(|s, w, cx| {
+            let bounds = s.card(moves).map(|card| card.bounds);
+            if let Some(bounds) = bounds {
+                let (x, y) = (bounds.x + 2_000, bounds.y + 900);
+                s.enqueue(m::Ask::Place(vec![(moves, m::Bounds { x, y, ..bounds })]));
+            }
+            s.enqueue(m::Ask::Remove(vec![goes]));
+            s.drop_text("Written since", s.well().center(), w, cx);
+        })?;
+        let wrote = |s: &Shell| s.cards().iter().any(|card| card.title == "Written since");
+        self.wait("something else lies there", wrote).await?;
+        self.enter(&format!("{}squares", self.url)).await?;
+        self.back().await?;
+        self.pause(900).await;
+        let today = self.all_there()?;
+        ensure!(today != then, "nothing was done");
+
+        self.update(|s, _, _| s.look_back(Some(at)))?;
+        self.wait("the day before is seen", |s| {
+            s.past.is_some() && s.island.at.get().is_some()
+        })
+        .await?;
+        self.pause(900).await;
+        record("looking changes nothing", self.all_there()? == today);
+        self.picture("30-earlier", None).await?;
+        // The last of its tools goes back to now, and this one is before it.
+        let press = self.update(|s, _, _| {
+            let bar = s.island.at.get()?;
+            use zephium_ui::tokens::{size, space};
+            let close = size::control_m() + space::s12();
+            let at = point(bar.right() - close - space::s24() * 2., bar.center().y);
+            Some(s.well().origin + at)
+        })?;
+        self.click(press.context("no tools")?).await?;
+        let back = |s: &Shell| s.past.is_none() && there(s) == then;
+        self.wait("a press brings it back", back).await?;
+        self.pause(900).await;
+        let now = self.all_there()?;
+        record("the canvas is what it was", now == then);
+        if now != then {
+            println!("SEEN {now:?} {then:?}");
+        }
+        self.picture("31-brought-back", None).await?;
+
+        self.key("cmd-z")?;
+        self.pause(900).await;
+        let now = self.all_there()?;
+        record("one undo brings today back", now == today);
+        if now != today {
+            println!("SEEN {now:?} {today:?}");
+        }
+        Ok(())
+    }
+
+    fn all_there(&mut self) -> Result<Vec<String>> {
+        self.update(|s, _, _| there(s))
+    }
+
     pub(super) async fn hand(&mut self) -> Result<()> {
         let garden = self.enter(&format!("{}garden", self.url)).await?;
         self.back().await?;
@@ -237,7 +345,7 @@ impl<H: Capture> Check<'_, H> {
             at.origin.y >= stood.end().y,
         );
         record("the picture is seen", seen);
-        self.from_page("a picture", first, garden)?;
+        self.came_from("a picture", first, garden)?;
 
         // A link after it, out of the same page and out of another one. It is
         // never the picture that was pulled before.
@@ -259,7 +367,7 @@ impl<H: Capture> Check<'_, H> {
                 Err(why) => Err(why),
             };
             match came {
-                Ok(card) => self.from_page(label, card, from)?,
+                Ok(card) => self.came_from(label, card, from)?,
                 Err(why) => {
                     println!("SEEN {label}: {why:#}");
                     record(&format!("{label} keeps the way back"), false);
@@ -284,7 +392,7 @@ impl<H: Capture> Check<'_, H> {
         let under = self.point_in(garden, (0.6, 1.5))?;
         let note = |kind: &CardKind| matches!(kind, CardKind::Note(_));
         let words = self.comes("marked words", pulled, under, note).await?;
-        self.from_page("marked words", words, garden)?;
+        self.came_from("marked words", words, garden)?;
         self.pause(600).await;
         self.picture("29-pulled", None).await?;
 
@@ -308,7 +416,7 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    fn from_page(&mut self, label: &str, id: CardId, page: CardId) -> Result<()> {
+    fn came_from(&mut self, label: &str, id: CardId, page: CardId) -> Result<()> {
         let (origin, line) = self.update(|s, _, _| {
             let card = s.card(id).cloned();
             let ends = (canvas_id(page), canvas_id(id));

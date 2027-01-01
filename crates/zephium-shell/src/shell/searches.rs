@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, Subscription, Task, Window};
 use zephium_canvas::model::rows::Distance;
@@ -53,6 +54,8 @@ const COMES: f32 = 0.6;
 const GOES: f32 = 1.6;
 /// So many results of an older search are looked for among the pages seen.
 const PAGES: usize = 12;
+/// By then the pictures of a new search are there.
+const SETTLES: Duration = Duration::from_secs(5);
 /// How far the view goes before it is looked at again, in its own size.
 const STEP: f32 = 0.1;
 
@@ -400,6 +403,7 @@ impl Shell {
         if there.subject().is_none() {
             return;
         }
+        self.keep_first(layer, cx);
         let pictures = self.found.keep(card, lent);
         let packs = tokio::task::spawn_blocking(move || search::pack(pictures));
         cx.spawn(async move |this, cx| {
@@ -407,6 +411,44 @@ impl Shell {
             let _ = this.update(cx, |this, _| this.found.packed(card, packed));
         })
         .detach();
+    }
+
+    /// Keeps the first pictures of what was searched for lately once they are
+    /// there: the app may be closed before one goes away from it.
+    pub(super) fn keep_soon(&mut self, cx: &mut Context<Self>) {
+        let is_new = |id: CardId| self.card(id).is_some() && !self.rows.kept.contains(&id);
+        let mut cards = self.searches.iter().filter_map(|s| s.layer.read(cx).card());
+        if self.store.link.private || self.rows.keeps.is_some() || !cards.any(is_new) {
+            return;
+        }
+        self.rows.keeps = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLES).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rows.keeps = None;
+                for layer in this.all_searches() {
+                    this.keep_first(&layer, cx);
+                }
+            });
+        }));
+    }
+
+    fn keep_first(&mut self, layer: &Entity<SearchLayer>, cx: &mut Context<Self>) {
+        let there = layer.read(cx);
+        let card = there.card().filter(|id| self.card(*id).is_some());
+        let Some((card, lent)) = card.zip(there.lend()) else {
+            return;
+        };
+        let Some(subject) = there.subject().filter(|_| !self.store.link.private) else {
+            return;
+        };
+        let pictures = search::to_keep(subject, lent.pictures());
+        if !self.rows.kept.insert(card) {
+            return;
+        }
+        if let Some(pictures) = pictures {
+            let keeps = self.store.link.keep_found(card, pictures);
+            cx.background_spawn(async move { _ = keeps.await }).detach();
+        }
     }
 
     /// Nothing of it is held any more. One that is in front stays, empty.
@@ -449,7 +491,7 @@ impl Shell {
         let subject = self.search.read(cx).subject();
         let is_there = subject.is_some_and(|s| s.engine().is_some() && !s.hits().is_empty());
         let within = match is_there {
-            true => std::time::Duration::ZERO,
+            true => Duration::ZERO,
             false => zephium_ui::tokens::motion::lead(),
         };
         self.come_to(Asked::Search, Some(within), cx);
@@ -516,9 +558,12 @@ impl Shell {
             async move { Some((page, read.await?)) }
         });
         let reads = futures_util::future::join_all(reads);
+        let reads = futures_util::future::join(reads, link.found_pictures(id));
         let task = cx.spawn(async move |this, cx| {
-            let pictures = reads.await.into_iter().flatten().collect();
-            let draws = tokio::task::spawn_blocking(move || search::seen(&subject, pictures));
+            let (pictures, first) = reads.await;
+            let pictures = pictures.into_iter().flatten().collect();
+            let draws =
+                tokio::task::spawn_blocking(move || search::seen(&subject, pictures, first));
             let drawn = draws.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
                 this.rows.seen.insert(id, Task::ready(()));
@@ -689,6 +734,7 @@ impl Shell {
             if let Some(card) = layer.read(cx).card() {
                 self.found.forget(card);
                 self.rows.seen.remove(&card);
+                self.rows.kept.remove(&card);
             }
             self.drop_search(&layer, cx);
         }
@@ -696,6 +742,7 @@ impl Shell {
             self.tell_search(&layer, cx);
         }
         self.link_note(cx);
+        self.keep_soon(cx);
     }
 
     fn tell_search(&mut self, layer: &Entity<SearchLayer>, cx: &mut Context<Self>) {

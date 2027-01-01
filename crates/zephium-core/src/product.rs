@@ -28,6 +28,15 @@ pub struct PagePosition {
     pub zoom_percent: u16,
 }
 
+/// One of the first pictures a search showed, small, as a JPEG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundPicture {
+    pub name: String,
+    /// The page it is from, where that is known.
+    pub page: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// A page that was closed and can be opened again where it stood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedPage {
@@ -376,6 +385,9 @@ pub struct Canvas {
     pub workspace: Workspace,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
+    /// When somebody was last at a row, where that was later than its newest
+    /// card came.
+    pub used: std::collections::BTreeMap<GroupId, i64>,
     pub connections: Vec<(CardId, CardId)>,
     pub removed_since_open: Vec<CardId>,
     pub tasks_changed_since_open: Vec<ResourceId>,

@@ -1028,6 +1028,8 @@ pub struct CardHost {
     /// Newer versions of the extensions from the store.
     updates: Option<tokio::task::JoinHandle<()>>,
     watches: Option<tokio::task::JoinHandle<()>>,
+    /// What was done on a canvas long ago gets shorter.
+    folds: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     search: Search,
 }
@@ -1467,6 +1469,7 @@ impl CardHost {
             public,
             profile.jobs.stopping.subscribe(),
         );
+        let folds = (!profile.private).then(|| tokio::spawn(profile.product().folds()));
         let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone())));
         let mut shutdown = profile.jobs.stopping.subscribe();
         let startup = tokio::spawn({
@@ -1549,6 +1552,7 @@ impl CardHost {
             schedules,
             updates,
             watches,
+            folds,
             outside,
             search,
         })
@@ -1606,6 +1610,9 @@ impl CardHost {
             task.abort();
         }
         if let Some(task) = self.updates {
+            task.abort();
+        }
+        if let Some(task) = self.folds {
             task.abort();
         }
         if let Some(task) = self.schedules {
