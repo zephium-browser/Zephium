@@ -12,6 +12,8 @@ use zephium_canvas::model::Point;
 use zephium_core::geometry::Rect;
 use zephium_core::product::{picture_size, FILE};
 
+use crate::model::CanvasBounds as _;
+
 /// As much as a note holds.
 const WORDS: usize = 64 * 1024;
 const NAME: usize = 80;
@@ -105,6 +107,8 @@ impl Shell {
             }
             What::Link { url, .. } => {
                 let bounds = self.drop_bounds(dragged.at, dropped_size(&url), cx);
+                // A page is larger than the link that was in the hand.
+                self.see_all_of(bounds.rect(), cx);
                 self.enqueue(m::Ask::DropText(url, bounds, from));
             }
             What::Picture { url, bytes, .. } => {
@@ -247,7 +251,6 @@ fn link_to(name: &str, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::CanvasBounds as _;
     use crate::shell::bench::run;
     use gpui::{point, px};
 
