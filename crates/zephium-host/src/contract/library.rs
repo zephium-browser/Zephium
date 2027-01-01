@@ -13,8 +13,8 @@ const HIGH: u32 = 360;
 /// The store takes no more for one of them.
 const ROOM: usize = 128 * 1024;
 /// A page changes, and the first picture of a visit is often of a page still
-/// being drawn: a later one takes its place after this long.
-const HOLDS: i64 = 5;
+/// being drawn: a later one takes its place, though not at every step.
+const HOLDS: i64 = 1;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
