@@ -542,6 +542,8 @@ pub struct Shell {
     session_layer: Entity<sessions::SessionLayer>,
     working: sessions::Working,
     whole: Entity<whole::WholeLayer>,
+    /// The canvas of another day is looked at instead of this one.
+    past: Option<whole::Past>,
     edge: Entity<edge::EdgeLayer>,
     work: work::Work,
     running: Option<answer::Running>,
@@ -758,6 +760,7 @@ impl Shell {
             blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins, &wide, cx),
+            past: None,
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,

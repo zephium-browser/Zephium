@@ -233,12 +233,13 @@ fn a_canvas_is_seen_and_brought_back_as_it_was() {
     at(&mut store, friday, place(second, 80));
     let third = made(&at(&mut store, friday, page(3)));
     let (tell, was) = std::sync::mpsc::channel();
-    let look = CanvasEdit::AsItWas(tuesday, Box::new(move |was| tell.send(was).unwrap()));
+    let look = CanvasEdit::AsItWas(Some(tuesday), Box::new(move |was| tell.send(was).unwrap()));
     let before = state(&store, s);
     assert!(at(&mut store, 5_500, look).changes.is_empty());
     assert_eq!(state(&store, s), before);
     let was = was.recv().unwrap();
     let cards: Vec<_> = was
+        .canvas
         .cards
         .iter()
         .map(|card| (card.id, card.bounds.x))
@@ -324,15 +325,15 @@ fn a_year_of_steps() {
         ("undo", CanvasEdit::Undo),
         (
             "last week",
-            CanvasEdit::AsItWas(358 * 24 * hour, Box::new(|_| ())),
+            CanvasEdit::AsItWas(Some(358 * 24 * hour), Box::new(|_| ())),
         ),
         (
             "half a year ago",
-            CanvasEdit::AsItWas(180 * 24 * hour, Box::new(|_| ())),
+            CanvasEdit::AsItWas(Some(180 * 24 * hour), Box::new(|_| ())),
         ),
         (
             "the first day",
-            CanvasEdit::AsItWas(24 * hour, Box::new(|_| ())),
+            CanvasEdit::AsItWas(Some(24 * hour), Box::new(|_| ())),
         ),
         (
             "back to half a year ago",
@@ -349,4 +350,32 @@ fn a_year_of_steps() {
     });
     let gone = gone.unwrap().0.len();
     println!("YEAR forget {gone} steps {:?}", begun.elapsed());
+}
+
+#[test]
+fn a_canvas_is_found_as_they_left_it() {
+    let (_dir, mut store, s) = setup();
+    let hour = 3_600_000;
+    let at = |store: &mut ProductStore, now: i64, change: CanvasEdit| {
+        let base = store
+            .with_records(false, |tx| tx.current_revision())
+            .unwrap();
+        store.edit(s, base, day(), now, change)
+    };
+    let look = |store: &mut ProductStore, when: Option<i64>| {
+        let (tell, was) = std::sync::mpsc::channel();
+        let look = CanvasEdit::AsItWas(when, Box::new(move |was| tell.send(was).unwrap()));
+        at(store, 90 * hour, look).map(|_| was.recv().unwrap())
+    };
+    let page = opens(&mut store, s, "https://example.org/1");
+    // They never were away, so there is nothing they left.
+    assert!(look(&mut store, None).is_err());
+    for (now, x) in [(10, 100), (11, 200), (30, 300), (31, 400), (60, 500)] {
+        at(&mut store, now * hour, place(page, x)).unwrap();
+    }
+    let was = look(&mut store, None).unwrap();
+    assert_eq!(was.left, [101, 11 * hour, 31 * hour]);
+    assert_eq!((was.at, was.canvas.cards[0].bounds.x), (31 * hour, 400));
+    let was = look(&mut store, Some(11 * hour)).unwrap();
+    assert_eq!(was.canvas.cards[0].bounds.x, 200);
 }

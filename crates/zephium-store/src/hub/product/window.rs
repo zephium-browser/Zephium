@@ -79,8 +79,8 @@ pub enum CanvasEdit {
     BringBack(Vec<CardId>),
     /// The canvas becomes what it was at this time, as one step.
     GoBackTo(i64),
-    /// How it was then, without changing anything.
-    AsItWas(i64, AsItWas),
+    /// How it was then, or when they left it last, without changing anything.
+    AsItWas(Option<i64>, AsItWas),
     /// What a run did here, where it still is as the run left it.
     TakeBackRun(ResourceId),
     Leave,
@@ -236,7 +236,7 @@ pub(super) fn closed(db: &Connection, w: WorkspaceId) -> Result<Vec<ClosedPage>>
 }
 
 /// Who is told how the canvas was.
-pub type AsItWas = Box<dyn FnOnce(Canvas) + Send>;
+pub type AsItWas = Box<dyn FnOnce(Earlier) + Send>;
 
 impl ProductStore {
     pub fn resume(&self) -> std::result::Result<Option<(SpaceId, WorkspaceId)>, Error> {

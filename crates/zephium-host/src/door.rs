@@ -253,6 +253,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         | Ask::Undo
         | Ask::Redo
         | Ask::GoBackTo(_)
+        | Ask::AsItWas(_)
         | Ask::TakeBackRun(_)
         | Ask::External(_)
         | Ask::NewSpace(_) => true,

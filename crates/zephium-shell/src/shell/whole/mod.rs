@@ -3,6 +3,7 @@
 //! canvas and goes back into it. On Today the days before it follow.
 
 mod before;
+mod earlier;
 mod gather;
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,8 @@ use zephium_ui::tokens::{space, ActiveLook as _};
 use self::before::{Before, Laid};
 use self::gather::{Read, Subject};
 use super::{camera, Place, Shell};
+
+pub(super) use self::earlier::Past;
 
 /// The canvas is seen as it is where that can still be read, and from
 /// further away where a person arranged it: they know it by its places.
@@ -558,11 +561,20 @@ impl Shell {
         true
     }
 
+    /// What is seen from far away: what is here now, or what was.
+    fn covers(&self, cx: &gpui::App) -> (Vec<Subject>, Vec<Before>) {
+        match self.past_covers() {
+            Some(was) => (was, Vec::new()),
+            None => (self.subjects(cx), self.days_before()),
+        }
+    }
+
     pub(super) fn show_covers(&mut self, far: Camera, cx: &mut Context<Self>) {
         let back = self.canvas.read(cx).heading();
-        let (subjects, days) = (self.subjects(cx), self.days_before());
+        let (subjects, days) = self.covers(cx);
         let was = self.thing_seen(back).and_then(|id| self.row_with(id));
         let (area, reduce) = (self.area(), self.reduce());
+        let past = self.past.is_some();
         let focus = self.whole.update(cx, |layer, cx| {
             layer.let_go();
             let here = subjects.iter().position(|s| Some(s.id) == was);
@@ -571,7 +583,9 @@ impl Shell {
             layer.by_keys = false;
             layer.pinched = 0.;
             (layer.back, layer.far) = (back, Some(far));
-            layer.show(here.unwrap_or(0), true);
+            // Of another day, what came last says most of where they were.
+            let last = layer.subjects.len().saturating_sub(1);
+            layer.show(here.unwrap_or(if past { last } else { 0 }), true);
             layer.turn(true, reduce, cx);
             layer.focus.clone()
         });
@@ -587,6 +601,10 @@ impl Shell {
         if !self.whole.read(cx).is_open() {
             return;
         }
+        if to.is_some_and(|id| self.is_of_past_only(id, cx)) {
+            return;
+        }
+        self.past = None;
         let row = to.and_then(|id| self.rows.laid.row(id).copied());
         let back = self.whole.read(cx).back;
         let to = row.as_ref().map_or(back, |row| self.view_of_row(row));
@@ -618,9 +636,10 @@ impl Shell {
             return;
         }
         if self.place != Place::Canvas {
+            self.past = None;
             return self.close_covers(true, cx);
         }
-        let (subjects, days) = (self.subjects(cx), self.days_before());
+        let (subjects, days) = self.covers(cx);
         let area = self.area();
         self.whole.update(cx, |layer, cx| {
             let here = layer.here.and_then(|n| Some(layer.subjects.get(n)?.id));

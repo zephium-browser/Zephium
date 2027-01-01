@@ -188,6 +188,7 @@ impl Shell {
                 // The card is where the window is.
                 workspace: s.workspace(),
                 preview: None,
+                earlier: None,
             }));
             if front {
                 s.by_hand(w, cx, |s, w, cx| {

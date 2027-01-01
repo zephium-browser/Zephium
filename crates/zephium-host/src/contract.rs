@@ -327,6 +327,8 @@ pub enum Ask {
     Redo,
     /// The canvas becomes what it was at this time.
     GoBackTo(i64),
+    /// How this canvas was then, or when they left it last. Nothing changes.
+    AsItWas(Option<i64>),
     /// Takes back what this run did here.
     TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.
@@ -415,6 +417,7 @@ pub struct Done {
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
     pub preview: Option<Box<Canvas>>,
+    pub earlier: Option<Box<zephium_core::product::Earlier>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

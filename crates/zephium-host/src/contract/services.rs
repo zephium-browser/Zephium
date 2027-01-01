@@ -110,6 +110,7 @@ pub(super) async fn settle(entry: Command, reply: Reply, revision: Revision) -> 
             workspace: None,
             card: None,
             preview: None,
+            earlier: None,
             #[cfg(feature = "measure")]
             timing: None,
         }),

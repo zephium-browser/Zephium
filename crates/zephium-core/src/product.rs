@@ -381,6 +381,16 @@ pub struct Canvas {
     pub tasks_changed_since_open: Vec<ResourceId>,
 }
 
+/// A canvas as it was when they left it, and when else they left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub canvas: Canvas,
+    pub at: i64,
+    /// The end of every time they were at it, the earliest first. What is
+    /// there now is not among them.
+    pub left: Vec<i64>,
+}
+
 /// Neither is there for a run that is at work or came to nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunSays {

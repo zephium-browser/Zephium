@@ -9,11 +9,14 @@ use gpui::{
     canvas, div, point, px, size as area, AnyElement, Bounds, Context, IntoElement, ParentElement,
     Pixels, Styled,
 };
+use zephium_ui::motion::{self, Fade, Spring};
 use zephium_ui::parts::island::{apart, Island};
 use zephium_ui::tokens::{size, space};
 
 use super::Shell;
+use crate::model::CardId;
 
+mod chosen;
 mod tools;
 
 #[derive(Default)]
@@ -21,10 +24,42 @@ pub struct IslandState {
     /// A drag moves the canvas. Kept here too, for reading the canvas while
     /// the window is drawn would draw the window whenever the canvas moves.
     hand: bool,
-    /// How wide its tools were laid out.
+    /// What is chosen, for the same reason.
+    chosen: Vec<CardId>,
+    /// How wide its tools were laid out, and how wide it is on its way there.
     tools: Rc<Cell<f32>>,
+    wide: Option<Spring>,
+    /// What they are for, and how far those have come in.
+    holds: Holds,
+    comes: Fade,
     /// Where it stands in the canvas.
     pub(super) at: Cell<Option<Bounds<Pixels>>>,
+}
+
+/// What is at hand, and so what the tools are for.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Holds {
+    #[default]
+    Canvas,
+    Several,
+    Earlier,
+}
+
+impl IslandState {
+    /// It grows and shrinks to what its tools need now. Whether it still does.
+    pub(super) fn step(&mut self, now: std::time::Instant, reduce: bool) -> bool {
+        let needs = self.tools.get();
+        if needs == 0. {
+            return false;
+        }
+        let wide = self.wide.get_or_insert_with(|| Spring::new(needs));
+        wide.set(needs, reduce);
+        wide.step(now) | self.comes.progress(now).1
+    }
+
+    fn moves(&self, now: std::time::Instant) -> bool {
+        self.wide.is_some_and(|wide| wide.moving()) || self.comes.progress(now).1
+    }
 }
 
 /// Notes how large the thing around it came out.
@@ -71,7 +106,8 @@ impl Shell {
         }
         // Where the bar is short of room, names are the first to go.
         let tools = self.tools_row(room >= size::named_room(), most, cx);
-        let wide = px(self.island.tools.get()) + Island::pad() * 2.;
+        let wide = self.island.wide.map_or(0., |wide| wide.value());
+        let wide = px(wide) + Island::pad() * 2.;
         let at = Bounds::new(
             point(
                 seen.0 + (room - wide) / 2.,
@@ -90,6 +126,19 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let width = at.size.width;
+        let now = cx.background_executor().now();
+        // On its way it shows no more than there is room for.
+        let tools = match self.island.moves(now) {
+            true => div()
+                .flex()
+                .justify_center()
+                .w_full()
+                .overflow_hidden()
+                .opacity(self.island.comes.progress(now).0)
+                .child(tools)
+                .into_any_element(),
+            false => tools,
+        };
         div()
             .absolute()
             .left(at.left())
@@ -101,19 +150,38 @@ impl Shell {
 
     /// Without room for all of them, those go that have another way: who
     /// codes, then how near the canvas is.
-    fn tools_row(&self, named: bool, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn tools_row(&mut self, named: bool, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let wide = self.island.tools.clone();
         let zoom = size::control_s() * 3. + space::s12();
         let least = size::control_m() * 3. + space::s32() + Island::pad() * 2.;
         let zooms = room >= least + zoom;
         let codes = room >= least + zoom + size::control_m() * 2.5;
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s2())
-            .child(self.pointer_tool(cx))
+        let row = div().relative().flex().flex_none().items_center();
+        let row = row.gap(space::s2()).child(noted(move |size| {
+            let now = f32::from(size.width);
+            (wide.replace(now) - now).abs() > 0.5
+        }));
+        // What they are at now has its own.
+        let chosen = self.several();
+        let past = self.past_row(named, cx);
+        let holds = match (&past, chosen.is_empty()) {
+            (Some(_), _) => Holds::Earlier,
+            (None, false) => Holds::Several,
+            (None, true) => Holds::Canvas,
+        };
+        if std::mem::replace(&mut self.island.holds, holds) != holds && !self.reduce() {
+            let now = cx.background_executor().now();
+            self.island.comes = Fade::start(now, motion::MENU_IN);
+        }
+        match holds {
+            Holds::Earlier => return row.children(past.unwrap_or_default()).into_any_element(),
+            Holds::Several => {
+                let tools = self.chosen_row(&chosen, named, cx);
+                return row.children(tools).into_any_element();
+            }
+            Holds::Canvas => {}
+        }
+        row.child(self.pointer_tool(cx))
             .child(apart(cx))
             .child(self.adds(cx))
             .child(self.talk_tool(named, cx))
@@ -123,10 +191,6 @@ impl Shell {
                     .flatten(),
             )
             .when(zooms, |el| el.child(apart(cx)).child(self.nearness(cx)))
-            .child(noted(move |size| {
-                let now = f32::from(size.width);
-                (wide.replace(now) - now).abs() > 0.5
-            }))
             .into_any_element()
     }
 }

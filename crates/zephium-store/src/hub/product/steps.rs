@@ -547,8 +547,26 @@ impl Edit<'_> {
     }
 }
 
-/// The canvas as it was at a time. Nothing of it changes.
-pub(super) fn as_it_was(edit: &mut Edit<'_>, w: WorkspaceId, at: i64) -> Result<Canvas> {
+/// Who comes back after so long begins anew, and what was there before is what
+/// they left.
+const AWAY: i64 = 3 * 3_600_000;
+
+/// The ends of every time somebody was at it, without the last.
+fn left(db: &Connection, w: WorkspaceId) -> Result<Vec<i64>> {
+    db.prepare_cached(
+        "SELECT at FROM (SELECT at,lead(at) OVER (ORDER BY at) next FROM steps WHERE workspace=?1)
+         WHERE next-at>?2 ORDER BY at",
+    )?
+    .query_map(params![w.to_string(), AWAY], |r| r.get(0))?
+    .collect()
+}
+
+/// The canvas as it was at a time, or when they left it last. Nothing of it
+/// changes.
+pub(super) fn as_it_was(edit: &mut Edit<'_>, w: WorkspaceId, at: Option<i64>) -> Result<Earlier> {
+    let left = left(edit.db, w)?;
+    let at = at.or(left.last().copied());
+    let at = at.ok_or(DbError::QueryReturnedNoRows)?;
     let told = edit.changes.len();
     edit.db.execute_batch("SAVEPOINT as_it_was")?;
     let was = since(edit.db, w, "s.at>?2", &at)
@@ -573,7 +591,11 @@ pub(super) fn as_it_was(edit: &mut Edit<'_>, w: WorkspaceId, at: i64) -> Result<
     edit.changes.truncate(told);
     edit.db
         .execute_batch("ROLLBACK TO as_it_was; RELEASE as_it_was")?;
-    was
+    Ok(Earlier {
+        canvas: was?,
+        at,
+        left,
+    })
 }
 
 /// A run that is still going stays where it is.

@@ -173,6 +173,7 @@ signs! {
     Sunrise => "sunrise",
     Table => "table",
     Bars => "bars",
+    InRow => "in-row",
     Proportions => "proportions",
     Task => "checklist-minimalistic",
     TasksFull => "tasks-full",

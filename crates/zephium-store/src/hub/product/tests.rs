@@ -904,7 +904,7 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
         store.apply(s, base, day(), 99, batch("file:///bad")),
         Err(Error::Invalid)
     );
-    let op = apply(&mut store, s, day(), batch("https://example.org"));
+    apply(&mut store, s, day(), batch("https://example.org"));
     let bounds = Bounds {
         x: 8,
         y: 9,
