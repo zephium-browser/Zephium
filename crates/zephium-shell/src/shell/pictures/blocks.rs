@@ -138,7 +138,7 @@ fn draw(shots: &mut Shots, name: &str, told: &Value) -> anyhow::Result<()> {
 }
 
 /// What a run kept, or what comes of the calls it would make.
-pub(super) fn made_of(name: &str, told: &Value) -> anyhow::Result<Vec<Made>> {
+pub(in crate::shell) fn made_of(name: &str, told: &Value) -> anyhow::Result<Vec<Made>> {
     // What a run kept is drawn as it stood.
     let mut made: Vec<Made> = serde_json::from_value(told["made"].clone()).unwrap_or_default();
     for one in list(&told["calls"]) {
