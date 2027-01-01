@@ -664,9 +664,10 @@ mod tests {
     #[test]
     fn the_corpus_never_records_below_the_engine_security_floor() {
         assert!(meets_host_floor("26.6.2", "26.6.2").is_err());
-        assert!(meets_host_floor("26.7.2", "26.7.2").is_ok());
-        assert!(meets_host_floor("27.2", "27.2").is_ok());
-        assert!(meets_host_floor("27.1", "27.1").is_err());
+        assert!(meets_host_floor("26.7.4", "26.7.4").is_err());
+        assert!(meets_host_floor("26.7.5", "26.7.5").is_ok());
+        assert!(meets_host_floor("27.3.1", "27.3").is_ok());
+        assert!(meets_host_floor("27.3", "27.3").is_err());
         assert!(meets_host_floor("13.7", "18.0").is_err());
     }
 
