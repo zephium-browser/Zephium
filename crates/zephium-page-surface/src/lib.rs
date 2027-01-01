@@ -700,6 +700,12 @@ impl Surface {
         self.native.awake()
     }
 
+    /// Its window says from now on that it is the one they type in.
+    #[cfg(target_os = "macos")]
+    pub fn feel_front(&self) -> Result<()> {
+        self.native.feel_front()
+    }
+
     /// What a hand does in the page or on its way out of it. Send it outside
     /// any borrow of the pages.
     #[cfg(target_os = "macos")]
