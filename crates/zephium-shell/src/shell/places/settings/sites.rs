@@ -20,7 +20,7 @@ const KINDS: &[(Kind, &str, &str)] = &[
     (Kind::Camera, "Camera", "Ask"),
     (Kind::Microphone, "Microphone", "Ask"),
     (Kind::Geolocation, "Location", "Ask"),
-    (Kind::Downloads, "Downloads", "When you ask"),
+    (Kind::Downloads, "Downloads", "When you start them"),
     (Kind::Popups, "Pop-up windows", "Not allowed"),
     (Kind::Notifications, "Notifications", "Ask"),
     #[cfg(windows)]
@@ -301,7 +301,10 @@ impl Shell {
             } else if *kind == Kind::Downloads {
                 // A file nobody asked for is always asked about, so there is
                 // nothing more to allow.
-                &[("When you ask", None), ("Never", Some(Decision::Deny))]
+                &[
+                    ("When you start them", None),
+                    ("Never", Some(Decision::Deny)),
+                ]
             } else {
                 &[
                     ("Ask", None),
