@@ -50,6 +50,8 @@ pub(super) enum Landed {
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
     /// What was made, read once as they will read it.
     Read(Option<(WorkUsage, model::eyes::Read)>),
+    /// Whether a line is all they want.
+    Which(Option<(WorkUsage, bool)>),
 }
 
 /// A page that was looked at, and what was made of it.
@@ -115,9 +117,9 @@ pub(super) struct Turn {
     model: model::Turn,
     /// Who wrote it, for a second look at what was written.
     lead: Option<LeadModel>,
-    /// The stronger model, asked the same at the same time: it goes on as soon
-    /// as this turns out to be work, and is dropped where a few words do.
-    beside: Option<(LeadModel, model::Turn)>,
+    /// The small model answers, because a line is all they want. Where it
+    /// turns out to be work all the same, the stronger one begins.
+    quick: bool,
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
     /// The way there, offered before anything was written.
@@ -356,6 +358,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if self.open_what_is_named() {
                 return Ok(());
             }
+            if self.asks_which_it_is(model) {
+                return Ok(());
+            }
             self.start_turn(model, &canvas).await?;
             if !self.events.is_empty() {
                 return Ok(());
@@ -427,7 +432,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     t.next_text = Some(Instant::now() + Duration::from_millis(32));
                 }
                 // Words that may still be dropped are not shown.
-                if { self.turn.as_ref() }.is_some_and(|t| t.gathers || t.beside.is_some()) {
+                if { self.turn.as_ref() }.is_some_and(|t| t.gathers || t.quick) {
                     return Ok(());
                 }
                 self.stream(&text).await
@@ -437,7 +442,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     return Ok(());
                 }
                 if let Some(turn) = self.turn.as_mut() {
-                    turn.beside = None;
+                    turn.quick = false;
                 }
                 self.call(*call).await
             }
@@ -458,9 +463,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                     return Ok(());
                 }
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.beside = None;
-                }
                 self.end_turn(end).await
             }
             Next::Landed(landed) => self.land(*landed).await,
@@ -476,7 +478,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.found_out(known);
                 Ok(())
             }
-            Next::Mind(said) => self.from_mind(said).await,
+            Next::Mind(said) => self.put_up_what_is_known(said).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -925,6 +927,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 });
                 self.settle(&fixes.unwrap_or_default()).await
             }
+            Landed::Which(which) => {
+                let is_line = which.map(|(usage, is_line)| {
+                    self.log(Activity::Model(usage));
+                    is_line
+                });
+                let is_line = is_line.unwrap_or(false);
+                self.trace(|| match is_line {
+                    true => "a line is all they want".into(),
+                    false => "it is work, so the stronger one begins".into(),
+                });
+                self.is_line = Some(is_line);
+                Ok(())
+            }
             Landed::Read(read) => {
                 let read = read.map(|(usage, read)| {
                     self.log(Activity::Model(usage));
@@ -1193,7 +1208,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     fn writer<'a>(&mut self, lead: &'a LeadModel) -> &'a LeadModel {
         let stronger = self.stronger(lead).filter(|_| {
             let weighs = self.state.searches() > 1 && self.pages() > 1;
-            let makes = self.has_made() || !self.answer().planned().is_empty();
+            let makes = self.has_made()
+                || !self.answer().planned().is_empty()
+                || self.is_line == Some(false);
             weighs || self.builds() && makes
         });
         if std::mem::replace(&mut self.state.chat.stronger, stronger.is_some())
@@ -1209,34 +1226,45 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         stronger.unwrap_or(lead)
     }
 
-    /// Nobody knows yet whether a few words do or it is work, so both begin,
-    /// and no time is lost when it is.
-    fn both_begin(&mut self, lead: &LeadModel, last: bool) -> Option<(LeadModel, model::Turn)> {
-        let fresh = self.builds()
-            && !last
+    /// Nothing was looked up or said yet, and there are two who could begin.
+    fn is_fresh(&self, lead: &LeadModel) -> bool {
+        self.builds()
+            && self.stronger(lead).is_some()
             && self.pages() == 0
             && self.state.searches() == 0
-            && !self.has_answer();
-        let strong = self.stronger(lead).filter(|_| fresh)?;
-        if std::mem::replace(&mut self.raced, true) {
-            return None;
-        }
-        let (strong, request) = self.request(strong, false);
-        let turn = model::start(&strong, request, || {});
-        Some((strong, turn))
+            && !self.has_answer()
     }
 
-    /// The stronger model goes on from here, with what it has said so far.
+    /// Nobody knows yet whether a line does or it is work, and a model that is
+    /// stopped half way has been paid for all the same. So that is asked first,
+    /// in one word, and then one of the two begins.
+    fn asks_which_it_is(&mut self, lead: &LeadModel) -> bool {
+        const WITHIN: Duration = Duration::from_millis(1500);
+        if self.is_line.is_some() || self.state.chat.conclude || !self.is_fresh(lead) {
+            return false;
+        }
+        let asked = self.state.sources.iter().find_map(|source| {
+            let at = source.text.rfind(ASKED)? + ASKED.len();
+            source.text[at..].lines().next().map(str::to_owned)
+        });
+        let before = asked.unwrap_or_default();
+        let request = model::which::of(lead, &self.state.request.words, &before);
+        let lead = lead.clone();
+        self.work.jobs.spawn(async move {
+            let said = told(lead, request, WITHIN).await;
+            Landed::Which(said.map(|(usage, said)| (usage, model::which::is_line(&said))))
+        });
+        true
+    }
+
+    /// The stronger model takes it from the start.
     fn hand_over(&mut self) -> bool {
-        let Some(turn) = self.turn.as_mut() else {
+        if !self.turn.as_ref().is_some_and(|turn| turn.quick) {
             return false;
-        };
-        let Some((strong, began)) = turn.beside.take() else {
-            return false;
-        };
-        (turn.lead, turn.model) = (Some(strong), began);
-        self.state.chat.stronger = true;
-        self.trace(|| "it is work, so the stronger one goes on".into());
+        }
+        self.turn = None;
+        self.is_line = Some(false);
+        self.trace(|| "it is work after all, so the stronger one begins".into());
         true
     }
 
@@ -1261,7 +1289,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
-        let strong = self.both_begin(model, last);
+        let quick = self.is_line == Some(true) && self.is_fresh(model) && !last;
         let model = self.writer(model).clone();
         let (model, request) = self.request(&model, last);
         self.led = self.state.chat.known.outside
@@ -1281,7 +1309,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         (self.settled, self.stands, self.held) = (0, false, false);
         self.turn = Some(Turn {
             lead: Some(model.clone()),
-            beside: strong,
+            quick,
             model: model::start(&model, request, move || {
                 if pages == 0 {
                     host.responding();

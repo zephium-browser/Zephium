@@ -158,6 +158,7 @@ impl WorkModelClient for Script {
             // the one who reads it all before them.
             let rules = request.system.first().map_or("", |block| &block.text);
             let is = match request.tools.is_empty() {
+                true if rules.starts_with("Somebody said something") => "which",
                 true if request.max_output_tokens <= 640 => "glance",
                 true if rules.starts_with("You are the person who asked") => "reads",
                 _ => "",
@@ -3003,25 +3004,21 @@ async fn work_is_planned_and_written_by_the_stronger_one() {
     };
     let begun = || vec![(0, vec![("begin", begins.clone())])];
     let fails = || vec![(0, vec![("too_long", Value::Null)])];
-    // Theirs, in one house, what the small one has to say, what the strong one
-    // has, and whether that one was asked at all and is the one who wrote.
+    let all = || [begun(), writes()].concat();
+    let line = || vec![(0, vec![("which", json!("line"))])];
     let quick = || vec![(0, vec![("say", json!("It is four."))])];
-    let after = || begun().into_iter().chain(writes()).collect::<Vec<_>>();
+    // Theirs, in one house, what the small one has to say, what the strong one
+    // has, and how often each of them was asked. Never both for one thing.
     let cases = [
-        (false, false, begun(), writes(), true, true),
-        (true, true, begun(), writes(), true, true),
-        (true, false, writes(), writes(), false, false),
-        (
-            true,
-            true,
-            after(),
-            [fails(), fails()].concat(),
-            true,
-            false,
-        ),
-        (true, true, quick(), vec![], true, false),
+        (false, false, vec![], all(), 0, 3),
+        (true, true, vec![], all(), 0, 3),
+        (true, false, writes(), vec![], 2, 0),
+        (true, true, all(), fails(), 3, 1),
+        (true, true, [line(), quick()].concat(), vec![], 1, 0),
+        // A line was thought to do, and it was work all the same.
+        (true, true, [line(), begun()].concat(), all(), 1, 3),
     ];
-    for (n, (own, same, small, strong, asked, wrote)) in cases.into_iter().enumerate() {
+    for (n, (own, same, small, strong, by_small, by_strong)) in cases.into_iter().enumerate() {
         let (_dir, _service, mut run, mut lead, small) = run(small).await;
         let strong = Arc::new(Script(Mutex::new(strong), Mutex::default()));
         let mut page = model(strong.clone());
@@ -3030,10 +3027,8 @@ async fn work_is_planned_and_written_by_the_stronger_one() {
         run.state.private_outline = own;
         through(&mut run, &lead).await;
         assert_eq!(run.state.status, TaskState::Done, "{n}");
-        let times = strong.1.lock().unwrap().len();
-        assert_eq!(times > 0, asked, "{n}: {times}");
-        assert_eq!(times > 1, wrote, "{n}: {times}");
-        assert_eq!(small.1.lock().unwrap().len() == 1, wrote || n == 4, "{n}");
+        let asked = [&small, &strong].map(|script| script.1.lock().unwrap().len());
+        assert_eq!(asked, [by_small, by_strong], "{n}");
         assert_eq!(run.answer().made().is_empty(), n == 4, "{n}");
     }
 }

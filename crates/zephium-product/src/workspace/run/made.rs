@@ -282,7 +282,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// What was known without a page is there. What the pages have put up
     /// meanwhile stays.
-    pub(super) async fn from_mind(
+    pub(super) async fn put_up_what_is_known(
         &mut self,
         said: Option<(WorkUsage, Vec<WorkModelToolCall>)>,
     ) -> Result<()> {

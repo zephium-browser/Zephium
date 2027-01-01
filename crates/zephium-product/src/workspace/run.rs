@@ -787,7 +787,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             minded: false,
             known: vec![],
             recounted: false,
-            raced: false,
+            is_line: None,
             let_down: false,
             weighed: false,
             before: None,
@@ -1297,8 +1297,8 @@ pub struct Run<H> {
     known: Vec<String>,
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
-    /// Both models were asked once what this is.
-    raced: bool,
+    /// Whether a line is all they want, once somebody said so.
+    is_line: Option<bool>,
     /// The stronger model failed, and is not asked again.
     let_down: bool,
     /// It was read once as the person will.
